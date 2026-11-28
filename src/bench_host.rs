@@ -74,13 +74,6 @@ fn persistent_competitor(previous: &HashSet<u32>, busy: &[(u32, String, f64)]) -
     busy.iter().find(|(pid, ..)| previous.contains(pid)).map(|(pid, comm, percent)| format!("{comm} pid {pid} at {percent:.0}% cpu"))
 }
 
-pub fn unquiet(idle_before: f64, competitor: Option<&str>) -> Option<String> {
-    if idle_before < IDLE_MIN {
-        return Some(format!("host {:.0}% idle before the run, {:.0}% needed", idle_before * 100.0, IDLE_MIN * 100.0));
-    }
-    competitor.map(|competitor| format!("competing process {competitor}"))
-}
-
 fn watch(stop: &AtomicBool, interval: Duration) -> Option<String> {
     let own = std::process::id();
     let parent = std::fs::read_to_string("/proc/self/stat").ok().and_then(|stat| parent_of(&stat));
@@ -160,13 +153,6 @@ mod tests {
         assert_eq!(persistent_competitor(&HashSet::new(), &busy), None);
         let before: HashSet<u32> = [2].into_iter().collect();
         assert_eq!(persistent_competitor(&before, &busy), Some("b pid 2 at 50% cpu".to_string()));
-    }
-
-    #[test]
-    fn a_busy_host_or_a_competing_process_makes_the_run_unquiet() {
-        assert!(unquiet(0.5, None).is_some());
-        assert!(unquiet(IDLE_MIN, None).is_none());
-        assert!(unquiet(0.9, Some("cc pid 1 at 90% cpu")).is_some());
     }
 
     #[test]

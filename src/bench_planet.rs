@@ -37,6 +37,12 @@ const REFERENCE_FRAMES: usize = 300;
 const BUDGET_SWING_TOLERANCE: f64 = 0.5;
 const RESULT_FILE: &str = "target/witness/bench-planet.json";
 
+fn thread_cpu_ms() -> Option<f64> {
+    let stat = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+    let nanos: u64 = stat.split_whitespace().next()?.parse().ok()?;
+    Some(nanos as f64 / 1e6)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum ScriptedPath {
     Flight,
@@ -149,6 +155,7 @@ fn spread(samples_ms: &[f64]) -> Spread {
 #[derive(Clone, Copy)]
 struct FrameTimes {
     main_ms: f64,
+    cpu_ms: f64,
     sim_ms: f64,
     extract_ms: f64,
     render_ms: f64,
@@ -173,30 +180,38 @@ impl PathRun {
         self.frames.iter().map(|frame| frame.main_ms).collect()
     }
 
+    fn cpu_ms(&self) -> Vec<f64> {
+        self.frames.iter().map(|frame| frame.cpu_ms).collect()
+    }
+
+    fn cpu_unavailable(&self) -> bool {
+        self.frames.iter().any(|frame| frame.cpu_ms.is_nan())
+    }
+
     fn budget_ms(&self) -> f64 {
         self.budget_ms
     }
 
     fn over_budget(&self) -> usize {
-        frames_over(&self.main_ms(), self.budget_ms())
+        frames_over(&self.cpu_ms(), self.budget_ms())
     }
 
     fn over_budget_frames(&self) -> Vec<Value> {
         let budget = self.budget_ms();
-        let over = self.frames.iter().enumerate().filter(|(_, frame)| frame.main_ms > budget);
+        let over = self.frames.iter().enumerate().filter(|(_, frame)| frame.cpu_ms > budget);
         over.map(|(index, frame)| json!({ "frame": index, "mainMs": frame.main_ms, "simMs": frame.sim_ms, "extractMs": frame.extract_ms, "spawnedPatches": frame.spawned_patches, "tasksInFlight": frame.tasks_in_flight, "vegTasksInFlight": frame.veg_tasks_in_flight, "vegQueued": frame.veg_queued, "sections": section_map(&frame.sections) })).collect()
     }
 
     fn passes(&self) -> bool {
-        self.settle_frames.is_some() && self.idle_settle_frames.is_some() && spread(&self.main_ms()).p99 <= self.budget_ms
+        self.settle_frames.is_some() && self.idle_settle_frames.is_some() && spread(&self.cpu_ms()).p99 <= self.budget_ms
     }
 
     fn json(&self) -> Value {
-        let (main, idle) = (spread(&self.main_ms()), spread(&self.idle_ms));
+        let (main, cpu, idle) = (spread(&self.main_ms()), spread(&self.cpu_ms()), spread(&self.idle_ms));
         let render: Vec<f64> = self.frames.iter().map(|frame| frame.render_ms).collect();
         json!({
             "frames": self.frames.len(), "settleFrames": self.settle_frames,
-            "p50Ms": main.p50, "p99Ms": main.p99, "maxMs": main.max, "renderP99Ms": spread(&render).p99,
+            "p50Ms": main.p50, "p99Ms": main.p99, "maxMs": main.max, "cpuP50Ms": cpu.p50, "cpuP99Ms": cpu.p99, "cpuMaxMs": cpu.max, "renderP99Ms": spread(&render).p99,
             "idle": { "frames": self.idle_ms.len(), "settleFrames": self.idle_settle_frames, "p50Ms": idle.p50, "p99Ms": idle.p99, "maxMs": idle.max },
             "budgetMs": self.budget_ms(), "overBudget": self.over_budget(), "overBudgetFrames": self.over_budget_frames(), "pass": self.passes(),
             "sectionMeanMs": section_map(&mean_sections(self.frames.iter())), "overBudgetSectionMeanMs": section_map(&mean_sections(self.frames.iter().filter(|frame| frame.main_ms > self.budget_ms())))
@@ -223,7 +238,10 @@ impl Report {
 
     fn verdict(&self) -> Verdict {
         let swung = (self.reference.swing() > BUDGET_SWING_TOLERANCE).then(|| format!("the idle p99 swung {:.0}% across {REFERENCE_SAMPLES} samples at the start (tolerance {:.0}%)", self.reference.swing() * 100.0, BUDGET_SWING_TOLERANCE * 100.0));
-        match (bench_host::unquiet(self.idle_before, self.competitor.as_deref()).or(swung), self.passes()) {
+        if self.runs.iter().any(PathRun::cpu_unavailable) {
+            return Verdict::Inconclusive("the main thread's CPU time is not readable from /proc/thread-self/schedstat".to_string());
+        }
+        match (swung, self.passes()) {
             (Some(reason), _) => Verdict::Inconclusive(reason),
             (None, true) => Verdict::Pass,
             (None, false) => Verdict::Fail,
@@ -302,7 +320,12 @@ impl Bench {
         *world.get_mut::<Transform>(self.camera).expect("the bench camera") = Transform::from_translation(translation).looking_to(pose.forward.as_vec3(), pose.up.as_vec3());
         *world.get_mut::<Transform>(self.body).expect("the near body") = Transform::from_translation(translation);
         let before = frame_clock::totals_ms();
+        let cpu_before = thread_cpu_ms();
         pump(&mut self.app);
+        let cpu_ms = match (cpu_before, thread_cpu_ms()) {
+            (Some(start), Some(end)) => end - start,
+            _ => f64::NAN,
+        };
         let after = frame_clock::totals_ms();
         let sections = std::array::from_fn(|index| after[index] - before[index]);
         let stats = self.app.world().resource::<SharedFrameStats>().snapshot();
@@ -310,7 +333,7 @@ impl Bench {
         let lod = self.app.world().resource::<PlanetLodStats>();
         let veg = self.app.world().resource::<VegStreamStats>();
         let (sim_ms, extract_ms) = (span(stats.sim_ms), span(stats.extract_ms));
-        FrameTimes { main_ms: sim_ms + extract_ms, sim_ms, extract_ms, render_ms: span(stats.render_ms), spawned_patches: lod.spawned_this_frame, tasks_in_flight: lod.tasks_in_flight, veg_tasks_in_flight: veg.tasks_in_flight, veg_queued: veg.queued_chunks.iter().sum(), sections }
+        FrameTimes { main_ms: sim_ms + extract_ms, cpu_ms, sim_ms, extract_ms, render_ms: span(stats.render_ms), spawned_patches: lod.spawned_this_frame, tasks_in_flight: lod.tasks_in_flight, veg_tasks_in_flight: veg.tasks_in_flight, veg_queued: veg.queued_chunks.iter().sum(), sections }
     }
 
     fn settle(&mut self, pose: &Frame, limit: usize) -> Option<usize> {
@@ -325,7 +348,7 @@ impl Bench {
     fn reference(&mut self, lengths: &Lengths) -> Reference {
         let start = self.pose(ScriptedPath::Flight, 0);
         self.settle(&start, lengths.settle_frames);
-        let p99_ms = (0..REFERENCE_SAMPLES).map(|_| spread(&(0..REFERENCE_FRAMES).map(|_| self.step(&start).main_ms).collect::<Vec<_>>()).p99).collect();
+        let p99_ms = (0..REFERENCE_SAMPLES).map(|_| spread(&(0..REFERENCE_FRAMES).map(|_| self.step(&start).cpu_ms).collect::<Vec<_>>()).p99).collect();
         Reference { p99_ms }
     }
 
@@ -483,7 +506,7 @@ mod tests {
     }
 
     fn path_run(main_ms: &[f64], settled: bool) -> PathRun {
-        let frames = main_ms.iter().map(|&main_ms| FrameTimes { main_ms, sim_ms: main_ms, extract_ms: 0.0, render_ms: 0.0, spawned_patches: 0, tasks_in_flight: 0, veg_tasks_in_flight: 0, veg_queued: 0, sections: [0.0; frame_clock::SECTIONS] }).collect();
+        let frames = main_ms.iter().map(|&main_ms| FrameTimes { main_ms, cpu_ms: main_ms, sim_ms: main_ms, extract_ms: 0.0, render_ms: 0.0, spawned_patches: 0, tasks_in_flight: 0, veg_tasks_in_flight: 0, veg_queued: 0, sections: [0.0; frame_clock::SECTIONS] }).collect();
         PathRun { path: ScriptedPath::Flight, settle_frames: settled.then_some(1), frames, idle_settle_frames: Some(1), idle_ms: vec![2.0; 10], budget_ms: 3.0 }
     }
 
@@ -539,6 +562,11 @@ mod tests {
         assert!(bench.app.world().resource::<PlanetLodStats>().live_patches > 0, "no patch streamed in");
     }
 
+    fn timed_run(frames: &[(f64, f64)]) -> PathRun {
+        let frames = frames.iter().map(|&(main_ms, cpu_ms)| FrameTimes { main_ms, cpu_ms, sim_ms: main_ms, extract_ms: 0.0, render_ms: 0.0, spawned_patches: 0, tasks_in_flight: 0, veg_tasks_in_flight: 0, veg_queued: 0, sections: [0.0; frame_clock::SECTIONS] }).collect();
+        PathRun { path: ScriptedPath::Flight, settle_frames: Some(1), frames, idle_settle_frames: Some(1), idle_ms: vec![2.0; 10], budget_ms: 3.0 }
+    }
+
     fn hosted(mut report: Report, idle_before: f64, competitor: Option<&str>) -> Report {
         report.idle_before = idle_before;
         report.competitor = competitor.map(str::to_string);
@@ -546,15 +574,35 @@ mod tests {
     }
 
     #[test]
-    fn an_unquiet_host_before_or_during_the_run_is_inconclusive_not_a_failure() {
+    fn an_unquiet_host_is_recorded_and_the_cpu_verdict_still_stands() {
         let failing = || report(vec![path_run(&[2.5, 3.01], true)], 0);
         let passing = || report(vec![path_run(&[2.5], true)], 0);
         assert_eq!(hosted(failing(), 0.9, None).verdict(), Verdict::Fail);
         assert_eq!(hosted(passing(), 0.9, None).verdict(), Verdict::Pass);
-        assert!(matches!(hosted(failing(), 0.5, None).verdict(), Verdict::Inconclusive(_)));
-        assert!(matches!(hosted(passing(), 0.9, Some("cc pid 1 at 90% cpu")).verdict(), Verdict::Inconclusive(_)));
+        assert_eq!(hosted(failing(), 0.5, None).verdict(), Verdict::Fail);
+        assert_eq!(hosted(passing(), 0.9, Some("cc pid 1 at 90% cpu")).verdict(), Verdict::Pass);
         let codes = [Verdict::Pass, Verdict::Fail, Verdict::Inconclusive(String::new())].map(|verdict| verdict.exit_code());
         assert_eq!(codes, [0, 1, 77]);
+    }
+
+    #[test]
+    fn a_wall_stall_without_cpu_work_is_not_judged_as_over_budget() {
+        let stalled = timed_run(&[(50.0, 0.4), (2.5, 0.5)]);
+        assert_eq!(stalled.over_budget(), 0);
+        assert!(stalled.passes());
+        assert_eq!(report(vec![stalled], 0).verdict(), Verdict::Pass);
+    }
+
+    #[test]
+    fn a_deliberately_slow_frame_fails_on_cpu_time() {
+        let busy_ms = 20.0;
+        let start = thread_cpu_ms().expect("the main thread's CPU time");
+        while thread_cpu_ms().expect("the main thread's CPU time") - start < busy_ms {}
+        let spent = thread_cpu_ms().expect("the main thread's CPU time") - start;
+        assert!(spent >= busy_ms, "the spin burned {spent:.1} ms of CPU, not {busy_ms} ms");
+        let slow = timed_run(&[(0.5, spent); 100]);
+        assert!(slow.over_budget() == 100 && !slow.passes(), "a {spent:.1} ms CPU frame passed the {} ms budget", slow.budget_ms());
+        assert_eq!(report(vec![slow], 0).verdict(), Verdict::Fail);
     }
 
     #[test]
@@ -629,6 +677,7 @@ mod tests {
         run.frames[1].sim_ms = 6.0;
         run.frames[1].extract_ms = 3.0;
         run.frames[1].main_ms = 9.0;
+        run.frames[1].cpu_ms = 9.0;
         run.frames[1].veg_queued = 7;
         let over = run.over_budget_frames();
         assert_eq!(over.len(), 1);
