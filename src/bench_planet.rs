@@ -214,7 +214,7 @@ impl PathRun {
             "p50Ms": main.p50, "p99Ms": main.p99, "maxMs": main.max, "cpuP50Ms": cpu.p50, "cpuP99Ms": cpu.p99, "cpuMaxMs": cpu.max, "renderP99Ms": spread(&render).p99,
             "idle": { "frames": self.idle_ms.len(), "settleFrames": self.idle_settle_frames, "p50Ms": idle.p50, "p99Ms": idle.p99, "maxMs": idle.max },
             "budgetMs": self.budget_ms(), "overBudget": self.over_budget(), "overBudgetFrames": self.over_budget_frames(), "pass": self.passes(),
-            "sectionMeanMs": section_map(&mean_sections(self.frames.iter())), "overBudgetSectionMeanMs": section_map(&mean_sections(self.frames.iter().filter(|frame| frame.main_ms > self.budget_ms())))
+            "sectionClock": "all sections are main-thread CPU: the schedule marks are exclusive systems; timed sections are the CPU of the thread that ran them", "sectionMeanMs": section_map(&mean_sections(self.frames.iter())), "overBudgetSectionMeanMs": section_map(&mean_sections(self.frames.iter().filter(|frame| frame.main_ms > self.budget_ms())))
         })
     }
 }
@@ -268,12 +268,12 @@ struct Lengths {
 }
 
 fn add_schedule_marks(app: &mut App) {
-    app.add_systems(First, || frame_clock::restart())
-        .add_systems(RunFixedMainLoop, (|| frame_clock::mark(12)).in_set(RunFixedMainLoopSystems::AfterFixedMainLoop))
-        .add_systems(PostUpdate, (|| frame_clock::mark(13)).before(TransformSystems::Propagate))
-        .add_systems(PostUpdate, (|| frame_clock::mark(15)).after(TransformSystems::Propagate))
-        .add_systems(PostUpdate, (|| frame_clock::mark(16)).after(VisibilitySystems::CheckVisibility))
-        .add_systems(Last, || frame_clock::mark(14));
+    app.add_systems(First, |_: &mut World| frame_clock::restart())
+        .add_systems(RunFixedMainLoop, (|_: &mut World| frame_clock::mark(12)).in_set(RunFixedMainLoopSystems::AfterFixedMainLoop))
+        .add_systems(PostUpdate, (|_: &mut World| frame_clock::mark(13)).before(TransformSystems::Propagate))
+        .add_systems(PostUpdate, (|_: &mut World| frame_clock::mark(15)).after(TransformSystems::Propagate))
+        .add_systems(PostUpdate, (|_: &mut World| frame_clock::mark(16)).after(VisibilitySystems::CheckVisibility))
+        .add_systems(Last, |_: &mut World| frame_clock::mark(14));
 }
 
 struct Bench {

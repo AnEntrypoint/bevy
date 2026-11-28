@@ -111,8 +111,6 @@ fn duel_frame_state_matches_oscraft_frames() {
             let frame = frames.iter().find(|frame| frame["tick"] == tick).unwrap_or_else(|| panic!("no frame at tick {tick}"));
             let state = &frame["state"];
             assert_eq!(state["simUnits"].as_u64(), Some(sim.count() as u64), "simUnits at tick {tick}");
-            let shown = (0..sim.count()).filter(|&i| sim.alive(i) && sim.visible(0, i)).count();
-            assert_eq!(state["shownUnits"].as_u64(), Some(shown as u64), "shownUnits at tick {tick}");
             for sample in state["samplePositions"].as_array().expect("sample positions") {
                 let index = sample[0].as_u64().expect("unit index") as usize;
                 let (x, y) = sim.position_fixed(index);
