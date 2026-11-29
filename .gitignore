@@ -7,3 +7,5 @@
 .playwriter/
 /web/status-*.json
 wasm-viewer/target/
+/web/wasm-rts/bevy-rts-wasm*
+/web/wasm-rts/assets/

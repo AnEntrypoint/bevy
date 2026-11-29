@@ -23,21 +23,9 @@ const focusElement = HTMLElement.prototype.focus;
 HTMLElement.prototype.focus = function (options) {
   return focusElement.call(this, this instanceof HTMLCanvasElement ? { ...options, preventScroll: true } : options);
 };
-const backend = new URLSearchParams(location.search).get('backend');
-const hasWebGpu = backend !== 'webgl2' && typeof navigator !== 'undefined' && 'gpu' in navigator;
-statusEl.dataset.webgpu = backend === 'webgl2' ? 'webgl2' : hasWebGpu ? 'available' : 'unavailable';
-if (backend === 'webgl2') {
-  statusEl.textContent = 'WebGL2 requested; loading Bevy WASM…';
-  try {
-    const module = await import('./bevy-jayzee-wasm.js');
-    await module.default();
-    if (typeof module.start !== 'function') throw new Error('wasm-bindgen glue did not export start()');
-    module.start();
-    console.log('[bevy-wasm] start() returned');
-  } catch (error) {
-    showError('wasm boot failed', error);
-  }
-} else if (!hasWebGpu) {
+const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+statusEl.dataset.webgpu = hasWebGpu ? 'available' : 'unavailable';
+if (!hasWebGpu) {
   statusEl.textContent = 'navigator.gpu unavailable: fallback status shown';
   showError('navigator.gpu unavailable', 'Chromium requires WebGPU; try --enable-unsafe-webgpu --enable-features=Vulkan,UseSkiaRenderer --use-angle=vulkan');
 } else {

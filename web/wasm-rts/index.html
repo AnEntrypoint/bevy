@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>bevy-jayzee RTS</title>
+<style>
+html, body { margin: 0; background: #000; overflow: hidden; }
+canvas { display: block; width: 1280px; height: 720px; }
+</style>
+</head>
+<body>
+<canvas id="bevy-canvas"></canvas>
+<script type="module">
+import init, { start } from './bevy-rts-wasm.js';
+await init();
+start();
+</script>
+</body>
+</html>

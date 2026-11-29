@@ -1,0 +1,57 @@
+[workspace]
+
+[package]
+name = "bevy-rts-wasm"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = [
+    "bevy_log",
+    "bevy_asset",
+    "bevy_render",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_window",
+    "bevy_winit",
+    "std",
+    "async_executor",
+    "web",
+    "webgl2",
+    "ktx2",
+    "tonemapping_luts",
+    "zstd_rust",
+] }
+wasm-bindgen = "=0.2.129"
+serde_json = "1"
+gltf = "=1.4.1"
+sim = { git = "https://github.com/lanmower/oscraft", rev = "801d65f73d3b230c82196baa3a46f241138da4dc", package = "sim" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "=0.3.106"
+web-sys = { version = "=0.3.106", features = ["Document", "Location", "UrlSearchParams", "Window", "console"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+incremental = false
+strip = "symbols"
+
+[profile.dev]
+opt-level = 1
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[patch.crates-io]
+bevy_render = { path = "../vendor/bevy_render" }
+bevy_core_pipeline = { path = "../vendor/bevy_core_pipeline" }

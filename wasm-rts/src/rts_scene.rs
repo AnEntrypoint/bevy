@@ -2,7 +2,7 @@ use crate::query_value;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::prelude::*;
-use bevy::world_serialization::{WorldAsset, WorldAssetRoot};
+use crate::glb::GlbScene;
 use std::collections::HashMap;
 
 #[path = "../../src/rts/capture.rs"]
@@ -101,10 +101,11 @@ struct RtsUnit {
     model: &'static str,
     base: Vec3,
     fitted: bool,
+    attached: bool,
 }
 
 #[derive(Resource)]
-struct Models(HashMap<&'static str, Handle<WorldAsset>>);
+struct Models(HashMap<&'static str, Handle<GlbScene>>);
 
 fn sizes() -> HashMap<String, f32> {
     let value: serde_json::Value = serde_json::from_str(PROP_SIZES).expect("prop sizes");
@@ -133,12 +134,12 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     ));
     let mut handles = HashMap::new();
     for (_, model) in MODEL_FOR_KIND {
-        handles.insert(model, asset_server.load::<WorldAsset>(format!("rts/models/{model}.glb#Scene0")));
+        handles.insert(model, asset_server.load::<GlbScene>(format!("rts/models/{model}.glb")));
     }
     commands.insert_resource(Models(handles));
 }
 
-fn spawn_units(mut commands: Commands, frame: Res<Frame>, models: Res<Models>, mut done: Local<bool>) {
+fn spawn_units(mut commands: Commands, frame: Res<Frame>, mut done: Local<bool>) {
     if *done {
         return;
     }
@@ -150,9 +151,9 @@ fn spawn_units(mut commands: Commands, frame: Res<Frame>, models: Res<Models>, m
         }
         let model = model_name(&kind);
         commands.spawn((
-            WorldAssetRoot(models.0[model].clone()),
             Transform::from_xyz(unit.x as f32, 0.0, unit.z as f32),
-            RtsUnit { model, base: Vec3::new(unit.x as f32, 0.0, unit.z as f32), fitted: false },
+            Visibility::default(),
+            RtsUnit { model, base: Vec3::new(unit.x as f32, 0.0, unit.z as f32), fitted: false, attached: false },
         ));
     }
 }
@@ -228,6 +229,26 @@ fn report_ready(mut frame: ResMut<Frame>, units: Query<&RtsUnit>) {
     }
 }
 
+fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: Res<Models>, mut units: Query<(Entity, &mut RtsUnit)>) {
+    for (entity, mut unit) in &mut units {
+        if unit.attached {
+            continue;
+        }
+        let Some(scene) = scenes.get(&models.0[unit.model]) else {
+            continue;
+        };
+        for primitive in &scene.primitives {
+            commands.spawn((
+                Mesh3d(primitive.mesh.clone()),
+                MeshMaterial3d(primitive.material.clone()),
+                primitive.transform,
+                ChildOf(entity),
+            ));
+        }
+        unit.attached = true;
+    }
+}
+
 pub fn add(app: &mut App, request: Request) {
     let sim = sim_at(request.tick);
     let units: Vec<capture::Unit> = units_of(&sim).into_iter().map(|(unit, _)| unit).collect();
@@ -235,5 +256,5 @@ pub fn add(app: &mut App, request: Request) {
     let fit = capture::capture_fit(&lane).expect("lane fit");
     app.insert_resource(Frame { request, fit, frames: 0, reported: false })
         .add_systems(Startup, setup)
-        .add_systems(Update, (spawn_units, fit_models, report_ready).chain());
+        .add_systems(Update, (spawn_units, attach_models, fit_models, report_ready).chain());
 }
