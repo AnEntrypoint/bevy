@@ -17,7 +17,9 @@ else
 fi
 test -f "$wasm"
 mkdir -p "$out"
-"$cli" --target web --out-dir "$out" --out-name bevy-jayzee-wasm "$wasm"
+stripped="${wasm%.wasm}.bindgen.wasm"
+node "$root/scripts/wasm-strip.cjs" "$wasm" "$stripped" name
+"$cli" --target web --out-dir "$out" --out-name bevy-jayzee-wasm "$stripped"
 cp "$root/web/wasm-index.html" "$out/index.html"
 cp "$root/web/wasm-boot.js" "$out/wasm-boot.js"
 cp "$root/web/favicon.svg" "$out/favicon.svg"
