@@ -12,6 +12,11 @@ const REFERENCE_TICKS: usize = 3200;
 const OSCRAFT_ORDERS: &str = include_str!("../../testdata/rts/oscraft-duel-routes.orders");
 const OSCRAFT_HASHES: &str = include_str!("../../testdata/rts/oscraft-duel-routes.hashes");
 const FRAME_STATE: &str = include_str!("../../testdata/rts/oscraft-duel-frames-state.jsonl");
+const LANE_STATES: [(f64, &str); 3] = [
+    (4.5, include_str!("../../testdata/rts/oscraft-lane-4.5-state.jsonl")),
+    (12.5, include_str!("../../testdata/rts/oscraft-lane-12.5-state.jsonl")),
+    (20.5, include_str!("../../testdata/rts/oscraft-lane-20.5-state.jsonl")),
+];
 
 fn expected() -> Vec<(u32, u64)> {
     HASHES
@@ -133,4 +138,42 @@ fn duel_frame_state_matches_oscraft_frames() {
         sim.tick();
     }
     assert_eq!(checked, 21);
+}
+
+#[test]
+fn lane_fits_match_oscraft_lane_frames() {
+    use super::capture::{capture_fit, lane_units, Unit};
+    let orders = script::parse(OSCRAFT_ORDERS).expect("oscraft orders");
+    for (lane, text) in LANE_STATES {
+        let frames: Vec<serde_json::Value> = text.lines().map(|line| serde_json::from_str(line).expect("frame line")).collect();
+        let mut sim = load_image(Path::new(IMAGE), Path::new(crate::rts::RULES));
+        let mut next = 0;
+        for tick in 0..=1280u32 {
+            if tick % 64 == 0 {
+                let units: Vec<Unit> = (0..sim.count()).filter(|&i| sim.alive(i)).map(|i| {
+                    let (x, z) = sim.position_fixed(i);
+                    Unit { id: i, x: x as f64 / ONE as f64, z: z as f64 / ONE as f64 }
+                }).collect();
+                let fit = capture_fit(&lane_units(&units, Some(lane))).unwrap_or_else(|error| panic!("lane {lane} tick {tick}: {error}"));
+                let expected = &frames.iter().find(|frame| frame["tick"] == tick).expect("frame")["state"]["fit"];
+                let distance = expected["distance"].as_f64().unwrap();
+                assert!((fit.distance - distance).abs() <= 1e-6 * distance, "lane {lane} tick {tick}: distance {} against {distance}", fit.distance);
+                let rows = expected["rows"].as_array().unwrap();
+                assert_eq!(fit.rows.len(), rows.len(), "lane {lane} tick {tick}: unit count");
+                for (row, want) in fit.rows.iter().zip(rows) {
+                    assert_eq!(row.id as u64, want["id"].as_u64().unwrap(), "lane {lane} tick {tick}: unit id");
+                    assert_eq!(row.height_px, want["heightPx"].as_f64().unwrap(), "lane {lane} tick {tick}: unit {} height", row.id);
+                    assert_eq!(row.inside, want["inside"].as_bool().unwrap(), "lane {lane} tick {tick}: unit {} inside", row.id);
+                }
+            }
+            if tick == 1280 {
+                break;
+            }
+            while next < orders.len() && orders[next].0 <= sim.ticks() {
+                orders[next].1.apply(&mut sim);
+                next += 1;
+            }
+            sim.tick();
+        }
+    }
 }

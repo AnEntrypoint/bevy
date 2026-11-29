@@ -4,6 +4,7 @@ pub mod wire;
 mod loopback;
 #[cfg(test)]
 pub mod client;
+pub mod capture;
 pub mod script;
 #[cfg(test)]
 mod witness;
