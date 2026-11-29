@@ -3,17 +3,11 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 out=${RTS_OUT:-/workspace/tmp/bevy/next/s3/capture}
 ref=/workspace/tmp/oscraft/reference
-models=target/rts-src/models
-rm -rf target/rts-src && mkdir -p "$models" "$out"
-git -C /workspace/oscraft archive origin/main scenarios/duel-routes/assets/models/character-archer.glb scenarios/duel-routes/assets/models/arc-warden-skinned.glb scenarios/duel-routes/assets/models/tender-skinned.glb scenarios/duel-routes/assets/models/pillar-obelisk.glb scenarios/duel-routes/assets/models/Textures | tar -x -C "$models" --strip-components=4
-echo DECODE_INPUT $(ls "$models" | tr '\n' ' ')
-cargo test --bin bevy-jayzee glb::tests::quantized_positions_become_float32 > "$out/glb-test.out" 2>&1
-echo GLB_TEST_RC $?
-cargo build --bin bevy-jayzee > "$out/native-build.out" 2>&1
-echo NATIVE_BUILD_RC $?
-target/debug/bevy-jayzee gltf-check "$models" target/rts-src rgba8 > "$out/gltf-check.out" 2>&1
-echo GLTF_CHECK_RC $?
-grep -c '"bevy":{"loaded":true' "$out/gltf-check.out" | sed 's/^/GLTF_BEVY_LOADED /'
+tree=$(git rev-parse --short HEAD)
+if ! grep -qx "TREE $tree" "$out/models-check.out" 2>/dev/null || ! grep -qx "MODELS_CHECK_RC 0" "$out/models-check.out" 2>/dev/null; then
+  echo CAPTURE_REFUSED models-check is not green on $tree
+  exit 3
+fi
 WASM_PROFILE=dev bash scripts/build-wasm.sh > "$out/wasm-build.out" 2>&1 &
 build=$!
 peak=0
