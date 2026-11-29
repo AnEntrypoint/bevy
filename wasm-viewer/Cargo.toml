@@ -42,6 +42,7 @@ wasm-bindgen = "=0.2.129"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-f32", "enhanced-determinism", "serialize", "bevy_diagnostic"] }
+sim = { git = "https://github.com/lanmower/oscraft", rev = "801d65f73d3b230c82196baa3a46f241138da4dc", package = "sim" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "=0.3.106"

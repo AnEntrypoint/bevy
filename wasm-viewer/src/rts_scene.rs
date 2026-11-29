@@ -1,0 +1,239 @@
+use crate::query_value;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::{PerspectiveProjection, Projection};
+use bevy::prelude::*;
+use bevy::world_serialization::{WorldAsset, WorldAssetRoot};
+use std::collections::HashMap;
+
+#[path = "../../src/rts/capture.rs"]
+mod capture;
+
+const IMAGE: &[u8] = include_bytes!("../../testdata/rts/duel-routes.osdt");
+const RULES: &str = include_str!("../../testdata/rts/attr_rules.txt");
+const ORDERS: &str = include_str!("../../testdata/rts/oscraft-duel-routes.orders");
+const PROP_SIZES: &str = include_str!("../../testdata/rts/prop_sizes.json");
+const MAX_UNITS: usize = 1024;
+const MODEL_FALLBACK_SIZE: f32 = 1.8;
+const SETTLE_FRAMES: u32 = 120;
+const MODEL_FOR_KIND: [(&str, &str); 4] = [
+    ("skirmisher", "character-archer"),
+    ("warden", "arc-warden-skinned"),
+    ("tender", "tender-skinned"),
+    ("beacon", "pillar-obelisk"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Request {
+    pub tick: u32,
+    pub lane: Option<f64>,
+}
+
+pub fn request() -> Option<Request> {
+    let tick = query_value("tick")?.parse().ok()?;
+    let lane = query_value("lane").and_then(|lane| if lane == "all" { None } else { lane.parse().ok() });
+    Some(Request { tick, lane })
+}
+
+struct Order {
+    tick: u32,
+    player: u8,
+    x: i32,
+    y: i32,
+}
+
+fn parse_orders() -> Vec<Order> {
+    ORDERS
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            assert_eq!(fields[1], "order_all", "rts orders: {line}");
+            Order {
+                tick: fields[0].parse().expect("order tick"),
+                player: fields[2].parse().expect("order player"),
+                x: fields[3].parse().expect("order x"),
+                y: fields[4].parse().expect("order y"),
+            }
+        })
+        .collect()
+}
+
+fn sim_at(tick: u32) -> sim::Sim {
+    let mut sim = sim::load(IMAGE, MAX_UNITS).expect("rts image");
+    assert!(sim.set_attr_rules_text(RULES), "rts rules refused");
+    let orders = parse_orders();
+    let mut next = 0;
+    while sim.ticks() < tick {
+        while next < orders.len() && orders[next].tick <= sim.ticks() {
+            sim.order_all(orders[next].player, orders[next].x, orders[next].y);
+            next += 1;
+        }
+        sim.tick();
+    }
+    sim
+}
+
+fn units_of(sim: &sim::Sim) -> Vec<(capture::Unit, String)> {
+    (0..sim.count())
+        .filter(|&i| sim.alive(i))
+        .map(|i| {
+            let (x, z) = sim.position_fixed(i);
+            let unit = capture::Unit { id: i, x: f64::from(x) / f64::from(sim::fixed::ONE), z: f64::from(z) / f64::from(sim::fixed::ONE) };
+            (unit, sim.kind_name(i).unwrap_or("").to_string())
+        })
+        .collect()
+}
+
+fn model_name(kind: &str) -> &'static str {
+    MODEL_FOR_KIND.iter().find(|(name, _)| *name == kind).map(|(_, model)| *model).unwrap_or("character-archer")
+}
+
+#[derive(Resource)]
+struct Frame {
+    request: Request,
+    fit: capture::Fit,
+    frames: u32,
+    reported: bool,
+}
+
+#[derive(Component)]
+struct RtsUnit {
+    model: &'static str,
+    base: Vec3,
+    fitted: bool,
+}
+
+#[derive(Resource)]
+struct Models(HashMap<&'static str, Handle<WorldAsset>>);
+
+fn sizes() -> HashMap<String, f32> {
+    let value: serde_json::Value = serde_json::from_str(PROP_SIZES).expect("prop sizes");
+    value.as_object().expect("prop sizes object").iter().map(|(name, size)| (name.clone(), size.as_f64().unwrap_or(0.0) as f32)).collect()
+}
+
+fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, asset_server: Res<AssetServer>, frame: Res<Frame>) {
+    let target = Vec3::new(frame.fit.target[0] as f32, frame.fit.target[1] as f32, frame.fit.target[2] as f32);
+    let camera = capture::Camera::orbit(frame.fit.target, frame.fit.distance, capture::FIT_PITCH);
+    let eye = Vec3::new(camera.eye()[0] as f32, camera.eye()[1] as f32, camera.eye()[2] as f32);
+    commands.spawn((
+        Camera3d::default(),
+        Projection::Perspective(PerspectiveProjection {
+            fov: capture::FOV_Y as f32,
+            aspect_ratio: (capture::VIEWPORT_CSS.0 / capture::VIEWPORT_CSS.1) as f32,
+            near: camera.near_of() as f32,
+            far: camera.far as f32,
+            ..default()
+        }),
+        Transform::from_translation(eye).looking_at(target, Vec3::Y),
+    ));
+    commands.spawn((DirectionalLight { illuminance: 12_000.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    commands.spawn((
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.3, 0.42, 0.22), perceptual_roughness: 1.0, ..default() })),
+    ));
+    let mut handles = HashMap::new();
+    for (_, model) in MODEL_FOR_KIND {
+        handles.insert(model, asset_server.load::<WorldAsset>(format!("rts/models/{model}.glb#Scene0")));
+    }
+    commands.insert_resource(Models(handles));
+}
+
+fn spawn_units(mut commands: Commands, frame: Res<Frame>, models: Res<Models>, mut done: Local<bool>) {
+    if *done {
+        return;
+    }
+    *done = true;
+    let sim = sim_at(frame.request.tick);
+    for (unit, kind) in units_of(&sim) {
+        if frame.request.lane.is_some_and(|lane| (unit.z - lane).abs() > capture::LANE_REACH) {
+            continue;
+        }
+        let model = model_name(&kind);
+        commands.spawn((
+            WorldAssetRoot(models.0[model].clone()),
+            Transform::from_xyz(unit.x as f32, 0.0, unit.z as f32),
+            RtsUnit { model, base: Vec3::new(unit.x as f32, 0.0, unit.z as f32), fitted: false },
+        ));
+    }
+}
+
+fn fit_models(
+    mut units: Query<(&mut RtsUnit, &mut Transform, &Children)>,
+    children: Query<&Children>,
+    meshes: Query<(&Aabb, &GlobalTransform)>,
+) {
+    let table = sizes();
+    for (mut unit, mut transform, root_children) in &mut units {
+        if unit.fitted {
+            continue;
+        }
+        let mut corners = Vec::new();
+        let mut stack: Vec<Entity> = root_children.iter().collect();
+        while let Some(entity) = stack.pop() {
+            if let Ok((aabb, global)) = meshes.get(entity) {
+                for corner in 0..8 {
+                    let offset = Vec3::new(if corner & 1 == 0 { -1.0 } else { 1.0 }, if corner & 2 == 0 { -1.0 } else { 1.0 }, if corner & 4 == 0 { -1.0 } else { 1.0 });
+                    corners.push(global.transform_point(Vec3::from(aabb.center) + offset * Vec3::from(aabb.half_extents)) - unit.base);
+                }
+            }
+            if let Ok(more) = children.get(entity) {
+                stack.extend(more.iter());
+            }
+        }
+        if corners.is_empty() {
+            continue;
+        }
+        let ready = children_have_scene(root_children, &children, &meshes);
+        if !ready {
+            continue;
+        }
+        let (min, max) = corners.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        let size = table.get(unit.model).copied().unwrap_or(MODEL_FALLBACK_SIZE);
+        let extent = (max.x - min.x).max(max.z - min.z).max(f32::EPSILON);
+        let scale = size / extent;
+        let centre = (min + max) * 0.5;
+        transform.scale = Vec3::splat(scale);
+        transform.translation = unit.base + Vec3::new(-centre.x * scale, -min.y * scale, -centre.z * scale);
+        unit.fitted = true;
+    }
+}
+
+fn children_have_scene(root: &Children, children: &Query<&Children>, meshes: &Query<(&Aabb, &GlobalTransform)>) -> bool {
+    let mut stack: Vec<Entity> = root.iter().collect();
+    let mut found = false;
+    while let Some(entity) = stack.pop() {
+        if meshes.get(entity).is_ok() {
+            found = true;
+        }
+        if let Ok(more) = children.get(entity) {
+            stack.extend(more.iter());
+        }
+    }
+    found
+}
+
+fn report_ready(mut frame: ResMut<Frame>, units: Query<&RtsUnit>) {
+    if frame.reported {
+        return;
+    }
+    frame.frames += 1;
+    let fitted = units.iter().filter(|unit| unit.fitted).count();
+    let expected = units.iter().count();
+    if frame.frames >= SETTLE_FRAMES && fitted == expected {
+        frame.reported = true;
+        let window = web_sys::window().expect("window");
+        let _ = js_sys::Reflect::set(&window, &"__rtsReady".into(), &true.into());
+        let state = format!("{{\"tick\":{},\"distance\":{},\"units\":{}}}", frame.request.tick, frame.fit.distance, expected);
+        let _ = js_sys::Reflect::set(&window, &"__rtsState".into(), &state.into());
+    }
+}
+
+pub fn add(app: &mut App, request: Request) {
+    let sim = sim_at(request.tick);
+    let units: Vec<capture::Unit> = units_of(&sim).into_iter().map(|(unit, _)| unit).collect();
+    let lane = capture::lane_units(&units, request.lane);
+    let fit = capture::capture_fit(&lane).expect("lane fit");
+    app.insert_resource(Frame { request, fit, frames: 0, reported: false })
+        .add_systems(Startup, setup)
+        .add_systems(Update, (spawn_units, fit_models, report_ready).chain());
+}

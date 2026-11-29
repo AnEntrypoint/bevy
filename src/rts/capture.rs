@@ -28,7 +28,7 @@ impl Camera {
         Self { target, yaw: 0.0, pitch, distance, fov_y: FOV_Y, near: NEAR, far: FAR }
     }
 
-    fn eye(&self) -> [f64; 3] {
+    pub fn eye(&self) -> [f64; 3] {
         let cp = self.pitch.cos();
         [
             self.target[0] + self.distance * cp * self.yaw.sin(),
@@ -37,7 +37,7 @@ impl Camera {
         ]
     }
 
-    fn near_of(&self) -> f64 {
+    pub fn near_of(&self) -> f64 {
         self.near.max(self.distance * NEAR_PER_DISTANCE)
     }
 

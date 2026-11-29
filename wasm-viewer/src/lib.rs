@@ -4,7 +4,7 @@ use bevy::asset::{AssetMetaCheck, AssetPlugin, LoadState};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::prelude::*;
-use bevy::render::settings::{RenderCreation, WgpuFeatures, WgpuSettings};
+use bevy::render::settings::{Backends, RenderCreation, WgpuFeatures, WgpuSettings};
 use bevy::render::RenderPlugin;
 use bevy::diagnostic::{
     DiagnosticsStore, EntityCountDiagnosticsPlugin, FrameTimeDiagnosticsPlugin,
@@ -36,6 +36,7 @@ mod globe;
 mod planet_scene;
 mod planet_poses;
 mod frame_clock;
+mod rts_scene;
 mod vec3;
 mod js_math;
 mod refusal;
@@ -91,7 +92,8 @@ pub fn start() {
     .and_then(|value| value.as_bool())
     .unwrap_or(false);
     let model = model_request();
-    let planet = model.is_none();
+    let rts = rts_scene::request();
+    let planet = model.is_none() && rts.is_none();
     let pose = if planet { pose_request() } else { None };
     let asset_root = if model.is_some() { "/" } else { "assets" };
     let mut app = App::new();
@@ -99,8 +101,8 @@ pub fn start() {
         primary_window: Some(Window {
             title: "bevy-jayzee WebGPU WASM".to_string(),
             canvas: Some("#bevy-canvas".to_string()),
-            fit_canvas_to_parent: true,
-            resolution: WindowResolution::new(960, 540),
+            fit_canvas_to_parent: rts.is_none(),
+            resolution: if rts.is_some() { WindowResolution::new(1280, 720) } else { WindowResolution::new(960, 540) },
             ..default()
         }),
         ..default()
@@ -124,7 +126,9 @@ pub fn start() {
     .insert_resource(Still(query_value("still").as_deref() == Some("1")))
     .insert_resource(InspectorState { enabled: inspector_enabled, last_update: 0.0 })
     .add_systems(Update, (spawn_model, orbit, spin, mark_ready, report_model, publish_diagnostics));
-    if planet {
+    if let Some(request) = rts {
+        rts_scene::add(&mut app, request);
+    } else if planet {
         add_planet(&mut app, pose);
     } else {
         app.add_systems(Startup, setup);
@@ -322,8 +326,10 @@ fn device_request(disable_bc: bool, disable_astc: bool) -> RenderCreation {
     if disable_astc {
         disabled |= WgpuFeatures::TEXTURE_COMPRESSION_ASTC;
     }
+    let backends = (query_value("backend").as_deref() == Some("webgl2")).then_some(Backends::GL);
     RenderCreation::Automatic(Box::new(WgpuSettings {
         disabled_features: (!disabled.is_empty()).then_some(disabled),
+        backends,
         ..default()
     }))
 }
