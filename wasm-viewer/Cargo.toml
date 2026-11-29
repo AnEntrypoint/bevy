@@ -59,6 +59,7 @@ strip = "symbols"
 
 [profile.dev]
 opt-level = 1
+debug = 0
 
 [profile.dev.package."*"]
 opt-level = 3
