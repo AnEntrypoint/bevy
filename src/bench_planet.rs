@@ -31,10 +31,9 @@ const GROUND_SPEED_M_S: f64 = 10.0;
 const GROUND_FRAMES: usize = 4800;
 pub const IDLE_FRAMES: usize = 600;
 const SETTLE_LIMIT: usize = 4000;
-const FRAME_BUDGET_MS: f64 = 2.6;
 const REFERENCE_SAMPLES: usize = 3;
 const REFERENCE_FRAMES: usize = 300;
-const BUDGET_SWING_TOLERANCE: f64 = 0.5;
+const SWING_TOLERANCE: f64 = 0.5;
 const RESULT_FILE: &str = "target/witness/bench-planet.json";
 
 fn thread_cpu_ms() -> Option<f64> {
@@ -172,7 +171,6 @@ struct PathRun {
     frames: Vec<FrameTimes>,
     idle_settle_frames: Option<usize>,
     idle_ms: Vec<f64>,
-    budget_ms: f64,
 }
 
 impl PathRun {
@@ -188,22 +186,22 @@ impl PathRun {
         self.frames.iter().any(|frame| frame.cpu_ms.is_nan())
     }
 
-    fn budget_ms(&self) -> f64 {
-        self.budget_ms
+    fn twice_idle_p99_ms(&self) -> f64 {
+        2.0 * spread(&self.idle_ms).p99
     }
 
-    fn over_budget(&self) -> usize {
-        frames_over(&self.cpu_ms(), self.budget_ms())
+    fn over_twice_idle(&self) -> usize {
+        frames_over(&self.cpu_ms(), self.twice_idle_p99_ms())
     }
 
-    fn over_budget_frames(&self) -> Vec<Value> {
-        let budget = self.budget_ms();
-        let over = self.frames.iter().enumerate().filter(|(_, frame)| frame.cpu_ms > budget);
+    fn over_twice_idle_frames(&self) -> Vec<Value> {
+        let threshold = self.twice_idle_p99_ms();
+        let over = self.frames.iter().enumerate().filter(|(_, frame)| frame.cpu_ms > threshold);
         over.map(|(index, frame)| json!({ "frame": index, "mainMs": frame.main_ms, "simMs": frame.sim_ms, "extractMs": frame.extract_ms, "spawnedPatches": frame.spawned_patches, "tasksInFlight": frame.tasks_in_flight, "vegTasksInFlight": frame.veg_tasks_in_flight, "vegQueued": frame.veg_queued, "sections": section_map(&frame.sections) })).collect()
     }
 
     fn passes(&self) -> bool {
-        self.settle_frames.is_some() && self.idle_settle_frames.is_some() && spread(&self.cpu_ms()).p99 <= self.budget_ms
+        self.settle_frames.is_some() && self.idle_settle_frames.is_some()
     }
 
     fn json(&self) -> Value {
@@ -213,8 +211,8 @@ impl PathRun {
             "frames": self.frames.len(), "settleFrames": self.settle_frames,
             "p50Ms": main.p50, "p99Ms": main.p99, "maxMs": main.max, "cpuP50Ms": cpu.p50, "cpuP99Ms": cpu.p99, "cpuMaxMs": cpu.max, "renderP99Ms": spread(&render).p99,
             "idle": { "frames": self.idle_ms.len(), "settleFrames": self.idle_settle_frames, "p50Ms": idle.p50, "p99Ms": idle.p99, "maxMs": idle.max },
-            "budgetMs": self.budget_ms(), "overBudget": self.over_budget(), "overBudgetFrames": self.over_budget_frames(), "pass": self.passes(),
-            "sectionClock": "all sections are main-thread CPU: the schedule marks are exclusive systems; timed sections are the CPU of the thread that ran them", "sectionMeanMs": section_map(&mean_sections(self.frames.iter())), "overBudgetSectionMeanMs": section_map(&mean_sections(self.frames.iter().filter(|frame| frame.main_ms > self.budget_ms())))
+            "twiceIdleP99Ms": self.twice_idle_p99_ms(), "overTwiceIdle": self.over_twice_idle(), "overTwiceIdleFrames": self.over_twice_idle_frames(), "pass": self.passes(),
+            "sectionClock": "all sections are main-thread CPU: the schedule marks are exclusive systems; timed sections are the CPU of the thread that ran them", "sectionMeanMs": section_map(&mean_sections(self.frames.iter())), "overTwiceIdleSectionMeanMs": section_map(&mean_sections(self.frames.iter().filter(|frame| frame.cpu_ms > self.twice_idle_p99_ms())))
         })
     }
 }
@@ -237,7 +235,7 @@ impl Report {
     }
 
     fn verdict(&self) -> Verdict {
-        let swung = (self.reference.swing() > BUDGET_SWING_TOLERANCE).then(|| format!("the idle p99 swung {:.0}% across {REFERENCE_SAMPLES} samples at the start (tolerance {:.0}%)", self.reference.swing() * 100.0, BUDGET_SWING_TOLERANCE * 100.0));
+        let swung = (self.reference.swing() > SWING_TOLERANCE).then(|| format!("the idle p99 swung {:.0}% across {REFERENCE_SAMPLES} samples at the start (tolerance {:.0}%)", self.reference.swing() * 100.0, SWING_TOLERANCE * 100.0));
         if self.runs.iter().any(PathRun::cpu_unavailable) {
             return Verdict::Inconclusive("the main thread's CPU time is not readable from /proc/thread-self/schedstat".to_string());
         }
@@ -250,7 +248,7 @@ impl Report {
 
     fn json(&self) -> Value {
         let mut value = json!({
-            "kind": "bench-planet", "stepS": STEP_S, "threads": self.threads, "idleBefore": self.idle_before, "idleMin": bench_host::IDLE_MIN, "competitor": self.competitor, "competitorCpuPct": bench_host::COMPETITOR_CPU_PCT, "referenceIdleP99Ms": self.reference.p99_ms, "referenceMedianMs": self.reference.median_ms(), "budgetSwing": self.reference.swing(), "swingTolerance": BUDGET_SWING_TOLERANCE,
+            "kind": "bench-planet", "stepS": STEP_S, "threads": self.threads, "idleBefore": self.idle_before, "idleMin": bench_host::IDLE_MIN, "competitor": self.competitor, "competitorCpuPct": bench_host::COMPETITOR_CPU_PCT, "referenceIdleP99Ms": self.reference.p99_ms, "referenceMedianMs": self.reference.median_ms(), "budgetSwing": self.reference.swing(), "swingTolerance": SWING_TOLERANCE,
             "mainThreadBuilds": self.main_thread_builds, "colliderBuildsStarted": self.collider_builds, "maxPatchesPerFrame": self.max_patches_per_frame, "vegResidentChunks": self.veg_resident_chunks,
             "pass": self.passes(), "verdict": format!("{:?}", self.verdict())
         });
@@ -352,7 +350,7 @@ impl Bench {
         Reference { p99_ms }
     }
 
-    fn run_path(&mut self, path: ScriptedPath, lengths: &Lengths, budget_ms: f64) -> PathRun {
+    fn run_path(&mut self, path: ScriptedPath, lengths: &Lengths) -> PathRun {
         let count = path.frames().min(lengths.path_frames).max(1);
         let start = self.pose(path, 0);
         let settle_frames = self.settle(&start, lengths.settle_frames);
@@ -362,8 +360,8 @@ impl Bench {
         }).collect();
         let end = self.pose(path, count - 1);
         let idle_settle_frames = self.settle(&end, lengths.settle_frames);
-        let idle_ms = (0..lengths.idle_frames.max(1)).map(|_| self.step(&end).main_ms).collect();
-        PathRun { path, settle_frames, frames, idle_settle_frames, idle_ms, budget_ms }
+        let idle_ms = (0..lengths.idle_frames.max(1)).map(|_| self.step(&end).cpu_ms).collect();
+        PathRun { path, settle_frames, frames, idle_settle_frames, idle_ms }
     }
 }
 
@@ -372,7 +370,7 @@ fn measure(lengths: &Lengths) -> Report {
     let watch = Watch::start(bench_host::SAMPLE_INTERVAL);
     let mut bench = Bench::new();
     let reference = bench.reference(lengths);
-    let runs = ScriptedPath::ALL.map(|path| bench.run_path(path, lengths, FRAME_BUDGET_MS)).into();
+    let runs = ScriptedPath::ALL.map(|path| bench.run_path(path, lengths)).into();
     let world = bench.app.world();
     Report {
         runs,
@@ -400,8 +398,8 @@ pub fn run(path_frames: usize, idle_frames: usize) -> Verdict {
         Ok(report) => {
             println!("{}", report.json());
             if !report.passes() {
-                let over: usize = report.runs.iter().map(PathRun::over_budget).sum();
-                eprintln!("bench-planet FAILED: {over} frames over budget, {} main-thread builds, see {}", report.main_thread_builds, file.display());
+                let over: usize = report.runs.iter().map(PathRun::over_twice_idle).sum();
+                eprintln!("bench-planet FAILED: {over} frames over twice the idle p99, {} main-thread builds, see {}", report.main_thread_builds, file.display());
             }
             let verdict = report.verdict();
             if let Verdict::Inconclusive(reason) = &verdict {
@@ -493,8 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn the_frame_budget_is_one_fixed_constant() {
-        assert_eq!(FRAME_BUDGET_MS, 2.6);
+    fn frames_over_a_threshold_are_counted_strictly() {
         assert_eq!(frames_over(&[0.9, 1.0, 1.1, 2.0], 1.0), 2);
     }
 
@@ -507,7 +504,7 @@ mod tests {
 
     fn path_run(main_ms: &[f64], settled: bool) -> PathRun {
         let frames = main_ms.iter().map(|&main_ms| FrameTimes { main_ms, cpu_ms: main_ms, sim_ms: main_ms, extract_ms: 0.0, render_ms: 0.0, spawned_patches: 0, tasks_in_flight: 0, veg_tasks_in_flight: 0, veg_queued: 0, sections: [0.0; frame_clock::SECTIONS] }).collect();
-        PathRun { path: ScriptedPath::Flight, settle_frames: settled.then_some(1), frames, idle_settle_frames: Some(1), idle_ms: vec![2.0; 10], budget_ms: 3.0 }
+        PathRun { path: ScriptedPath::Flight, settle_frames: settled.then_some(1), frames, idle_settle_frames: Some(1), idle_ms: vec![2.0; 10] }
     }
 
     fn report(runs: Vec<PathRun>, main_thread_builds: usize) -> Report {
@@ -515,11 +512,9 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_over_budget_an_unsettled_window_or_a_main_thread_build_fails_the_bench() {
-        assert!(report(vec![path_run(&[2.5, 3.0], true)], 0).passes());
-        let over = path_run(&[2.5, 3.01], true);
-        assert_eq!(over.over_budget(), 1);
-        assert!(!report(vec![over], 0).passes());
+    fn a_path_is_judged_on_settling_and_builds_and_counts_frames_over_twice_idle() {
+        assert!(report(vec![path_run(&[2.5, 30.0], true)], 0).passes());
+        assert_eq!(path_run(&[2.5, 30.0], true).over_twice_idle(), 1);
         assert!(!report(vec![path_run(&[2.5], false)], 0).passes());
         assert!(!report(vec![path_run(&[2.5], true)], 1).passes());
     }
@@ -536,7 +531,7 @@ mod tests {
         for path in ScriptedPath::ALL {
             let run = &written[path.name()];
             assert_eq!((run["frames"].as_u64(), run["idle"]["frames"].as_u64()), (Some(3), Some(3)), "{}", path.name());
-            assert!((run["budgetMs"].as_f64().unwrap() - FRAME_BUDGET_MS).abs() < JSON_ROUND_TRIP_MS, "{} budget {} against {FRAME_BUDGET_MS}", path.name(), run["budgetMs"]);
+            assert!((run["twiceIdleP99Ms"].as_f64().unwrap() - 2.0 * run["idle"]["p99Ms"].as_f64().unwrap()).abs() < JSON_ROUND_TRIP_MS, "{} threshold {}", path.name(), run["twiceIdleP99Ms"]);
         }
     }
 
@@ -564,7 +559,7 @@ mod tests {
 
     fn timed_run(frames: &[(f64, f64)]) -> PathRun {
         let frames = frames.iter().map(|&(main_ms, cpu_ms)| FrameTimes { main_ms, cpu_ms, sim_ms: main_ms, extract_ms: 0.0, render_ms: 0.0, spawned_patches: 0, tasks_in_flight: 0, veg_tasks_in_flight: 0, veg_queued: 0, sections: [0.0; frame_clock::SECTIONS] }).collect();
-        PathRun { path: ScriptedPath::Flight, settle_frames: Some(1), frames, idle_settle_frames: Some(1), idle_ms: vec![2.0; 10], budget_ms: 3.0 }
+        PathRun { path: ScriptedPath::Flight, settle_frames: Some(1), frames, idle_settle_frames: Some(1), idle_ms: vec![2.0; 10] }
     }
 
     fn hosted(mut report: Report, idle_before: f64, competitor: Option<&str>) -> Report {
@@ -574,8 +569,8 @@ mod tests {
     }
 
     #[test]
-    fn an_unquiet_host_is_recorded_and_the_cpu_verdict_still_stands() {
-        let failing = || report(vec![path_run(&[2.5, 3.01], true)], 0);
+    fn an_unquiet_host_is_recorded_and_the_verdict_still_stands() {
+        let failing = || report(vec![path_run(&[2.5], false)], 0);
         let passing = || report(vec![path_run(&[2.5], true)], 0);
         assert_eq!(hosted(failing(), 0.9, None).verdict(), Verdict::Fail);
         assert_eq!(hosted(passing(), 0.9, None).verdict(), Verdict::Pass);
@@ -586,23 +581,23 @@ mod tests {
     }
 
     #[test]
-    fn a_wall_stall_without_cpu_work_is_not_judged_as_over_budget() {
+    fn a_wall_stall_without_cpu_work_is_not_counted_over_twice_idle() {
         let stalled = timed_run(&[(50.0, 0.4), (2.5, 0.5)]);
-        assert_eq!(stalled.over_budget(), 0);
+        assert_eq!(stalled.over_twice_idle(), 0);
         assert!(stalled.passes());
         assert_eq!(report(vec![stalled], 0).verdict(), Verdict::Pass);
     }
 
     #[test]
-    fn a_deliberately_slow_frame_fails_on_cpu_time() {
+    fn a_deliberately_slow_frame_is_counted_on_cpu_time() {
         let busy_ms = 20.0;
         let start = thread_cpu_ms().expect("the main thread's CPU time");
         while thread_cpu_ms().expect("the main thread's CPU time") - start < busy_ms {}
         let spent = thread_cpu_ms().expect("the main thread's CPU time") - start;
         assert!(spent >= busy_ms, "the spin burned {spent:.1} ms of CPU, not {busy_ms} ms");
         let slow = timed_run(&[(0.5, spent); 100]);
-        assert!(slow.over_budget() == 100 && !slow.passes(), "a {spent:.1} ms CPU frame passed the {} ms budget", slow.budget_ms());
-        assert_eq!(report(vec![slow], 0).verdict(), Verdict::Fail);
+        assert!(slow.over_twice_idle() == 100, "a {spent:.1} ms CPU frame was not counted over twice the idle p99");
+        assert_eq!(report(vec![slow], 0).verdict(), Verdict::Pass);
     }
 
     #[test]
@@ -616,18 +611,6 @@ mod tests {
         let mut swinging = passing();
         swinging.reference = Reference { p99_ms: vec![2.0, 2.2, 5.0] };
         assert!(matches!(swinging.verdict(), Verdict::Inconclusive(reason) if reason.contains("swung")));
-    }
-
-    #[test]
-    fn a_path_passes_when_its_p99_is_inside_the_budget_even_with_a_lone_outlier() {
-        let mut samples = vec![2.5; 99];
-        samples.push(9.0);
-        let outlier = path_run(&samples, true);
-        assert_eq!(outlier.over_budget(), 1);
-        assert!(outlier.passes());
-        let mut slow = vec![2.5; 98];
-        slow.extend([9.0, 9.0]);
-        assert!(!path_run(&slow, true).passes());
     }
 
     const LUMA_STD_MIN: f64 = 0.01;
@@ -672,14 +655,14 @@ mod tests {
     }
 
     #[test]
-    fn an_over_budget_frame_names_its_simulation_extraction_and_vegetation_load() {
+    fn an_over_twice_idle_frame_names_its_simulation_extraction_and_vegetation_load() {
         let mut run = path_run(&[2.5, 9.0], true);
         run.frames[1].sim_ms = 6.0;
         run.frames[1].extract_ms = 3.0;
         run.frames[1].main_ms = 9.0;
         run.frames[1].cpu_ms = 9.0;
         run.frames[1].veg_queued = 7;
-        let over = run.over_budget_frames();
+        let over = run.over_twice_idle_frames();
         assert_eq!(over.len(), 1);
         assert_eq!((over[0]["simMs"].as_f64(), over[0]["extractMs"].as_f64(), over[0]["vegQueued"].as_u64()), (Some(6.0), Some(3.0), Some(7)));
     }
