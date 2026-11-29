@@ -1,5 +1,6 @@
 use crate::basisu;
 use meshopt::ffi;
+use std::collections::BTreeSet;
 use serde_json::{json, Map, Value};
 use std::ffi::c_void;
 
@@ -316,19 +317,26 @@ fn float_attributes(json: &mut Value, bin: &mut Vec<u8>) -> Result<usize, String
     let accessors = array_field(json, "accessors");
     let views = array_field(json, "bufferViews");
     let buffers = array_field(json, "buffers");
-    let mut targets: Vec<usize> = array_field(json, "meshes")
+    let attributes: Vec<(String, usize)> = array_field(json, "meshes")
         .iter()
         .flat_map(|mesh| array_field(mesh, "primitives"))
         .filter_map(|primitive| primitive.get("attributes")?.as_object().cloned())
         .flat_map(|attributes| attributes.into_iter())
         .filter(|(name, _)| is_quantizable_attribute(name))
-        .filter_map(|(_, index)| usize::try_from(index.as_u64()?).ok())
-        .filter(|index| accessors.get(*index).is_some_and(is_quantized_attribute))
+        .filter_map(|(name, index)| Some((name, usize::try_from(index.as_u64()?).ok()?)))
+        .filter(|(_, index)| accessors.get(*index).is_some_and(is_quantized_attribute))
         .collect();
+    let positions: BTreeSet<usize> = attributes
+        .iter()
+        .filter(|(name, _)| name == "POSITION")
+        .map(|(_, index)| *index)
+        .collect();
+    let mut targets: Vec<usize> = attributes.into_iter().map(|(_, index)| index).collect();
     targets.sort_unstable();
     targets.dedup();
     let mut new_views = Vec::with_capacity(targets.len());
     let mut patched = Vec::with_capacity(targets.len());
+    let mut bounds = Vec::new();
     for index in targets {
         let accessor = accessors[index].as_object().ok_or("accessor is not an object")?;
         let count = usize_field(accessor, "count")?;
@@ -360,18 +368,35 @@ fn float_attributes(json: &mut Value, bin: &mut Vec<u8>) -> Result<usize, String
             .ok_or("attribute offset overflows")?;
         let length = count.checked_mul(stride).ok_or("attribute length overflows")?;
         let mut floats = Vec::with_capacity(count * components * 4);
+        let mut low = vec![f32::MAX; components];
+        let mut high = vec![f32::MIN; components];
         for record in slice_at(source, start, length)?.chunks_exact(stride) {
-            for lane in record[..element].chunks_exact(width) {
+            for (component_index, lane) in record[..element].chunks_exact(width).enumerate() {
                 let value = component_value(lane, component, normalized)
                     .ok_or_else(|| format!("accessor {index} component type {component} is not handled"))?;
+                low[component_index] = low[component_index].min(value);
+                high[component_index] = high[component_index].max(value);
                 floats.extend(value.to_le_bytes());
             }
+        }
+        if positions.contains(&index) && count > 0 {
+            bounds.push((index, low, high));
         }
         let offset = append_aligned(bin, &floats);
         new_views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": floats.len()}));
         patched.push((index, views.len() + new_views.len() - 1));
     }
-    repoint_accessors(json, new_views, &patched)
+    let converted = repoint_accessors(json, new_views, &patched)?;
+    let accessor_list = json
+        .get_mut("accessors")
+        .and_then(Value::as_array_mut)
+        .ok_or("accessors is not an array")?;
+    for (index, low, high) in bounds {
+        let accessor = accessor_list[index].as_object_mut().ok_or("accessor is not an object")?;
+        accessor.insert("min".into(), json!(low));
+        accessor.insert("max".into(), json!(high));
+    }
+    Ok(converted)
 }
 
 fn is_quantizable_attribute(name: &str) -> bool {
@@ -887,7 +912,8 @@ mod tests {
         let accessor = &document["accessors"][0];
         assert_eq!(accessor["componentType"], json!(FLOAT_COMPONENT));
         assert!(accessor.get("normalized").is_none());
-        assert!(accessor.get("min").is_none());
+        let bounds: Vec<f32> = accessor["min"].as_array().expect("min").iter().chain(accessor["max"].as_array().expect("max")).map(|value| value.as_f64().expect("bound") as f32).collect();
+        assert_floats_near(&bounds, &[-1.0, -1.0, 0.0, 1.0, 0.0, 16384.0 / 32767.0]);
         let offset = document["bufferViews"][1]["byteOffset"].as_u64().expect("offset") as usize;
         let values = floats_at(&bin, offset, 6);
         assert_floats_near(&values, &[1.0, -1.0, 16384.0 / 32767.0, -1.0, 0.0, 0.0]);
