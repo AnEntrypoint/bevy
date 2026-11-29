@@ -38,8 +38,8 @@ web-sys = { version = "=0.3.106", features = ["Document", "Location", "UrlSearch
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [profile.release]
-opt-level = "s"
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
 panic = "abort"
 incremental = false

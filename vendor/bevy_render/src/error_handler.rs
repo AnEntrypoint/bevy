@@ -10,7 +10,6 @@ pub use wgpu_types::error::ErrorType;
 
 use crate::{
     insert_future_resources,
-    render_resource::PipelineCache,
     renderer::{wgpu_wrapper, RenderDevice},
     settings::RenderCreation,
     FutureRenderResources, RenderStartup,
