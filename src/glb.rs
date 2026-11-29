@@ -45,8 +45,9 @@ pub fn decode_with(bytes: &[u8], target: basisu::TextureTarget) -> Result<Decode
     let basis_images = basisu::transcode_basis_images(&mut json, &mut bin, target)?;
     let quantization_retired = retire_extension(&mut json, MESH_QUANTIZATION);
     let floated_tangents = float_tangents(&mut json, &mut bin)?;
+    let floated_attributes = float_attributes(&mut json, &mut bin)?;
     let ktx2_textures = ktx2_texture_indices(&json);
-    let bytes = if meshopt || basisu_textures > 0 || basis_images > 0 || quantization_retired || floated_tangents > 0 {
+    let bytes = if meshopt || basisu_textures > 0 || basis_images > 0 || quantization_retired || floated_tangents > 0 || floated_attributes > 0 {
         write_container(&json, bin)?
     } else {
         bytes.to_vec()
@@ -308,6 +309,114 @@ fn float_tangents(json: &mut Value, bin: &mut Vec<u8>) -> Result<usize, String> 
         new_views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": floats.len()}));
         patched.push((index, views.len() + new_views.len() - 1));
     }
+    repoint_accessors(json, new_views, &patched)
+}
+
+fn float_attributes(json: &mut Value, bin: &mut Vec<u8>) -> Result<usize, String> {
+    let accessors = array_field(json, "accessors");
+    let views = array_field(json, "bufferViews");
+    let buffers = array_field(json, "buffers");
+    let mut targets: Vec<usize> = array_field(json, "meshes")
+        .iter()
+        .flat_map(|mesh| array_field(mesh, "primitives"))
+        .filter_map(|primitive| primitive.get("attributes")?.as_object().cloned())
+        .flat_map(|attributes| attributes.into_iter())
+        .filter(|(name, _)| is_quantizable_attribute(name))
+        .filter_map(|(_, index)| usize::try_from(index.as_u64()?).ok())
+        .filter(|index| accessors.get(*index).is_some_and(is_quantized_attribute))
+        .collect();
+    targets.sort_unstable();
+    targets.dedup();
+    let mut new_views = Vec::with_capacity(targets.len());
+    let mut patched = Vec::with_capacity(targets.len());
+    for index in targets {
+        let accessor = accessors[index].as_object().ok_or("accessor is not an object")?;
+        let count = usize_field(accessor, "count")?;
+        let components = accessor
+            .get("type")
+            .and_then(Value::as_str)
+            .and_then(type_width)
+            .ok_or_else(|| format!("accessor {index} has no supported type"))?;
+        let component = accessor.get("componentType").and_then(Value::as_u64).unwrap_or_default();
+        let width = component_width(component).ok_or_else(|| format!("accessor {index} component type {component} is not handled"))?;
+        let normalized = accessor.get("normalized").and_then(Value::as_bool) == Some(true);
+        let view_index = usize_field(accessor, "bufferView")?;
+        let view = views
+            .get(view_index)
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("bufferView {view_index} is missing"))?;
+        let element = width * components;
+        let stride = if view.contains_key("byteStride") {
+            usize_field(view, "byteStride")?
+        } else {
+            element
+        };
+        if stride < element {
+            return Err(format!("accessor {index} stride {stride} is smaller than its {element}-byte element"));
+        }
+        let source = buffer_bytes(&buffers, Some(bin.as_slice()), usize_field(view, "buffer")?)?;
+        let start = optional_usize(view, "byteOffset")?
+            .checked_add(optional_usize(accessor, "byteOffset")?)
+            .ok_or("attribute offset overflows")?;
+        let length = count.checked_mul(stride).ok_or("attribute length overflows")?;
+        let mut floats = Vec::with_capacity(count * components * 4);
+        for record in slice_at(source, start, length)?.chunks_exact(stride) {
+            for lane in record[..element].chunks_exact(width) {
+                let value = component_value(lane, component, normalized)
+                    .ok_or_else(|| format!("accessor {index} component type {component} is not handled"))?;
+                floats.extend(value.to_le_bytes());
+            }
+        }
+        let offset = append_aligned(bin, &floats);
+        new_views.push(json!({"buffer": 0, "byteOffset": offset, "byteLength": floats.len()}));
+        patched.push((index, views.len() + new_views.len() - 1));
+    }
+    repoint_accessors(json, new_views, &patched)
+}
+
+fn is_quantizable_attribute(name: &str) -> bool {
+    name == "POSITION" || name == "NORMAL" || name.starts_with("TEXCOORD_") || name.starts_with("WEIGHTS_")
+}
+
+fn is_quantized_attribute(accessor: &Value) -> bool {
+    accessor.get("componentType").and_then(Value::as_u64).is_some_and(|component| component != FLOAT_COMPONENT)
+        && accessor.get("sparse").is_none()
+}
+
+fn type_width(type_name: &str) -> Option<usize> {
+    match type_name {
+        "SCALAR" => Some(1),
+        "VEC2" => Some(2),
+        "VEC3" => Some(3),
+        "VEC4" => Some(4),
+        _ => None,
+    }
+}
+
+fn component_width(component: u64) -> Option<usize> {
+    match component {
+        5120 | 5121 => Some(1),
+        5122 | 5123 => Some(2),
+        _ => None,
+    }
+}
+
+fn component_value(bytes: &[u8], component: u64, normalized: bool) -> Option<f32> {
+    let (value, full_scale, signed) = match component {
+        5120 => (f32::from(bytes[0] as i8), 127.0, true),
+        5121 => (f32::from(bytes[0]), 255.0, false),
+        5122 => (f32::from(i16::from_le_bytes([bytes[0], bytes[1]])), 32767.0, true),
+        5123 => (f32::from(u16::from_le_bytes([bytes[0], bytes[1]])), 65535.0, false),
+        _ => return None,
+    };
+    Some(match (normalized, signed) {
+        (false, _) => value,
+        (true, true) => (value / full_scale).max(-1.0),
+        (true, false) => value / full_scale,
+    })
+}
+
+fn repoint_accessors(json: &mut Value, new_views: Vec<Value>, patched: &[(usize, usize)]) -> Result<usize, String> {
     if patched.is_empty() {
         return Ok(0);
     }
@@ -321,7 +430,7 @@ fn float_tangents(json: &mut Value, bin: &mut Vec<u8>) -> Result<usize, String> 
         .get_mut("accessors")
         .and_then(Value::as_array_mut)
         .ok_or("accessors is not an array")?;
-    for (index, view) in &patched {
+    for (index, view) in patched {
         let accessor = accessor_list[*index].as_object_mut().ok_or("accessor is not an object")?;
         accessor.insert("bufferView".into(), json!(view));
         accessor.insert("byteOffset".into(), json!(0));
@@ -753,6 +862,35 @@ mod tests {
         assert_eq!(converted, 0);
         assert_eq!(document, before);
         assert_eq!(bin, before_bin);
+    }
+
+    #[test]
+    fn quantized_positions_become_float32() {
+        let mut bin = Vec::new();
+        for vertex in [[32767_i16, -32767, 16384], [-32768, 0, 0]] {
+            for lane in vertex {
+                bin.extend(lane.to_le_bytes());
+            }
+            bin.extend([0u8; 2]);
+        }
+        let bin_len = bin.len();
+        let mut document = json!({
+            "accessors": [{"bufferView": 0, "componentType": SHORT_COMPONENT, "normalized": true, "count": 2, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 1]}],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": bin_len, "byteStride": 8}],
+            "buffers": [{"byteLength": bin_len}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        });
+
+        let converted = float_attributes(&mut document, &mut bin).expect("attributes convert");
+
+        assert_eq!(converted, 1);
+        let accessor = &document["accessors"][0];
+        assert_eq!(accessor["componentType"], json!(FLOAT_COMPONENT));
+        assert!(accessor.get("normalized").is_none());
+        assert!(accessor.get("min").is_none());
+        let offset = document["bufferViews"][1]["byteOffset"].as_u64().expect("offset") as usize;
+        let values = floats_at(&bin, offset, 6);
+        assert_floats_near(&values, &[1.0, -1.0, 16384.0 / 32767.0, -1.0, 0.0, 0.0]);
     }
 
     #[test]
