@@ -1,0 +1,62 @@
+# oscraft on Bevy: plugin skeleton and wireweave bridge
+
+Status: design, 2026-11-30. Owner direction D11 to D14 in specs/oscraft-on-bevy.md. No code in this doc is merged yet; it fixes the shape so oscraft can port duel-routes into it first.
+
+## 1. Plugin skeleton
+
+One Bevy plugin per game. The game's crate module holds its rules, data and schedule; the host plugins are shared.
+
+```
+src/games/mod.rs              pub mod duel_routes; (later moba, bota, ...)
+src/games/duel_routes/mod.rs  pub struct DuelRoutesPlugin
+src/games/duel_routes/data.rs  .osd, .tsv and attribute rules -> Resources (loaded at startup)
+src/games/duel_routes/rules.rs Lua rules -> FixedUpdate systems
+src/games/duel_routes/hash.rs  state hash over f32 bit patterns (oracle, D14)
+src/host/mod.rs               GameHostPlugin: tick clock, orders, replay driver, hash log
+src/net/mod.rs                WireweavePlugin: the bridge below
+```
+
+Schedule, one fixed tick (64 Hz, the same tick as the RTS and jayzee code):
+
+| Set (FixedUpdate, in order) | Contents |
+|---|---|
+| `GameSet::Orders` | apply this tick's orders (local input, or the remote orders the host stamped for this tick) |
+| `GameSet::Rules` | the game's rules, one system per Lua rule file, in the order the Lua ran |
+| `GameSet::Physics` | Avian movement and collision, where the Lua did spatial work by hand |
+| `GameSet::Hash` | state hash for this tick, written to the hash log |
+| `GameSet::Net` | drain the outbox to the bridge, fill the inbox for the next tick |
+
+Data stays data. .osd and .tsv load into resources once; rules read them, never edit them. Attribute rules (duel: `attr_rules.txt`) are a resource too.
+
+Avian is used only where the Lua did spatial work. Gravity-free game logic (economy, timers, abilities with no movement) is plain systems, not physics bodies.
+
+## 2. Bridge API
+
+Rust and JS share one frame format over one wireweave `DataSession` per match.
+
+**Frame format (binary, little endian):** `kind: u8`, `tick: u64`, `payload`. Kinds:
+- `0x01 HELLO`: protocol version, role (host or client), game id.
+- `0x02 ORDERS`: orders issued for `tick` by one player (host re-broadcasts all players' orders for each tick).
+- `0x03 HASH`: state hash after `tick` (u64). Clients compare it with their own.
+- `0x04 SNAPSHOT` (later, S5): a delta or full state for interest management.
+
+**Rust exports (wasm-bindgen, in `src/net`):**
+- `net_init(namespace: &str, role: &str)`: creates the net resource.
+- `net_push_frame(peer: &str, bytes: &[u8])`: JS calls this for every `data` event from wireweave. Frames are queued, then drained at `GameSet::Net`.
+- `net_peer_open(peer: &str)` / `net_peer_close(peer: &str)`: from the `peer-open` and `peer-close` events.
+- `net_set_sender(f: js_sys::Function)`: JS registers `f(peer: string | null, bytes: Uint8Array)`. `peer` null means broadcast. Rust calls it from `GameSet::Net`.
+
+**JS side (`web/wireweave-bridge.js`, not yet written):** creates `createDataSession({ fsm, xstate, relayPool, auth, namespace })` from wireweave, forwards its events to the `net_*` exports, and sends with `session.broadcast` or `session.send`.
+
+**Host and clients:** the host is the browser page running the Bevy wasm build (D13). The host stamps orders with a future tick, broadcasts them, and runs the rules. Clients run the same plugin, apply the host's orders at their stamped tick, and send their own orders to the host. Each side logs its hash per tick and sends HASH frames; a mismatch is a failed witness.
+
+## 3. Witness (S2')
+
+One host and two browser clients, one match, local relay, wireweave data channels. The pass condition is that all three hash logs agree at every tick, and that the duel-routes hashes match oscraft's table (D14, `scenarios/duel-routes/replays/duel-routes.hashes`).
+
+## 4. Open items, in order
+
+1. oscraft inventories duel-routes' Lua (rules, data files, order of execution) and writes the rule list the plugin follows.
+2. Bevy writes `src/games/duel_routes` with the data loaders and the hash, against the existing `src/rts` sim pin until the port is done.
+3. The bridge: `src/net` and `web/wireweave-bridge.js`. Needs wireweave bundled for the browser page; not yet checked that its `DataSession` runs in the wasm page without a bundler change.
+4. The local relay for the witness. Not yet checked which wireweave relay the witness will use.
