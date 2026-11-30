@@ -19,7 +19,7 @@ for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:$page_port/web/b
 ws=$(curl -s http://127.0.0.1:$chrome_port/json/version | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).webSocketDebuggerUrl))")
 sess=$(playwriter session new --direct "$ws" 2>&1 | sed -n 's/.*Session \([0-9]*\) created.*/\1/p')
 echo SESSION $sess >> "$out/witness.out"
-page_url="http://127.0.0.1:$page_port/web/bridge/index.html?relay=ws://127.0.0.1:$relay_port&room=witness-$(date +%s)&ticks=$ticks"
+page_url="http://127.0.0.1:$page_port/web/bridge/index.html?relay=ws://127.0.0.1:$relay_port&room=witness-$(date +%s%N)&ticks=$ticks"
 for role in host client; do
   playwriter -s "$sess" -e "state.logs = state.logs || {host: [], client: []}; const p = await context.newPage(); state.$role = p; p.on('console', (m) => state.logs.$role.push('console ' + m.type() + ' ' + m.text())); p.on('pageerror', (e) => state.logs.$role.push('pageerror ' + e.message)); await p.goto('${page_url}&role=$role', {waitUntil:'commit', timeout: 8000}); console.log('OPENED $role');" 2>&1 | tail -1 >> "$out/witness.out"
 done
@@ -50,10 +50,17 @@ const client = parse(lines.find((l) => l.includes('BRIDGE_client')) || '', 'BRID
 const logs = (raw.match(/LOGS (.*)/) || [])[1];
 const report = { host, client, logs: logs ? JSON.parse(logs.replace(/\[log\] /g, '')) : null };
 fs.writeFileSync(out + '/state.json', JSON.stringify(report, null, 1));
+const uniq = (list) => [...new Set(list)].sort();
+const hashSet = (side) => uniq(side.received.filter((f) => f.kind === 3).map((f) => f.tick + ':' + f.payload));
+const ownSet = (side) => uniq(side.sent.map((f) => f.tick + ':' + f.hash));
 const ok = (me, peer) => me && peer && !me.parseError && !peer.parseError && me.done && peer.done && !me.error && !peer.error &&
-  JSON.stringify(peer.received.filter((f) => f.kind === 3).map((f) => f.tick + ':' + f.payload).sort()) ===
-  JSON.stringify(me.sent.map((f) => f.tick + ':' + f.hash).sort());
+  me.peerKeys && me.peerKeys.length === 1 && peer.peerKeys && peer.peerKeys.length === 1 &&
+  peer.received.some((f) => f.kind === 1 && f.payload === peer.role) === false &&
+  me.received.some((f) => f.kind === 1 && f.payload === peer.role) &&
+  JSON.stringify(hashSet(me)) === JSON.stringify(ownSet(peer)) && hashSet(me).length === ownSet(peer).length;
 const pass = ok(host, client) && ok(client, host);
+const matches = (me, peer) => me && peer && JSON.stringify(hashSet(me)) === JSON.stringify(ownSet(peer));
+console.log('TICKS_MATCH host<-client', matches(host, client), 'client<-host', matches(client, host), 'distinct peers', host && host.peerKeys && host.peerKeys.length, client && client.peerKeys && client.peerKeys.length);
 console.log('WITNESS', pass ? 'PASS' : 'FAIL');
 console.log('host', JSON.stringify(host && (host.parseError || { done: host.done, peers: host.peers, error: host.error, received: host.received && host.received.length })));
 console.log('client', JSON.stringify(client && (client.parseError || { done: client.done, peers: client.peers, error: client.error, received: client.received && client.received.length })));

@@ -30,8 +30,11 @@ const run = async () => {
     iceServers: [],
   });
   const send = (bytes) => { session.broadcast(bytes); };
-  session.addEventListener('peer-open', () => {
-    log.peers += 1;
+  log.peerKeys = [];
+  session.addEventListener('peer-open', (event) => {
+    const key = event.detail?.peerPubkey ?? 'unknown';
+    if (!log.peerKeys.includes(key)) log.peerKeys.push(key);
+    log.peers = log.peerKeys.length;
     send(encodeFrame(KIND.HELLO, 0, new TextEncoder().encode(role)));
   });
   session.addEventListener('data', (event) => {
