@@ -23,13 +23,15 @@ const matches = (event, filter) => {
 };
 
 const wss = new WebSocket.Server({ host, port });
-wss.on('connection', (socket) => {
+wss.on('connection', (socket, request) => {
+  console.log('CONNECT ' + request.socket.remoteAddress);
   const subs = new Map();
   const send = (message) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
   socket.on('message', (raw) => {
     let message;
     try { message = JSON.parse(raw.toString()); } catch { return; }
     const [type, ...rest] = message;
+    console.log('MSG ' + type + ' ' + (rest[0] && typeof rest[0] === 'object' ? (rest[0].kind ?? '') : rest[0] ?? ''));
     if (type === 'EVENT') {
       const event = rest[0];
       if (!event || !event.id) return;

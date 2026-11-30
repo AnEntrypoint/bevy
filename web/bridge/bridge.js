@@ -39,6 +39,11 @@ const run = async () => {
     log.received.push({ kind: frame.kind, tick: frame.tick, payload: frame.payload });
   });
   session.addEventListener('error', (event) => { log.error = event.detail?.message || 'error'; });
+  log.relay = [];
+  pool.addEventListener('relay-status', (event) => log.relay.push('status ' + JSON.stringify(event.detail)));
+  pool.addEventListener('notice', (event) => log.relay.push('notice ' + JSON.stringify(event.detail)));
+  pool.addEventListener('reject', (event) => log.relay.push('reject ' + JSON.stringify(event.detail)));
+  session.addEventListener('state', (event) => log.relay.push('session ' + JSON.stringify(event.detail)));
   await session.connect(room, { displayName: role });
 
   for (let tick = 1; tick <= ticks; tick += 1) {
