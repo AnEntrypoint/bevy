@@ -45,6 +45,12 @@ panic = "abort"
 incremental = false
 strip = "symbols"
 
+[profile.iterate]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+incremental = true
+
 [profile.dev]
 opt-level = 1
 debug = 0
