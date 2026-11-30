@@ -25,7 +25,7 @@ for _ in $(seq 1 60); do
   [ "$r" = "DONE true true" ] && break
   sleep 2
 done
-playwriter -s "$sess" -e "const h = await state.host.evaluate(() => window.__bridge); const c = await state.client.evaluate(() => window.__bridge); console.log('STATE ' + JSON.stringify({host: h, client: c}));" 2>&1 | grep "STATE " | sed 's/^STATE //' > "$out/state.json"
+playwriter -s "$sess" -e "const h = await state.host.evaluate(() => window.__bridge); const c = await state.client.evaluate(() => window.__bridge); console.log('STATE ' + JSON.stringify({host: h, client: c}));" 2>&1 | grep "STATE " | sed 's/.*STATE //' > "$out/state.json"
 node -e "
 const s = JSON.parse(require('fs').readFileSync('$out/state.json', 'utf8'));
 const hashes = (side, want) => side.received.filter((f) => f.kind === 3).map((f) => f.tick + ':' + f.payload).sort();
