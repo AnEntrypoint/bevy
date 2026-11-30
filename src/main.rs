@@ -4,6 +4,8 @@ mod rts;
 mod camera_rig;
 mod offscreen;
 mod features;
+#[cfg(test)]
+mod games;
 mod features_ecs;
 #[cfg(test)]
 mod fire_stage_map;
