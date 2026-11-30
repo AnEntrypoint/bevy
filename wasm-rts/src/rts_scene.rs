@@ -2,6 +2,8 @@ use crate::query_value;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
+use bevy::math::Affine2;
 use bevy::prelude::*;
 use crate::glb::GlbScene;
 use std::collections::HashMap;
@@ -16,6 +18,8 @@ const PROP_SIZES: &str = include_str!("../../testdata/rts/prop_sizes.json");
 const MAX_UNITS: usize = 1024;
 const MODEL_FALLBACK_SIZE: f32 = 1.8;
 const SETTLE_FRAMES: u32 = 10;
+const GROUND_TEXTURE: &str = "rts/textures/grass.jpg";
+const GROUND_UV_PER_CELL: f32 = 0.25;
 const AMBIENT_BRIGHTNESS: f32 = 25.0;
 const MAP_WIDTH: f32 = 40.0;
 const MAP_DEPTH: f32 = 25.0;
@@ -140,7 +144,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.spawn((DirectionalLight { illuminance: 3_500.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(MAP_WIDTH, MAP_DEPTH))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(GROUND.0, GROUND.1, GROUND.2), perceptual_roughness: 1.0, reflectance: 0.0, ..default() })),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(GROUND.0, GROUND.1, GROUND.2), base_color_texture: Some(asset_server.load_with_settings::<Image, ImageLoaderSettings>(GROUND_TEXTURE, |settings: &mut ImageLoaderSettings| settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { address_mode_u: ImageAddressMode::Repeat, address_mode_v: ImageAddressMode::Repeat, ..ImageSamplerDescriptor::linear() }))), uv_transform: Affine2::from_scale(Vec2::new(MAP_WIDTH * GROUND_UV_PER_CELL, MAP_DEPTH * GROUND_UV_PER_CELL)), perceptual_roughness: 1.0, reflectance: 0.0, ..default() })),
         Transform::from_xyz(MAP_CENTRE_X, 0.0, MAP_CENTRE_Z),
     ));
     let mut handles = HashMap::new();
@@ -240,7 +244,7 @@ fn report_ready(mut frame: ResMut<Frame>, units: Query<&RtsUnit>) {
     }
 }
 
-fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: Res<Models>, mut units: Query<(Entity, &mut RtsUnit)>) {
+fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: Res<Models>, asset_server: Res<AssetServer>, mut materials: ResMut<Assets<StandardMaterial>>, mut units: Query<(Entity, &mut RtsUnit)>) {
     for (entity, mut unit) in &mut units {
         if unit.attached {
             continue;
@@ -249,9 +253,13 @@ fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: 
             continue;
         };
         for primitive in &scene.primitives {
+            let mut standard = primitive.material.standard.clone();
+            if let Some(uri) = &primitive.material.external_texture {
+                standard.base_color_texture = Some(asset_server.load(format!("rts/models/{uri}")));
+            }
             commands.spawn((
                 Mesh3d(primitive.mesh.clone()),
-                MeshMaterial3d(primitive.material.clone()),
+                MeshMaterial3d(materials.add(standard)),
                 primitive.transform,
                 ChildOf(entity),
             ));

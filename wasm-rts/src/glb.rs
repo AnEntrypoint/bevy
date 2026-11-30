@@ -1,9 +1,10 @@
 use bevy::asset::io::Reader;
 use bevy::asset::{AssetLoader, LoadContext, RenderAssetUsages};
 use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
-use std::collections::HashMap;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
+use bevy::tasks::futures_lite::AsyncReadExt;
+use std::collections::HashMap;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -14,8 +15,20 @@ pub struct GlbScene {
 
 pub struct GlbPrimitive {
     pub mesh: Handle<Mesh>,
-    pub material: Handle<StandardMaterial>,
+    pub material: GlbMaterial,
     pub transform: Transform,
+}
+
+#[derive(Clone)]
+pub struct GlbMaterial {
+    pub standard: StandardMaterial,
+    pub external_texture: Option<String>,
+}
+
+enum BaseTexture {
+    None,
+    Embedded(Handle<Image>),
+    External(String),
 }
 
 #[derive(Default, TypePath)]
@@ -69,19 +82,23 @@ fn collect(node: &gltf::Node, parent: Mat4, blob: &[u8], load_context: &mut Load
             let material = primitive.material();
             let pbr = material.pbr_metallic_roughness();
             let base = pbr.base_color_factor();
+            let (base_texture, external_texture) = match base_texture(&pbr, blob, load_context, images)? {
+                BaseTexture::None => (None, None),
+                BaseTexture::Embedded(handle) => (Some(handle), None),
+                BaseTexture::External(path) => (None, Some(path)),
+            };
             let standard = StandardMaterial {
                 base_color: Color::srgba(base[0], base[1], base[2], base[3]),
+                base_color_texture: base_texture,
                 metallic: pbr.metallic_factor(),
                 perceptual_roughness: pbr.roughness_factor(),
                 double_sided: material.double_sided(),
-                base_color_texture: base_texture(&pbr, blob, load_context, images)?,
                 ..default()
             };
             let mesh_handle = load_context.add_labeled_asset(format!("mesh{}-{index}", mesh.index()), built);
-            let material_handle = load_context.add_labeled_asset(format!("material{}-{index}", mesh.index()), standard);
             out.push(GlbPrimitive {
                 mesh: mesh_handle,
-                material: material_handle,
+                material: GlbMaterial { standard, external_texture },
                 transform: Transform::from_matrix(global),
             });
         }
@@ -92,25 +109,27 @@ fn collect(node: &gltf::Node, parent: Mat4, blob: &[u8], load_context: &mut Load
     Ok(())
 }
 
-fn base_texture(pbr: &gltf::material::PbrMetallicRoughness, blob: &[u8], load_context: &mut LoadContext<'_>, images: &mut HashMap<usize, Handle<Image>>) -> Result<Option<Handle<Image>>, Failure> {
+fn base_texture(pbr: &gltf::material::PbrMetallicRoughness, blob: &[u8], load_context: &mut LoadContext<'_>, images: &mut HashMap<usize, Handle<Image>>) -> Result<BaseTexture, Failure> {
     let Some(info) = pbr.base_color_texture() else {
-        return Ok(None);
+        return Ok(BaseTexture::None);
     };
     let texture = info.texture();
-    let gltf::image::Source::View { view, mime_type } = texture.source().source() else {
-        return Ok(None);
-    };
-    if mime_type != "image/ktx2" {
-        return Ok(None);
+    match texture.source().source() {
+        gltf::image::Source::Uri { uri, .. } => Ok(BaseTexture::External(uri.replace(".ktx2", ".png"))),
+        gltf::image::Source::View { view, mime_type } => {
+            if mime_type != "image/ktx2" {
+                return Ok(BaseTexture::None);
+            }
+            if let Some(handle) = images.get(&texture.index()) {
+                return Ok(BaseTexture::Embedded(handle.clone()));
+            }
+            let bytes = blob.get(view.offset()..view.offset() + view.length()).ok_or("texture view runs past the BIN chunk")?;
+            let image = Image::from_buffer(bytes, ImageType::MimeType("image/ktx2"), CompressedImageFormats::NONE, true, ImageSampler::Default, RenderAssetUsages::default())?;
+            let handle = load_context.add_labeled_asset(format!("texture{}", texture.index()), image);
+            images.insert(texture.index(), handle.clone());
+            Ok(BaseTexture::Embedded(handle))
+        }
     }
-    if let Some(handle) = images.get(&texture.index()) {
-        return Ok(Some(handle.clone()));
-    }
-    let bytes = blob.get(view.offset()..view.offset() + view.length()).ok_or("texture view runs past the BIN chunk")?;
-    let image = Image::from_buffer(bytes, ImageType::MimeType("image/ktx2"), CompressedImageFormats::NONE, true, ImageSampler::Default, RenderAssetUsages::default())?;
-    let handle = load_context.add_labeled_asset(format!("texture{}", texture.index()), image);
-    images.insert(texture.index(), handle.clone());
-    Ok(Some(handle))
 }
 
 pub struct GlbPlugin;

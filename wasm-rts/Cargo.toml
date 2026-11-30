@@ -24,6 +24,8 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "web",
     "webgl2",
     "ktx2",
+    "png",
+    "jpeg",
     "tonemapping_luts",
     "zstd_rust",
 ] }
