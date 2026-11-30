@@ -5,8 +5,10 @@ lane=${1:?usage: rts-capture-lane.sh <lane>}
 out=${RTS_OUT:-/workspace/tmp/bevy/next/s3/capture}
 ref=/workspace/tmp/oscraft/reference
 tree=$(git rev-parse --short HEAD)
-if [ "$(cat "$out/wasm-ready" 2>/dev/null)" != "$tree" ]; then
-  echo CAPTURE_REFUSED wasm is not built on $tree
+rm -rf "$out/lane-$lane" "$out/capture-$lane.out" "$out/compare-$lane.out"
+built=$(cat "$out/wasm-ready" 2>/dev/null)
+if [ -z "$built" ] || ! git diff --quiet "$built" HEAD -- wasm-rts src vendor testdata web/wasm-rts scripts/rts-capture-tick.js scripts/rts-capture-lane.sh; then
+  echo CAPTURE_REFUSED wasm built on ${built:-nothing} does not match $tree in the render inputs
   exit 3
 fi
 case "$lane" in
@@ -17,7 +19,6 @@ case "$lane" in
 esac
 port=$((8092 + idx))
 dbg=$((9333 + idx))
-rm -rf "$out/lane-$lane" "$out/capture-$lane.out" "$out/compare-$lane.out"
 mkdir -p "$out/lane-$lane"
 echo LANE_START $lane $(date +%H:%M:%S)
 PORT=$port python3 scripts/serve-wasm.py > "$out/serve-$lane.out" 2>&1 &
