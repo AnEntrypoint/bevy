@@ -16,7 +16,7 @@ src/host/mod.rs               GameHostPlugin: tick clock, orders, replay driver,
 src/net/mod.rs                WireweavePlugin: the bridge below
 ```
 
-Schedule, one fixed tick (64 Hz, the same tick as the RTS and jayzee code):
+Schedule, one fixed tick at 16 Hz (D15: oscraft runs duel-routes at 16 Hz, so the plugin uses `Time::<Fixed>` at 16 Hz, `fixed::TICK_HZ`):
 
 | Set (FixedUpdate, in order) | Contents |
 |---|---|
@@ -29,6 +29,10 @@ Schedule, one fixed tick (64 Hz, the same tick as the RTS and jayzee code):
 Data stays data. .osd and .tsv load into resources once; rules read them, never edit them. Attribute rules (duel: `attr_rules.txt`) are a resource too.
 
 Avian is used only where the Lua did spatial work. Gravity-free game logic (economy, timers, abilities with no movement) is plain systems, not physics bodies.
+
+Authoritative state is fixed-point, not f32 (D15, specs/oscraft-on-bevy.md). Integer and Q16.16 values (`src/games/duel_routes/fixed.rs`, type `Fix`) are ported verbatim from oscraft's sim. Avian and f32 are presentation only, or collision queries whose results are quantised back to `Fix` before they touch state.
+
+**State hash (D14, D15).** The plugin's hash is oscraft's: FNV-1a 64 (offset `0xcbf29ce484222325`, prime `0x100000001b3`), integers little-endian at their own width, and the same fields in the same order as `Sim::state_hash` in `oscraft/rust/crates/sim/src/hash.rs`. The primitives are `bytes`, `i32s`, `u32s`, `u64s`, and `src/games/duel_routes/hash.rs` already uses the same FNV-1a byte step. What it does not yet have is the field list. The current skeleton hashes its own state (seed, data files, orders, tick), so it is not oscraft's hash, and the replay oracle cannot pass until oscraft's rules supply every hashed field in oscraft's order. oscraft's conditional sections (for example, the item lock and counter blocks, which hash only when non-zero) are part of that order and must be ported as written.
 
 ## 2. Bridge API
 
