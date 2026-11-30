@@ -17,7 +17,6 @@ const MAX_UNITS: usize = 1024;
 const MODEL_FALLBACK_SIZE: f32 = 1.8;
 const SETTLE_FRAMES: u32 = 10;
 const AMBIENT_BRIGHTNESS: f32 = 25.0;
-const AMBIENT_TINT: (f32, f32, f32) = (0.7, 0.8, 1.0);
 const MAP_WIDTH: f32 = 40.0;
 const MAP_DEPTH: f32 = 25.0;
 const MAP_CENTRE_X: f32 = 20.0;
@@ -128,7 +127,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.spawn((
         Camera3d::default(),
         Tonemapping::None,
-        AmbientLight { color: Color::srgb(AMBIENT_TINT.0, AMBIENT_TINT.1, AMBIENT_TINT.2), brightness: AMBIENT_BRIGHTNESS, ..default() },
+        AmbientLight { brightness: AMBIENT_BRIGHTNESS, ..default() },
         Projection::Perspective(PerspectiveProjection {
             fov: capture::FOV_Y as f32,
             aspect_ratio: (capture::VIEWPORT_CSS.0 / capture::VIEWPORT_CSS.1) as f32,
