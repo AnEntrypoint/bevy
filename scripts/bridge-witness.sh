@@ -3,11 +3,12 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 out=${RTS_OUT:-/workspace/tmp/bevy/next/s3/bridge}
 ticks=${BRIDGE_TICKS:-5}
+deadline=${BRIDGE_DEADLINE:-60}
 relay_port=8120
 page_port=8121
 chrome_port=9340
 mkdir -p "$out"
-rm -f "$out/witness.out"
+rm -f "$out/witness.out" "$out/state-"*.json "$out/console-"*.txt
 node scripts/nostr-relay.cjs $relay_port > "$out/relay.out" 2>&1 &
 relay=$!
 PORT=$page_port python3 scripts/serve-wasm.py > "$out/serve.out" 2>&1 &
@@ -19,23 +20,46 @@ ws=$(curl -s http://127.0.0.1:$chrome_port/json/version | node -e "let s='';proc
 sess=$(playwriter session new --direct "$ws" 2>&1 | sed -n 's/.*Session \([0-9]*\) created.*/\1/p')
 echo SESSION $sess >> "$out/witness.out"
 page_url="http://127.0.0.1:$page_port/web/bridge/index.html?relay=ws://127.0.0.1:$relay_port&room=witness-$(date +%s)&ticks=$ticks"
-playwriter -s "$sess" -e "state.host = await context.newPage(); await state.host.goto('${page_url}&role=host', {waitUntil:'commit', timeout: 8000}); state.client = await context.newPage(); await state.client.goto('${page_url}&role=client', {waitUntil:'commit', timeout: 8000}); console.log('PAGES_OPENED');" 2>&1 | tail -2 >> "$out/witness.out"
-for _ in $(seq 1 60); do
-  r=$(playwriter -s "$sess" -e "const h = await state.host.evaluate(() => window.__bridge && window.__bridge.done); const c = await state.client.evaluate(() => window.__bridge && window.__bridge.done); console.log('DONE', h, c);" 2>&1 | grep -o "DONE [a-z]* [a-z]*")
-  [ "$r" = "DONE true true" ] && break
+for role in host client; do
+  playwriter -s "$sess" -e "state.logs = state.logs || {host: [], client: []}; const p = await context.newPage(); state.$role = p; p.on('console', (m) => state.logs.$role.push('console ' + m.type() + ' ' + m.text())); p.on('pageerror', (e) => state.logs.$role.push('pageerror ' + e.message)); await p.goto('${page_url}&role=$role', {waitUntil:'commit', timeout: 8000}); console.log('OPENED $role');" 2>&1 | tail -1 >> "$out/witness.out"
+done
+read_side() {
+  playwriter -s "$sess" -e "const v = await state.$1.evaluate(() => JSON.stringify(window.__bridge ?? null)).catch((e) => 'EVAL_ERROR ' + e.message); console.log('BRIDGE_$1 ' + v);" 2>&1
+}
+for _ in $(seq 1 $deadline); do
+  h=$(read_side host); c=$(read_side client)
+  printf '%s\n%s\n' "$h" "$c" > "$out/last-poll.txt"
+  if echo "$h$c" | grep -q '"done":true' && echo "$h" | grep -q '"done":true' && echo "$c" | grep -q '"done":true'; then break; fi
   sleep 2
 done
-playwriter -s "$sess" -e "const h = await state.host.evaluate(() => window.__bridge); const c = await state.client.evaluate(() => window.__bridge); console.log('STATE ' + JSON.stringify({host: h, client: c}));" 2>&1 | grep "STATE " | sed 's/.*STATE //' > "$out/state.json"
+playwriter -s "$sess" -e "console.log('LOGS ' + JSON.stringify(state.logs));" > "$out/console-raw.txt" 2>&1
+cp "$out/last-poll.txt" "$out/witness.out.polls"
 node -e "
-const s = JSON.parse(require('fs').readFileSync('$out/state.json', 'utf8'));
-const hashes = (side, want) => side.received.filter((f) => f.kind === 3).map((f) => f.tick + ':' + f.payload).sort();
-const own = (side) => side.sent.map((f) => f.tick + ':' + f.hash.toString(16)).sort();
-const ok = (me, peer) => JSON.stringify(hashes(peer)) === JSON.stringify(own(me)) && !me.error && !peer.error;
-const pass = ok(s.host, s.client) && ok(s.client, s.host) && s.host.peers >= 1 && s.client.peers >= 1;
-console.log('WITNESS', pass ? 'PASS' : 'FAIL', 'host peers', s.host.peers, 'client peers', s.client.peers, 'host got', hashes(s.host).length, 'client got', hashes(s.client).length);
-const hello = (side) => side.received.filter((f) => f.kind === 1).map((f) => f.payload);
-console.log('HELLO host got', JSON.stringify(hello(s.host)), 'client got', JSON.stringify(hello(s.client)));
-" >> "$out/witness.out" 2>&1
-cat "$out/witness.out"
+const fs = require('fs');
+const out = '$out';
+const lines = fs.readFileSync(out + '/last-poll.txt', 'utf8').split('\n');
+const raw = fs.readFileSync(out + '/console-raw.txt', 'utf8');
+const parse = (line, tag) => {
+  const i = line.indexOf(tag);
+  if (i < 0) return null;
+  const text = line.slice(i + tag.length).trim();
+  try { return JSON.parse(text); } catch (e) { return { parseError: String(e.message), raw: text.slice(0, 300) }; }
+};
+const host = parse(lines.find((l) => l.includes('BRIDGE_host')) || '', 'BRIDGE_host ');
+const client = parse(lines.find((l) => l.includes('BRIDGE_client')) || '', 'BRIDGE_client ');
+const logs = (raw.match(/LOGS (.*)/) || [])[1];
+const report = { host, client, logs: logs ? JSON.parse(logs.replace(/\[log\] /g, '')) : null };
+fs.writeFileSync(out + '/state.json', JSON.stringify(report, null, 1));
+const ok = (me, peer) => me && peer && !me.parseError && !peer.parseError && me.done && peer.done && !me.error && !peer.error &&
+  JSON.stringify(peer.received.filter((f) => f.kind === 3).map((f) => f.tick + ':' + f.payload).sort()) ===
+  JSON.stringify(me.sent.map((f) => f.tick + ':' + f.hash.toString(16)).sort());
+const pass = ok(host, client) && ok(client, host);
+console.log('WITNESS', pass ? 'PASS' : 'FAIL');
+console.log('host', JSON.stringify(host && (host.parseError || { done: host.done, peers: host.peers, error: host.error, received: host.received && host.received.length })));
+console.log('client', JSON.stringify(client && (client.parseError || { done: client.done, peers: client.peers, error: client.error, received: client.received && client.received.length })));
+console.log('logs', String(report.logs).slice(0, 1500));
+" > "$out/witness.out.summary" 2>&1
+cat "$out/witness.out" "$out/witness.out.summary"
+echo LAST_POLL; cat "$out/last-poll.txt" | cut -c1-600
 kill $relay $serve $chrome 2>/dev/null
 echo BRIDGE_WITNESS_DONE
