@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod tests;
 mod data;
+pub mod fixed;
 pub mod hash;
 mod orders;
 mod rules;
@@ -28,7 +29,8 @@ impl Plugin for DuelRoutesPlugin {
     fn build(&self, app: &mut App) {
         let data = DuelData::load(self.seed);
         let state = DuelState { hash: hash::initial_state(&data.files, data.seed) };
-        app.insert_resource(data)
+        app.insert_resource(Time::<Fixed>::from_hz(fixed::TICK_HZ))
+            .insert_resource(data)
             .insert_resource(state)
             .init_resource::<DuelHashLog>()
             .init_resource::<DuelTick>()
