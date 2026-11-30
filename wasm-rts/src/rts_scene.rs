@@ -127,6 +127,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.spawn((
         Camera3d::default(),
         Tonemapping::None,
+        AmbientLight { brightness: AMBIENT_BRIGHTNESS, ..default() },
         Projection::Perspective(PerspectiveProjection {
             fov: capture::FOV_Y as f32,
             aspect_ratio: (capture::VIEWPORT_CSS.0 / capture::VIEWPORT_CSS.1) as f32,
@@ -136,7 +137,6 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         }),
         Transform::from_translation(eye).looking_at(target, Vec3::Y),
     ));
-    commands.insert_resource(AmbientLight { brightness: AMBIENT_BRIGHTNESS, ..default() });
     commands.spawn((DirectionalLight { illuminance: 6_000.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(MAP_WIDTH, MAP_DEPTH))),
