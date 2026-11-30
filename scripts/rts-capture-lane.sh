@@ -23,7 +23,7 @@ mkdir -p "$out/lane-$lane"
 echo LANE_START $lane $(date +%H:%M:%S)
 PORT=$port python3 scripts/serve-wasm.py > "$out/serve-$lane.out" 2>&1 &
 serve=$!
-/data/cache/bin/chromium --headless=new --no-sandbox --remote-debugging-port=$dbg --user-data-dir="$out/profile-$lane" about:blank > "$out/chrome-$lane.out" 2>&1 &
+/usr/lib/chromium/chromium.real --headless=new --no-sandbox --enable-unsafe-swiftshader --remote-debugging-port=$dbg --user-data-dir="$out/profile-$lane" about:blank > "$out/chrome-$lane.out" 2>&1 &
 chrome=$!
 for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:$port/web/wasm-rts/index.html && curl -sf -o /dev/null http://127.0.0.1:$dbg/json/version && break; sleep 1; done
 ws=$(curl -s http://127.0.0.1:$dbg/json/version | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).webSocketDebuggerUrl))")
@@ -36,12 +36,17 @@ call_tick() {
 for tick in $(seq 0 64 1280); do
   call_tick $tick open >> "$out/capture-$lane.out"
   ready=0
-  for _ in $(seq 1 150); do
+  for _ in $(seq 1 30); do
     if call_tick $tick ready | grep -q "READY true"; then ready=1; break; fi
     sleep 2
   done
-  [ "$ready" = 1 ] || { echo NOT_READY $tick >> "$out/capture-$lane.out"; continue; }
-  if call_tick $tick shot >> "$out/capture-$lane.out"; then captured=$((captured+1)); fi
+  [ "$ready" = 1 ] || { echo NOT_READY $tick >> "$out/capture-$lane.out"; break; }
+  if call_tick $tick shot >> "$out/capture-$lane.out" && [ -s "$out/lane-$lane/$(printf 'tick-%04d' $tick).png" ]; then
+    captured=$((captured+1))
+  else
+    echo NO_CAPTURE $tick >> "$out/capture-$lane.out"
+    break
+  fi
 done
 echo CAPTURED $captured of 21
 kill $serve 2>/dev/null
