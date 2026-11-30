@@ -62,6 +62,7 @@ const run = async () => {
     state = stepState(state, tick, orders);
     const peer = pendingHashes.get(tick);
     if (peer === undefined || peer !== state) log.mismatches.push({ tick, own: state.toString(16), peer: peer === undefined ? null : peer.toString(16) });
+    send(hashFrame(tick, state));
     log.sent.push({ kind: KIND.HASH, tick, hash: state.toString(16) });
     if (tick >= ticks) log.done = true;
   };
