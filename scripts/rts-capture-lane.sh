@@ -17,8 +17,9 @@ case "$lane" in
   20.5) idx=2 ;;
   *) echo CAPTURE_REFUSED unknown lane $lane; exit 2 ;;
 esac
-port=$((8092 + idx))
-dbg=$((9333 + idx))
+slot=$(( (from / 64) % 7 ))
+port=$((8092 + idx * 10 + slot))
+dbg=$((9333 + idx * 10 + slot))
 part="$lane-$from"
 mkdir -p "$out/lane-$lane"
 rm -f "$out/capture-$part.out"
