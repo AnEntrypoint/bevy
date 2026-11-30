@@ -17,7 +17,7 @@ case "$lane" in
 esac
 port=$((8092 + idx))
 dbg=$((9333 + idx))
-rm -rf "$out/lane-$lane" "$out/capture-$lane.out"
+rm -rf "$out/lane-$lane" "$out/capture-$lane.out" "$out/compare-$lane.out"
 mkdir -p "$out/lane-$lane"
 echo LANE_START $lane $(date +%H:%M:%S)
 PORT=$port python3 scripts/serve-wasm.py > "$out/serve-$lane.out" 2>&1 &
