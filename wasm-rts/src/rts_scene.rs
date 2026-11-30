@@ -224,20 +224,53 @@ fn children_have_scene(root: &Children, children: &Query<&Children>, meshes: &Qu
     found
 }
 
-fn report_ready(mut frame: ResMut<Frame>, units: Query<&RtsUnit>) {
+fn report_ready(mut frame: ResMut<Frame>, units: Query<(Entity, &RtsUnit)>, cameras: Query<(&Camera, &GlobalTransform), With<Camera3d>>, meshes: Query<(&Aabb, &GlobalTransform, &ChildOf), With<Mesh3d>>) {
     if frame.reported {
         return;
     }
     frame.frames += 1;
-    let fitted = units.iter().filter(|unit| unit.fitted).count();
+    let fitted = units.iter().filter(|(_, unit)| unit.fitted).count();
     let expected = units.iter().count();
     if frame.frames >= SETTLE_FRAMES && fitted == expected {
         frame.reported = true;
         let window = web_sys::window().expect("window");
         let _ = js_sys::Reflect::set(&window, &"__rtsReady".into(), &true.into());
-        let state = format!("{{\"tick\":{},\"distance\":{},\"units\":{}}}", frame.request.tick, frame.fit.distance, expected);
+        let boxes = unit_boxes(&units, &cameras, &meshes);
+        let state = format!("{{\"tick\":{},\"distance\":{},\"units\":{},\"boxes\":[{}]}}", frame.request.tick, frame.fit.distance, expected, boxes);
         let _ = js_sys::Reflect::set(&window, &"__rtsState".into(), &state.into());
     }
+}
+
+fn unit_boxes(units: &Query<(Entity, &RtsUnit)>, cameras: &Query<(&Camera, &GlobalTransform), With<Camera3d>>, meshes: &Query<(&Aabb, &GlobalTransform, &ChildOf), With<Mesh3d>>) -> String {
+    let Some((camera, camera_transform)) = cameras.iter().next() else {
+        return String::new();
+    };
+    let mut parts = Vec::new();
+    for (entity, unit) in units.iter() {
+        let mut corners = Vec::new();
+        for (aabb, global, parent) in meshes.iter() {
+            if parent.parent() != entity {
+                continue;
+            }
+            let (c, h) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
+            for corner in 0..8 {
+                let sign = Vec3::new(
+                    if corner & 1 == 0 { -1.0 } else { 1.0 },
+                    if corner & 2 == 0 { -1.0 } else { 1.0 },
+                    if corner & 4 == 0 { -1.0 } else { 1.0 },
+                );
+                if let Ok(p) = camera.world_to_viewport(camera_transform, global.transform_point(c + sign * h)) {
+                    corners.push(p);
+                }
+            }
+        }
+        if corners.is_empty() {
+            continue;
+        }
+        let (lo, hi) = corners.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+        parts.push(format!("{{\"model\":\"{}\",\"box\":[{},{},{},{}]}}", unit.model, lo.x, lo.y, hi.x, hi.y));
+    }
+    parts.join(",")
 }
 
 fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: Res<Models>, asset_server: Res<AssetServer>, mut materials: ResMut<Assets<StandardMaterial>>, mut units: Query<(Entity, &mut RtsUnit)>) {
