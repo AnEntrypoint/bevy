@@ -3,7 +3,7 @@ import { createFSM } from '/web/vendor/wireweave/src/fsm.js';
 import { createDataSession } from '/web/vendor/wireweave/src/data.js';
 import { NostrAuth } from '/web/vendor/wireweave/src/auth.js';
 import { RelayPool } from '/web/vendor/wireweave/src/relay-pool.js';
-import { KIND, PROTOCOL, decodeFrame, helloFrame, ordersFrame, hashFrame, initialState, stepState } from './frames.js';
+import { KIND, PROTOCOL, decodeFrame, helloFrame, ordersFrame, hashFrame, initialState, stepState } from './frames.mjs';
 
 const NostrTools = window.NostrTools;
 if (typeof NostrTools?.generateSecretKey !== 'function') throw new Error('nostr-tools v2 bundle missing generateSecretKey');
