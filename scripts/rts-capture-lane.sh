@@ -36,7 +36,7 @@ call_tick() {
 for tick in $(seq 0 64 1280); do
   call_tick $tick open >> "$out/capture-$lane.out"
   ready=0
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 75); do
     if call_tick $tick ready | grep -q "READY true"; then ready=1; break; fi
     sleep 2
   done
