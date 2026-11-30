@@ -1,26 +1,37 @@
+import json
 import sys
 import numpy as np
 from PIL import Image
+
 ref = np.asarray(Image.open(sys.argv[1]).convert('RGB')).astype(np.float32)
-ours = Image.open(sys.argv[2]).convert('RGB')
-if ours.size != (ref.shape[1], ref.shape[0]):
-    print('SIZE MISMATCH', ours.size, ref.shape[1], ref.shape[0]); sys.exit(1)
-o = np.asarray(ours).astype(np.float32)
+ours_img = Image.open(sys.argv[2]).convert('RGB')
+diff_out = sys.argv[3]
+state_path = sys.argv[4] if len(sys.argv) > 4 else None
+if ours_img.size != (ref.shape[1], ref.shape[0]):
+    print('SIZE MISMATCH', ours_img.size, ref.shape[1], ref.shape[0])
+    sys.exit(1)
+o = np.asarray(ours_img).astype(np.float32)
 d = np.abs(ref - o)
-H = ref.shape[0]
-print('size', ref.shape[1], 'x', H)
-print('MAE overall', d.mean().round(2), 'per-channel R G B', d.reshape(-1, 3).mean(0).round(2))
-print('within 0.5 (fraction of pixels with mean abs err <= 0.5):', (d.mean(2) <= 0.5).mean().round(4))
+H, W = ref.shape[0], ref.shape[1]
+print('size', W, 'x', H)
+print('MAE overall', round(float(d.mean()), 2), 'per-channel R G B', d.reshape(-1, 3).mean(0).round(2))
+sky = np.zeros((H, W), bool)
+sky[:int(0.30 * H)] = True
 lum = ref.mean(2)
-sky = np.zeros(lum.shape, bool); sky[:int(0.30 * H)] = True
 ref_terrain = (ref[..., 1] > ref[..., 2] + 15) & (ref[..., 1] > ref[..., 0]) & (lum > 30)
-units = (o.mean(2) > 200) & ~sky
+units = np.zeros((H, W), bool)
+boxes = []
+if state_path:
+    state = json.load(open(state_path))
+    boxes = state.get('boxes', [])
+for entry in boxes:
+    x0, y0, x1, y1 = entry['box']
+    units[max(0, int(y0)):min(H, int(np.ceil(y1))), max(0, int(x0)):min(W, int(np.ceil(x1)))] = True
 terrain = ref_terrain & ~sky & ~units
 other = ~(sky | terrain | units)
-for name, m in [('sky top 30%', sky), ('terrain', terrain), ('units (bright in ours)', units), ('other', other)]:
+source = 'projected boxes' if boxes else 'no boxes (state missing)'
+for name, m in [('sky top 30%', sky), ('terrain', terrain), ('units (%s, %d)' % (source, len(boxes)), units), ('other', other)]:
     if m.sum():
-        print(f'{name:24s} share {m.mean()*100:5.1f}%  MAE {d[m].mean():7.2f}  channel MAE {d[m].reshape(-1,3).mean(0).round(1)}')
-print('mean RGB ref sky', ref[sky].mean(0).round(1), 'ours sky', o[sky].mean(0).round(1))
-print('mean RGB ref terrain', ref[terrain].mean(0).round(1), 'ours terrain', o[terrain].mean(0).round(1))
+        print(f'{name:40s} share {m.mean()*100:5.1f}%  MAE {d[m].mean():7.2f}  channel MAE {d[m].reshape(-1,3).mean(0).round(1)}')
 print('mean RGB ref other', ref[other].mean(0).round(1), 'ours other', o[other].mean(0).round(1))
-Image.fromarray(np.clip(d * 3, 0, 255).astype(np.uint8)).save(sys.argv[3])
+Image.fromarray(np.clip(d * 3, 0, 255).astype(np.uint8)).save(diff_out)
