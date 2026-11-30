@@ -3,7 +3,6 @@ use bevy::asset::{AssetLoader, LoadContext, RenderAssetUsages};
 use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::tasks::futures_lite::AsyncReadExt;
 use std::collections::HashMap;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
