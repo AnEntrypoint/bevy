@@ -34,38 +34,8 @@ for _ in $(seq 1 $deadline); do
 done
 playwriter -s "$sess" -e "console.log('LOGS ' + JSON.stringify(state.logs));" > "$out/console-raw.txt" 2>&1
 cp "$out/last-poll.txt" "$out/witness.out.polls"
-node -e "
-const fs = require('fs');
-const out = '$out';
-const lines = fs.readFileSync(out + '/last-poll.txt', 'utf8').split('\n');
-const raw = fs.readFileSync(out + '/console-raw.txt', 'utf8');
-const parse = (line, tag) => {
-  const i = line.indexOf(tag);
-  if (i < 0) return null;
-  const text = line.slice(i + tag.length).trim();
-  try { return JSON.parse(text); } catch (e) { return { parseError: String(e.message), raw: text.slice(0, 300) }; }
-};
-const host = parse(lines.find((l) => l.includes('BRIDGE_host')) || '', 'BRIDGE_host ');
-const client = parse(lines.find((l) => l.includes('BRIDGE_client')) || '', 'BRIDGE_client ');
-const logs = (raw.match(/LOGS (.*)/) || [])[1];
-const report = { host, client, logs: logs ? JSON.parse(logs.replace(/\[log\] /g, '')) : null };
-fs.writeFileSync(out + '/state.json', JSON.stringify(report, null, 1));
-const uniq = (list) => [...new Set(list)].sort();
-const hashSet = (side) => uniq(side.received.filter((f) => f.kind === 3).map((f) => f.tick + ':' + f.payload));
-const ownSet = (side) => uniq(side.sent.map((f) => f.tick + ':' + f.hash));
-const ok = (me, peer) => me && peer && !me.parseError && !peer.parseError && me.done && peer.done && !me.error && !peer.error &&
-  me.peerKeys && me.peerKeys.length === 1 && peer.peerKeys && peer.peerKeys.length === 1 &&
-  peer.received.some((f) => f.kind === 1 && f.payload === peer.role) === false &&
-  me.received.some((f) => f.kind === 1 && f.payload === peer.role) &&
-  JSON.stringify(hashSet(me)) === JSON.stringify(ownSet(peer)) && hashSet(me).length === ownSet(peer).length;
-const pass = ok(host, client) && ok(client, host);
-const matches = (me, peer) => me && peer && JSON.stringify(hashSet(me)) === JSON.stringify(ownSet(peer));
-console.log('TICKS_MATCH host<-client', matches(host, client), 'client<-host', matches(client, host), 'distinct peers', host && host.peerKeys && host.peerKeys.length, client && client.peerKeys && client.peerKeys.length);
-console.log('WITNESS', pass ? 'PASS' : 'FAIL');
-console.log('host', JSON.stringify(host && (host.parseError || { done: host.done, peers: host.peers, error: host.error, received: host.received && host.received.length })));
-console.log('client', JSON.stringify(client && (client.parseError || { done: client.done, peers: client.peers, error: client.error, received: client.received && client.received.length })));
-console.log('logs', String(report.logs).slice(0, 1500));
-" > "$out/witness.out.summary" 2>&1
+node scripts/bridge-state.cjs "$out" > "$out/state.out" 2>&1
+node scripts/bridge-check.cjs "$out/state.json" > "$out/witness.out.summary" 2>&1
 cat "$out/witness.out" "$out/witness.out.summary"
 echo LAST_POLL; cat "$out/last-poll.txt" | cut -c1-600
 kill $relay $serve $chrome 2>/dev/null
