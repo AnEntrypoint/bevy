@@ -16,11 +16,12 @@ pub const FILES: [(&str, &str); 10] = [
 #[derive(Resource, Clone, Debug)]
 pub struct DuelData {
     pub files: Vec<(&'static str, &'static str)>,
+    pub seed: u64,
 }
 
 impl DuelData {
-    pub fn load() -> Self {
-        Self { files: FILES.to_vec() }
+    pub fn load(seed: u64) -> Self {
+        Self { files: FILES.to_vec(), seed }
     }
 
     pub fn text(&self, name: &str) -> Option<&'static str> {
