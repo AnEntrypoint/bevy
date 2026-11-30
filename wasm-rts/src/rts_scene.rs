@@ -15,7 +15,7 @@ const ORDERS: &str = include_str!("../../testdata/rts/oscraft-duel-routes.orders
 const PROP_SIZES: &str = include_str!("../../testdata/rts/prop_sizes.json");
 const MAX_UNITS: usize = 1024;
 const MODEL_FALLBACK_SIZE: f32 = 1.8;
-const SETTLE_FRAMES: u32 = 120;
+const SETTLE_FRAMES: u32 = 10;
 const MAP_WIDTH: f32 = 40.0;
 const MAP_DEPTH: f32 = 25.0;
 const MAP_CENTRE_X: f32 = 20.0;
@@ -135,7 +135,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         }),
         Transform::from_translation(eye).looking_at(target, Vec3::Y),
     ));
-    commands.spawn((DirectionalLight { illuminance: 12_000.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    commands.spawn((DirectionalLight { illuminance: 6_000.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(MAP_WIDTH, MAP_DEPTH))),
         MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(GROUND.0, GROUND.1, GROUND.2), perceptual_roughness: 1.0, ..default() })),
