@@ -15,6 +15,11 @@ const PROP_SIZES: &str = include_str!("../../testdata/rts/prop_sizes.json");
 const MAX_UNITS: usize = 1024;
 const MODEL_FALLBACK_SIZE: f32 = 1.8;
 const SETTLE_FRAMES: u32 = 120;
+const MAP_WIDTH: f32 = 40.0;
+const MAP_DEPTH: f32 = 25.0;
+const MAP_CENTRE_X: f32 = 20.0;
+const MAP_CENTRE_Z: f32 = 12.5;
+const SKY: (f32, f32, f32) = (29.0 / 255.0, 37.0 / 255.0, 44.0 / 255.0);
 const MODEL_FOR_KIND: [(&str, &str); 4] = [
     ("skirmisher", "character-archer"),
     ("warden", "arc-warden-skinned"),
@@ -129,8 +134,9 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     ));
     commands.spawn((DirectionalLight { illuminance: 12_000.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
     commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))),
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(MAP_WIDTH, MAP_DEPTH))),
         MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.3, 0.42, 0.22), perceptual_roughness: 1.0, ..default() })),
+        Transform::from_xyz(MAP_CENTRE_X, 0.0, MAP_CENTRE_Z),
     ));
     let mut handles = HashMap::new();
     for (_, model) in MODEL_FOR_KIND {
@@ -250,6 +256,7 @@ fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: 
 }
 
 pub fn add(app: &mut App, request: Request) {
+    app.insert_resource(ClearColor(Color::srgb(SKY.0, SKY.1, SKY.2)));
     let sim = sim_at(request.tick);
     let units: Vec<capture::Unit> = units_of(&sim).into_iter().map(|(unit, _)| unit).collect();
     let lane = capture::lane_units(&units, request.lane);

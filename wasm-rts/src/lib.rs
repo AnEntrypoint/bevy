@@ -31,7 +31,7 @@ pub fn start() {
                     title: "bevy-jayzee RTS WebGL2".to_string(),
                     canvas: Some("#bevy-canvas".to_string()),
                     fit_canvas_to_parent: false,
-                    resolution: WindowResolution::new(1280, 720),
+                    resolution: WindowResolution::new(1280, 720).with_scale_factor_override(2.0),
                     ..default()
                 }),
                 ..default()
