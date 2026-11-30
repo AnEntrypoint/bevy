@@ -41,6 +41,7 @@ fn instance(key: NodeKey, land: &[f64; LATTICE_POINTS]) -> Option<WaterInstance>
 
 pub type LandCache = HashMap<NodeKey, [f64; LATTICE_POINTS]>;
 
+#[cfg(test)]
 pub fn water_instances<'a>(leaves: impl IntoIterator<Item = &'a NodeKey>, land_height: impl Fn(DVec3) -> f64) -> Vec<WaterInstance> {
     let mut seen = HashSet::new();
     leaves

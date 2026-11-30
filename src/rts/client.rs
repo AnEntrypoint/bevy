@@ -1,4 +1,4 @@
-use super::{load_image, script, Order};
+use super::{load_image, script};
 use crate::offscreen::{add_target, capture, headless_app, render_lock, write_png};
 use bevy::camera::RenderTarget;
 use bevy::prelude::*;
@@ -8,7 +8,6 @@ use std::path::Path;
 
 const IMAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/rts/duel-routes.osdt");
 const ORDERS: &str = include_str!("../../testdata/rts/duel-routes.orders");
-const SIZE: u32 = 512;
 
 pub struct View {
     pub ticks: u32,

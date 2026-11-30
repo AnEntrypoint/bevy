@@ -13,6 +13,7 @@ pub const KEEP_FRACTION: f64 = 0.4;
 const NON_FINITE_HEIGHT_M: f64 = -1000.0;
 const HEIGHT_SNAP_PER_M: f64 = 1000.0;
 pub const COLLIDER_BUILDS_PER_FRAME: usize = 8;
+#[cfg(target_arch = "wasm32")]
 const SAMPLES_PER_SLICE: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
