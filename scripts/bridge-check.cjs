@@ -22,6 +22,22 @@ if (host && client && !host.parseError && !client.parseError) {
   need(same(host.ordersAt['3'], client.ordersAt['3']), 'orders at tick 3 differ');
   need(host.ordersAt['3'] && host.ordersAt['3'].length === 1 && host.ordersAt['3'][0].player === 1, 'client order not applied by host');
 }
+if (host && client && !host.parseError && !client.parseError) {
+  const ticks = host.sent.length;
+  const hv = host.viewHashes || {};
+  const cv = client.viewHashes || {};
+  const bad = [];
+  for (let t = 1; t <= ticks; t += 1) {
+    if (hv[t] === undefined || hv[t] !== cv[t]) bad.push(t);
+    if (JSON.stringify(host.viewIds[t]) !== JSON.stringify(client.viewIds[t])) bad.push('ids' + t);
+  }
+  need(bad.length === 0, 'client view differs from host view at ticks ' + bad.slice(0, 10).join(','));
+  const fulls = client.received.filter((f) => f.kind === 4).length;
+  const deltas = client.received.filter((f) => f.kind === 5).length;
+  need(fulls === Math.ceil(ticks / 20), 'full STATE frames ' + fulls + ' expected ' + Math.ceil(ticks / 20));
+  need(fulls + deltas === ticks, 'snapshot frames ' + (fulls + deltas) + ' expected ' + ticks);
+  console.log('SNAPSHOTS full', fulls, 'delta', deltas, 'view ticks checked', ticks);
+}
 console.log('WITNESS', reasons.length ? 'FAIL' : 'PASS');
 for (const r of reasons) console.log('REASON', r);
 if (host && client && !host.parseError && !client.parseError) {

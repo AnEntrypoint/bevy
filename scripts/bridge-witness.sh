@@ -2,7 +2,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 out=${RTS_OUT:-/workspace/tmp/bevy/next/s3/bridge}
-ticks=${BRIDGE_TICKS:-5}
+ticks=${BRIDGE_TICKS:-45}
 deadline=${BRIDGE_DEADLINE:-60}
 relay_port=8120
 page_port=8121

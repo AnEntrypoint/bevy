@@ -1,4 +1,4 @@
-export const KIND = Object.freeze({ HELLO: 1, ORDERS: 2, HASH: 3, SNAPSHOT: 4 });
+export const KIND = Object.freeze({ HELLO: 1, ORDERS: 2, HASH: 3, SNAPSHOT: 4, DELTA: 5 });
 export const PROTOCOL = 1;
 
 export const encodeFrame = (kind, tick, payload = new Uint8Array(0)) => {
@@ -21,6 +21,7 @@ export const decodeFrame = (bytes) => {
     return { kind, tick, role: bodyView.getUint8(0), seed: bodyView.getBigUint64(1, true), protocol: bodyView.getUint32(9, true) };
   }
   if (kind === KIND.HASH) return { kind, tick, hash: bodyView.getBigUint64(0, true) };
+  if (kind === KIND.SNAPSHOT || kind === KIND.DELTA) return { kind, tick, body };
   if (kind === KIND.ORDERS) {
     const count = bodyView.getUint16(0, true);
     const orders = [];

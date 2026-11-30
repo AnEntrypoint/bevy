@@ -3,7 +3,36 @@ import { createFSM } from '/web/vendor/wireweave/src/fsm.js';
 import { createDataSession } from '/web/vendor/wireweave/src/data.js';
 import { NostrAuth } from '/web/vendor/wireweave/src/auth.js';
 import { RelayPool } from '/web/vendor/wireweave/src/relay-pool.js';
-import { KIND, PROTOCOL, decodeFrame, helloFrame, ordersFrame, hashFrame, initialState, stepState } from './frames.mjs';
+import { KIND, PROTOCOL, decodeFrame, encodeFrame, helloFrame, ordersFrame, hashFrame, initialState, stepState } from './frames.mjs';
+import { visibleSet, deltaFor, applyDelta, encodeSnapshot, decodeSnapshot } from './interest.mjs';
+
+const ENTITY_COUNT = 60;
+const RADIUS2 = 600 * 600;
+const FULL_EVERY = 20;
+const FNV_OFFSET = 0xcbf29ce484222325n;
+const FNV_PRIME = 0x100000001b3n;
+const U64 = (1n << 64n) - 1n;
+
+const worldAt = (state) => Array.from({ length: ENTITY_COUNT }, (_, id) => {
+  let h = state ^ BigInt(id + 1);
+  h = (h * FNV_PRIME) & U64;
+  const x = Number(h & 0x7ffn) - 1024;
+  const y = Number((h >> 11n) & 0x7ffn) - 1024;
+  const hp = Number((h >> 22n) & 0xffn);
+  return { id, x, y, hp, owner: id % 2 };
+});
+
+const viewHash = (view) => {
+  let hash = FNV_OFFSET;
+  const bytes = [];
+  for (const e of [...view.values()].sort((a, b) => a.id - b.id)) {
+    const b = new DataView(new ArrayBuffer(12));
+    b.setUint32(0, e.id, true); b.setInt32(4, e.x, true); b.setInt32(8, e.y, true);
+    bytes.push(...new Uint8Array(b.buffer), e.hp, e.owner);
+  }
+  for (const byte of bytes) hash = ((hash ^ BigInt(byte)) * FNV_PRIME) & U64;
+  return hash.toString(16);
+};
 
 const NostrTools = window.NostrTools;
 if (typeof NostrTools?.generateSecretKey !== 'function') throw new Error('nostr-tools v2 bundle missing generateSecretKey');
@@ -41,6 +70,11 @@ const run = async () => {
   const pendingHashes = new Map();
   const pendingOrders = new Map();
   let applied = 0;
+  let hostView = new Map();
+  let clientView = new Map();
+  let clientKey = null;
+  log.viewHashes = {};
+  log.viewIds = {};
 
   const startHostTicks = async () => {
     if (hostStarted) return;
@@ -50,6 +84,14 @@ const run = async () => {
       const orders = log.ordersAt[tick] || [];
       state = stepState(state, tick, orders);
       send(ordersFrame(tick, orders));
+      const view = visibleSet({ x: 0, y: 0, owner: 1 }, worldAt(state), RADIUS2);
+      const full = (tick - 1) % FULL_EVERY === 0;
+      const delta = full ? deltaFor(new Map(), view) : deltaFor(hostView, view);
+      const payload = encodeSnapshot(tick, delta);
+      if (clientKey) session.send(clientKey, encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, tick, payload));
+      hostView = view;
+      log.viewHashes[tick] = viewHash(view);
+      log.viewIds[tick] = [...view.keys()].sort((a, b) => a - b);
       send(hashFrame(tick, state));
       log.sent.push({ kind: KIND.HASH, tick, hash: state.toString(16) });
       await new Promise((resolve) => setTimeout(resolve, TICK_MS));
@@ -72,6 +114,7 @@ const run = async () => {
     if (!log.peerKeys.includes(key)) log.peerKeys.push(key);
     log.peers = log.peerKeys.length;
     if (log.peerKeys.length === 1) {
+      clientKey = key;
       send(helloFrame(role === 'host' ? 0 : 1, seedParam));
     }
   });
@@ -102,6 +145,13 @@ const run = async () => {
         startHostTicks();
       }
       if (role === 'client') log.ordersAt[frame.tick] = frame.orders;
+    } else if (frame.kind === KIND.SNAPSHOT || frame.kind === KIND.DELTA) {
+      const snap = decodeSnapshot(frame.body);
+      if (snap.tick !== frame.tick) { log.error = 'snapshot tick mismatch'; return; }
+      if (frame.kind === KIND.SNAPSHOT) clientView = new Map();
+      applyDelta(clientView, snap.delta);
+      log.viewHashes[frame.tick] = viewHash(clientView);
+      log.viewIds[frame.tick] = [...clientView.keys()].sort((a, b) => a - b);
     } else if (frame.kind === KIND.HASH) {
       pendingHashes.set(frame.tick, frame.hash);
       if (role === 'client' && state !== null && frame.tick === (log.sent.length + 1)) clientCheck(frame.tick);
