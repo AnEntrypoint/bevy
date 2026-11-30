@@ -42,11 +42,11 @@ const run = async () => {
   await session.connect(room, { displayName: role });
 
   for (let tick = 1; tick <= ticks; tick += 1) {
-    log.sent.push({ kind: KIND.HASH, tick, hash: placeholderHash(tick) });
+    log.sent.push({ kind: KIND.HASH, tick, hash: placeholderHash(tick).toString(16) });
   }
   const sendHashes = () => {
     for (const entry of log.sent) {
-      send(encodeFrame(KIND.HASH, entry.tick, new BigUint64Array([entry.hash]).buffer.slice(0, 8)));
+      send(encodeFrame(KIND.HASH, entry.tick, new BigUint64Array([BigInt('0x' + entry.hash)]).buffer));
     }
   };
   const peerHashes = () => log.received.filter((frame) => frame.kind === KIND.HASH);

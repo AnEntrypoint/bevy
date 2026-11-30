@@ -24,7 +24,7 @@ for role in host client; do
   playwriter -s "$sess" -e "state.logs = state.logs || {host: [], client: []}; const p = await context.newPage(); state.$role = p; p.on('console', (m) => state.logs.$role.push('console ' + m.type() + ' ' + m.text())); p.on('pageerror', (e) => state.logs.$role.push('pageerror ' + e.message)); await p.goto('${page_url}&role=$role', {waitUntil:'commit', timeout: 8000}); console.log('OPENED $role');" 2>&1 | tail -1 >> "$out/witness.out"
 done
 read_side() {
-  playwriter -s "$sess" -e "const v = await state.$1.evaluate(() => JSON.stringify(window.__bridge ?? null)).catch((e) => 'EVAL_ERROR ' + e.message); console.log('BRIDGE_$1 ' + v);" 2>&1
+  playwriter -s "$sess" -e "const v = await state.$1.evaluate(() => JSON.stringify(window.__bridge ?? null, (k, x) => (typeof x === 'bigint' ? x.toString(16) : x))).catch((e) => 'EVAL_ERROR ' + e.message); console.log('BRIDGE_$1 ' + v);" 2>&1
 }
 for _ in $(seq 1 $deadline); do
   h=$(read_side host); c=$(read_side client)
@@ -52,7 +52,7 @@ const report = { host, client, logs: logs ? JSON.parse(logs.replace(/\[log\] /g,
 fs.writeFileSync(out + '/state.json', JSON.stringify(report, null, 1));
 const ok = (me, peer) => me && peer && !me.parseError && !peer.parseError && me.done && peer.done && !me.error && !peer.error &&
   JSON.stringify(peer.received.filter((f) => f.kind === 3).map((f) => f.tick + ':' + f.payload).sort()) ===
-  JSON.stringify(me.sent.map((f) => f.tick + ':' + f.hash.toString(16)).sort());
+  JSON.stringify(me.sent.map((f) => f.tick + ':' + f.hash).sort());
 const pass = ok(host, client) && ok(client, host);
 console.log('WITNESS', pass ? 'PASS' : 'FAIL');
 console.log('host', JSON.stringify(host && (host.parseError || { done: host.done, peers: host.peers, error: host.error, received: host.received && host.received.length })));
