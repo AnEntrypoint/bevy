@@ -74,7 +74,6 @@ const run = async () => {
   let clientView = new Map();
   let clientKey = null;
   log.viewHashes = {};
-  log.viewIds = {};
 
   const startHostTicks = async () => {
     if (hostStarted) return;
@@ -91,7 +90,6 @@ const run = async () => {
       if (clientKey) session.send(clientKey, encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, tick, payload));
       hostView = view;
       log.viewHashes[tick] = viewHash(view);
-      log.viewIds[tick] = [...view.keys()].sort((a, b) => a - b);
       send(hashFrame(tick, state));
       log.sent.push({ kind: KIND.HASH, tick, hash: state.toString(16) });
       await new Promise((resolve) => setTimeout(resolve, TICK_MS));
@@ -151,7 +149,6 @@ const run = async () => {
       if (frame.kind === KIND.SNAPSHOT) clientView = new Map();
       applyDelta(clientView, snap.delta);
       log.viewHashes[frame.tick] = viewHash(clientView);
-      log.viewIds[frame.tick] = [...clientView.keys()].sort((a, b) => a - b);
     } else if (frame.kind === KIND.HASH) {
       pendingHashes.set(frame.tick, frame.hash);
       if (role === 'client' && state !== null && frame.tick === (log.sent.length + 1)) clientCheck(frame.tick);

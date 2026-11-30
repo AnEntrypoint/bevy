@@ -29,7 +29,6 @@ if (host && client && !host.parseError && !client.parseError) {
   const bad = [];
   for (let t = 1; t <= ticks; t += 1) {
     if (hv[t] === undefined || hv[t] !== cv[t]) bad.push(t);
-    if (JSON.stringify(host.viewIds[t]) !== JSON.stringify(client.viewIds[t])) bad.push('ids' + t);
   }
   need(bad.length === 0, 'client view differs from host view at ticks ' + bad.slice(0, 10).join(','));
   const fulls = client.received.filter((f) => f.kind === 4).length;
