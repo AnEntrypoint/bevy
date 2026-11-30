@@ -5,9 +5,9 @@ lane=${1:?usage: rts-capture-lane.sh <lane> [from-tick] [to-tick]}
 from=${2:-0}
 to=${3:-1280}
 out=${RTS_OUT:-/workspace/tmp/bevy/next/s3/capture}
-tree=$(git rev-parse --short HEAD)
+tree=${LANE_TREE:-$(git rev-parse --short HEAD)}
 built=$(cat "$out/wasm-ready" 2>/dev/null)
-if [ -z "$built" ] || ! git diff --quiet "$built" HEAD -- wasm-rts src vendor testdata web/wasm-rts; then
+if [ -z "$built" ] || ! git diff --quiet "$built" "$tree" -- wasm-rts src vendor testdata web/wasm-rts; then
   echo CAPTURE_REFUSED wasm built on ${built:-nothing} does not match $tree in the render inputs
   exit 3
 fi
