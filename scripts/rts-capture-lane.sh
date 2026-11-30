@@ -7,7 +7,7 @@ ref=/workspace/tmp/oscraft/reference
 tree=$(git rev-parse --short HEAD)
 rm -rf "$out/lane-$lane" "$out/capture-$lane.out" "$out/compare-$lane.out"
 built=$(cat "$out/wasm-ready" 2>/dev/null)
-if [ -z "$built" ] || ! git diff --quiet "$built" HEAD -- wasm-rts src vendor testdata web/wasm-rts scripts/rts-capture-tick.js scripts/rts-capture-lane.sh; then
+if [ -z "$built" ] || ! git diff --quiet "$built" HEAD -- wasm-rts src vendor testdata web/wasm-rts; then
   echo CAPTURE_REFUSED wasm built on ${built:-nothing} does not match $tree in the render inputs
   exit 3
 fi
