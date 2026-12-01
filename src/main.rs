@@ -7,6 +7,8 @@ mod features;
 #[cfg(test)]
 mod games;
 mod s1;
+mod shell;
+mod net;
 mod features_ecs;
 #[cfg(test)]
 mod fire_stage_map;
