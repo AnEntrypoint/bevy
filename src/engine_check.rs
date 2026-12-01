@@ -72,8 +72,15 @@ pub fn check_case(case: &Case) -> CaseReport {
         let last = *oracle.keys().last().ok_or("no oracle rows")?;
         let checkpoints: BTreeMap<u32, u64> = recording.checks.iter().copied().collect();
         let mut world: EngineWorld = load_native(case.image, case.rules, recording.header.max_units)?;
-        report.start_mismatch = oracle.get(&0).is_none_or(|&h| h != world.hash());
         let mut commands = recording.commands.iter().peekable();
+        while let Some(cmd) = commands.peek() {
+            if cmd.tick != 0 {
+                break;
+            }
+            apply_replay_command(&mut world, &cmd.tokens).map_err(|e| format!("tick 0: {e}"))?;
+            commands.next();
+        }
+        report.start_mismatch = oracle.get(&0).is_none_or(|&h| h != world.hash());
         while world.tick_number() < last {
             let now = world.tick_number();
             while let Some(cmd) = commands.peek() {

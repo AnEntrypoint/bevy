@@ -540,6 +540,9 @@ pub fn state_hash_trace(w: &EngineWorld) -> Trace {
 #[cfg(test)]
 mod trace_tests {
     use super::state_hash_trace;
+    use crate::engine::adapter::{apply_replay_command, load_native};
+    use crate::engine::replay::Recording;
+    use crate::shell::seam::Engine;
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -551,7 +554,24 @@ mod trace_tests {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/duel-routes");
         let image = std::fs::read(format!("{root}/duel-routes.osdt")).expect("the duel image");
         let rules = std::fs::read_to_string(format!("{root}/attr_rules.txt")).expect("the rules");
-        let w = crate::engine::adapter::load_native(&image, &rules, 1024).expect("load the duel");
+        let steps: u32 = std::env::var("TRACE_STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let mut w = load_native(&image, &rules, 1024).expect("load the duel");
+        if steps > 0 {
+            let text = std::fs::read_to_string(format!("{root}/duel-routes.replay")).expect("the replay");
+            let rec = Recording::parse(&text).expect("parse the replay");
+            let mut commands = rec.commands.iter().peekable();
+            for _ in 0..steps {
+                let now = w.tick_number();
+                while let Some(cmd) = commands.peek() {
+                    if cmd.tick != now {
+                        break;
+                    }
+                    apply_replay_command(&mut w, &cmd.tokens).expect("apply the command");
+                    commands.next();
+                }
+                Engine::tick(&mut w, &[]).expect("tick");
+            }
+        }
         let mut out = String::new();
         for (label, bytes) in state_hash_trace(&w) {
             out.push_str(&format!("{label}\t{}\n", hex(&bytes)));
