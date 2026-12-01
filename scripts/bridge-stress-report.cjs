@@ -1,0 +1,15 @@
+const fs = require('fs');
+const s = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const h = s.host;
+const clients = s.clients;
+const hist = h.tickHist || [];
+const total = hist.reduce((a, b) => a + b, 0);
+const over = (ms) => hist.slice(ms + 1).reduce((a, b) => a + b, 0);
+console.log('host oracle rows', h.oracleRows, 'oracle mismatches', h.oracleMismatches, 'views differ', h.viewsDiffer);
+console.log('host ticks', h.tick, 'mean tick ms', (h.tickMsTotal / h.tick).toFixed(1), 'max', h.tickMsMax.toFixed(1));
+console.log('ticks over 62.5 ms', over(62), 'over 31.25 ms', over(31), 'of', total);
+console.log('clients: hash mismatches', clients.map(c => c.hashMismatches).join(','), 'view mismatches', clients.map(c => c.viewMismatches).join(','), 'oracle mismatches', clients.map(c => c.oracleMismatches).join(','));
+console.log('clients ticks', clients.map(c => c.clientTick).join(','), 'players', clients.map(c => c.player).join(','));
+const recs = h.peerDigests || [];
+console.log('host peer records', recs.length, 'bytes per second per peer', recs.map(r => Math.round(r.bytes / r.count * 16)).join(','));
+console.log('frames: fulls', h.fullFrames, 'deltas', h.deltaFrames);
