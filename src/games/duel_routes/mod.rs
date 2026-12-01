@@ -9,10 +9,13 @@ mod unit_rules_tests;
 #[cfg(test)]
 mod economy_tests;
 #[cfg(test)]
+mod engine_tests;
+#[cfg(test)]
 mod tests;
 
 mod clock;
 mod economy;
+mod engine;
 mod harvest;
 mod unit_rules;
 mod data;

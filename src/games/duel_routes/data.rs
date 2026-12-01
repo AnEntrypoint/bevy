@@ -3,6 +3,7 @@ pub const RULES: &str = include_str!("../../../testdata/duel-routes/attr_rules.t
 pub const REPLAY: &str = include_str!("../../../testdata/duel-routes/duel-routes.replay");
 pub const MOD_REPLAY: &str = include_str!("../../../testdata/duel-routes/duel-routes-mod.replay");
 pub const HASHES: &str = include_str!("../../../testdata/duel-routes/duel-routes.hashes");
+pub const MOD_HASHES: &str = include_str!("../../../testdata/duel-routes/duel-routes-mod.hashes");
 pub const TESTDATA_MODULES: &str = include_str!("../../../testdata/duel-routes/duel-routes-mod.modules");
 pub const TICK_RATE_HZ: f64 = 16.0;
 

@@ -1,4 +1,5 @@
 use replay::Command;
+use sim::Sim;
 
 pub const TICKS_PER_SECOND: u32 = 16;
 
@@ -24,4 +25,20 @@ impl ClockRules {
 pub fn set_clock(time: u32, rules: &ClockRules) -> Command {
     let phase = time % (rules.day + rules.night);
     Command::SetClock { night: phase >= rules.day, cycle: [phase, rules.day, rules.night] }
+}
+
+pub struct Clock {
+    rules: ClockRules,
+}
+
+impl Clock {
+    pub fn new(rules: ClockRules) -> Self {
+        Self { rules }
+    }
+
+    pub fn on_tick(&self, sim: &mut Sim, out: &mut Vec<Command>) {
+        let command = set_clock(sim.ticks(), &self.rules);
+        command.apply(sim);
+        out.push(command);
+    }
 }
