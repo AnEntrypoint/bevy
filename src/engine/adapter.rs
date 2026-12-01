@@ -8,6 +8,7 @@ pub fn load_native(image: &[u8], rules: &str, max_units: usize) -> Result<Engine
     let unit_names: Vec<(String, usize)> = cat.units.iter().enumerate().map(|(i, u)| (cat.name(u.name).to_owned(), i)).collect();
     let unit_count = cat.units.len();
     let mut w = EngineWorld::new(max_units, grid, cat);
+    super::load::place_units(&mut w)?;
     let lookup = |name: &str| unit_names.iter().find(|(n, _)| n == name).map(|(_, i)| *i);
     if !w.attributed.load(&lookup, unit_count, rules) {
         return Err("the rules text is refused".to_owned());

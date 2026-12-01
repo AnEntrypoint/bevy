@@ -62,6 +62,7 @@ pub mod api_items;
 pub mod api_rules;
 pub mod api_effects;
 pub mod api_units;
+pub mod load;
 pub mod spawn;
 pub mod buckets;
 pub mod native_hooks;
