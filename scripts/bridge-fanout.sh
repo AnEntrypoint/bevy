@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 2
+out=${RTS_OUT:-/workspace/tmp/bevy/next/s3/bridge-fanout}
+n=${BRIDGE_CLIENTS:-10}
+ticks=${BRIDGE_TICKS:-1280}
+pace=${BRIDGE_PACE:-0}
+deadline=${BRIDGE_DEADLINE:-900}
+relay_port=${BRIDGE_RELAY_PORT:-8120}
+page_port=${BRIDGE_PAGE_PORT:-8121}
+chrome_port=${BRIDGE_CHROME_PORT:-9340}
+mkdir -p "$out"
+rm -f "$out/witness.out" "$out/fanout-state.json" "$out/last-poll.txt"
+node scripts/nostr-relay.cjs $relay_port > "$out/relay.out" 2>&1 &
+relay=$!
+PORT=$page_port python3 scripts/serve-wasm.py > "$out/serve.out" 2>&1 &
+serve=$!
+/usr/lib/chromium/chromium.real --headless=new --no-sandbox --remote-debugging-port=$chrome_port --user-data-dir="$out/profile" about:blank > "$out/chrome.out" 2>&1 &
+chrome=$!
+for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:$page_port/web/bridge/index.html && curl -sf -o /dev/null http://127.0.0.1:$chrome_port/json/version && break; sleep 1; done
+ws=$(curl -s http://127.0.0.1:$chrome_port/json/version | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).webSocketDebuggerUrl))")
+sess=$(playwriter session new --direct "$ws" 2>&1 | sed -n 's/.*Session \([0-9]*\) created.*/\1/p')
+echo SESSION $sess >> "$out/witness.out"
+base="http://127.0.0.1:$page_port/web/bridge/index.html?relay=ws://127.0.0.1:$relay_port&room=fanout-$(date +%s%N)&ticks=$ticks&pace=$pace"
+open_page() {
+  playwriter -s "$sess" -e "state.logs = state.logs || {}; const p = await context.newPage(); state.$1 = p; await p.goto('$base&$2', {waitUntil:'commit', timeout: 8000}); console.log('OPENED $1');" 2>&1 | tail -1 >> "$out/witness.out"
+}
+open_page host "role=host"
+for i in $(seq 0 $((n - 1))); do open_page f$i "role=client&player=$((i % 2))"; done
+names="host"
+for i in $(seq 0 $((n - 1))); do names="$names f$i"; done
+read_side() {
+  playwriter -s "$sess" -e "const v = await state.$1.evaluate(() => JSON.stringify(window.__bridge ?? null)).catch((e) => 'EVAL_ERROR ' + e.message); console.log('BRIDGE_$1 ' + v);" 2>&1
+}
+for _ in $(seq 1 $deadline); do
+  : > "$out/last-poll.txt"
+  done_all=1
+  for nm in $names; do
+    r=$(read_side $nm)
+    echo "$r" >> "$out/last-poll.txt"
+    echo "$r" | grep -q '"done":true' || done_all=0
+  done
+  if [ "$done_all" = 1 ]; then break; fi
+  sleep 3
+done
+node -e "
+const fs = require('fs');
+const lines = fs.readFileSync('$out/last-poll.txt', 'utf8').split('\n');
+const parse = (tag) => {
+  const line = lines.find((l) => l.includes(tag + ' ')) || '';
+  const at = line.indexOf(tag + ' ');
+  if (at < 0) return { missing: true };
+  const text = line.slice(at + tag.length + 1).trim();
+  try { return JSON.parse(text); } catch (e) { return { parseError: String(e.message), raw: text.slice(0, 200) }; }
+};
+const clients = [];
+for (let i = 0; i < $n; i++) clients.push(parse('BRIDGE_f' + i));
+fs.writeFileSync('$out/fanout-state.json', JSON.stringify({ host: parse('BRIDGE_host'), clients }, null, 1));
+" 2>&1
+node scripts/bridge-fanout-check.cjs "$out/fanout-state.json" $ticks $n > "$out/witness.out.summary" 2>&1
+cat "$out/witness.out.summary"
+kill $relay $serve $chrome 2>/dev/null
+echo BRIDGE_FANOUT_DONE
