@@ -240,3 +240,10 @@ oscraft keeps: the hash walk, the canonical attribute encoding, the loader and p
 - filters.rs holds meets_filter and filter_bits (the sim's filter functions from rules.rs and aggro.rs); the sim's filters.rs itself is empty.
 - Missing EngineWorld pieces these files assume (not defined yet): fields obstacles, tree_guard, obstacle_cover, move_tree_half, move_tree_regrow, block_log (earlier), and the trigger state Fired and FIRED_CAP with AggroState.fired; methods spawn_at, set_heading, set_attributed_respawn, set_alliance, reject, bump_vision_generation (fog.rs); constants TRIGGER_IDLE, TRIGGER_ATTACKED, TRIGGER_SPAWNED, TRIGGER_ABILITY_READY, TRIGGER_DESTROYED and ACTION_USE_ABILITY (the sim's ACTION code 2 conflicts with bevy's ACTION_CODES = 2 in reader.rs); Refusal variants InvalidPlayer and InvalidCell.
 - Left for oscraft: the hash walk, the canonical attribute encoding, the loader and persistence.
+
+## Claim (bevy side, 2026-12-01 13:47): refusal enum and the command log, for the hash
+
+- bevy takes src/engine/refusal.rs: the full Refusal enum with the sim's 55 variants in the sim's declaration order and numbering (Unset = 0 through Locked = 54, repr(u8)), generated from the sim's rules.rs so no name is retyped; Default is Unset as in the sim; ALL_REFUSALS, REFUSAL_KINDS = 55, code() (the byte the hash walk writes for stats.last_refusal and the per-kind counts) and from_code().
+- bevy takes src/engine/command_log.rs: CommandLog with the order log as parallel arrays (tick, unit, kind, x, y, len, dropped; cap ORDER_LOG_CAP = 4096, no records while in a tick), the cast log (cap 1024) and the block log (cap 256), with the sim's append, drain and record accessors. It is held by EngineWorld as the field logs.
+- The proc log stays in SpellState, where the sim keeps it.
+- Oscraft: the hash walk reads logs and writes refusal bytes with Refusal::code(); the walk itself is still yours.
