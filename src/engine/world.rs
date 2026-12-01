@@ -7,6 +7,7 @@ use super::flow::Pool;
 use super::spell::SpellState;
 use super::aggro::AggroState;
 use super::attributes::AttributedState;
+use super::combat::swing::Swing;
 use super::grid::{Grid, DEFAULT_MAX_FIELDS};
 
 pub const MAX_PLAYERS: usize = 16;
@@ -163,6 +164,7 @@ pub struct EngineWorld {
     pub spell: SpellState,
     pub aggro: AggroState,
     pub attributed: AttributedState,
+    pub swing: Swing,
     pub slow_mul: Vec<i32>,
 
     pub vis: Vec<u8>,
@@ -314,6 +316,7 @@ impl EngineWorld {
             spell: SpellState::new(cap),
             aggro: AggroState::new(cap),
             attributed: AttributedState::new(cap),
+            swing: Swing::new(cap),
             channel_left: vec![0; cap],
             channel_ai: vec![-1; cap],
             channel_x: vec![0; cap],

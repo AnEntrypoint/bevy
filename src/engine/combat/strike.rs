@@ -60,3 +60,20 @@ pub fn strike_ready(w: &EngineWorld, i: usize, j: usize, visible: bool, detected
     let reach = (w.range_sq[i] as i64) << fixed::SHIFT;
     w.damage[i] > 0 && (can_target(w, i, j, visible, detected) || denies(w, i, j)) && strike_measure(w, i, j).1 <= reach
 }
+
+pub fn stamp_launch(w: &mut EngineWorld, i: usize, b: usize, point: i32) {
+    let now = w.ticks as i32;
+    let stamp = &mut w.strike_stamp[i];
+    if stamp.target == b as i32 && stamp.reach >= 0 && stamp.launch < 0 {
+        stamp.launch = now;
+        stamp.point = point;
+    }
+}
+
+pub fn stamp_land(w: &mut EngineWorld, i: usize, b: usize) {
+    let now = w.ticks as i32;
+    let stamp = &mut w.strike_stamp[i];
+    if stamp.target == b as i32 && stamp.launch >= 0 && stamp.land < 0 {
+        stamp.land = now;
+    }
+}
