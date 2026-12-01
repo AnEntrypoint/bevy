@@ -4,5 +4,6 @@ pub mod issue;
 pub mod damage;
 pub mod shields;
 pub mod strike;
+pub mod strike_damage;
 pub mod swing;
 pub mod targeting;
