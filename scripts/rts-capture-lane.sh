@@ -35,7 +35,7 @@ echo SESSION $sess
 captured=0
 expected=0
 call_tick() {
-  playwriter -s "$sess" -e "const OUT='$out'; const BASE='http://127.0.0.1:$port/web/wasm-rts/index.html'; const LANE='$lane'; const TICK=$1; const STEP='$2'; $(cat scripts/rts-capture-tick.js)" 2>&1
+  playwriter -s "$sess" -e "const EXTRA_QUERY='${RTS_EXTRA:-}'; const OUT='$out'; const BASE='http://127.0.0.1:$port/web/wasm-rts/index.html'; const LANE='$lane'; const TICK=$1; const STEP='$2'; $(cat scripts/rts-capture-tick.js)" 2>&1
 }
 for tick in $(seq "$from" 64 "$to"); do
   expected=$((expected+1))

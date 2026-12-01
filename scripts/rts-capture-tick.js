@@ -11,7 +11,7 @@ if (!state.cdp) {
 }
 const page = state.page;
 if (STEP === 'open') {
-  await page.goto(BASE + '?backend=webgl2&tick=' + TICK + '&lane=' + LANE + '&still=1', { waitUntil: 'commit', timeout: 8000 });
+  await page.goto(BASE + '?backend=webgl2&tick=' + TICK + '&lane=' + LANE + '&still=1' + (typeof EXTRA_QUERY === 'string' ? EXTRA_QUERY : ''), { waitUntil: 'commit', timeout: 8000 });
   console.log('OPENED ' + name);
 } else if (STEP === 'ready') {
   const ready = await page.evaluate(() => window.__rtsReady === true).catch(() => false);
