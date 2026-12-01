@@ -101,6 +101,8 @@ const run = async () => {
     log.applied = 0;
     log.refusedOwner = 0;
     log.refusedSim = 0;
+    log.orderLog = [];
+    log.checkpoints = [];
     for (let t = 1; t <= ticks; t += 1) {
       const started = performance.now();
       const batch = liveQueue.splice(0);
@@ -108,8 +110,10 @@ const run = async () => {
       for (const o of batch) {
         if (duel.owner(o.unit) !== o.player) { log.refusedOwner += 1; continue; }
         attempted.push(o);
-        if (duel.apply(o.unit, o.cmd, o.x, o.y)) log.applied += 1;
+        const ok = duel.apply(o.unit, o.cmd, o.x, o.y);
+        if (ok) log.applied += 1;
         else log.refusedSim += 1;
+        log.orderLog.push([duel.tick(), o.player, o.cmd, o.unit, o.x, o.y, ok ? 1 : 0]);
       }
       const at = duel.tick();
       duel.advance();
@@ -117,6 +121,8 @@ const run = async () => {
       const hash = duel.hash();
       log.tick = duel.tick();
       log.lastHash = hash;
+      log.finalHash = hash;
+      if (log.tick % 64 === 0) log.checkpoints.push([log.tick, hash]);
       hostDigest = fnvString(hostDigest, hash + ';');
       const hashBytes = hashFrame(duel.tick(), BigInt('0x' + hash));
       send(hashBytes);
