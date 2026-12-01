@@ -183,6 +183,9 @@ pub struct EngineWorld {
     pub ground: GroundState,
     pub stats: Stats,
     pub missiles: Missiles,
+    pub researched: Vec<u8>,
+    pub dest_id: Vec<u8>,
+    pub dest_step: Vec<u8>,
     pub props: Vec<Prop>,
     pub acquire: Vec<i32>,
     pub slow_mul: Vec<i32>,
@@ -221,6 +224,7 @@ impl EngineWorld {
         let cat_digest = super::digest::catalog_digest(&cat, &grid);
         let acquire = super::acquire::per_kind(&cat);
         let props_init = cat.props.clone();
+        let research_slots = cat.research.len() * MAX_PLAYERS;
         let xp_curve = cat.tune.xp_curve.clone();
         EngineWorld {
             grid,
@@ -347,6 +351,9 @@ impl EngineWorld {
             ground: GroundState::default(),
             stats: Stats::default(),
             missiles: Missiles::default(),
+            researched: vec![0; research_slots],
+            dest_id: vec![0; cap],
+            dest_step: vec![0; cap],
             props: props_init,
             acquire,
             channel_left: vec![0; cap],

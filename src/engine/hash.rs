@@ -1,4 +1,5 @@
 use super::digest::attr_bytes;
+use super::flow::pool_bytes;
 use super::world::{EngineWorld, DEFAULT_PERCENT};
 
 struct Fnv(u64);
@@ -43,10 +44,6 @@ pub struct ObstacleHash {
 }
 
 pub struct HashExtra<'a> {
-    pub pool: &'a [u8],
-    pub researched: &'a [u8],
-    pub dests_id: &'a [u8],
-    pub dests_step: &'a [u8],
     pub log_len: usize,
     pub log_dropped: u64,
     pub log_tick: &'a [u32],
@@ -58,14 +55,13 @@ pub struct HashExtra<'a> {
     pub move_tree_regrow: u32,
     pub tree_guard: i32,
     pub obstacles: &'a [ObstacleHash],
-    pub refusal_code: u8,
 }
 
 pub fn state_hash(w: &EngineWorld, x: &HashExtra) -> u64 {
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
     h.u64s(&[w.cat_digest, w.cap as u64]);
     h.bytes(&[u8::from(w.abil_on), u8::from(w.fog)]);
-    h.bytes(x.pool);
+    h.bytes(&pool_bytes(&w.paths));
     h.u64s(&[w.n as u64, w.head as u64, w.ticks as u64]);
     h.bytes(&[u8::from(w.night)]);
     h.u32s(&w.day_cycle);
@@ -102,8 +98,8 @@ pub fn state_hash(w: &EngineWorld, x: &HashExtra) -> u64 {
     h.u32s(&w.unit_credits);
     h.i32s(&w.hitters.id);
     h.u32s(&w.hitters.tick);
-    h.bytes(x.dests_id);
-    h.bytes(x.dests_step);
+    h.bytes(&w.dest_id);
+    h.bytes(&w.dest_step);
     h.i32s(&w.aggro.target);
     h.u32s(&w.aggro.until);
     h.u32s(&w.aggro.invuln_until);
@@ -310,7 +306,7 @@ pub fn state_hash(w: &EngineWorld, x: &HashExtra) -> u64 {
     h.i32s(&w.magic_keep);
     h.i32s(&w.damage_keep);
     h.i32s(&w.response_keep);
-    h.bytes(x.researched);
+    h.bytes(&w.researched);
     h.i32s(&w.attributed.home_x);
     h.i32s(&w.attributed.home_y);
     h.bytes(&w.attributed.waiting);
@@ -332,6 +328,6 @@ pub fn state_hash(w: &EngineWorld, x: &HashExtra) -> u64 {
     for c in st.refused_by {
         h.u64s(&[c as u64]);
     }
-    h.bytes(&[x.refusal_code]);
+    h.bytes(&[w.stats.last_refusal as u8]);
     h.0
 }

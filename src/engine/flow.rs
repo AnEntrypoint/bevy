@@ -433,3 +433,76 @@ fn destination(g: &Grid, cell: (i32, i32)) -> Option<(i32, i32)> {
         g.nearest_walkable(cell.0, cell.1, 8)
     }
 }
+
+fn put_u64(w: &mut Vec<u8>, x: u64) {
+    w.extend_from_slice(&x.to_le_bytes());
+}
+
+fn put_u32(w: &mut Vec<u8>, x: u32) {
+    w.extend_from_slice(&x.to_le_bytes());
+}
+
+fn put_i32(w: &mut Vec<u8>, x: i32) {
+    w.extend_from_slice(&x.to_le_bytes());
+}
+
+fn put_bool(w: &mut Vec<u8>, b: bool) {
+    w.push(u8::from(b));
+}
+
+fn put_i32s(w: &mut Vec<u8>, v: &[i32]) {
+    for &x in v {
+        put_i32(w, x);
+    }
+}
+
+fn put_u32s(w: &mut Vec<u8>, v: &[u32]) {
+    for &x in v {
+        put_u32(w, x);
+    }
+}
+
+fn put_list(w: &mut Vec<u8>, v: &[u32]) {
+    put_u64(w, v.len() as u64);
+    put_u32s(w, v);
+}
+
+fn put_field(w: &mut Vec<u8>, f: &Field) {
+    put_i32(w, f.goal_x);
+    put_i32(w, f.goal_y);
+    put_i32(w, f.want_x);
+    put_i32(w, f.want_y);
+    put_i32(w, f.b);
+    put_bool(w, f.building);
+    put_bool(w, f.ready);
+    put_i32s(w, &f.dist);
+    w.extend_from_slice(&f.dir);
+    w.extend_from_slice(&f.dir_next);
+    w.extend_from_slice(&f.settled);
+    put_list(w, &f.cur);
+    put_list(w, &f.n1);
+    put_list(w, &f.n2);
+}
+
+pub fn pool_bytes(p: &Pool) -> Vec<u8> {
+    let mut w = Vec::new();
+    put_u64(&mut w, p.owner.len() as u64);
+    put_u64(&mut w, p.round as u64);
+    put_u32(&mut w, p.tick_no);
+    put_u64(&mut w, p.budget as u64);
+    put_i32s(&mut w, &p.owner);
+    put_i32s(&mut w, &p.want_x);
+    put_i32s(&mut w, &p.want_y);
+    for &d in &p.dirty {
+        put_bool(&mut w, d);
+    }
+    put_u32s(&mut w, &p.age);
+    put_u32s(&mut w, &p.seen);
+    for f in &p.fields {
+        put_bool(&mut w, f.is_some());
+        if let Some(f) = f {
+            put_field(&mut w, f);
+        }
+    }
+    w
+}
