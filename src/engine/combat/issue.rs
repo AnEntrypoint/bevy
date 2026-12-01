@@ -132,3 +132,45 @@ pub fn order_attack(w: &mut EngineWorld, hook: &mut impl StrikeHook, i: usize, t
     Ok(())
 }
 
+
+pub fn attack_chase(w: &mut EngineWorld, hook: &mut impl StrikeHook, i: usize) {
+    use super::super::orders::{ORDER_HOLD, ORDER_STOP};
+    use super::super::orders::dispatch::approach_to;
+    use super::super::status::stunned as is_stunned;
+    use super::strike::strike_stop;
+    use super::targeting::{can_target, denies};
+    let t = w.attack_order[i];
+    if t >= 0 && (w.order_kind[i] == ORDER_STOP || w.order_kind[i] == ORDER_HOLD) {
+        w.attack_order[i] = -1;
+        return;
+    }
+    if t < 0 {
+        return;
+    }
+    let j = t as usize;
+    if j >= w.n || w.alive[j] == 0 {
+        w.attack_order[i] = -1;
+        return;
+    }
+    let (visible, detected) = hook.sees(w, i, j);
+    if !can_target(w, i, j, visible, detected) && !denies(w, i, j) {
+        w.attack_order[i] = -1;
+        return;
+    }
+    if w.hold_fire[i] != 0 || is_stunned(w, i) || w.channel_left[i] > 0 {
+        return;
+    }
+    if strike_ready(w, i, j, visible, detected) {
+        w.tgt_x[i] = w.pos_x[i];
+        w.tgt_y[i] = w.pos_y[i];
+        return;
+    }
+    if w.swing.busy(i) {
+        return;
+    }
+    let (sx, sy) = strike_stop(w, i, j);
+    if w.tgt_x[i] != sx || w.tgt_y[i] != sy {
+        approach_to(w, i, sx, sy);
+        super::super::inventory::touch(w, i);
+    }
+}

@@ -295,3 +295,7 @@ Pins: root Cargo.toml sim and replay stay until src/games/duel_routes, src/s1.rs
 - Also at validation: adapter.rs calls spawn_for as a bool, but the sim returns Option<usize>, and calls apply_research(&str, _) where the sim takes (usize, usize).
 - EFFECT_STAT is now pub(crate) for modapi; refuse and reject are on EngineWorld (refusal.rs), matching the sim's refuse counters.
 - Pins: not dropped. The root Cargo.toml sim and replay pins stay until src/games/duel_routes and src/s1.rs (oscraft-owned) and G4 are off the crates. wasm-duel and wasm-rts keep theirs: their migration waits on the engine becoming a bevy-optional crate.
+
+## Claim (oscraft side, 2026-12-02): tick steps and their ports
+
+- oscraft takes attack_chase (combat/issue.rs), advance_patrol and advance_follow (orders/dispatch.rs), the spatial buckets (buckets.rs: insert, members, rebucket, spawn insert), the fog refresh as bevy's fog vision_refresh(night_divisor) with the divisor from the rules text, and the full TickHooks implementation. Bevy keeps fog's own code and the steer, integrate and route functions in movement.rs.

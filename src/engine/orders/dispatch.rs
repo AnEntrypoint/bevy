@@ -199,3 +199,45 @@ pub fn order_all(w: &mut EngineWorld, player: u8, x: i32, y: i32) {
         }
     }
 }
+
+pub fn advance_patrol(w: &mut EngineWorld, i: usize) {
+    if w.order_kind[i] != super::ORDER_PATROL {
+        return;
+    }
+    let dx = w.tgt_x[i].wrapping_sub(w.pos_x[i]) as i64;
+    let dy = w.tgt_y[i].wrapping_sub(w.pos_y[i]) as i64;
+    let one = fixed::ONE as i64;
+    if dx * dx + dy * dy >= one * one {
+        return;
+    }
+    std::mem::swap(&mut w.tgt_x[i], &mut w.patrol_x[i]);
+    std::mem::swap(&mut w.tgt_y[i], &mut w.patrol_y[i]);
+    w.routed[i] = 0;
+}
+
+const FOLLOW_STATION_MILLI: i32 = 2000;
+
+pub fn advance_follow(w: &mut EngineWorld, i: usize) {
+    if w.order_kind[i] != ORDER_FOLLOW {
+        return;
+    }
+    let leader = w.follow_target[i];
+    let live = leader >= 0 && (leader as usize) < w.n && w.alive[leader as usize] != 0;
+    if !live {
+        w.follow_target[i] = -1;
+        w.order_kind[i] = ORDER_STOP;
+        w.tgt_x[i] = w.pos_x[i];
+        w.tgt_y[i] = w.pos_y[i];
+        w.routed[i] = 0;
+        touch(w, i);
+        return;
+    }
+    let (lx, ly) = (w.pos_x[leader as usize], w.pos_y[leader as usize]);
+    if super::queue::within_reach(w, i, lx, ly, FOLLOW_STATION_MILLI) {
+        w.tgt_x[i] = w.pos_x[i];
+        w.tgt_y[i] = w.pos_y[i];
+        w.routed[i] = 0;
+    } else {
+        approach_to(w, i, lx, ly);
+    }
+}
