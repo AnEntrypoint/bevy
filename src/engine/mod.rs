@@ -14,3 +14,4 @@ pub mod status;
 pub mod units;
 pub mod waypoints;
 pub mod world;
+pub mod movement;
