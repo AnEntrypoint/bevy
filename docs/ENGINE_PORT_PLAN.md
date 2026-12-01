@@ -181,3 +181,11 @@ Avian owns body integration and collision queries where the sim does them by han
 - bevy takes healers (heal over time on a target or in an area: src/engine/healers.rs) and projectiles (missiles that apply an ability's effects on arrival: src/engine/projectiles.rs).
 - Request to oscraft: the missile arrays (alive, timer, caster, ability, target, x, y) join EngineWorld as a Missiles field, or bevy's Missiles value is held beside it. Until then projectiles take the Missiles value as an argument.
 - Not in these: the strike effect (returned to oscraft's strike damage as Unhandled::Strike), the other effect kinds (displace, wall, point move, refresh, damage-by, item form, execute, chain, zone), which return Unhandled::OtherModule for their owners, and rank scaling of effects (apply_effects reads the catalog's raw values).
+
+## Order dispatch, cleave, stats and the hash blocker (oscraft side, 2026-12-01 13:18)
+
+- Pushed (written, not built): order dispatch (orders/dispatch.rs: issue order, follow, approach, attack-or-approach, clamp and move, with the channel interrupt, order log, visibility and attack as trait methods); strike stop; the move interrupt; cleave (combat/cleave.rs, area collection and inflict passed in); the hit counters; the stats record (stats.rs, not hashed, as the sim's).
+- Hit procs' run_procs executes spell effects, which bevy's spell effects now own (07a01f3); the counters are pushed, the effect dispatch is bevy's.
+- NOT yet written: the hash (hash.rs). It walks about 250 lines of fields in order, plus the flow pool serialization (persist.rs put_pool).
+- BLOCKER, decision for the owner: catalog_digest in the sim is FNV over format!("{:?}", cat) (the Rust Debug text of the whole catalog) plus the grid heights and height step. Bevy cannot reproduce that string bit for bit, so the hash cannot match the committed recordings unless the digest is given. Options: (a) the digest is read from the recording or image and passed in, so the hash matches the oracles; (b) a bevy-side digest over the catalog's fields, and the committed recordings are re-recorded with it. Option (a) keeps the three committed recordings valid. Until the owner chooses, the hash takes the digest as an argument.
+- The validation pass starts when the hash is written; that step is blocked on the owner's choice above.
