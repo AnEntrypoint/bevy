@@ -122,10 +122,7 @@ pub trait UnitStats {
     fn stat(&self, unit: usize, slot: usize) -> i32;
 }
 
-pub const S_HEALTH: usize = 0;
-pub const S_HEALTH_REGEN: usize = 1;
-pub const S_MANA: usize = 13;
-pub const S_MANA_REGEN: usize = 15;
+use super::spell::{S_HEALTH, S_SLOT_13, S_SLOT_15};
 
 pub const TICKS_PER_SECOND: u32 = 16;
 
@@ -235,14 +232,14 @@ pub fn unit_max_mana(ctx: &Ctx, u: usize, row: &AttrRow) -> i32 {
         return 0;
     }
     let base = ctx.table.kind_def(row.kind).map_or(0, |d| d.mana);
-    base + ctx.stats.stat(u, S_MANA)
+    base + ctx.stats.stat(u, S_SLOT_15)
 }
 
 pub fn unit_mana_regen_x100(ctx: &Ctx, u: usize, row: &AttrRow) -> i32 {
     if row.attributed.is_none() {
         return 0;
     }
-    ctx.table.kind_def(row.kind).map_or(0, |d| d.mana_regen) + ctx.stats.stat(u, S_MANA_REGEN)
+    ctx.table.kind_def(row.kind).map_or(0, |d| d.mana_regen) + ctx.stats.stat(u, S_SLOT_13)
 }
 
 pub fn apply_attr_stats(ctx: &Ctx, u: usize, row: &mut AttrRow) {
