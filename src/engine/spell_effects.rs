@@ -4,7 +4,7 @@ use super::combat::strike::dist2;
 use super::data::types::Effect;
 use super::fixed;
 use super::groups::group_died;
-use super::spell::{K_ATTACK, K_DOT, K_RESOURCE, K_STATUS, K_TIMED_STAT, SPELL_KIND_MASK, STATUS_ENDS_CHANNEL, STATUS_NO_RESIST, STATUS_PIERCES_IMMUNITY, STATUS_RECORDS_SOURCE, STATUS_SETS_SPEED, S_ARMOR, S_DAMAGE, S_LIFESTEAL, S_MAGIC_RESIST, S_SPELL_AMP, S_SPELL_LIFESTEAL, S_STATUS_RESIST, STAT_COUNT, TMOD_SLOTS, DOT_SLOTS};
+use super::spell::{K_ATTACK, K_DAMAGE_BY, K_DISPLACE, K_DOT, K_EXECUTE, K_ITEM_FORM, K_POINT_MOVE, K_REFRESH, K_RESOURCE, K_STATUS, K_TIMED_STAT, K_WALL, SPELL_KIND_MASK, STATUS_ENDS_CHANNEL, STATUS_NO_RESIST, STATUS_PIERCES_IMMUNITY, STATUS_RECORDS_SOURCE, STATUS_SETS_SPEED, S_ARMOR, S_DAMAGE, S_LIFESTEAL, S_MAGIC_RESIST, S_SPELL_AMP, S_SPELL_LIFESTEAL, S_STATUS_RESIST, STAT_COUNT, TMOD_SLOTS, DOT_SLOTS};
 use super::status::{self, BLIND, DEATH_PREVENTION, PHYSICAL_IMMUNE, STATUS_KINDS};
 use super::spell_runtime::{SpellHooks, SLOW_NONE};
 use super::world::{EngineWorld, MAX_PLAYERS};
@@ -313,6 +313,34 @@ impl EngineWorld {
                 if let Some(j) = recv {
                     self.resource_effect(caster, j, eff);
                 }
+                None
+            }
+            K_DISPLACE => {
+                self.displace_effect(caster, eff, tx, ty, target);
+                None
+            }
+            K_WALL => {
+                self.wall_effect(caster, eff, tx, ty);
+                None
+            }
+            K_POINT_MOVE => {
+                self.point_move_effect(caster, tx, ty);
+                None
+            }
+            K_REFRESH => {
+                self.refresh_effect(caster, eff);
+                None
+            }
+            K_DAMAGE_BY => {
+                self.damage_by_effect(caster, eff, target);
+                None
+            }
+            K_ITEM_FORM => {
+                self.item_form_effect(caster, eff);
+                None
+            }
+            K_EXECUTE => {
+                self.execute_effect(caster, eff, target);
                 None
             }
             other => Some(Unhandled::OtherModule(other)),

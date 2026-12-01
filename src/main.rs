@@ -7,6 +7,8 @@ mod features;
 #[cfg(test)]
 mod games;
 mod s1;
+mod engine;
+mod engine_check;
 mod shell;
 mod net;
 mod features_ecs;
@@ -161,6 +163,7 @@ fn main() {
     };
     match args.first().map(String::as_str) {
         Some("duel-s1") => std::process::exit(s1::run_all()),
+        Some("engine-check") => std::process::exit(engine_check::run_all()),
         Some("bench") => bench::run(number(1, 2000), number(2, 300)),
         Some("bench-phases") => bench::phases(number(1, 500), number(2, 300)),
         Some("bench-schedules") => bench::schedules(number(1, 500), number(2, 300)),
