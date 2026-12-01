@@ -28,6 +28,7 @@ pub mod units;
 pub mod waypoints;
 pub mod world;
 pub mod movement;
+pub mod movement_step;
 pub mod orders;
 pub mod movement_avian;
 pub mod economy;

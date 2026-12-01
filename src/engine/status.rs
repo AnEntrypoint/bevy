@@ -78,3 +78,26 @@ pub fn attack_period(w: &EngineWorld, i: usize) -> i32 {
 pub fn is_illusion(w: &EngineWorld, j: usize) -> bool {
     w.spell.ill_out.get(j).is_some_and(|&v| v != 0)
 }
+
+pub fn status_flag(w: &EngineWorld, code: usize) -> i32 {
+    w.spell.status_flags.get(code).copied().unwrap_or(0)
+}
+
+pub fn effective_speed(w: &EngineWorld, i: usize) -> i32 {
+    let sets_speed = (0..STATUS_KINDS).any(|k| status_left(w, i, k) > 0 && status_flag(w, k) & super::spell::STATUS_SETS_SPEED != 0);
+    if sets_speed {
+        let own = w.spell.hex_speed.get(i).copied().unwrap_or(0);
+        if own > 0 {
+            return fixed::from_milli(own);
+        }
+    }
+    let mul = slow_multiplier(w, i);
+    let boosted = (w.speed[i] as i64 + stat(w, i, super::spell::S_SPEED) as i64 * fixed::ONE as i64 / 1000)
+        * (100 + stat(w, i, super::spell::S_SPEED_PCT) as i64).max(0)
+        / 100;
+    let speed = if mul == SLOW_NONE { boosted as i32 } else { ((boosted * mul as i64) >> fixed::SHIFT) as i32 };
+    if w.speed[i] <= 0 {
+        return speed;
+    }
+    speed.max(w.speed_floor[i]).min(w.speed_cap[i])
+}
