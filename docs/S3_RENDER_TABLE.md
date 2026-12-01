@@ -22,9 +22,9 @@ The terrain term is at its floor for static textures. The evidence, from the ref
 
 So a flat colour at the reference mean is the best static terrain: rest-class MAE 8.17 at tick 64, which is the floor for this class. The remaining terrain error is per-frame noise, not content.
 
-## Units (open)
+## Units (open, small)
 
-The largest unit term is interior colour: at tick 64, interior unit pixels are (81, 92, 64) in ours against (63, 74, 69) in the reference. Ours is warmer and greener. The scene's ambient light is set on the camera as a component, which the 0.20 renderer does not apply, so the ground is lit by the default global ambient (white, brightness 80) plus the directional light. The fix under test is a cooler GlobalAmbientLight.
+Units are 0.24% of pixels and about 0.1 of the overall error. The interior colour is warm and green against the reference: at tick 64, interior unit pixels are about (78, 88, 70) in ours against (60, 71, 73) in the reference. Moving the ambient light to a cooler global resource (commit acd4242) did not move it (silhouette MAE 43.1 against 42.9 before), though the overall improved by 0.02 from the ground. Lead: the unit materials or their textures, not the light. The glTF base-colour textures are loaded (external PNG for the obelisks), so the next check is the texture sampling and material parameters of the unit models against oscraft's own unit rendering.
 
 ## Stage status
 

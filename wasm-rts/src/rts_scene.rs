@@ -9,11 +9,11 @@ use std::collections::HashMap;
 #[path = "../../src/rts/capture.rs"]
 mod capture;
 
-const IMAGE: &[u8] = include_bytes!("../../testdata/rts/duel-routes.osdt");
-const RULES: &str = include_str!("../../testdata/rts/attr_rules.txt");
-const ORDERS: &str = include_str!("../../testdata/rts/oscraft-duel-routes.orders");
+const IMAGE: &[u8] = include_bytes!("../../testdata/duel-routes/duel-routes.osdt");
+const RULES: &str = include_str!("../../testdata/duel-routes/attr_rules.txt");
+const REPLAY: &str = include_str!("../../testdata/duel-routes/duel-routes.replay");
 const PROP_SIZES: &str = include_str!("../../testdata/rts/prop_sizes.json");
-const MAX_UNITS: usize = 1024;
+const MAX_UNITS: usize = replay::duel::MAX_UNITS;
 const MODEL_FALLBACK_SIZE: f32 = 1.8;
 const SETTLE_FRAMES: u32 = 10;
 const AMBIENT_BRIGHTNESS: f32 = 80.0;
@@ -35,56 +35,30 @@ const MODEL_FOR_KIND: [(&str, &str); 4] = [
 pub struct Request {
     pub tick: u32,
     pub lane: Option<f64>,
+    pub fog_player: Option<u8>,
 }
 
 pub fn request() -> Option<Request> {
     let tick = query_value("tick")?.parse().ok()?;
     let lane = query_value("lane").and_then(|lane| if lane == "all" { None } else { lane.parse().ok() });
-    Some(Request { tick, lane })
+    let fog_player = (query_value("fog").as_deref() == Some("1")).then_some(1);
+    Some(Request { tick, lane, fog_player })
 }
 
-struct Order {
-    tick: u32,
-    player: u8,
-    x: i32,
-    y: i32,
-}
-
-fn parse_orders() -> Vec<Order> {
-    ORDERS
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            assert_eq!(fields[1], "order_all", "rts orders: {line}");
-            Order {
-                tick: fields[0].parse().expect("order tick"),
-                player: fields[2].parse().expect("order player"),
-                x: fields[3].parse().expect("order x"),
-                y: fields[4].parse().expect("order y"),
-            }
-        })
-        .collect()
-}
-
-fn sim_at(tick: u32) -> sim::Sim {
-    let mut sim = sim::load(IMAGE, MAX_UNITS).expect("rts image");
-    assert!(sim.set_attr_rules_text(RULES), "rts rules refused");
-    let orders = parse_orders();
-    let mut next = 0;
+fn replay_at(tick: u32) -> sim::Sim {
+    let mut sim = sim::load(IMAGE, MAX_UNITS).expect("duel-routes image");
+    assert!(sim.set_attr_rules_text(RULES), "duel-routes rules refused");
+    let recording = replay::Recording::parse(REPLAY).expect("duel-routes replay parses");
+    let mut player = replay::Replayer::new(recording, &sim).expect("duel-routes replay starts");
     while sim.ticks() < tick {
-        while next < orders.len() && orders[next].tick <= sim.ticks() {
-            sim.order_all(orders[next].player, orders[next].x, orders[next].y);
-            next += 1;
-        }
-        sim.tick();
+        player.step(&mut sim).expect("duel-routes replay steps");
     }
     sim
 }
 
-fn units_of(sim: &sim::Sim) -> Vec<(capture::Unit, String)> {
+fn units_of(sim: &sim::Sim, fog_player: Option<u8>) -> Vec<(capture::Unit, String)> {
     (0..sim.count())
-        .filter(|&i| sim.alive(i))
+        .filter(|&i| sim.alive(i) && fog_player.is_none_or(|p| sim.visible(p, i)))
         .map(|i| {
             let (x, z) = sim.position_fixed(i);
             let unit = capture::Unit { id: i, x: f64::from(x) / f64::from(sim::fixed::ONE), z: f64::from(z) / f64::from(sim::fixed::ONE) };
@@ -155,8 +129,8 @@ fn spawn_units(mut commands: Commands, frame: Res<Frame>, mut done: Local<bool>)
         return;
     }
     *done = true;
-    let sim = sim_at(frame.request.tick);
-    for (unit, kind) in units_of(&sim) {
+    let sim = replay_at(frame.request.tick);
+    for (unit, kind) in units_of(&sim, frame.request.fog_player) {
         if frame.request.lane.is_some_and(|lane| (unit.z - lane).abs() > capture::LANE_REACH) {
             continue;
         }
@@ -300,8 +274,8 @@ fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: 
 pub fn add(app: &mut App, request: Request) {
     app.insert_resource(ClearColor(Color::srgb(SKY.0, SKY.1, SKY.2)));
     app.insert_resource(GlobalAmbientLight { color: Color::srgb(AMBIENT_TINT.0, AMBIENT_TINT.1, AMBIENT_TINT.2), brightness: AMBIENT_BRIGHTNESS, ..default() });
-    let sim = sim_at(request.tick);
-    let units: Vec<capture::Unit> = units_of(&sim).into_iter().map(|(unit, _)| unit).collect();
+    let sim = replay_at(request.tick);
+    let units: Vec<capture::Unit> = units_of(&sim, None).into_iter().map(|(unit, _)| unit).collect();
     let lane = capture::lane_units(&units, request.lane);
     let fit = capture::capture_fit(&lane).expect("lane fit");
     app.insert_resource(Frame { request, fit, frames: 0, reported: false })
