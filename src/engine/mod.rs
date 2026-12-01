@@ -22,6 +22,7 @@ pub mod replay;
 pub mod spell;
 pub mod stats;
 pub mod status;
+pub mod tick;
 pub mod timed_life;
 pub mod units;
 pub mod waypoints;
