@@ -77,6 +77,10 @@ struct Frame {
     fit: capture::Fit,
     frames: u32,
     reported: bool,
+    sim_ticks: u32,
+    hash: u64,
+    alive: usize,
+    all_units: usize,
 }
 
 #[derive(Component)]
@@ -210,7 +214,7 @@ fn report_ready(mut frame: ResMut<Frame>, units: Query<(Entity, &RtsUnit)>, came
         let window = web_sys::window().expect("window");
         let _ = js_sys::Reflect::set(&window, &"__rtsReady".into(), &true.into());
         let boxes = unit_boxes(&units, &cameras, &meshes);
-        let state = format!("{{\"tick\":{},\"distance\":{},\"units\":{},\"boxes\":[{}]}}", frame.request.tick, frame.fit.distance, expected, boxes);
+        let state = format!("{{\"tick\":{},\"sim_ticks\":{},\"hash\":\"{:016x}\",\"alive\":{},\"all_units\":{},\"in_lane\":{},\"distance\":{},\"units\":{},\"boxes\":[{}]}}", frame.request.tick, frame.sim_ticks, frame.hash, frame.alive, frame.all_units, expected, frame.fit.distance, expected, boxes);
         let _ = js_sys::Reflect::set(&window, &"__rtsState".into(), &state.into());
     }
 }
@@ -278,7 +282,11 @@ pub fn add(app: &mut App, request: Request) {
     let units: Vec<capture::Unit> = units_of(&sim, None).into_iter().map(|(unit, _)| unit).collect();
     let lane = capture::lane_units(&units, request.lane);
     let fit = capture::capture_fit(&lane).expect("lane fit");
-    app.insert_resource(Frame { request, fit, frames: 0, reported: false })
+    let hash = sim.state_hash();
+    let sim_ticks = sim.ticks();
+    let alive = sim.alive_count();
+    let all_units = units_of(&sim, None).len();
+    app.insert_resource(Frame { request, fit, frames: 0, reported: false, sim_ticks, hash, alive, all_units })
         .add_systems(Startup, setup)
         .add_systems(Update, (spawn_units, attach_models, fit_models, report_ready).chain());
 }
