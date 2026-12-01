@@ -17,7 +17,7 @@ const room = params.get('room') || 'witness';
 const ticks = Number(params.get('ticks') || 1280);
 const pace = Number(params.get('pace') || 0);
 const seedParam = BigInt(params.get('seed') || '20261130');
-const MY_PLAYER = role === 'host' ? 0 : 1;
+const MY_PLAYER = role === 'host' ? 0 : Number(params.get('player') ?? 1);
 const FULL_EVERY = 20;
 const HOST_START_MS = 3000;
 const FNV_OFFSET = 0xcbf29ce484222325n;
@@ -41,7 +41,7 @@ const viewHash = (view) => {
 const toView = (json) => new Map(JSON.parse(json).map(([id, x, y, hp, owner]) => [id, { id, x, y, hp, owner }]));
 
 const log = {
-  role, ticks, player: MY_PLAYER, tick: 0, peers: 0, peerKeys: [], done: false, error: null,
+  role, ticks, player: role === 'host' ? 0 : MY_PLAYER, tick: 0, peers: 0, peerKeys: [], done: false, error: null,
   oracleRows: 0, oracleMismatches: 0, hashMismatches: 0, viewMismatches: 0,
   digest: null, lastHash: null, fullFrames: 0, deltaFrames: 0, clientTick: 0,
   viewDigest: null, otherViewDigest: null, viewsDiffer: 0, joins: 0, joinTick: null,
@@ -118,7 +118,7 @@ const run = async () => {
     const firstPeer = [...peers.values()][0];
     log.viewDigest = firstPeer ? firstPeer.digest.toString(16) : null;
     log.viewCount = firstPeer ? firstPeer.count : 0;
-    log.peerDigests = [...peers.values()].map((p) => ({ player: p.player, count: p.count }));
+    log.peerDigests = [...peers.values()].map((p) => ({ player: p.player, count: p.count, digest: p.digest.toString(16) }));
     log.otherViewDigest = ownViewDigest.toString(16);
     log.digest = hostDigest.toString(16);
     log.fullFrames = [...peers.values()].reduce((n, p) => n + p.fulls, 0);
@@ -154,15 +154,16 @@ const run = async () => {
     }
     log.peerKeys = [...peers.keys()];
     log.peers = peers.size;
-    send(helloFrame(MY_PLAYER === 0 ? 0 : 1, seedParam));
+    send(helloFrame(role === 'host' ? 0 : MY_PLAYER, seedParam));
   });
 
   session.addEventListener('data', (event) => {
     const frame = decodeFrame(new Uint8Array(event.detail.data));
+    const fromKey = event.detail?.peerPubkey;
     if (frame.kind === KIND.HELLO) {
       if (frame.protocol !== PROTOCOL) { log.error = 'protocol mismatch ' + frame.protocol; return; }
       if (role === 'host') {
-        const peer = [...peers.values()][0];
+        const peer = peers.get(event.detail?.peerPubkey) ?? [...peers.values()].find((p) => p.player === undefined);
         if (peer) peer.player = frame.role === 1 ? 1 : 0;
         log.peerRole = frame.role;
         if (!hostStarted) setTimeout(hostRun, HOST_START_MS);
