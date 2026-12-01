@@ -707,6 +707,7 @@ dependencies = [
  "meshopt",
  "noise",
  "png",
+ "replay",
  "rquickjs",
  "ruzstd",
  "serde",
@@ -6835,6 +6836,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "replay"
+version = "0.1.0"
+source = "git+https://github.com/lanmower/oscraft?rev=62d1729b050b12cc7417ce9631bddbb0e6916bdf#62d1729b050b12cc7417ce9631bddbb0e6916bdf"
+dependencies = [
+ "sim",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7267,7 +7276,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 [[package]]
 name = "sim"
 version = "0.1.0"
-source = "git+https://github.com/lanmower/oscraft?rev=801d65f73d3b230c82196baa3a46f241138da4dc#801d65f73d3b230c82196baa3a46f241138da4dc"
+source = "git+https://github.com/lanmower/oscraft?rev=62d1729b050b12cc7417ce9631bddbb0e6916bdf#62d1729b050b12cc7417ce9631bddbb0e6916bdf"
 
 [[package]]
 name = "simba"
