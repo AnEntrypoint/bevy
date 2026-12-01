@@ -1,6 +1,8 @@
+pub mod astar;
 pub mod attributes;
 pub mod data;
 pub mod fixed;
+pub mod flow;
 pub mod fog;
 pub mod grid;
 pub mod inventory;
