@@ -303,6 +303,7 @@ const run = async () => {
         for (const o of frame.orders) liveQueue.push({ ...o, player: peer?.player ?? -1 });
         return true;
       }
+      if (hostKey === null) hostKey = key;
       if (key !== hostKey) return true;
       if (!gotFrames) { gotFrames = true; clearInterval(helloTimer); }
       while (duel.tick() < frame.tick) advanceClient();
