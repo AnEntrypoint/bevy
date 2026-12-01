@@ -32,32 +32,7 @@ impl Fnv {
     }
 }
 
-pub struct ObstacleHash {
-    pub x0: i32,
-    pub y0: i32,
-    pub w: i32,
-    pub h: i32,
-    pub prop: i32,
-    pub until: u32,
-    pub alive: bool,
-    pub temp: bool,
-}
-
-pub struct HashExtra<'a> {
-    pub log_len: usize,
-    pub log_dropped: u64,
-    pub log_tick: &'a [u32],
-    pub log_unit: &'a [i32],
-    pub log_kind: &'a [u8],
-    pub log_x: &'a [i32],
-    pub log_y: &'a [i32],
-    pub move_tree_half: i32,
-    pub move_tree_regrow: u32,
-    pub tree_guard: i32,
-    pub obstacles: &'a [ObstacleHash],
-}
-
-pub fn state_hash(w: &EngineWorld, x: &HashExtra) -> u64 {
+pub fn state_hash(w: &EngineWorld) -> u64 {
     let mut h = Fnv(0xcbf2_9ce4_8422_2325);
     h.u64s(&[w.cat_digest, w.cap as u64]);
     h.bytes(&[u8::from(w.abil_on), u8::from(w.fog)]);
@@ -66,12 +41,13 @@ pub fn state_hash(w: &EngineWorld, x: &HashExtra) -> u64 {
     h.bytes(&[u8::from(w.night)]);
     h.u32s(&w.day_cycle);
     h.u64s(&[w.rng]);
-    h.u64s(&[x.log_len as u64, x.log_dropped]);
-    h.u32s(&x.log_tick[..x.log_len]);
-    h.i32s(&x.log_unit[..x.log_len]);
-    h.bytes(&x.log_kind[..x.log_len]);
-    h.i32s(&x.log_x[..x.log_len]);
-    h.i32s(&x.log_y[..x.log_len]);
+    let log = &w.logs;
+    h.u64s(&[log.order_len as u64, log.order_dropped]);
+    h.u32s(&log.order_tick[..log.order_len]);
+    h.i32s(&log.order_unit[..log.order_len]);
+    h.bytes(&log.order_kind[..log.order_len]);
+    h.i32s(&log.order_x[..log.order_len]);
+    h.i32s(&log.order_y[..log.order_len]);
     let s = &w.spell;
     for table in [
         &s.upg, &s.smod, &s.applied, &s.tmod_code, &s.tmod_amt, &s.tmod_left, &s.tmod_key, &s.dot_src, &s.dot_key,
@@ -170,14 +146,14 @@ pub fn state_hash(w: &EngineWorld, x: &HashExtra) -> u64 {
         h.i32s(&w.turn_step);
         h.i32s(&w.heading);
     }
-    if x.move_tree_half >= 0 {
-        h.i32s(&[x.move_tree_half]);
-        h.u32s(&[x.move_tree_regrow]);
+    if w.move_tree_half >= 0 {
+        h.i32s(&[w.move_tree_half]);
+        h.u32s(&[w.move_tree_regrow]);
     }
-    if !x.obstacles.is_empty() {
-        h.u64s(&[x.obstacles.len() as u64]);
-        h.i32s(&[x.tree_guard]);
-        for o in x.obstacles {
+    if !w.obstacles.is_empty() {
+        h.u64s(&[w.obstacles.len() as u64]);
+        h.i32s(&[w.tree_guard]);
+        for o in &w.obstacles {
             h.i32s(&[o.x0, o.y0, o.w, o.h, o.prop]);
             h.u32s(&[o.until]);
             h.bytes(&[u8::from(o.alive), u8::from(o.temp)]);
@@ -328,6 +304,6 @@ pub fn state_hash(w: &EngineWorld, x: &HashExtra) -> u64 {
     for c in st.refused_by {
         h.u64s(&[c as u64]);
     }
-    h.bytes(&[w.stats.last_refusal as u8]);
+    h.bytes(&[w.stats.last_refusal.code()]);
     h.0
 }

@@ -72,3 +72,60 @@ pub fn route_len(routes: &[Route], player: u8, id: u8) -> usize {
 pub fn route_point(routes: &[Route], player: u8, id: u8, step: usize) -> (i32, i32) {
     waypoint_at(routes, player, id, step).map_or((0, 0), |(x, y, _)| (x, y))
 }
+
+use super::combat::strike::dist2;
+use super::orders::dispatch::{issue_order_kind, OrderEffects};
+use super::orders::ORDER_ATTACK_MOVE;
+use super::world::EngineWorld;
+
+pub const REQUEST_CAP: usize = 1024;
+
+pub fn waypoint_clear(w: &mut EngineWorld, i: usize) {
+    w.dest_id[i] = 0;
+    w.dest_step[i] = 0;
+}
+
+pub fn request_destination(w: &mut EngineWorld, i: usize, player: u8) {
+    if w.dest_requests.len() < REQUEST_CAP {
+        w.dest_requests.push((i as u32, player));
+    }
+}
+
+pub fn take_destination_requests(w: &mut EngineWorld) -> Vec<(usize, u8)> {
+    std::mem::take(&mut w.dest_requests).into_iter().map(|(u, p)| (u as usize, p)).collect()
+}
+
+pub fn walk_waypoint(w: &mut EngineWorld, fx: &mut impl OrderEffects, i: usize) {
+    let id = w.dest_id[i];
+    if id == 0 {
+        return;
+    }
+    let step = w.dest_step[i] as usize;
+    let player = w.player[i];
+    let Some((x, y, last)) = waypoint_at(&w.cat.routes, player, id, step) else {
+        waypoint_clear(w, i);
+        return;
+    };
+    if w.order_kind[i] != ORDER_ATTACK_MOVE || w.tgt_x[i] != x || w.tgt_y[i] != y {
+        waypoint_clear(w, i);
+        return;
+    }
+    let reach = fixed_from_milli(w.attributed.rules.waypoint_reach_milli) as i64;
+    if dist2(w.pos_x[i], w.pos_y[i], x, y) > reach * reach {
+        return;
+    }
+    if last {
+        waypoint_clear(w, i);
+        request_destination(w, i, player);
+        return;
+    }
+    if let Some((nx, ny, _)) = waypoint_at(&w.cat.routes, player, id, step + 1) {
+        if issue_order_kind(w, fx, i, ORDER_ATTACK_MOVE, nx, ny).is_ok() {
+            w.dest_step[i] = (step + 1) as u8;
+        }
+    }
+}
+
+fn fixed_from_milli(m: i32) -> i32 {
+    super::fixed::from_milli(m)
+}

@@ -24,7 +24,7 @@ impl Default for Stats {
             casts: 0,
             casts_refused: 0,
             refused_by: [0; REFUSAL_KINDS],
-            last_refusal: Refusal::NoTarget,
+            last_refusal: Refusal::Unset,
             buffs_dropped: 0,
             summoned: 0,
             missiles_lost: 0,
