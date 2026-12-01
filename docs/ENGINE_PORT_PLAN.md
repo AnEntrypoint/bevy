@@ -47,3 +47,11 @@ Avian owns body integration and collision queries where the sim does them by han
 - duel-routes.hashes (sim-only), duel-routes-mod.hashes (mod-hosted), production-routes-mod.hashes and stress-routes.hashes: every tick.
 - A bot-filled match: recorded, then replayed with the same hashes.
 - Build: cargo build of the bevy app with no dependency on oscraft crates.
+
+## Status note (bevy side, 2026-12-01 11:50)
+
+- Step 7 (vision and fog): src/engine/fog.rs, over grid.rs and units.rs (FogUnit built from the components), with the Relations trait for hostility and invisibility. Written, not built.
+- Step 8 (attributes), part one: src/engine/attributes.rs, the definition and rules-text parsers with tests against testdata. Per-unit attribute state waits on components.
+- Step 9 (production): src/engine/production.rs, the training queues, capacity, research and spawn, over UnitRow built from units.rs components. It emits Out commands (AddResources, Spawn, ApplyResearch, SetResearch) for the world to apply. The rally point is carried in Spawn: the world must assert on it as the native module did (a rally needs the queued-command port).
+- units.rs gains Train (kind, left), TrainHold and ResearchJob (research, left). These are components added by bevy; oscraft should not rename them without a note here.
+- Not moved: src/games/duel_routes/production.rs (oscraft's Lua-module port) stays as it is.
