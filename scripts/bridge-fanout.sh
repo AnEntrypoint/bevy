@@ -9,6 +9,7 @@ deadline=${BRIDGE_DEADLINE:-900}
 relay_port=${BRIDGE_RELAY_PORT:-8120}
 page_port=${BRIDGE_PAGE_PORT:-8121}
 chrome_port=${BRIDGE_CHROME_PORT:-9340}
+host_chrome_port=${BRIDGE_HOST_CHROME_PORT:-9341}
 mkdir -p "$out"
 rm -f "$out/witness.out" "$out/fanout-state.json" "$out/last-poll.txt"
 node scripts/nostr-relay.cjs $relay_port > "$out/relay.out" 2>&1 &
@@ -17,20 +18,25 @@ PORT=$page_port python3 scripts/serve-wasm.py > "$out/serve.out" 2>&1 &
 serve=$!
 /usr/lib/chromium/chromium.real --headless=new --no-sandbox --remote-debugging-port=$chrome_port --user-data-dir="$out/profile" about:blank > "$out/chrome.out" 2>&1 &
 chrome=$!
-for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:$page_port/web/bridge/index.html && curl -sf -o /dev/null http://127.0.0.1:$chrome_port/json/version && break; sleep 1; done
+/usr/lib/chromium/chromium.real --headless=new --no-sandbox --remote-debugging-port=$host_chrome_port --user-data-dir="$out/profile-host" about:blank > "$out/chrome-host.out" 2>&1 &
+chrome_host=$!
+for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:$page_port/web/bridge/index.html && curl -sf -o /dev/null http://127.0.0.1:$chrome_port/json/version && curl -sf -o /dev/null http://127.0.0.1:$host_chrome_port/json/version && break; sleep 1; done
 ws=$(curl -s http://127.0.0.1:$chrome_port/json/version | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).webSocketDebuggerUrl))")
 sess=$(playwriter session new --direct "$ws" 2>&1 | sed -n 's/.*Session \([0-9]*\) created.*/\1/p')
-echo SESSION $sess >> "$out/witness.out"
+ws_host=$(curl -s http://127.0.0.1:$host_chrome_port/json/version | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).webSocketDebuggerUrl))")
+sess_host=$(playwriter session new --direct "$ws_host" 2>&1 | sed -n 's/.*Session \([0-9]*\) created.*/\1/p')
+echo SESSION $sess HOST_SESSION $sess_host >> "$out/witness.out"
 base="http://127.0.0.1:$page_port/web/bridge/index.html?relay=ws://127.0.0.1:$relay_port&room=fanout-$(date +%s%N)&ticks=$ticks&pace=$pace"
+session_for() { if [ "$1" = host ]; then echo "$sess_host"; else echo "$sess"; fi; }
 open_page() {
-  playwriter -s "$sess" -e "state.logs = state.logs || {}; const p = await context.newPage(); state.$1 = p; await p.goto('$base&$2', {waitUntil:'commit', timeout: 8000}); console.log('OPENED $1');" 2>&1 | tail -1 >> "$out/witness.out"
+  playwriter -s "$(session_for $1)" -e "state.logs = state.logs || {}; const p = await context.newPage(); state.$1 = p; await p.goto('$base&$2', {waitUntil:'commit', timeout: 8000}); console.log('OPENED $1');" 2>&1 | tail -1 >> "$out/witness.out"
 }
 open_page host "role=host&expect=$n"
 for i in $(seq 0 $((n - 1))); do open_page f$i "role=client&player=$((i % 2))"; done
 names="host"
 for i in $(seq 0 $((n - 1))); do names="$names f$i"; done
 read_side() {
-  playwriter -s "$sess" -e "const v = await state.$1.evaluate(() => JSON.stringify(window.__bridge ?? null)).catch((e) => 'EVAL_ERROR ' + e.message); console.log('BRIDGE_$1 ' + v);" 2>&1
+  playwriter -s "$(session_for $1)" -e "const v = await state.$1.evaluate(() => JSON.stringify(window.__bridge ?? null)).catch((e) => 'EVAL_ERROR ' + e.message); console.log('BRIDGE_$1 ' + v);" 2>&1
 }
 last_progress=
 last_change=$(date +%s)
@@ -65,4 +71,5 @@ fs.writeFileSync('$out/fanout-state.json', JSON.stringify({ host: parse('BRIDGE_
 node scripts/bridge-fanout-check.cjs "$out/fanout-state.json" $ticks $n > "$out/witness.out.summary" 2>&1
 cat "$out/witness.out.summary"
 kill $relay $serve $chrome 2>/dev/null
+kill $chrome_host 2>/dev/null
 echo BRIDGE_FANOUT_DONE
