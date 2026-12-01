@@ -117,6 +117,9 @@ Findings that rule causes out:
 
 Next lead: decode the external colormap PNG and the archer's material to a per-pixel base colour, compare it with the reference's implied base colour, then check whether the cast comes from the texture path (`asset_server.load` with default settings, which may apply a different colour space) or from the lit result.
 
+
+Per-channel ratio, ours to reference (tick 64, lane 4.5, from the per-model means above): character-archer R 1.05, G 1.16, B 2.07; arc-warden-skinned R 0.49, G 0.35, B 0.97. The warden, which uses an embedded texture, matches in blue and is darker in red and green. The archer, which uses the external colormap, is the one with the blue excess. Units use the same mesh shader as the ground (oscraft's mesh.frag: colour times (0.3 + 0.7 n.l shadow)), so the reference's unit shade has no separate path. Lead, narrowed: the archer's external texture path, colour space or sampling, rather than the light. Not yet tested: the reference's shadow term, and the archer's texture as the reference decodes it (colormap.ktx2, which this check did not decode).
+
 ## Stage status
 
 Not at floor yet: units (colour), see above. Terrain is at its recorded floor.
