@@ -24,7 +24,7 @@ Owner direction 2026-12-01 11:10: finish the complete port before any more build
 
 1. Engine world (src/engine/world.rs): the unit table as ECS components and the grid as a resource, with the field layout of sim/arrays.rs (pos, vel, tgt, hp, radius, speed, player, alive, kind, flying, blocked, routed, order_kind, dests, ...).
 2. Data (src/engine/data/): osdt reader into the catalog; attribute rules text; economy; starts.
-3. Hash (src/engine/hash.rs): the same fields, order and widths as sim/hash.rs state_hash (FNV over the same byte layout), so the oracle hashes stay comparable.
+3. Hash (src/engine/hash.rs): moved to after step 10. sim/hash.rs state_hash covers every subsystem (unit arrays, spells, stores, orders, aggro, grid, props, counters, ground items), so it can only be written once those exist. It keeps the same FNV layout and field order so the oracle hashes stay comparable.
 4. Pathing (src/engine/pathing/): pathfinding.rs (flow fields, request, unreachable_from), astar.rs, waypoints.rs, obstacles.rs. Avian is not needed for pathing (grid only).
 5. Movement (src/engine/movement.rs): steer, integrate, separate, face_move, with Avian bodies for the collision queries the sim does by hand (separation, footprint, clearance).
 6. Combat (src/engine/combat/): combat.rs, swing.rs, shields.rs, damage_by.rs, aggro.rs, acquire.rs.

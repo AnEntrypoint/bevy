@@ -1,4 +1,5 @@
 use super::super::fixed;
+use super::super::inventory::{ITEM_COMPONENTS, ITEM_STAT_COUNT};
 pub const NO_INDEX: u16 = u16::MAX;
 pub const FILTER_AIR: u32 = 1 << 1;
 pub const FILTER_STRUCTURE: u32 = 1 << 6;
@@ -277,4 +278,45 @@ pub struct Prop {
 
 pub fn cell_of(world: i32) -> i32 {
     fixed::to_int(world)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Item {
+    pub name: Name,
+    pub cost: i32,
+    pub stats: [i32; ITEM_STAT_COUNT],
+    pub ability: u16,
+    pub aura: u16,
+    pub components: [u16; ITEM_COMPONENTS],
+    pub flags: u16,
+    pub tier: u8,
+    pub tags: u8,
+    pub charges: u16,
+    pub stack_max: u16,
+    pub stock_max: u8,
+    pub stock_initial: u8,
+    pub stock_time_s: u16,
+    pub stock_start_s: u16,
+}
+
+impl Default for Item {
+    fn default() -> Self {
+        Item {
+            name: Name::default(),
+            cost: 0,
+            stats: [0; ITEM_STAT_COUNT],
+            ability: 0,
+            aura: NO_INDEX,
+            components: [0; ITEM_COMPONENTS],
+            flags: 0,
+            tier: 0,
+            tags: 0,
+            charges: 0,
+            stack_max: 0,
+            stock_max: 0,
+            stock_initial: 0,
+            stock_time_s: 0,
+            stock_start_s: 0,
+        }
+    }
 }
