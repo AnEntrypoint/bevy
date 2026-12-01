@@ -1,0 +1,80 @@
+use bevy::prelude::*;
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Slot(pub u32);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Position {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Velocity {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Target {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Owner(pub u8);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind(pub u32);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Radius(pub i32);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Health {
+    pub hp: i32,
+    pub max: i32,
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Alive;
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flying;
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Blocked(pub u8);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Routed(pub u8);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OrderKind(pub u8);
+
+#[derive(Resource, Default, Debug)]
+pub struct UnitTable {
+    pub slots: Vec<Entity>,
+    pub cap: usize,
+}
+
+impl UnitTable {
+    pub fn with_cap(cap: usize) -> Self {
+        Self { slots: Vec::with_capacity(cap), cap }
+    }
+
+    pub fn head(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn entity(&self, index: usize) -> Option<Entity> {
+        self.slots.get(index).copied()
+    }
+
+    pub fn push(&mut self, entity: Entity) -> Option<usize> {
+        if self.slots.len() >= self.cap {
+            return None;
+        }
+        self.slots.push(entity);
+        Some(self.slots.len() - 1)
+    }
+}
