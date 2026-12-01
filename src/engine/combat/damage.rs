@@ -50,75 +50,70 @@ pub fn percent_of(dmg: i32, pct: i32) -> i32 {
     (i64::from(dmg) * i64::from(pct) / 100) as i32
 }
 
-pub trait Hooks {
-    fn invulnerable(&self, j: usize) -> bool;
-    fn illusion_in_pct(&self, j: usize) -> Option<i32>;
-    fn interrupt_channel(&mut self, j: usize);
-    fn channel_interrupts(&self) -> bool;
-    fn mitigate_mech(&self, j: usize, dmg: i32) -> i32;
-    fn death_prevention(&self, j: usize) -> bool;
-    fn hit_registered(&mut self, j: usize, attacker: usize);
-    fn heavy_hit_min(&self) -> i32;
-    fn died(&mut self, j: usize, attacker: i32);
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Inflicted {
     pub dealt: i32,
     pub died: bool,
     pub heavy: bool,
+    pub interrupt: bool,
+    pub hit_by: Option<usize>,
+    pub death_prevented: bool,
 }
 
-pub struct Victim<'a> {
-    pub hp: &'a mut i32,
-    pub alive: &'a mut bool,
-    pub damage_keep: i32,
-    pub response_keep: i32,
-    pub last_hit: &'a mut u32,
-    pub shield: &'a mut super::super::units::Shield,
-    pub heavy_hit: &'a mut u32,
+#[derive(Clone, Copy, Debug)]
+pub struct InflictRules {
+    pub invulnerable: bool,
+    pub illusion_in_pct: Option<i32>,
+    pub channel_interrupts: bool,
+    pub death_prevention: bool,
+    pub heavy_hit_min: i32,
+    pub mechanic_keep_pct: i32,
 }
 
-pub fn inflict(v: Victim, hooks: &mut dyn Hooks, j: usize, mut dmg: i32, attacker: i32, now: u32) -> Inflicted {
-    let mut heavy = false;
-    if hooks.invulnerable(j) {
-        dmg = 0;
-    } else if let Some(pct) = hooks.illusion_in_pct(j) {
-        dmg = percent_of(dmg, pct);
-    }
-    if dmg > 0 {
-        dmg = percent_of(dmg, v.damage_keep);
-        if attacker >= 0 && attacker as usize != j {
-            hooks.hit_registered(j, attacker as usize);
+impl super::super::world::EngineWorld {
+    pub fn inflict(&mut self, j: usize, mut dmg: i32, attacker: i32, rules: InflictRules) -> Inflicted {
+        let now = self.ticks;
+        let mut interrupt = false;
+        let mut hit_by = None;
+        let mut heavy = false;
+        if rules.invulnerable {
+            dmg = 0;
+        } else if let Some(pct) = rules.illusion_in_pct {
+            dmg = percent_of(dmg, pct);
         }
-        if hooks.channel_interrupts() {
-            hooks.interrupt_channel(j);
+        if dmg > 0 {
+            dmg = percent_of(dmg, self.damage_keep[j]);
+            if attacker >= 0 && attacker as usize != j {
+                hit_by = Some(attacker as usize);
+            }
+            interrupt = rules.channel_interrupts;
+            self.last_hit[j] = now;
+            dmg = percent_of(dmg, self.response_keep[j]);
+            dmg = percent_of(dmg, rules.mechanic_keep_pct);
+            dmg = self.absorb_shield(j, dmg);
+            if attacker >= 0 && attacker as usize != j && dmg > rules.heavy_hit_min {
+                self.heavy_hit[j] = now.wrapping_add(1);
+                heavy = true;
+            }
         }
-        *v.last_hit = now;
-        dmg = percent_of(dmg, v.response_keep);
-        dmg = hooks.mitigate_mech(j, dmg);
-        dmg = super::shields::absorb(v.shield, dmg);
-        if attacker >= 0 && attacker as usize != j && dmg > hooks.heavy_hit_min() {
-            *v.heavy_hit = now.wrapping_add(1);
-            heavy = true;
+        let mut death_prevented = false;
+        if dmg >= self.hp[j] && rules.death_prevention {
+            dmg = (self.hp[j] - 1).max(0);
+            death_prevented = true;
         }
-    }
-    if dmg >= *v.hp && hooks.death_prevention(j) {
-        dmg = (*v.hp - 1).max(0);
-    }
-    let dealt = dmg.min(*v.hp).max(0);
-    *v.hp = v.hp.wrapping_sub(dmg);
-    let mut died = false;
-    if *v.hp <= 0 {
-        let fell = *v.alive;
-        *v.hp = 0;
-        *v.alive = false;
-        if fell {
-            died = true;
-            hooks.died(j, attacker);
+        let dealt = dmg.min(self.hp[j]).max(0);
+        self.hp[j] = self.hp[j].wrapping_sub(dmg);
+        let mut died = false;
+        if self.hp[j] <= 0 {
+            if self.alive[j] != 0 {
+                died = true;
+            }
+            self.hp[j] = 0;
+            self.alive[j] = 0;
+            self.trig_death[j] = 1;
         }
+        Inflicted { dealt, died, heavy, interrupt, hit_by, death_prevented }
     }
-    Inflicted { dealt, died, heavy }
 }
 
 #[cfg(test)]
