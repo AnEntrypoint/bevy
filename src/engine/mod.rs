@@ -12,3 +12,4 @@ pub mod replay;
 pub mod spell;
 pub mod units;
 pub mod waypoints;
+pub mod world;

@@ -5,7 +5,6 @@ use super::data::reader::Catalog;
 use super::fixed;
 use super::flow::Pool;
 use super::grid::{Grid, DEFAULT_MAX_FIELDS};
-use super::spell::S_DAMAGE;
 
 pub const MAX_PLAYERS: usize = 16;
 pub const ABILITY_SLOTS: usize = 8;
@@ -115,7 +114,6 @@ pub struct EngineWorld {
     pub magic_keep: Vec<i32>,
     pub damage_keep: Vec<i32>,
     pub response_keep: Vec<i32>,
-    pub cooldown_by_slot: Vec<i32>,
     pub block_until: Vec<u32>,
     pub item_gen: Vec<u32>,
     pub item_generation_total: u32,
@@ -133,7 +131,6 @@ pub struct EngineWorld {
     pub inv_count: Vec<u32>,
     pub stash_kind: Vec<u32>,
     pub stash_count: Vec<u32>,
-    pub trig_ready_slots: Vec<u8>,
 
     pub aura_player: Vec<u8>,
     pub aura_left: Vec<i32>,
@@ -151,7 +148,6 @@ pub struct EngineWorld {
     pub attack_order: Vec<i32>,
     pub swing_target: Vec<i32>,
     pub swing_left: Vec<i32>,
-    pub acquire: Vec<i32>,
     pub class_override: Vec<i8>,
     pub hold_override: Vec<i8>,
     pub channel_left: Vec<i32>,
@@ -195,8 +191,6 @@ impl EngineWorld {
         let paths = Pool::new(grid.w, grid.h, DEFAULT_MAX_FIELDS);
         let cat_digest = super::hash::catalog_digest(&cat, &grid);
         let xp_curve = cat.tune.xp_curve.clone();
-        let research_slots = cat.research.len() * MAX_PLAYERS;
-        let _ = (research_slots, S_DAMAGE, fixed::ONE);
         EngineWorld {
             grid,
             cat,
@@ -277,7 +271,6 @@ impl EngineWorld {
             magic_keep: vec![100; cap],
             damage_keep: vec![100; cap],
             response_keep: vec![100; cap],
-            cooldown_by_slot: vec![0; cap],
             block_until: vec![0; cap],
             item_gen: vec![0; cap],
             item_generation_total: 0,
@@ -294,7 +287,6 @@ impl EngineWorld {
             inv_count: vec![0; cap * INV_SLOTS],
             stash_kind: vec![0; cap * INV_SLOTS],
             stash_count: vec![0; cap * INV_SLOTS],
-            trig_ready_slots: vec![0; cap * ABILITY_SLOTS],
             aura_player: vec![0; HEALER_SLOTS],
             aura_left: vec![0; HEALER_SLOTS],
             aura_timer: vec![0; HEALER_SLOTS],
@@ -310,7 +302,6 @@ impl EngineWorld {
             attack_order: vec![-1; cap],
             swing_target: vec![-1; cap],
             swing_left: vec![0; cap],
-            acquire: Vec::new(),
             class_override: vec![-1; cap],
             hold_override: vec![-1; cap],
             channel_left: vec![0; cap],
