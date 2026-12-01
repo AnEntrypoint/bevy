@@ -1,4 +1,5 @@
 pub mod aggro;
+pub mod acquire;
 pub mod astar;
 pub mod attributes;
 pub mod combat;

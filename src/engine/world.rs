@@ -8,6 +8,7 @@ use super::spell::SpellState;
 use super::aggro::AggroState;
 use super::attributes::AttributedState;
 use super::combat::swing::Swing;
+use super::chase::ChaseState;
 use super::combat::credit::{HitterTable, KillQueue};
 use super::grid::{Grid, DEFAULT_MAX_FIELDS};
 
@@ -166,6 +167,8 @@ pub struct EngineWorld {
     pub aggro: AggroState,
     pub attributed: AttributedState,
     pub swing: Swing,
+    pub chase: ChaseState,
+    pub acquire: Vec<i32>,
     pub slow_mul: Vec<i32>,
 
     pub vis: Vec<u8>,
@@ -318,6 +321,8 @@ impl EngineWorld {
             aggro: AggroState::new(cap),
             attributed: AttributedState::new(cap),
             swing: Swing::new(cap),
+            chase: ChaseState::new(cap),
+            acquire: super::acquire::per_kind(&cat),
             channel_left: vec![0; cap],
             channel_ai: vec![-1; cap],
             channel_x: vec![0; cap],
