@@ -32,6 +32,8 @@ for i in $(seq 0 $((n - 1))); do names="$names f$i"; done
 read_side() {
   playwriter -s "$sess" -e "const v = await state.$1.evaluate(() => JSON.stringify(window.__bridge ?? null)).catch((e) => 'EVAL_ERROR ' + e.message); console.log('BRIDGE_$1 ' + v);" 2>&1
 }
+last_progress=
+last_change=$(date +%s)
 for _ in $(seq 1 $deadline); do
   : > "$out/last-poll.txt"
   done_all=1
@@ -41,6 +43,9 @@ for _ in $(seq 1 $deadline); do
     echo "$r" | grep -q '"done":true' || done_all=0
   done
   if [ "$done_all" = 1 ]; then break; fi
+  progress=$(grep -o '"framesIn":[0-9]*\|"clientTick":[0-9]*' "$out/last-poll.txt" | tr '\n' ' ')
+  if [ "$progress" != "$last_progress" ]; then last_progress="$progress"; last_change=$(date +%s); fi
+  if [ $(( $(date +%s) - last_change )) -ge ${BRIDGE_STALL_S:-120} ]; then echo "STALLED $progress" >> "$out/witness.out"; break; fi
   sleep 3
 done
 node -e "

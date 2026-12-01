@@ -92,6 +92,7 @@ const run = async () => {
     for (let t = 1; t <= ticks; t += 1) {
       const started = performance.now();
       duel.step();
+      const stepSpent = performance.now() - started;
       const hash = duel.hash();
       log.tick = duel.tick();
       log.lastHash = hash;
@@ -129,13 +130,15 @@ const run = async () => {
       }
       const peerSpent = performance.now() - tp;
       const hashBytes = hashFrame(t, BigInt('0x' + hash));
+      const bc = performance.now();
       send(hashBytes);
+      const bcastSpent = performance.now() - bc;
       for (const peer of peers.values()) peer.hashBytes += hashBytes.byteLength;
       const spent = performance.now() - started;
       log.tickMsTotal += spent;
       if (spent > log.tickMsMax) {
         log.tickMsMax = spent;
-        log.tickMsMaxDetail = { t, total: +spent.toFixed(3), view: +viewSpent.toFixed(3), peerLoop: +peerSpent.toFixed(3), encode: +encSpent.toFixed(3), send: +sendSpent.toFixed(3), fullFrames: anyFull, peers: peers.size };
+        log.tickMsMaxDetail = { t, total: +spent.toFixed(3), step: +stepSpent.toFixed(3), broadcast: +bcastSpent.toFixed(3), view: +viewSpent.toFixed(3), peerLoop: +peerSpent.toFixed(3), encode: +encSpent.toFixed(3), send: +sendSpent.toFixed(3), fullFrames: anyFull, peers: peers.size };
       }
       if (pace > 0) await new Promise((resolve) => setTimeout(resolve, pace));
       else if (t % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -171,14 +174,18 @@ const run = async () => {
     }
   };
 
-  session.addEventListener('peer-open', (event) => {
-    const key = event.detail?.peerPubkey ?? 'unknown';
+  const addPeer = (key) => {
     if (!peers.has(key)) {
       peers.set(key, { key, player: undefined, needFull: true, prev: new Map(), fulls: 0, deltas: 0, digest: FNV_OFFSET, count: 0, bytes: 0, hashBytes: 0 });
       log.joins += 1;
     }
     log.peerKeys = [...peers.keys()];
     log.peers = peers.size;
+    return peers.get(key);
+  };
+
+  session.addEventListener('peer-open', (event) => {
+    addPeer(event.detail?.peerPubkey ?? 'unknown');
     send(helloFrame(role === 'host' ? 0 : MY_PLAYER, seedParam));
   });
 
@@ -192,7 +199,7 @@ const run = async () => {
     log.peers = peers.size;
   });
 
-  session.addEventListener('data', (event) => {
+  session.addEventListener('data', (event) => { try {
     const frame = decodeFrame(new Uint8Array(event.detail.data));
     log.framesIn = (log.framesIn || 0) + 1;
     log.lastFrameKind = frame.kind;
@@ -201,8 +208,8 @@ const run = async () => {
     if (frame.kind === KIND.HELLO) {
       if (frame.protocol !== PROTOCOL) { log.error = 'protocol mismatch ' + frame.protocol; return; }
       if (role === 'host') {
-        const peer = peers.get(event.detail?.peerPubkey) ?? [...peers.values()].find((p) => p.player === undefined);
-        if (peer) peer.player = frame.role === 1 ? 1 : 0;
+        const peer = peers.get(event.detail?.peerPubkey) ?? addPeer(event.detail?.peerPubkey ?? 'unknown');
+        peer.player = frame.role === 1 ? 1 : 0;
         log.peerRole = frame.role;
         if (!hostStarted) setTimeout(hostRun, HOST_START_MS);
       }
@@ -230,7 +237,7 @@ const run = async () => {
         if (frame.tick >= ticks) log.done = true;
       }
     }
-  });
+  } catch (e) { log.error = 'data: ' + (e.stack || e); } });
   session.addEventListener('error', (event) => { log.error = event.detail?.message || 'error'; });
   await session.connect(room, { displayName: role });
 };
