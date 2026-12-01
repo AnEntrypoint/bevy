@@ -3,7 +3,7 @@ import { createFSM } from '/web/vendor/wireweave/src/fsm.js';
 import { createDataSession } from '/web/vendor/wireweave/src/data.js';
 import { NostrAuth } from '/web/vendor/wireweave/src/auth.js';
 import { RelayPool } from '/web/vendor/wireweave/src/relay-pool.js';
-import { KIND, PROTOCOL, decodeFrame, encodeFrame, helloFrame, hashFrame } from './frames.mjs';
+import { KIND, PROTOCOL, decodeFrame, encodeFrame, helloFrame, hashFrame, ordersFrame } from './frames.mjs';
 import { deltaFor, applyDelta, encodeSnapshot, decodeSnapshot } from './interest.mjs';
 import init, { Duel } from '/web/wasm-duel/bevy-duel-wasm.js';
 
@@ -17,6 +17,9 @@ const room = params.get('room') || 'witness';
 const ticks = Number(params.get('ticks') || 1280);
 const pace = Number(params.get('pace') || 0);
 const expect = Number(params.get('expect') || 0);
+const live = params.get('live') === '1';
+const ORDER_EVERY = 40;
+const ONE = 65536;
 const seedParam = BigInt(params.get('seed') || '20261130');
 const MY_PLAYER = role === 'host' ? 0 : Number(params.get('player') ?? 1);
 const FULL_EVERY = 20;
@@ -60,7 +63,7 @@ const run = async () => {
   }
   log.oracleRows = oracle.size;
 
-  const duel = new Duel();
+  const duel = live ? Duel.live() : new Duel();
   const auth = new NostrAuth({ nostrTools: NostrTools });
   auth.generateKey();
   const pool = new RelayPool({ relays: [relay], verifyEvent: NostrTools.verifyEvent });
@@ -84,6 +87,46 @@ const run = async () => {
       log.oracleMismatches += 1;
       if (log.oracleFirst === undefined) log.oracleFirst = who + ':' + tick;
     }
+  };
+
+  const liveQueue = [];
+  let hostKey = null;
+  const liveHostRun = async () => {
+    if (hostStarted) return;
+    hostStarted = true;
+    log.live = true;
+    log.tickMsTotal = 0;
+    log.tickMsMax = 0;
+    log.applied = 0;
+    log.refusedOwner = 0;
+    log.refusedSim = 0;
+    for (let t = 1; t <= ticks; t += 1) {
+      const started = performance.now();
+      const batch = liveQueue.splice(0);
+      const applied = [];
+      for (const o of batch) {
+        if (duel.owner(o.unit) !== o.player) { log.refusedOwner += 1; continue; }
+        if (!duel.apply(o.unit, o.cmd, o.x, o.y)) { log.refusedSim += 1; continue; }
+        applied.push(o);
+      }
+      log.applied += applied.length;
+      const at = duel.tick();
+      duel.advance();
+      send(ordersFrame(at, applied));
+      const hash = duel.hash();
+      log.tick = duel.tick();
+      log.lastHash = hash;
+      hostDigest = fnvString(hostDigest, hash + ';');
+      const hashBytes = hashFrame(duel.tick(), BigInt('0x' + hash));
+      send(hashBytes);
+      const spent = performance.now() - started;
+      log.tickMsTotal += spent;
+      if (spent > log.tickMsMax) log.tickMsMax = spent;
+      if (pace > 0) await new Promise((resolve) => setTimeout(resolve, pace));
+      else if (t % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    log.digest = hostDigest.toString(16);
+    log.done = true;
   };
 
   const hostRun = async () => {
@@ -217,12 +260,81 @@ const run = async () => {
     log.peers = peers.size;
   });
 
+  const advanceClient = () => {
+    duel.advance();
+    const c = duel.tick();
+    const hash = duel.hash();
+    log.clientTick = c;
+    log.clientLastHash = hash;
+    if (pendingHashes.has(c)) {
+      if (pendingHashes.get(c) !== hash) log.hashMismatches += 1;
+      pendingHashes.delete(c);
+    }
+    if (hostKey && c % ORDER_EVERY === 0 && c < ticks - ORDER_EVERY) {
+      const own = Array.from(duel.units(MY_PLAYER));
+      if (own.length) {
+        const n = c / ORDER_EVERY;
+        const unit = own[n % own.length];
+        const [x, y] = duel.position(unit);
+        const dx = (n % 2 === 0 ? 2 : -2) * ONE;
+        session.send(hostKey, ordersFrame(0, [{ player: MY_PLAYER, cmd: 0, unit, x: x + dx, y }]));
+        log.ordersSent = (log.ordersSent || 0) + 1;
+      }
+    }
+    if (hostKey && c === 100 && MY_PLAYER === 1) {
+      const enemy = Array.from(duel.units(0));
+      if (enemy.length) {
+        const [x, y] = duel.position(enemy[0]);
+        session.send(hostKey, ordersFrame(0, [{ player: MY_PLAYER, cmd: 0, unit: enemy[0], x, y }]));
+        log.enemyOrdersSent = 1;
+      }
+    }
+  };
+
+  const handleLive = (event, frame) => {
+    const key = event.detail?.peerPubkey;
+    if (frame.kind === KIND.HELLO) {
+      if (role === 'client' && frame.role === 0) hostKey = key;
+      return false;
+    }
+    if (frame.kind === KIND.ORDERS) {
+      if (role === 'host') {
+        const peer = peers.get(key);
+        for (const o of frame.orders) liveQueue.push({ ...o, player: peer?.player ?? -1 });
+        return true;
+      }
+      if (key !== hostKey) return true;
+      if (!gotFrames) { gotFrames = true; clearInterval(helloTimer); }
+      while (duel.tick() < frame.tick) advanceClient();
+      for (const o of frame.orders) {
+        if (duel.apply(o.unit, o.cmd, o.x, o.y)) log.clientApplied = (log.clientApplied || 0) + 1;
+        else log.clientRefused = (log.clientRefused || 0) + 1;
+      }
+      advanceClient();
+      return true;
+    }
+    if (frame.kind === KIND.HASH) {
+      if (role === 'client') {
+        const hash = frame.hash.toString(16).padStart(16, '0');
+        if (duel.tick() >= frame.tick) {
+          if (log.clientTick !== frame.tick || log.clientLastHash !== hash) log.hashMismatches += 1;
+        } else {
+          pendingHashes.set(frame.tick, hash);
+        }
+        if (frame.tick >= ticks) log.done = true;
+      }
+      return true;
+    }
+    return false;
+  };
+
   session.addEventListener('data', (event) => { try {
     const frame = decodeFrame(new Uint8Array(event.detail.data));
     log.framesIn = (log.framesIn || 0) + 1;
     log.lastFrameKind = frame.kind;
     log.lastFrameTick = frame.tick;
     log.lastFrameAt = Date.now();
+    if (live && handleLive(event, frame)) return;
     if (frame.kind === KIND.HELLO) {
       if (frame.protocol !== PROTOCOL) { log.error = 'protocol mismatch ' + frame.protocol; return; }
       if (role === 'host') {
@@ -233,7 +345,7 @@ const run = async () => {
         peer.player = frame.role === 1 ? 1 : 0;
         log.peerRole = frame.role;
         const seated = [...peers.values()].filter((p) => p.player !== undefined).length;
-        if (!hostStarted && seated >= expect) setTimeout(hostRun, expect ? 0 : HOST_START_MS);
+        if (!hostStarted && seated >= expect) setTimeout(live ? liveHostRun : hostRun, expect ? 0 : HOST_START_MS);
       }
     } else if (frame.kind === KIND.SNAPSHOT || frame.kind === KIND.DELTA) {
       const snap = decodeSnapshot(frame.body);

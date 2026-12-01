@@ -26,8 +26,8 @@ export const decodeFrame = (bytes) => {
     const count = bodyView.getUint16(0, true);
     const orders = [];
     for (let i = 0; i < count; i += 1) {
-      const at = 2 + i * 6;
-      orders.push({ player: bodyView.getUint8(at), cmd: bodyView.getUint8(at + 1), arg: bodyView.getInt32(at + 2, true) });
+      const at = 2 + i * ORDER_BYTES;
+      orders.push({ player: bodyView.getUint8(at), cmd: bodyView.getUint8(at + 1), unit: bodyView.getUint32(at + 2, true), x: bodyView.getInt32(at + 6, true), y: bodyView.getInt32(at + 10, true) });
     }
     return { kind, tick, orders };
   }
@@ -43,15 +43,19 @@ export const helloFrame = (role, seed) => {
   return encodeFrame(KIND.HELLO, 0, body);
 };
 
+export const ORDER_BYTES = 14;
+
 export const ordersFrame = (tick, orders) => {
-  const body = new ArrayBuffer(2 + orders.length * 6);
+  const body = new ArrayBuffer(2 + orders.length * ORDER_BYTES);
   const view = new DataView(body);
   view.setUint16(0, orders.length, true);
   orders.forEach((order, i) => {
-    const at = 2 + i * 6;
+    const at = 2 + i * ORDER_BYTES;
     view.setUint8(at, order.player);
     view.setUint8(at + 1, order.cmd);
-    view.setInt32(at + 2, order.arg, true);
+    view.setUint32(at + 2, order.unit, true);
+    view.setInt32(at + 6, order.x, true);
+    view.setInt32(at + 10, order.y, true);
   });
   return encodeFrame(KIND.ORDERS, tick, body);
 };

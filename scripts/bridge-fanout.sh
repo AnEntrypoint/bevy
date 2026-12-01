@@ -26,7 +26,9 @@ sess=$(playwriter session new --direct "$ws" 2>&1 | sed -n 's/.*Session \([0-9]*
 ws_host=$(curl -s http://127.0.0.1:$host_chrome_port/json/version | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).webSocketDebuggerUrl))")
 sess_host=$(playwriter session new --direct "$ws_host" 2>&1 | sed -n 's/.*Session \([0-9]*\) created.*/\1/p')
 echo SESSION $sess HOST_SESSION $sess_host >> "$out/witness.out"
-base="http://127.0.0.1:$page_port/web/bridge/index.html?relay=ws://127.0.0.1:$relay_port&room=fanout-$(date +%s%N)&ticks=$ticks&pace=$pace"
+live_q=""
+[ "${BRIDGE_LIVE:-}" = 1 ] && live_q="&live=1"
+base="http://127.0.0.1:$page_port/web/bridge/index.html?relay=ws://127.0.0.1:$relay_port&room=fanout-$(date +%s%N)&ticks=$ticks&pace=$pace$live_q"
 session_for() { if [ "$1" = host ]; then echo "$sess_host"; else echo "$sess"; fi; }
 open_page() {
   playwriter -s "$(session_for $1)" -e "state.logs = state.logs || {}; const p = await context.newPage(); state.$1 = p; await p.goto('$base&$2', {waitUntil:'commit', timeout: 8000}); console.log('OPENED $1');" 2>&1 | tail -1 >> "$out/witness.out"
@@ -68,7 +70,7 @@ const clients = [];
 for (let i = 0; i < $n; i++) clients.push(parse('BRIDGE_f' + i));
 fs.writeFileSync('$out/fanout-state.json', JSON.stringify({ host: parse('BRIDGE_host'), clients }, null, 1));
 " 2>&1
-node scripts/bridge-fanout-check.cjs "$out/fanout-state.json" $ticks $n > "$out/witness.out.summary" 2>&1
+if [ "${BRIDGE_LIVE:-}" = 1 ]; then node scripts/bridge-live-check.cjs "$out/fanout-state.json" $ticks $n > "$out/witness.out.summary" 2>&1; else node scripts/bridge-fanout-check.cjs "$out/fanout-state.json" $ticks $n > "$out/witness.out.summary" 2>&1; fi
 cat "$out/witness.out.summary"
 kill $relay $serve $chrome 2>/dev/null
 kill $chrome_host 2>/dev/null
