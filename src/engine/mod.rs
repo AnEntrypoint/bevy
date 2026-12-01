@@ -1,5 +1,6 @@
 pub mod astar;
 pub mod attributes;
+pub mod combat;
 pub mod data;
 pub mod fixed;
 pub mod flow;

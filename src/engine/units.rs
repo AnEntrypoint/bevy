@@ -91,6 +91,31 @@ pub struct Damage(pub i32);
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Period(pub i32);
 
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Shield {
+    pub cur: i32,
+    pub max: i32,
+    pub timed: i32,
+    pub until: u32,
+    pub lock: u32,
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Defence {
+    pub armour_scale: i32,
+    pub miss_chance: i32,
+    pub magic_keep: i32,
+    pub damage_keep: i32,
+    pub response_keep: i32,
+    pub response: u8,
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LastHit(pub u32);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeavyHit(pub u32);
+
 #[derive(Resource, Default, Debug)]
 pub struct UnitTable {
     pub slots: Vec<Entity>,
