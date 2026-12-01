@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use super::data::reader::Catalog;
 use super::fixed;
 use super::flow::Pool;
+use super::spell::SpellState;
 use super::grid::{Grid, DEFAULT_MAX_FIELDS};
 
 pub const MAX_PLAYERS: usize = 16;
@@ -13,6 +14,7 @@ pub const HEALER_SLOTS: usize = 16;
 pub const VIS_SCALE: i32 = 2;
 pub const DEFAULT_PERCENT: u16 = 100;
 pub const KIND_ACTOR: u8 = 0;
+pub const STATUS_KINDS: usize = 17;
 pub const ORDER_MOVE: u8 = 0;
 pub const ORDER_STOP: u8 = 1;
 pub const ORDER_ATTACK_MOVE: u8 = 2;
@@ -156,6 +158,7 @@ pub struct EngineWorld {
     pub channel_y: Vec<i32>,
     pub channel_target: Vec<i32>,
     pub status_left: Vec<i32>,
+    pub spell: SpellState,
     pub slow_mul: Vec<i32>,
 
     pub vis: Vec<u8>,
@@ -304,12 +307,13 @@ impl EngineWorld {
             swing_left: vec![0; cap],
             class_override: vec![-1; cap],
             hold_override: vec![-1; cap],
+            spell: SpellState::new(cap),
             channel_left: vec![0; cap],
             channel_ai: vec![-1; cap],
             channel_x: vec![0; cap],
             channel_y: vec![0; cap],
             channel_target: vec![-1; cap],
-            status_left: vec![0; cap],
+            status_left: vec![0; cap * STATUS_KINDS],
             slow_mul: vec![fixed::ONE; cap],
             vis: vec![0; vcells],
             vw,
