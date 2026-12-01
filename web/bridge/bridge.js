@@ -91,6 +91,7 @@ const run = async () => {
     hostStarted = true;
     log.tickMsTotal = 0;
     log.tickMsMax = 0;
+    log.tickHist = new Array(65).fill(0);
     let prevViews = [new Map(), new Map()];
     for (let t = 1; t <= ticks; t += 1) {
       const started = performance.now();
@@ -152,6 +153,7 @@ const run = async () => {
       for (const peer of peers.values()) peer.hashBytes += hashBytes.byteLength;
       const spent = performance.now() - started;
       log.tickMsTotal += spent;
+      log.tickHist[Math.min(64, Math.floor(spent))] += 1;
       if (spent > log.tickMsMax) {
         log.tickMsMax = spent;
         log.tickMsMaxDetail = { t, total: +spent.toFixed(3), step: +stepSpent.toFixed(3), hash: +hashSpent.toFixed(3), broadcast: +bcastSpent.toFixed(3), view: +viewSpent.toFixed(3), peerLoop: +peerSpent.toFixed(3), encode: +encSpent.toFixed(3), send: +sendSpent.toFixed(3), fullFrames: anyFull, peers: peers.size };

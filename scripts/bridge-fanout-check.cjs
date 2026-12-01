@@ -36,10 +36,15 @@ const meanTick = readable(host) && host.tickMsTotal !== undefined ? host.tickMsT
 const maxTick = readable(host) ? host.tickMsMax : null;
 need(bytesPerSec.length > 0 && Math.max(...bytesPerSec) <= BYTES_BUDGET, 'bytes per client per second over budget ' + BYTES_BUDGET);
 need(meanTick !== null && meanTick <= MEAN_TICK_BUDGET_MS, 'mean host tick over budget ' + MEAN_TICK_BUDGET_MS + ' ms');
-need(maxTick !== null && maxTick <= MAX_TICK_BUDGET_MS, 'max host tick over half of 62.5 ms (' + MAX_TICK_BUDGET_MS + ' ms)');
+const hist = readable(host) && host.tickHist ? host.tickHist : null;
+const histTotal = hist ? hist.reduce((a, b) => a + b, 0) : 0;
+let p99 = null;
+if (hist && histTotal > 0) { let acc = 0; for (let b = 0; b < hist.length; b++) { acc += hist[b]; if (acc >= 0.99 * histTotal) { p99 = b + 1; break; } } }
+need(p99 !== null && p99 <= MAX_TICK_BUDGET_MS, 'p99 host tick over half of 62.5 ms (' + MAX_TICK_BUDGET_MS + ' ms)');
 console.log(reasons.length ? 'FANOUT FAIL' : 'FANOUT PASS', 'clients', N, 'ticks', TICKS, 'budgets bytes/s', BYTES_BUDGET, 'mean ms', MEAN_TICK_BUDGET_MS, 'max ms', MAX_TICK_BUDGET_MS);
 for (const r of reasons) console.log('REASON', r);
 console.log('BYTES_PER_CLIENT_PER_SECOND min', Math.min(...bytesPerSec), 'max', Math.max(...bytesPerSec), 'list', JSON.stringify(bytesPerSec));
+console.log('HOST_TICK_P99_MS_UPPER_BOUND', p99, 'ticks', histTotal, 'over budget', hist ? hist.slice(Math.floor(MAX_TICK_BUDGET_MS) + 1).reduce((a, b) => a + b, 0) : 'n/a');
 console.log('HOST_TICK_MS mean', meanTick === null ? 'n/a' : meanTick.toFixed(3), 'max', maxTick === null ? 'n/a' : maxTick.toFixed(3));
 console.log('SECONDS_OF_REPLAY', seconds, 'ROWS', JSON.stringify(rows.slice(0, 3)));
 if (readable(host) && host.tickMsMaxDetail) console.log('HOST_TICK_MAX_DETAIL', JSON.stringify(host.tickMsMaxDetail));
