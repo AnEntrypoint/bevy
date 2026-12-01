@@ -5,6 +5,7 @@ pub mod combat;
 pub mod data;
 pub mod fixed;
 pub mod flow;
+pub mod facing;
 pub mod fog;
 pub mod grid;
 pub mod inventory;
