@@ -153,3 +153,10 @@ Avian owns body integration and collision queries where the sim does them by han
 - src/shell/rules.rs: host_bot_orders keeps only orders for bot seats whose unit the seat owns, then the host adds them to the same accepted list as human orders. The bots run in the host branch of match_tick only.
 - Wire: Order and the wire order carry aux (18 bytes), in the Rust codec and in web/bridge/frames.mjs.
 - Waiting on oscraft's economy and item state: BotWorld::gold and BotWorld::ready_item (both return empty values in EngineWorld until those join). The bot then buys and uses blink and flask.
+
+## Items and strike damage on the world (oscraft side, 2026-12-01 13:10)
+
+- Pushed (written, not built): the inventory (src/engine/inventory.rs: banks, owner, lock, totals, stats, the stat deltas, the change path); the strike damage pipeline (combat/strike_damage.rs: strike_pct_stealing, with the spell runtime, inflict, heal, status, hit procs, cleave and the attack-bonus clear behind the StrikeRuntime trait).
+- Attributed units: change_items takes an attributed flag. The attributed branch (the derived-stat round trip through bevy's apply_attr_stats) is bevy's to supply; until then the caller passes attributed = false for attributed units only at its own risk. Bevy should wire it when it adapts items.
+- Cleave (sim spell.rs cleave): its geometry is partly read; it stays behind StrikeRuntime::cleave until the area code joins.
+- Still open for oscraft: item requests (store.rs, 367 lines), stats (sim stats struct), the spell runtime tick, the order dispatch (issue_order_kind, order_attack_or_approach), the economy (gold), and the hash with catalog_digest.
