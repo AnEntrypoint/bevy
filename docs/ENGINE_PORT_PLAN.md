@@ -1,0 +1,49 @@
+# oscraft to Bevy/Avian: engine port plan
+
+Owner direction 2026-12-01 11:10: finish the complete port before any more builds, gate windows or tests; then one validation pass; then push, and delete oscraft's rust/ crates. Commit as you go. This file is the plan; each module below lands as its own commit.
+
+## Size of what is replaced (oscraft rust/crates, lines)
+
+| Crate | Lines | Replaced by |
+|---|---|---|
+| sim | 14,666 | Bevy ECS world, components, systems (src/games/duel_routes/ today, generalised to src/engine/) |
+| replay | 2,631 | src/engine/replay.rs: recording and replay of the command log, the checkpoints, and the parse/render format |
+| data | 3,717 | src/engine/data/: the osdt reader and the catalog (units, research, prerequisites, economy, starts) |
+| mpq | 2,054 | src/engine/data/mpq.rs: map archives, only where a map is read from one (oscraft's osdt images need no mpq) |
+| mapexport | 33 | the image tooling (not needed once the osdt reader is native) |
+| mod-host | 9,855 | not ported: the Lua hooks are replaced by native modules (clock, harvest, economy_start, production, transport, unit_rules are already native in src/games/duel_routes/) |
+| web, relay, wasip3, mod-lsp | 10,700 | not ported: bevy owns the browser glue, the networking (wireweave) and the shell |
+
+## Already native (bevy)
+
+- Kinematics: steer, integrate, face_move (kinematics.rs), route_for, walk_waypoint (pathing.rs), all through the sim's KinView today.
+- Modules: clock, economy_start, harvest, production, transport, unit_rules (duel_routes/*.rs).
+- Recordings: the duel, production and stress oracles (testdata/).
+
+## Order (each step: commit, no build until the validation pass)
+
+1. Engine world (src/engine/world.rs): the unit table as ECS components and the grid as a resource, with the field layout of sim/arrays.rs (pos, vel, tgt, hp, radius, speed, player, alive, kind, flying, blocked, routed, order_kind, dests, ...).
+2. Data (src/engine/data/): osdt reader into the catalog; attribute rules text; economy; starts.
+3. Hash (src/engine/hash.rs): the same fields, order and widths as sim/hash.rs state_hash (FNV over the same byte layout), so the oracle hashes stay comparable.
+4. Pathing (src/engine/pathing/): pathfinding.rs (flow fields, request, unreachable_from), astar.rs, waypoints.rs, obstacles.rs. Avian is not needed for pathing (grid only).
+5. Movement (src/engine/movement.rs): steer, integrate, separate, face_move, with Avian bodies for the collision queries the sim does by hand (separation, footprint, clearance).
+6. Combat (src/engine/combat/): combat.rs, swing.rs, shields.rs, damage_by.rs, aggro.rs, acquire.rs.
+7. Vision and fog (src/engine/fog.rs, refresh.rs).
+8. Attributes (src/engine/attributes/): attributes.rs and rules.rs (stats, attribute lines, the rules text parser).
+9. Production (src/engine/production.rs): the native module, moved from duel_routes/ and generalised.
+10. Spells, statuses, buffs, inventory, store, ground items, healers, projectiles, timed life, morph, item form (the rest of the 14.7k sim lines, in the sim's tick order).
+11. Replay (src/engine/replay.rs): the command log, checkpoints every 64 ticks, the parse and render format of replay 3, and the sim-only and mod-free recording path.
+12. Bot AI (src/engine/bots/): plays filled seats; deterministic from the state, so a recording of a bot match replays with the same hashes.
+13. Fill with bots: the lobby action (bevy shell calls the engine's seat fill; a bot seat can be removed by the host).
+14. Validation pass (after all of the above): the duel, production and stress recordings' hashes at every tick, and one bot-filled match recorded and replayed.
+15. Delete oscraft's rust/ crates that nothing needs (after bevy builds without them).
+
+## Avian
+
+Avian owns body integration and collision queries where the sim does them by hand: separation and footprint (movement.rs), clearance (movement.rs), cell occupancy (limits.rs). Integer fixed-point stays the authority for the hash; Avian bodies are presentation and queries quantised back to fixed point, per D15.
+
+## Checks at the validation pass
+
+- duel-routes.hashes (sim-only), duel-routes-mod.hashes (mod-hosted), production-routes-mod.hashes and stress-routes.hashes: every tick.
+- A bot-filled match: recorded, then replayed with the same hashes.
+- Build: cargo build of the bevy app with no dependency on oscraft crates.
