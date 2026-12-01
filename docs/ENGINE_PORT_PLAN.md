@@ -65,3 +65,11 @@ Avian owns body integration and collision queries where the sim does them by han
 - Pathing: src/engine/astar.rs (route search, line of sight) and src/engine/flow.rs (the flow-field pool and the grid helpers). Written, not built.
 - Combat: not started by bevy; oscraft takes it next (combat.rs, swing.rs, shields.rs, damage_by.rs, aggro.rs, acquire.rs).
 - Still to write: movement with Avian, the rest of the sim, bots and fill-with-bots, and the hash.
+
+## Status note (bevy side, 2026-12-01 11:53)
+
+- Step 8 part two (attributes): src/engine/attributes.rs now has the attribute state over AttrRow (attributed, home, mana, gold, armour, damage, period), the stat-dependent applies through a UnitStats trait, respawn and revive requests (AttrOut::Revive; the world spawns and calls finish_revive), counters and bounty lookups. Stat slots come from engine/spell.rs (max mana is slot 15, regen slot 13). Written, not built.
+- Replay (step 11): render orders a checkpoint before the commands of its tick, as the sim does; commands store only code and arguments. Checked by reading against the committed duel recording.
+- Combat (step 6), first slice, TAKEN BY BEVY: src/engine/combat/shields.rs (absorb, expiry, bonus, regen) and damage.rs (the LCG and miss roll, armour, magic and damage-factor scaling, and the inflict sequence over a Hooks trait). Components added to units.rs: Shield, Defence, LastHit, HeavyHit.
+- Combat still open, for oscraft or a later bevy slice: combat.rs (targetable, strike stamps, the attack terms, bounty and kill credit, record_death, hold_dead and group_died, the hitter table), swing.rs, aggro.rs, acquire.rs, damage_by.rs. The inflict port skips the illusion-only death record: the caller must not record a death for an illusion (the sim's `fell && !is_illusion` branch).
+- Hooks the spell runtime must implement: invulnerable, illusion_in_pct, interrupt_channel, channel_interrupts, mitigate_mech, death_prevention, hit_registered, heavy_hit_min, died.
