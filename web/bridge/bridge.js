@@ -89,6 +89,7 @@ const run = async () => {
     hostStarted = true;
     log.tickMsTotal = 0;
     log.tickMsMax = 0;
+    let prevViews = [new Map(), new Map()];
     for (let t = 1; t <= ticks; t += 1) {
       const started = performance.now();
       duel.step();
@@ -110,24 +111,32 @@ const run = async () => {
       if (h0 !== h1) log.viewsDiffer += 1;
       ownViewDigest = fnvString(ownViewDigest, h0 + ';');
       peerViewDigest = fnvString(peerViewDigest, h1 + ';');
+      const frames = [new Map(), new Map()];
+      const frameFor = (player, full) => {
+        const kind = full ? 'full' : 'delta';
+        if (!frames[player].has(kind)) {
+          const te = performance.now();
+          const view = views[player];
+          const delta = full ? deltaFor(new Map(), view) : deltaFor(prevViews[player], view);
+          frames[player].set(kind, encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, t, encodeSnapshot(t, delta)));
+          encSpent += performance.now() - te;
+        }
+        return frames[player].get(kind);
+      };
+      const hashes = [h0, h1];
       for (const peer of peers.values()) {
         if (peer.player === undefined) continue;
-        const view = views[peer.player];
-        peer.digest = fnvString(peer.digest, viewHash(view) + ';');
+        peer.digest = fnvString(peer.digest, hashes[peer.player] + ';');
         peer.count += 1;
         const full = peer.needFull || (t - 1) % FULL_EVERY === 0;
-        const delta = full ? deltaFor(new Map(), view) : deltaFor(peer.prev, view);
-        const te = performance.now();
-        const frameBytes = encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, t, encodeSnapshot(t, delta));
-        encSpent += performance.now() - te;
+        const frameBytes = frameFor(peer.player, full);
         const ts = performance.now();
         session.send(peer.key, frameBytes);
         sendSpent += performance.now() - ts;
-        anyFull = anyFull || full;
         peer.bytes += frameBytes.byteLength;
-        if (full) { peer.needFull = false; peer.fulls += 1; } else peer.deltas += 1;
-        peer.prev = view;
+        if (full) { peer.needFull = false; peer.fulls += 1; anyFull = true; } else peer.deltas += 1;
       }
+      prevViews = views;
       const peerSpent = performance.now() - tp;
       const hashBytes = hashFrame(t, BigInt('0x' + hash));
       const bc = performance.now();
@@ -176,7 +185,7 @@ const run = async () => {
 
   const addPeer = (key) => {
     if (!peers.has(key)) {
-      peers.set(key, { key, player: undefined, needFull: true, prev: new Map(), fulls: 0, deltas: 0, digest: FNV_OFFSET, count: 0, bytes: 0, hashBytes: 0 });
+      peers.set(key, { key, player: undefined, needFull: true, fulls: 0, deltas: 0, digest: FNV_OFFSET, count: 0, bytes: 0, hashBytes: 0 });
       log.joins += 1;
     }
     log.peerKeys = [...peers.keys()];
