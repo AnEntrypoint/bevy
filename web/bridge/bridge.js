@@ -101,6 +101,9 @@ const run = async () => {
       hostDigest = fnvString(hostDigest, hash + ';');
       checkAgainstOracle(t, hash, 'host');
       const hashSpent = performance.now() - hs;
+      log.hashMsTotal = (log.hashMsTotal || 0) + hashSpent;
+      if (hashSpent > 5) log.hashOver5 = (log.hashOver5 || 0) + 1;
+      if (hashSpent > 15) log.hashOver15 = (log.hashOver15 || 0) + 1;
       const tv = performance.now();
       const views = [toView(duel.view(0)), toView(duel.view(1))];
       const h0 = viewHash(views[0]);
