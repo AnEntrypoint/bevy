@@ -24,7 +24,6 @@ if (host && !host.parseError && !host.missing && clients.every(([, c]) => c && !
     need(c.hashMismatches === 0, name + ' hash mismatches ' + c.hashMismatches);
     need(c.viewMismatches === 0, name + ' view mismatches ' + c.viewMismatches);
     need(c.clientTick === TICKS, name + ' ticks ' + c.clientTick);
-    need(c.lastHash === undefined || c.lastHash === host.lastHash, name + ' last hash');
     need(c.clientLastHash === host.lastHash, name + ' last hash ' + c.clientLastHash + ' vs host ' + host.lastHash);
     const peer = hostPeers.find((p) => p.player === c.player);
     need(peer !== undefined, name + ' has no host peer for player ' + c.player);
