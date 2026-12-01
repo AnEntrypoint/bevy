@@ -19,6 +19,7 @@ const pace = Number(params.get('pace') || 0);
 const expect = Number(params.get('expect') || 0);
 const live = params.get('live') === '1';
 const ORDER_EVERY = 40;
+const HOST_HELLO_ROLE = 2;
 const ONE = 65536;
 const seedParam = BigInt(params.get('seed') || '20261130');
 const MY_PLAYER = role === 'host' ? 0 : Number(params.get('player') ?? 1);
@@ -247,7 +248,7 @@ const run = async () => {
 
   session.addEventListener('peer-open', (event) => {
     addPeer(event.detail?.peerPubkey ?? 'unknown');
-    send(helloFrame(role === 'host' ? 0 : MY_PLAYER, seedParam));
+    send(helloFrame(role === 'host' ? HOST_HELLO_ROLE : MY_PLAYER, seedParam));
   });
 
   log.closed = [];
@@ -294,7 +295,7 @@ const run = async () => {
   const handleLive = (event, frame) => {
     const key = event.detail?.peerPubkey;
     if (frame.kind === KIND.HELLO) {
-      if (role === 'client' && frame.role === 0) hostKey = key;
+      if (role === 'client' && frame.role === HOST_HELLO_ROLE) hostKey = key;
       return false;
     }
     if (frame.kind === KIND.ORDERS) {
@@ -325,7 +326,7 @@ const run = async () => {
         } else {
           pendingHashes.set(frame.tick, hash);
         }
-        if (frame.tick >= ticks) log.done = true;
+        if (frame.tick >= ticks && log.clientTick >= ticks) log.done = true;
       }
       return true;
     }
