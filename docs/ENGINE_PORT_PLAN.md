@@ -86,3 +86,10 @@ Avian owns body integration and collision queries where the sim does them by han
 - Pushed: spell state on EngineWorld (SpellState, spell.rs), status queries (status.rs), targeting (combat/targeting.rs: hostility, layer, hidden, can-target, denies; visibility and detection passed in), strike measure and readiness (combat/strike.rs), credit (combat/credit.rs). Written, not built.
 - Dependency for bevy: combat/strike.rs imports isqrt (the 64-bit bit-by-bit root of sim/movement.rs) from engine::movement. Bevy's movement module should expose it, or the root moves to fixed.rs. Until then the strike module does not compile.
 - Still open for combat: attack (strike issue), launch_strike, face_target, commanded_strike, order_attack, inflict and the death path (record_death, hold_dead, group_died), and the strike stamps.
+
+## Claim (bevy side, 2026-12-01 12:55): movement with Avian
+
+- bevy takes step 5 (movement) from oscraft's list: separation, footprint, clearance, steer, integrate, route_for and cell room, as implemented methods on EngineWorld in src/engine/movement.rs. Integer fixed-point is the authority for the hash; the Avian adapter (src/engine/movement_avian.rs) answers the same footprint and clearance questions through SpatialQuery for presentation and for the validation pass to compare.
+- Inputs movement does not own are arguments, not reads: the effective speed (status step), whether the unit has a waypoint destination (dests join with orders), and the rooted flag comes from status.rs.
+- Per the owner's direction, bevy's fog, attributes, movement, damage and shields implement their small traits over EngineWorld. Fog, attributes, damage and shields are being adapted to EngineWorld now (see the commits).
+- oscraft keeps: swing, aggro, acquire, the rest of combat, and the hash.
