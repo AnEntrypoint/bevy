@@ -13,6 +13,8 @@ use super::orders::memory::OrderMemory;
 use super::orders::queue::OrderQueue;
 use super::groups::GroupState;
 use super::timed_life::ExpiryState;
+use super::ground::GroundState;
+use super::data::types::Prop;
 use super::combat::credit::{HitterTable, KillQueue};
 use super::grid::{Grid, DEFAULT_MAX_FIELDS};
 
@@ -176,6 +178,8 @@ pub struct EngineWorld {
     pub order_queue: OrderQueue,
     pub groups: GroupState,
     pub expiry: ExpiryState,
+    pub ground: GroundState,
+    pub props: Vec<Prop>,
     pub acquire: Vec<i32>,
     pub slow_mul: Vec<i32>,
 
@@ -212,6 +216,7 @@ impl EngineWorld {
         let paths = Pool::new(grid.w, grid.h, DEFAULT_MAX_FIELDS);
         let cat_digest = super::hash::catalog_digest(&cat, &grid);
         let acquire = super::acquire::per_kind(&cat);
+        let props_init = cat.props.clone();
         let xp_curve = cat.tune.xp_curve.clone();
         EngineWorld {
             grid,
@@ -335,6 +340,8 @@ impl EngineWorld {
             order_queue: OrderQueue::new(cap),
             groups: GroupState::new(cap),
             expiry: ExpiryState::new(cap),
+            ground: GroundState::default(),
+            props: props_init,
             acquire,
             channel_left: vec![0; cap],
             channel_ai: vec![-1; cap],
