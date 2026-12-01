@@ -91,7 +91,19 @@ So a flat colour at the reference mean is the best static terrain: rest-class MA
 
 ## Units (open, small)
 
-Units are 0.24% of pixels and about 0.1 of the overall error. The interior colour is warm and green against the reference: at tick 64, interior unit pixels are about (78, 88, 70) in ours against (60, 71, 73) in the reference. Moving the ambient light to a cooler global resource (commit acd4242) did not move it (silhouette MAE 43.1 against 42.9 before), though the overall improved by 0.02 from the ground. Lead: the unit materials or their textures, not the light. The glTF base-colour textures are loaded (external PNG for the obelisks), so the next check is the texture sampling and material parameters of the unit models against oscraft's own unit rendering.
+Measured on the candidate's own silhouette (pixels inside each projected unit box that are neither sky nor the flat ground colour), with `scripts/rts-units-mae.py`, the units are 0.24% of pixels and about 0.1 of the overall error. The earlier "warm and green" reading (78, 88, 70 against 60, 71, 73) came from a mask that also counted the ground inside each box, so it is withdrawn.
+
+Corrected at tick 64, lane 4.5 (reference against ours, mean RGB over the silhouette):
+
+- character-archer (14,476 pixels): reference (62, 58, 41), ours (93, 95, 117). Ours is about 1.5 times brighter and shifted toward blue.
+- arc-warden-skinned (3,212 pixels): reference (34, 25, 30), ours (19, 16, 23). Ours is darker.
+
+Experiments, each one capture of lane 4.5 at tick 64:
+
+- Ambient tint neutral (1, 1, 1), in place of (0.85, 0.92, 1.0): unit colour unchanged to within 1 level. The ambient light does not drive the unit colour.
+- Unit materials with metallic 0: the warden moves toward the reference (darker), the archer gets brighter. Mean unit MAE 48.63 against 48.56 for the baseline. Not adopted. The archer's glTF material already has metallic 0, and the warden's has no PBR block (metallic defaults to 1 under glTF), so that experiment changed only the warden.
+
+Open lead: the archer's lit colour. Its base-colour texture comes embedded as KTX2 and is sampled through the decoder, and the direct light is white at illuminance 3500. The next check is the archer's texture decoded to RGB against the reference's implied base colour, before changing any light.
 
 ## Stage status
 
