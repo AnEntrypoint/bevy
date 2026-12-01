@@ -299,3 +299,16 @@ Pins: root Cargo.toml sim and replay stay until src/games/duel_routes, src/s1.rs
 ## Claim (oscraft side, 2026-12-02): tick steps and their ports
 
 - oscraft takes attack_chase (combat/issue.rs), advance_patrol and advance_follow (orders/dispatch.rs), the spatial buckets (buckets.rs: insert, members, rebucket, spawn insert), the fog refresh as bevy's fog vision_refresh(night_divisor) with the divisor from the rules text, and the full TickHooks implementation. Bevy keeps fog's own code and the steer, integrate and route functions in movement.rs.
+
+## Status (oscraft side, 2026-12-02 22:31): tick hooks and the move order
+
+- Pushed (written, the files check clean): native spawn (spawn.rs), move orders (orders/dispatch.rs), spatial buckets (buckets.rs), attack chase, advance patrol, advance follow, effective speed and its status flag (status.rs), walking and turns-to-strike and the steer mapping and the step order (movement_step.rs), the native tick (tick.rs).
+- Steer mapping: speed = effective speed; hand_destination = (no waypoint destination); field_dir = the field's direction at the unit's cell, if a current field exists. Bevy's steer applies its own field check, matching the sim's filter.
+- The move step discards integrate's Refused result (let _ = ...). Open check: confirm the sim's integrate records its refusal internally, so discarding bevy's Result drops nothing.
+- Still needed for the full TickHooks implementation:
+  - refresh_passives (sim ranks.rs), needed by spawn.
+  - interrupt_channel (sim rules.rs), needed by order dispatch.
+  - the strike runtime behind StrikeHook: eff_damage, heal, apply_status, hit_procs (bevy effects side), cleave (now possible with buckets), and clear_attack_bonus.
+  - visible/detected answers for StrikeHook and OrderEffects (bevy fog and items).
+  - An EngineHooks struct implementing TickHooks, SpawnHooks, OrderEffects, StrikeHook and StrikeRuntime over these.
+- Then move duel_routes and s1 onto EngineWorld, file by file.
