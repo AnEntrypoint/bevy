@@ -127,8 +127,17 @@ pub fn face_move(v: &mut KinView, i: usize, px: i32, py: i32) {
 }
 
 pub fn seams() -> KinematicSeams {
+    let mut seams = KinematicSeams { steer: None, integrate: None, face_move: None, route_for: None, walk_waypoint: None };
+    install_kinematics(&mut seams);
+    super::pathing::install(&mut seams);
+    seams
+}
+
+fn install_kinematics(seams: &mut KinematicSeams) {
     let steer_seam: UnitSeam = Arc::new(|sim: &mut Sim, i: usize| steer(&mut sim.kin(), i));
     let integrate_seam: UnitSeam = Arc::new(|sim: &mut Sim, i: usize| integrate(&mut sim.kin(), i));
     let face_seam: FaceSeam = Arc::new(|sim: &mut Sim, i: usize, px: i32, py: i32| face_move(&mut sim.kin(), i, px, py));
-    KinematicSeams { steer: Some(steer_seam), integrate: Some(integrate_seam), face_move: Some(face_seam) }
+    seams.steer = Some(steer_seam);
+    seams.integrate = Some(integrate_seam);
+    seams.face_move = Some(face_seam);
 }

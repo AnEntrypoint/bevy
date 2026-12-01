@@ -27,6 +27,7 @@ mod engine;
 mod transport;
 mod harvest;
 mod kinematics;
+mod pathing;
 mod production;
 mod unit_rules;
 mod data;

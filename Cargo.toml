@@ -23,8 +23,8 @@ png = "0.18"
 rquickjs = { version = "0.14", features = ["loader", "macro"] }
 ruzstd = "0.9"
 bcdec_rs = "0.2.1"
-sim = { git = "https://github.com/lanmower/oscraft", rev = "f7093595df9ba68eca1089e996c3715c9700e7ba", package = "sim" }
-replay = { git = "https://github.com/lanmower/oscraft", rev = "f7093595df9ba68eca1089e996c3715c9700e7ba", package = "replay" }
+sim = { git = "https://github.com/lanmower/oscraft", rev = "73ddd41d8c08067096cfed5b74e5ef3e172f9834", package = "sim" }
+replay = { git = "https://github.com/lanmower/oscraft", rev = "73ddd41d8c08067096cfed5b74e5ef3e172f9834", package = "replay" }
 
 [build-dependencies]
 cc = "1.11"
