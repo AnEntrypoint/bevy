@@ -26,3 +26,5 @@ pub mod world;
 pub mod movement;
 pub mod orders;
 pub mod movement_avian;
+pub mod economy;
+pub mod spell_runtime;

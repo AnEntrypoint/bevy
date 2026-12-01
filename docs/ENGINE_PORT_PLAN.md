@@ -160,3 +160,10 @@ Avian owns body integration and collision queries where the sim does them by han
 - Attributed units: change_items takes an attributed flag. The attributed branch (the derived-stat round trip through bevy's apply_attr_stats) is bevy's to supply; until then the caller passes attributed = false for attributed units only at its own risk. Bevy should wire it when it adapts items.
 - Cleave (sim spell.rs cleave): its geometry is partly read; it stays behind StrikeRuntime::cleave until the area code joins.
 - Still open for oscraft: item requests (store.rs, 367 lines), stats (sim stats struct), the spell runtime tick, the order dispatch (issue_order_kind, order_attack_or_approach), the economy (gold), and the hash with catalog_digest.
+
+## Claim (bevy side, 2026-12-01 13:13): economy and the spell runtime tick
+
+- bevy takes the economy (gold and the other per-player resources: opening resources, resource node amounts, add and debit, bounty payout) and the spell runtime tick over EngineWorld: statuses, buffs, cooldowns (abilities and items), timed stat modifiers, damage over time, and channel progress (src/engine/economy.rs, src/engine/spell_runtime.rs).
+- oscraft keeps items (the store and item requests), strike damage, stats, order dispatch and the hash, as agreed.
+- Effects the runtime triggers (the damage of a damage-over-time tick, a channel pulse, the finish of a cast) go through the SpellHooks trait, which oscraft's effect dispatch implements. Chains, zones, charges, auras and displacement are not in this slice; they stay with the spell runtime's effect side.
+- Bounty payout: the sim's roll_bounty value is paid to the killer's player (resource A). That is an assumption to check against the sim in the validation pass.

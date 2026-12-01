@@ -104,12 +104,17 @@ impl BotWorld for EngineWorld {
         self.xp_curve.clone()
     }
 
-    fn gold(&self, _player: u8) -> i32 {
-        0
+    fn gold(&self, player: u8) -> i32 {
+        EngineWorld::gold(self, player)
     }
 
-    fn ready_item(&self, _hero: usize, _name: &str) -> Option<u8> {
-        None
+    fn ready_item(&self, hero: usize, name: &str) -> Option<u8> {
+        (0..INV_SLOTS).find_map(|slot| {
+            let at = hero * INV_SLOTS + slot;
+            let kind = usize::try_from(self.inv_kind[at]).ok()?;
+            let item = self.cat.items.get(kind)?;
+            (self.inv_count[at] > 0 && self.item_cd[at] == 0 && self.cat.name(item.name) == name).then_some(slot as u8)
+        })
     }
 
     fn ability_slots(&self, hero: usize) -> Vec<u8> {
