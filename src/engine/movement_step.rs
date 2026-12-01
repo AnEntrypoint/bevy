@@ -56,7 +56,9 @@ pub fn step_movement(
     advance_follow(w, i);
     w.route_for(i);
     steer_unit(w, i);
-    let _ = w.integrate(i);
+    if w.integrate(i).is_err() {
+        w.refuse(super::refusal::Refusal::CellFull);
+    }
     advance_patrol(w, i);
     if !turns_to_strike(w, hook, i) {
         face_move(w, i, before.0, before.1);
