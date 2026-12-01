@@ -169,6 +169,10 @@ const run = async () => {
 
   session.addEventListener('data', (event) => {
     const frame = decodeFrame(new Uint8Array(event.detail.data));
+    log.framesIn = (log.framesIn || 0) + 1;
+    log.lastFrameKind = frame.kind;
+    log.lastFrameTick = frame.tick;
+    log.lastFrameAt = Date.now();
     if (frame.kind === KIND.HELLO) {
       if (frame.protocol !== PROTOCOL) { log.error = 'protocol mismatch ' + frame.protocol; return; }
       if (role === 'host') {

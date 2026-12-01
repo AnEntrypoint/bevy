@@ -46,6 +46,8 @@ reconnect=${BRIDGE_RECONNECT:-}
 observe=${BRIDGE_OBSERVE:-}
 reconnected=0
 observed=0
+stalled=0
+last_progress=
 for _ in $(seq 1 $deadline); do
   if [ -n "$observe" ] && [ "$observed" = 0 ]; then
     ht=$(playwriter -s "$sess" -e "const v = await state.host.evaluate(() => window.__bridge ? window.__bridge.tick : 0); console.log('HOSTTICK ' + v);" 2>&1 | grep -o "HOSTTICK [0-9]*" | cut -d' ' -f2)
@@ -71,6 +73,10 @@ for _ in $(seq 1 $deadline); do
   done_all=1
   for x in "$h" "$a" "$b"; do echo "$x" | grep -q '"done":true' || done_all=0; done
   if [ -n "$observe" ]; then echo "$d" | grep -q '"done":true' || done_all=0; fi
+  progress=$(printf '%s%s%s%s' "$h" "$a" "$b" "$d" | grep -o '"framesIn":[0-9]*' | tr '\n' ' ')
+  if [ "$progress" = "$last_progress" ]; then stalled=$((stalled+1)); else stalled=0; fi
+  last_progress="$progress"
+  if [ "$stalled" -ge 20 ]; then echo "STALLED at poll $_ progress $progress" >> "$out/witness.out"; break; fi
   if [ "$done_all" = 1 ] && { [ -z "$observe" ] || [ "$observed" = 1 ]; } && { [ -z "$reconnect" ] || [ "$reconnected" = 1 ]; }; then break; fi
   sleep 2
 done
