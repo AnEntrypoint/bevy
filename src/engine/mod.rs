@@ -5,6 +5,7 @@ pub mod chase;
 pub mod attributes;
 pub mod combat;
 pub mod data;
+pub mod digest;
 pub mod fixed;
 pub mod flow;
 pub mod facing;

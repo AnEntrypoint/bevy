@@ -15,6 +15,7 @@ use super::groups::GroupState;
 use super::timed_life::ExpiryState;
 use super::ground::GroundState;
 use super::stats::Stats;
+use super::projectiles::Missiles;
 use super::data::types::Prop;
 use super::combat::credit::{HitterTable, KillQueue};
 use super::grid::{Grid, DEFAULT_MAX_FIELDS};
@@ -181,6 +182,7 @@ pub struct EngineWorld {
     pub expiry: ExpiryState,
     pub ground: GroundState,
     pub stats: Stats,
+    pub missiles: Missiles,
     pub props: Vec<Prop>,
     pub acquire: Vec<i32>,
     pub slow_mul: Vec<i32>,
@@ -216,7 +218,7 @@ impl EngineWorld {
         let vh = ((grid.h as i32 + VIS_SCALE - 1) / VIS_SCALE).max(1);
         let vcells = (vw * vh) as usize;
         let paths = Pool::new(grid.w, grid.h, DEFAULT_MAX_FIELDS);
-        let cat_digest = super::hash::catalog_digest(&cat, &grid);
+        let cat_digest = super::digest::catalog_digest(&cat, &grid);
         let acquire = super::acquire::per_kind(&cat);
         let props_init = cat.props.clone();
         let xp_curve = cat.tune.xp_curve.clone();
@@ -344,6 +346,7 @@ impl EngineWorld {
             expiry: ExpiryState::new(cap),
             ground: GroundState::default(),
             stats: Stats::default(),
+            missiles: Missiles::default(),
             props: props_init,
             acquire,
             channel_left: vec![0; cap],
