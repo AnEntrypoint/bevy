@@ -220,3 +220,15 @@ Requests: each module reads fields on EngineWorld that may not exist yet. Where 
 - main.rs now declares mod engine and mod engine_check; before this the engine tree was not compiled at all, so the first build will surface errors in every engine module.
 - Oracle caveat from oscraft's hash walk: the oscraft sim hashes the attribute rules and definitions by their Debug text, which the owner has decided to replace with a canonical encoding; the three oracle recordings must be re-recorded after that change, so a mismatch at the validation pass may be the encoding and not the engine.
 - Assumptions to confirm at the validation pass: the tick convention (commands at tick T apply before the step that reaches T+1), the bot match map (the duel image, 10 seats), PlayerId as u8, Bots implementing Default, Lobby::claim taking seat 0, and the oracle row 0 being the start hash.
+
+## Claim (bevy side, 2026-12-01 13:35): behaviours, diplomacy, spawn groups, obstacles and filters
+
+bevy takes these from oscraft's sim at 73ddd41d, each as src/engine/<name>.rs with impl EngineWorld (or free functions where the sim has them):
+
+- behaviours.rs (124 lines): unit behaviour rules.
+- diplomacy.rs (71 lines): alliance and hostility between players.
+- spawn_groups.rs (129 lines): spawn group records and their placement.
+- obstacles.rs (278 lines): blockers, their footprints and the adoption of obstacles across a carry.
+- filters.rs (4 lines): the target filter bits.
+
+oscraft keeps: the hash walk, the canonical attribute encoding, the loader and persistence.
