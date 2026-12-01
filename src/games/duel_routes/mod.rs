@@ -13,6 +13,8 @@ mod engine_tests;
 #[cfg(test)]
 mod transport_tests;
 #[cfg(test)]
+mod production_tests;
+#[cfg(test)]
 mod tests;
 
 mod clock;
@@ -20,6 +22,7 @@ mod economy;
 mod engine;
 mod transport;
 mod harvest;
+mod production;
 mod unit_rules;
 mod data;
 mod hash;

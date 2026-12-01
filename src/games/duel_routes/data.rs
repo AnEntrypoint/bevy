@@ -18,3 +18,8 @@ pub fn parse_hashes(text: &str) -> Result<Vec<(u32, u64)>, String> {
         })
         .collect()
 }
+
+pub const PROD_IMAGE: &[u8] = include_bytes!("../../../testdata/production-routes/production-routes.osdt");
+pub const PROD_REPLAY: &str = include_str!("../../../testdata/production-routes/production-routes-mod.replay");
+pub const PROD_HASHES: &str = include_str!("../../../testdata/production-routes/production-routes-mod.hashes");
+pub const PROD_MODULES: &str = include_str!("../../../testdata/production-routes/production-routes-mod.modules");
