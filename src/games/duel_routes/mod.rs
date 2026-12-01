@@ -1,6 +1,9 @@
 #[cfg(test)]
+mod clock_tests;
+#[cfg(test)]
 mod tests;
 
+mod clock;
 mod data;
 mod hash;
 mod world;
