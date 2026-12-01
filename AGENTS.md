@@ -5,6 +5,7 @@ Non-obvious facts for automated edits. Architecture and measured costs live in R
 ## Rules
 
 - The host learns of a dropped peer only when its data channel closes, so the host's drop count can be past the dropped client's last view; `scripts/bridge-match-check.cjs` checks the dropped client against its own per-tick verification, not an exact digest at the drop.
+- S5 fan-out measurements (`scripts/bridge-fanout.sh`, one headless Chromium for every page): 10 clients show worst host ticks of 25-40 ms at varying ticks (771, 960, 1128, 1193), spent in step, hash or the peer loop in turn. One client (`BRIDGE_CLIENTS=1`) shows no such tick, only its first tick at 7.8 ms (full frames, warm-up). Record the spikes as headless-browser contention among the pages, not host cost, until a run with the pages in separate browsers says otherwise.
 - Agent operating routine, git workflow, checks and secrets handling: `docs/AGENT-INTERFACE.md`.
 - The world runtime is `src/world.rs` (load, spawn, physics, report), `src/spec.rs` (jayzee object spec), `src/tree.rs` (world tree and cells), `src/runtime.rs` (fixed-step systems) and `src/script/` (rquickjs host and prelude).
 - `initialized` in the script host is keyed by `(entity, script)`, not by entity: a policy can rewrite `behavior` at runtime and every newly added script must receive `onJayzee`.
