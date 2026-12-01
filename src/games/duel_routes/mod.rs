@@ -17,6 +17,8 @@ mod production_tests;
 #[cfg(test)]
 mod production_pack_tests;
 #[cfg(test)]
+mod kinematics_tests;
+#[cfg(test)]
 mod tests;
 
 mod clock;
@@ -24,6 +26,7 @@ mod economy;
 mod engine;
 mod transport;
 mod harvest;
+mod kinematics;
 mod production;
 mod unit_rules;
 mod data;

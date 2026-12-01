@@ -23,3 +23,8 @@ pub const PROD_IMAGE: &[u8] = include_bytes!("../../../testdata/production-route
 pub const PROD_REPLAY: &str = include_str!("../../../testdata/production-routes/production-routes-mod.replay");
 pub const PROD_HASHES: &str = include_str!("../../../testdata/production-routes/production-routes-mod.hashes");
 pub const PROD_MODULES: &str = include_str!("../../../testdata/production-routes/production-routes-mod.modules");
+
+pub const STRESS_IMAGE: &[u8] = include_bytes!("../../../testdata/stress-routes/stress-routes.osdt");
+pub const STRESS_REPLAY: &str = include_str!("../../../testdata/stress-routes/stress-routes.replay");
+pub const STRESS_HASHES: &str = include_str!("../../../testdata/stress-routes/stress-routes.hashes");
+pub const STRESS_RULES: &str = include_str!("../../../testdata/stress-routes/attr_rules.txt");

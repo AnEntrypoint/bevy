@@ -30,6 +30,7 @@ impl NativeRun {
         if !sim.set_attr_rules_text(rules) {
             return Err("the rules text is refused".to_owned());
         }
+        sim.set_kinematic_seams(super::kinematics::seams());
         let clock = Clock::new(ClockRules::from_rules(rules)?);
         let unit_rules = UnitRules::load(&sim);
         Ok(Self {
