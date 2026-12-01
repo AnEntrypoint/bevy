@@ -62,7 +62,7 @@ impl Recording {
                     if commands.last().is_some_and(|c: &Command| c.tick > tick) {
                         return Err(bad());
                     }
-                    commands.push(Command { tick, tokens: tokens.iter().map(|t| (*t).to_owned()).collect() });
+                    commands.push(Command { tick, tokens: tokens[1..].iter().map(|t| (*t).to_owned()).collect() });
                 }
                 _ => return Err(bad()),
             }
@@ -84,14 +84,13 @@ impl Recording {
             let next_chk = self.checks.get(ki).map(|c| c.0);
             match (next_cmd, next_chk) {
                 (None, None) => break,
-                (Some(c), Some(k)) if c <= k => {
-                    out.push_str(&self.commands[ci].tokens.join(" "));
-                    out.push('\n');
+                (Some(c), Some(k)) if c < k => {
+                    out.push_str(&format!("{} {}\n", c, self.commands[ci].tokens.join(" ")));
                     ci += 1;
                 }
                 (Some(_), None) => {
-                    out.push_str(&self.commands[ci].tokens.join(" "));
-                    out.push('\n');
+                    let c = self.commands[ci].tick;
+                    out.push_str(&format!("{} {}\n", c, self.commands[ci].tokens.join(" ")));
                     ci += 1;
                 }
                 _ => {
