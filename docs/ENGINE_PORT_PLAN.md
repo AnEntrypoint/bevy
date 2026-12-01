@@ -146,3 +146,10 @@ Avian owns body integration and collision queries where the sim does them by han
 - Bots run on the host only. Their commands leave the host as ordinary orders from their seat, through the same accepted-order broadcast a human's orders use, and a replay carries them as recorded commands.
 - Clients never run bots. So the bot state (targets, retreats, shop index, cast timers, seen maximum hp) needs no hashing and no sync, and the float decisions cannot desync anyone; they only have to be reproducible on the host, which the recording captures.
 - Order gains an aux field for the actions that need a third value (cast and item target, item point slot, buy index, skill slot); the wire order grows from 14 to 18 bytes.
+
+## Status note (bevy side, 2026-12-01 13:10): bot adapter
+
+- src/shell/seam.rs: command_to_order maps every BotCmd to an Order (move; attack, cast, item on a unit, item at a point, buy and skill-up use the ACT_ codes with aux). bot_orders_from(world, bots, ticks) runs the host's bots over EngineWorld and attaches each unit's owner as the order's player. EngineHandle::bot_orders forwards to the engine's Engine::bot_orders, which the engine implementation answers with bot_orders_from.
+- src/shell/rules.rs: host_bot_orders keeps only orders for bot seats whose unit the seat owns, then the host adds them to the same accepted list as human orders. The bots run in the host branch of match_tick only.
+- Wire: Order and the wire order carry aux (18 bytes), in the Rust codec and in web/bridge/frames.mjs.
+- Waiting on oscraft's economy and item state: BotWorld::gold and BotWorld::ready_item (both return empty values in EngineWorld until those join). The bot then buys and uses blink and flask.
