@@ -167,3 +167,35 @@ pub fn order_attack_or_approach(w: &mut EngineWorld, fx: &mut impl OrderEffects,
     Ok(false)
 }
 
+
+pub fn order(w: &mut EngineWorld, i: usize, x: i32, y: i32) {
+    if i >= w.n {
+        return;
+    }
+    let (x, y) = clamp_to_grid(w, x, y);
+    w.tgt_x[i] = x;
+    w.tgt_y[i] = y;
+    w.order_kind[i] = ORDER_MOVE;
+    w.follow_target[i] = -1;
+    w.attack_order[i] = -1;
+    w.routed[i] = u8::from(needs_route(w, i, x, y));
+    super::super::combat::swing::interrupt_for_move(w, i);
+    touch(w, i);
+    if !w.in_tick {
+        let (tick, kind, tx, ty) = (w.ticks, w.order_kind[i], w.tgt_x[i], w.tgt_y[i]);
+        w.logs.record_order(tick, i as i32, kind, tx, ty);
+    }
+}
+
+pub fn order_unit(w: &mut EngineWorld, i: usize, x: i32, y: i32) -> Result<(), String> {
+    order(w, i, x, y);
+    Ok(())
+}
+
+pub fn order_all(w: &mut EngineWorld, player: u8, x: i32, y: i32) {
+    for i in 0..w.n {
+        if w.alive[i] != 0 && w.player[i] == player {
+            order(w, i, x, y);
+        }
+    }
+}
