@@ -4,7 +4,7 @@ use super::controls::Selection;
 use super::lobby::Lobby;
 use super::rules;
 use super::seam::{EngineHandle, Order};
-use crate::net::frames::{Frame, WireOrder, PROTOCOL};
+use crate::net::frames::{Frame, WireOrder};
 use crate::net::transport::Net;
 
 pub const LOCAL_PEER: u32 = u32::MAX;
@@ -54,7 +54,6 @@ fn match_tick(
     mut net: ResMut<Net>,
     mut outbox: ResMut<Outbox>,
     mut check: ResMut<HashCheck>,
-    mut next: ResMut<NextState<AppState>>,
 ) {
     let inbox = net.drain_frames();
     if lobby.is_host {
@@ -81,9 +80,6 @@ fn match_tick(
         return;
     }
 
-    if !lobby.started {
-        next.set(AppState::Lobby);
-    }
     for (_, frame) in inbox {
         match frame {
             Ok(Frame::Orders { tick, orders }) => {
@@ -117,7 +113,6 @@ fn match_tick(
             Err(e) => check.last_error = Some(e),
         }
     }
-    let _ = PROTOCOL;
     if !outbox.0.is_empty() {
         let tick = u64::from(engine.0.tick_number());
         let orders = std::mem::take(&mut outbox.0);
