@@ -87,7 +87,10 @@ const run = async () => {
   const hostRun = async () => {
     if (hostStarted) return;
     hostStarted = true;
+    log.tickMsTotal = 0;
+    log.tickMsMax = 0;
     for (let t = 1; t <= ticks; t += 1) {
+      const started = performance.now();
       duel.step();
       const hash = duel.hash();
       log.tick = duel.tick();
@@ -116,6 +119,9 @@ const run = async () => {
       const hashBytes = hashFrame(t, BigInt('0x' + hash));
       send(hashBytes);
       for (const peer of peers.values()) peer.hashBytes += hashBytes.byteLength;
+      const spent = performance.now() - started;
+      log.tickMsTotal += spent;
+      if (spent > log.tickMsMax) log.tickMsMax = spent;
       if (pace > 0) await new Promise((resolve) => setTimeout(resolve, pace));
       else if (t % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
     }
