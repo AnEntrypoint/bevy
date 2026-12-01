@@ -16,7 +16,8 @@ const PROP_SIZES: &str = include_str!("../../testdata/rts/prop_sizes.json");
 const MAX_UNITS: usize = 1024;
 const MODEL_FALLBACK_SIZE: f32 = 1.8;
 const SETTLE_FRAMES: u32 = 10;
-const AMBIENT_BRIGHTNESS: f32 = 25.0;
+const AMBIENT_BRIGHTNESS: f32 = 80.0;
+const AMBIENT_TINT: (f32, f32, f32) = (0.85, 0.92, 1.0);
 const MAP_WIDTH: f32 = 40.0;
 const MAP_DEPTH: f32 = 25.0;
 const MAP_CENTRE_X: f32 = 20.0;
@@ -127,7 +128,6 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.spawn((
         Camera3d::default(),
         Tonemapping::None,
-        AmbientLight { brightness: AMBIENT_BRIGHTNESS, ..default() },
         Projection::Perspective(PerspectiveProjection {
             fov: capture::FOV_Y as f32,
             aspect_ratio: (capture::VIEWPORT_CSS.0 / capture::VIEWPORT_CSS.1) as f32,
@@ -299,6 +299,7 @@ fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: 
 
 pub fn add(app: &mut App, request: Request) {
     app.insert_resource(ClearColor(Color::srgb(SKY.0, SKY.1, SKY.2)));
+    app.insert_resource(GlobalAmbientLight { color: Color::srgb(AMBIENT_TINT.0, AMBIENT_TINT.1, AMBIENT_TINT.2), brightness: AMBIENT_BRIGHTNESS, ..default() });
     let sim = sim_at(request.tick);
     let units: Vec<capture::Unit> = units_of(&sim).into_iter().map(|(unit, _)| unit).collect();
     let lane = capture::lane_units(&units, request.lane);
