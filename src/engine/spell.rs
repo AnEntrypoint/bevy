@@ -11,6 +11,36 @@ pub const K_ZONE: u16 = 26;
 pub const K_RESOURCE: u16 = 28;
 pub const K_IF_KILL: u16 = 29;
 pub const K_ATTACK: u16 = 30;
+pub const K_POINT_MOVE: u16 = 31;
+pub const K_REFRESH: u16 = 32;
+pub const K_DISPLACE: u16 = 34;
+pub const K_DAMAGE_BY: u16 = 35;
+pub const K_ITEM_FORM: u16 = 36;
+pub const K_EXECUTE: u16 = 37;
+pub const K_WALL: u16 = 38;
+
+const DISPLACE_FALLOFF: i32 = 8;
+const DISPLACE_MODE_MAX: i32 = 4;
+const DAMAGE_BY_MIN: i32 = 1;
+const DAMAGE_BY_MAX: i32 = 9;
+const FORM_SWAP: i32 = 0;
+const FORM_SPEND_CHARGE: i32 = 1;
+
+fn displace_params_valid(p0: i32, p1: i32, p2: i32, p3: i32) -> bool {
+    p0 >= 0
+        && p2 >= 0
+        && p3 >= 0
+        && ((0..=DISPLACE_MODE_MAX).contains(&p1)
+            || ((DISPLACE_FALLOFF..=DISPLACE_FALLOFF + DISPLACE_MODE_MAX).contains(&p1) && p3 > 0))
+}
+
+fn damage_by_params_valid(p0: i32, p1: i32, p2: i32, p3: i32) -> bool {
+    p0 >= 0 && (DAMAGE_BY_MIN..=DAMAGE_BY_MAX).contains(&p1) && p2 & 3 != 0 && spell_type_valid(p2) && p3 >= 0
+}
+
+fn item_form_params_valid(p1: i32, p2: i32, p3: i32) -> bool {
+    (FORM_SWAP..=FORM_SPEND_CHARGE).contains(&p1) && p2 >= 0 && p3 >= 0
+}
 
 pub const FLAG_PASSIVE: u16 = 1;
 pub const FLAG_AURA: u16 = 2;
@@ -215,7 +245,14 @@ pub fn spell_effect_error(e: &Effect) -> Option<&'static str> {
         K_RESOURCE => e.p0 >= 0 && (0..=3).contains(&e.p1) && e.p2 >= 0 && (e.p2 == 0 || e.p1 == 1),
         K_IF_KILL => (1..=16).contains(&e.p0),
         K_ATTACK => e.p0 >= 0 && e.p1 >= 0,
-        _ => return Some("spell effect kind whose validator is not yet ported"),
+        K_POINT_MOVE => e.p0 >= 0,
+        K_REFRESH => (1..=3).contains(&e.p0),
+        K_DISPLACE => displace_params_valid(e.p0, e.p1, e.p2, e.p3),
+        K_WALL => e.p0 > 0 && e.p1 >= 1 && (0..=1).contains(&e.p3),
+        K_DAMAGE_BY => damage_by_params_valid(e.p0, e.p1, e.p2, e.p3),
+        K_ITEM_FORM => e.p0 >= 0 && item_form_params_valid(e.p1, e.p2, e.p3),
+        K_EXECUTE => e.p0 >= 0 && e.p1 >= 0 && e.p2 & 3 != 0 && (0..=1).contains(&e.p3),
+        _ => return Some("unknown spell effect kind"),
     };
     (!ok).then_some("spell effect parameters")
 }
