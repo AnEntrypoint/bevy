@@ -17,6 +17,7 @@ const MAX_UNITS: usize = replay::duel::MAX_UNITS;
 const MODEL_FALLBACK_SIZE: f32 = 1.8;
 const SETTLE_FRAMES: u32 = 10;
 const AMBIENT_BRIGHTNESS: f32 = 80.0;
+const SUN_ILLUMINANCE: f32 = 3_500.0;
 const AMBIENT_TINT: (f32, f32, f32) = (0.85, 0.92, 1.0);
 const MAP_WIDTH: f32 = 40.0;
 const MAP_DEPTH: f32 = 25.0;
@@ -115,7 +116,8 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         }),
         Transform::from_translation(eye).looking_at(target, Vec3::Y),
     ));
-    commands.spawn((DirectionalLight { illuminance: 3_500.0, shadow_maps_enabled: false, ..default() }, Transform::from_xyz(-6.0, 12.0, 8.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    let sun = Vec3::new(0.4, 1.0, 0.6).normalize() * 10.0;
+    commands.spawn((DirectionalLight { illuminance: SUN_ILLUMINANCE, shadow_maps_enabled: false, ..default() }, Transform::from_translation(sun).looking_at(Vec3::ZERO, Vec3::Y)));
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(MAP_WIDTH, MAP_DEPTH))),
         MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(GROUND.0, GROUND.1, GROUND.2), perceptual_roughness: 1.0, reflectance: 0.0, ..default() })),
