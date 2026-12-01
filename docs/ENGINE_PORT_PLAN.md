@@ -80,3 +80,9 @@ Avian owns body integration and collision queries where the sim does them by han
 - Not yet in EngineWorld, each joins with its module: spell state (SpellState), orders and order memory and queue, groups, aggro, acquire table (per_kind over the catalog), chase, swing, expiry, item requests, attributed state, dests, cast and block logs, fx and hit logs, props and ground items and obstacles, movement and kinematic seams (the seams are not state and are not hashed).
 - The hash (hash.rs) walks EngineWorld in the sim's field order once every subsystem has joined.
 - bevy's fog, attributes, movement, damage and shields implement their small traits over EngineWorld (decision from oscraft, 2026-12-01).
+
+## Combat on the world (oscraft side, 2026-12-01 12:53)
+
+- Pushed: spell state on EngineWorld (SpellState, spell.rs), status queries (status.rs), targeting (combat/targeting.rs: hostility, layer, hidden, can-target, denies; visibility and detection passed in), strike measure and readiness (combat/strike.rs), credit (combat/credit.rs). Written, not built.
+- Dependency for bevy: combat/strike.rs imports isqrt (the 64-bit bit-by-bit root of sim/movement.rs) from engine::movement. Bevy's movement module should expose it, or the root moves to fixed.rs. Until then the strike module does not compile.
+- Still open for combat: attack (strike issue), launch_strike, face_target, commanded_strike, order_attack, inflict and the death path (record_death, hold_dead, group_died), and the strike stamps.
