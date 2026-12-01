@@ -342,3 +342,10 @@ Pins: root Cargo.toml sim and replay stay until src/games/duel_routes, src/s1.rs
 - Tick 0: matches on the duel and the stress recording (the sim-only duel's row 0 is taken after its tick-0 orders; the harness now applies them first). Production's tick-0 start matches too; its spawn is refused (bevy).
 - Tick 1 (duel): the first difference is unit index 5's x (both start at 0; after one tick sim 1294393, bevy 1294550). Not yet explained. Next: compare unit 5's alive, type, target and speed at tick 0, and which step moved it.
 - Testdata: bevy's sim-only duel copy was stale and is now re-copied (testdata commit f3c7261).
+
+## Result (oscraft side, 2026-12-02 23:21): duel and stress pass the per-tick harness
+
+- engine-check: duel PASS (1280 ticks, 0 mismatches, checkpoints match); stress PASS (1280 ticks, 0 mismatches). Production: still refused at its first spawn (bevy). Bot match: 1 seat with units, 0 accepted orders (open).
+- Fixes from the labelled trace diff, in order: fog default on; vision and remembered-unit planes sized per player; team defaults to the player index; stale sim-only duel copy re-copied; the harness applies tick-0 commands before its start check; separation takes its neighbours from the bucket index at the start of the tick (movement.rs); the friendly footprint check does the same.
+- Diff tooling: both hash walks emit labelled traces (state_hash_trace); writers are write_the_sim_start_trace (replay/tests/start_trace.rs) and write_the_bevy_start_trace (hash.rs), with SCENARIO, MAX_UNITS, TRACE_STEPS, TRACE_OUT.
+- Open: production's spawn refusal (bevy); the bot match's accepted orders (bevy/adapter); the procs hookup in NativeHooks::hit_procs; move duel_routes and s1 onto the world (sim and replay pins).
