@@ -57,15 +57,29 @@ impl EngineWorld {
     }
 
     pub fn friendly_footprint_at(&self, i: usize, x: i32, y: i32) -> bool {
-        self.near_cells(i, x, y).any(|j| {
-            if j == i || self.alive[j] == 0 || self.flying[j] != self.flying[i] || self.player[j] != self.player[i] {
-                return false;
+        let (gw, gh) = (self.grid.w as i32, self.grid.h as i32);
+        let (cx, cy) = (fixed::to_int(x), fixed::to_int(y));
+        for oy in -1..=1i32 {
+            for ox in -1..=1i32 {
+                let (nx, ny) = (cx + ox, cy + oy);
+                if nx < 0 || ny < 0 || nx >= gw || ny >= gh {
+                    continue;
+                }
+                let cell = (ny * gw + nx) as usize;
+                for j in super::buckets::bucket_members(self, cell) {
+                    if j == i || self.alive[j] == 0 || self.flying[j] != self.flying[i] || self.player[j] != self.player[i] {
+                        continue;
+                    }
+                    let sx = x.wrapping_sub(self.pos_x[j]) as i64;
+                    let sy = y.wrapping_sub(self.pos_y[j]) as i64;
+                    let min_d = self.radius[i].wrapping_add(self.radius[j]) as i64;
+                    if sx * sx + sy * sy < min_d * min_d {
+                        return true;
+                    }
+                }
             }
-            let sx = x.wrapping_sub(self.pos_x[j]) as i64;
-            let sy = y.wrapping_sub(self.pos_y[j]) as i64;
-            let min_d = self.radius[i].wrapping_add(self.radius[j]) as i64;
-            sx * sx + sy * sy < min_d * min_d
-        })
+        }
+        false
     }
 
     pub fn separation(&self, i: usize) -> (i32, i32) {
