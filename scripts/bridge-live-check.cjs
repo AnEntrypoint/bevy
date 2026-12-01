@@ -23,8 +23,9 @@ clients.forEach((c, i) => {
   need(c.clientTick === TICKS, 'client ' + i + ' stopped at tick ' + c.clientTick);
   need(c.hashMismatches === 0, 'client ' + i + ' hash mismatches ' + c.hashMismatches);
   need(c.clientLastHash === host.lastHash, 'client ' + i + ' final hash ' + c.clientLastHash + ' vs host ' + host.lastHash);
-  need((c.clientApplied || 0) === host.applied, 'client ' + i + ' applied ' + c.clientApplied + ' of the host\'s ' + host.applied + ' live orders');
-  need((c.clientRefused || 0) === 0, 'client ' + i + ' refused ' + c.clientRefused + ' host-accepted orders');
+  need((c.clientApplied || 0) === host.applied, 'client ' + i + ' applied ' + c.clientApplied + ' of the host\'s ' + host.applied + ' accepted orders');
+  need((c.clientRefused || 0) === host.refusedSim, 'client ' + i + ' refused ' + (c.clientRefused || 0) + ' attempts, host refused ' + host.refusedSim);
+  need(c.firstMismatch === undefined, 'client ' + i + ' first hash mismatch at tick ' + c.firstMismatch);
   need((c.ordersSent || 0) >= 1, 'client ' + i + ' sent no orders');
   summary.push({ i, player: c.player, sent: c.ordersSent, enemy: c.enemyOrdersSent || 0, applied: c.clientApplied });
 });

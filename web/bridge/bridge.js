@@ -103,16 +103,16 @@ const run = async () => {
     for (let t = 1; t <= ticks; t += 1) {
       const started = performance.now();
       const batch = liveQueue.splice(0);
-      const applied = [];
+      const attempted = [];
       for (const o of batch) {
         if (duel.owner(o.unit) !== o.player) { log.refusedOwner += 1; continue; }
-        if (!duel.apply(o.unit, o.cmd, o.x, o.y)) { log.refusedSim += 1; continue; }
-        applied.push(o);
+        attempted.push(o);
+        if (duel.apply(o.unit, o.cmd, o.x, o.y)) log.applied += 1;
+        else log.refusedSim += 1;
       }
-      log.applied += applied.length;
       const at = duel.tick();
       duel.advance();
-      send(ordersFrame(at, applied));
+      send(ordersFrame(at, attempted));
       const hash = duel.hash();
       log.tick = duel.tick();
       log.lastHash = hash;
@@ -317,7 +317,10 @@ const run = async () => {
       if (role === 'client') {
         const hash = frame.hash.toString(16).padStart(16, '0');
         if (duel.tick() >= frame.tick) {
-          if (log.clientTick !== frame.tick || log.clientLastHash !== hash) log.hashMismatches += 1;
+          if (log.clientTick !== frame.tick || log.clientLastHash !== hash) {
+            log.hashMismatches += 1;
+            if (log.firstMismatch === undefined) log.firstMismatch = frame.tick;
+          }
         } else {
           pendingHashes.set(frame.tick, hash);
         }
