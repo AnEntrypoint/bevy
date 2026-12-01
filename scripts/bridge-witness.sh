@@ -2,8 +2,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 out=${RTS_OUT:-/workspace/tmp/bevy/next/s3/bridge}
-ticks=${BRIDGE_TICKS:-45}
-deadline=${BRIDGE_DEADLINE:-60}
+ticks=${BRIDGE_TICKS:-1280}
+deadline=${BRIDGE_DEADLINE:-300}
 relay_port=8120
 page_port=8121
 chrome_port=9340
@@ -35,7 +35,7 @@ done
 playwriter -s "$sess" -e "console.log('LOGS ' + JSON.stringify(state.logs));" > "$out/console-raw.txt" 2>&1
 cp "$out/last-poll.txt" "$out/witness.out.polls"
 node scripts/bridge-state.cjs "$out" > "$out/state.out" 2>&1
-node scripts/bridge-check.cjs "$out/state.json" > "$out/witness.out.summary" 2>&1
+node scripts/bridge-duel-check.cjs "$out/state.json" $ticks > "$out/witness.out.summary" 2>&1
 cat "$out/witness.out" "$out/witness.out.summary"
 echo LAST_POLL; cat "$out/last-poll.txt" | cut -c1-600
 kill $relay $serve $chrome 2>/dev/null
