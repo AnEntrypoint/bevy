@@ -2,18 +2,12 @@ use super::super::world::EngineWorld;
 use super::{ORDER_ATTACK_MOVE, ORDER_FOLLOW, ORDER_MOVE, ORDER_STOP};
 use super::super::combat::strike::dist2;
 use super::super::fixed;
+use super::super::refusal::Refusal;
 
 pub const QUEUE_MAX: usize = 8;
 pub const QUEUE_ATTACK: u8 = 0xFF;
 pub const ARRIVE_REACH_MILLI: i32 = 32_768;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QueueRefusal {
-    NoTarget,
-    InvalidOrderTarget,
-    InvalidOrderKind,
-    NoSlot,
-}
 
 #[derive(Clone, Debug)]
 pub struct OrderQueue {
@@ -75,18 +69,18 @@ impl OrderQueue {
     }
 }
 
-pub fn queue_order(w: &mut EngineWorld, i: usize, kind: u8, x: i32, y: i32, target: i32) -> Result<(), QueueRefusal> {
+pub fn queue_order(w: &mut EngineWorld, i: usize, kind: u8, x: i32, y: i32, target: i32) -> Result<(), Refusal> {
     if i >= w.n || w.alive[i] == 0 {
-        return Err(QueueRefusal::NoTarget);
+        return Err(Refusal::NoTarget);
     }
     match kind {
         ORDER_MOVE | ORDER_ATTACK_MOVE => {}
-        QUEUE_ATTACK if target < 0 || target as usize >= w.n => return Err(QueueRefusal::InvalidOrderTarget),
+        QUEUE_ATTACK if target < 0 || target as usize >= w.n => return Err(Refusal::InvalidOrderTarget),
         QUEUE_ATTACK => {}
-        _ => return Err(QueueRefusal::InvalidOrderKind),
+        _ => return Err(Refusal::InvalidOrderKind),
     }
     if usize::from(w.order_queue.len[i]) >= QUEUE_MAX {
-        return Err(QueueRefusal::NoSlot);
+        return Err(Refusal::NoSlot);
     }
     if kind == QUEUE_ATTACK {
         w.order_queue.push(i, kind, 0, 0, target);

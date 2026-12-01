@@ -10,13 +10,7 @@ pub const WALK_COOLING: usize = 1;
 pub const WALK_NOT_COMMANDABLE: usize = 2;
 pub const WALK_OUT_OF_ARC: usize = 3;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    NoTarget,
-    Stunned,
-    InvalidOrderTarget,
-    Cooldown,
-}
+pub use super::super::refusal::Refusal;
 
 pub fn record_walk(w: &mut EngineWorld, i: usize, code: usize) {
     w.walk_probe[i][code] = w.walk_probe[i][code].wrapping_add(1);

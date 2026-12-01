@@ -15,7 +15,7 @@ impl EngineWorld {
         self.filter[i] = def.filter;
         self.response[i] = def.response;
         self.flying[i] = u8::from(def.is_air());
-        self.kind[i] = self.classify(def);
+        self.kind[i] = self.classify(&def);
         self.radius[i] = fixed::from_milli(def.radius);
         self.speed[i] = fixed::from_milli(def.speed);
         self.armor[i] = fixed::from_int(def.armor);

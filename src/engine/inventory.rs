@@ -367,3 +367,17 @@ pub const ITEM_STATS: [&str; ITEM_STAT_COUNT] = [
     "block_chance", "block_amount", "spell_block", "true_strike", "block_chance_nonhero",
     "creep_damage_pct", "true_sight",
 ];
+
+pub fn item_kind(item: usize) -> u32 {
+    item as u32 + 1
+}
+
+pub const NO_TAKE: u32 = u32::MAX;
+pub const VERDICT_TAKES: usize = ITEM_COMPONENTS;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemVerdict {
+    Acquire { unit: usize, item: usize, allow: bool, deny: Refusal, debit: i32, takes: [u32; ITEM_COMPONENTS] },
+    Release { unit: usize, slot: usize, allow: bool, deny: Refusal, credit: i32 },
+    TakeOut { unit: usize, slot: usize, allow: bool, deny: Refusal },
+}

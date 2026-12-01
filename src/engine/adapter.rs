@@ -29,20 +29,46 @@ pub fn apply_replay_command(w: &mut EngineWorld, tokens: &[String]) -> Result<()
         }
         Some("sc") => {
             let night: u8 = arg(tokens, 1)?;
-            w.set_clock(night != 0, [arg(tokens, 2)?, arg(tokens, 3)?, arg(tokens, 4)?])
+            w.set_clock(night != 0, [arg(tokens, 2)?, arg(tokens, 3)?, arg(tokens, 4)?]);
+            Ok(())
         }
-        Some("ai") => w.apply_research(arg::<String>(tokens, 1)?.as_str(), arg(tokens, 2)?),
-        Some("ss") => w.set_speed_bounds(arg(tokens, 1)?, arg(tokens, 2)?, arg(tokens, 3)?),
-        Some("sx") => w.set_miss_chance(arg(tokens, 1)?, arg(tokens, 2)?),
-        Some("sq") => w.set_armour_scale(arg(tokens, 1)?, arg(tokens, 2)?),
-        Some("dk") => w.set_damage_keep(arg(tokens, 1)?, arg(tokens, 2)?),
-        Some("mk") => w.set_magic_keep(arg(tokens, 1)?, arg(tokens, 2)?),
-        Some("rk") => w.set_response_keep(arg(tokens, 1)?, arg(tokens, 2)?),
+        Some("ai") => {
+            let name: String = arg(tokens, 1)?;
+            let research = w.research_index(&name).ok_or_else(|| format!("unknown research {name}"))?;
+            if w.apply_research(research, arg(tokens, 2)?) { Ok(()) } else { Err("research refused".to_owned()) }
+        }
+        Some("ss") => {
+            w.set_speed_bounds(arg(tokens, 1)?, arg(tokens, 2)?, arg(tokens, 3)?);
+            Ok(())
+        }
+        Some("sx") => {
+            w.set_miss_chance(arg(tokens, 1)?, arg(tokens, 2)?);
+            Ok(())
+        }
+        Some("sq") => {
+            w.set_armour_scale(arg(tokens, 1)?, arg(tokens, 2)?);
+            Ok(())
+        }
+        Some("dk") => {
+            w.set_damage_keep(arg(tokens, 1)?, arg(tokens, 2)?);
+            Ok(())
+        }
+        Some("mk") => {
+            w.set_magic_keep(arg(tokens, 1)?, arg(tokens, 2)?);
+            Ok(())
+        }
+        Some("rk") => {
+            w.set_response_keep(arg(tokens, 1)?, arg(tokens, 2)?);
+            Ok(())
+        }
         Some("sf") => {
             let (player, kind, x, y): (PlayerId, u32, i32, i32) = (arg(tokens, 1)?, arg(tokens, 2)?, arg(tokens, 3)?, arg(tokens, 4)?);
-            if w.spawn_for(player, kind, x, y) { Ok(()) } else { Err("spawn refused".to_owned()) }
+            if w.spawn_for(player, kind, x, y).is_some() { Ok(()) } else { Err("spawn refused".to_owned()) }
         }
-        Some("tk") => w.take_resource(arg(tokens, 1)?, arg(tokens, 2)?),
+        Some("tk") => {
+            w.take_resource(arg(tokens, 1)?, arg(tokens, 2)?);
+            Ok(())
+        }
         other => Err(format!("unsupported replay command {}", other.unwrap_or(""))),
     }
 }

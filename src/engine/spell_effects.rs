@@ -5,7 +5,8 @@ use super::data::types::Effect;
 use super::fixed;
 use super::groups::group_died;
 use super::spell::{K_ATTACK, K_DAMAGE_BY, K_DISPLACE, K_DOT, K_EXECUTE, K_ITEM_FORM, K_POINT_MOVE, K_REFRESH, K_RESOURCE, K_STATUS, K_TIMED_STAT, K_WALL, SPELL_KIND_MASK, STATUS_ENDS_CHANNEL, STATUS_NO_RESIST, STATUS_PIERCES_IMMUNITY, STATUS_RECORDS_SOURCE, STATUS_SETS_SPEED, S_ARMOR, S_DAMAGE, S_LIFESTEAL, S_MAGIC_RESIST, S_SPELL_AMP, S_SPELL_LIFESTEAL, S_STATUS_RESIST, STAT_COUNT, TMOD_SLOTS, DOT_SLOTS};
-use super::status::{self, BLIND, DEATH_PREVENTION, PHYSICAL_IMMUNE, STATUS_KINDS};
+use super::status::{self, BLIND, DEATH_PREVENTION, PHYSICAL_IMMUNE};
+use super::world::STATUS_KINDS;
 use super::spell_runtime::{SpellHooks, SLOW_NONE};
 use super::world::{EngineWorld, MAX_PLAYERS};
 
@@ -196,7 +197,7 @@ impl EngineWorld {
         self.changed_at[j] = self.ticks;
     }
 
-    fn timed_stat_keyed(&mut self, j: usize, eff: Effect, key: i32) {
+    pub(crate) fn timed_stat_keyed(&mut self, j: usize, eff: Effect, key: i32) {
         let code = eff.p0 as usize;
         let mut amount = eff.p1;
         if eff.p3 == 1 {

@@ -8,7 +8,8 @@ use super::inventory::{bump_item_gen, touch};
 use super::orders::ORDER_MOVE;
 use super::refusal::Refusal;
 use super::spell::{DOT_SLOTS, STAT_COUNT, TMOD_SLOTS, APPLIED};
-use super::status::{SLOW_NONE, STATUS_KINDS};
+use super::status::SLOW_NONE;
+use super::world::STATUS_KINDS;
 use super::waypoints::waypoint_clear;
 use super::world::{EngineWorld, StrikeStamp, ABILITY_SLOTS, BUFF_SLOTS, DEFAULT_PERCENT, INV_SLOTS, KIND_ACTOR, MAX_PLAYERS};
 

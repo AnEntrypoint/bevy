@@ -134,3 +134,15 @@ impl EngineWorld {
         !self.fog || self.sees_at(p, i)
     }
 }
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static VISION_GENERATION: AtomicU32 = AtomicU32::new(0);
+
+pub fn bump_vision_generation() {
+    VISION_GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn vision_generation() -> u32 {
+    VISION_GENERATION.load(Ordering::Relaxed)
+}

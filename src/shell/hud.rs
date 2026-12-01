@@ -31,19 +31,19 @@ fn spawn_lobby(mut commands: Commands) {
     commands
         .spawn((Node { flex_direction: FlexDirection::Column, padding: UiRect::all(Val::Px(12.0)), row_gap: Val::Px(8.0), ..default() }, BackgroundColor(Color::srgb(0.08, 0.09, 0.11))))
         .with_children(|root| {
-            root.spawn((Text::new("Lobby"), TextFont { font_size: 28.0, ..default() }));
+            root.spawn((Text::new("Lobby"), TextFont { font_size: FontSize::Px(28.0), ..default() }));
             root.spawn((Text::new(""), HudText));
-            root.spawn((Button, FillButton, Node { padding: UiRect::all(Val::Px(8.0)), ..default() }, BackgroundColor(Color::srgb(0.2, 0.3, 0.2))))
+            root.spawn((Interaction::default(), FillButton, Node { padding: UiRect::all(Val::Px(8.0)), ..default() }, BackgroundColor(Color::srgb(0.2, 0.3, 0.2))))
                 .with_children(|b| {
                     b.spawn(Text::new("Fill with bots"));
                 });
             for seat in 0..MAX_SEATS as u8 {
-                root.spawn((Button, RemoveBotButton(seat), Node { padding: UiRect::all(Val::Px(6.0)), ..default() }, BackgroundColor(Color::srgb(0.25, 0.2, 0.2))))
+                root.spawn((Interaction::default(), RemoveBotButton(seat), Node { padding: UiRect::all(Val::Px(6.0)), ..default() }, BackgroundColor(Color::srgb(0.25, 0.2, 0.2))))
                     .with_children(|b| {
                         b.spawn(Text::new(format!("Remove bot in seat {seat}")));
                     });
             }
-            root.spawn((Button, StartButton, Node { padding: UiRect::all(Val::Px(8.0)), ..default() }, BackgroundColor(Color::srgb(0.2, 0.2, 0.35))))
+            root.spawn((Interaction::default(), StartButton, Node { padding: UiRect::all(Val::Px(8.0)), ..default() }, BackgroundColor(Color::srgb(0.2, 0.2, 0.35))))
                 .with_children(|b| {
                     b.spawn(Text::new("Start match"));
                 });
@@ -89,7 +89,7 @@ fn refresh_lobby(lobby: Res<Lobby>, mut text: Query<&mut Text, With<HudText>>) {
 }
 
 fn spawn_match_hud(mut commands: Commands) {
-    commands.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(8.0), top: Val::Px(8.0), ..default() }, Text::new(""), TextFont { font_size: 16.0, ..default() }, HudText));
+    commands.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(8.0), top: Val::Px(8.0), ..default() }, Text::new(""), TextFont { font_size: FontSize::Px(16.0), ..default() }, HudText));
 }
 
 fn refresh_match_hud(check: Res<HashCheck>, engine: Res<EngineHandle>, mut text: Query<&mut Text, With<HudText>>) {

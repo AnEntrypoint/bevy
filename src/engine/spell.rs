@@ -392,3 +392,6 @@ impl SpellState {
 }
 
 const ABILITY_SLOTS_SPELL: usize = 8;
+
+pub const TARGET_UNIT: u8 = 1;
+pub const TARGET_UNIT_OR_POINT: u8 = 3;

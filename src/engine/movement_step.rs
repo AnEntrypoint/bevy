@@ -1,5 +1,6 @@
 use super::chase::chasing;
-use super::combat::issue::{attack_chase, commanded_strike, StrikeHook};
+use super::combat::issue::{attack_chase, commanded_strike};
+use super::combat::swing::StrikeHook;
 use super::combat::strike::dist2;
 use super::facing::face_move;
 use super::fixed::{self, ONE};

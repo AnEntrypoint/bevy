@@ -5,6 +5,7 @@ pub const TICKS_PER_SECOND: u32 = 16;
 
 #[derive(Clone, Debug)]
 pub struct AggroState {
+    pub fired: Vec<Fired>,
     pub target: Vec<i32>,
     pub until: Vec<u32>,
     pub invuln_until: Vec<u32>,
@@ -15,6 +16,7 @@ pub struct AggroState {
 impl AggroState {
     pub fn new(cap: usize) -> AggroState {
         AggroState {
+            fired: Vec::new(),
             target: vec![-1; cap],
             until: vec![0; cap],
             invuln_until: vec![0; cap],
@@ -130,4 +132,16 @@ pub fn hold_override_of(w: &EngineWorld, i: usize) -> Option<bool> {
         Some(&h) if h >= 0 => Some(h == 1),
         _ => None,
     }
+}
+
+pub const FIRED_CAP: usize = 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fired {
+    pub unit: u32,
+    pub trigger: u8,
+    pub action: u8,
+    pub ability: i32,
+    pub slot: i32,
+    pub target_kind: u8,
 }

@@ -21,7 +21,7 @@ pub fn host_accept(incoming: &[(u32, WireOrder)], lobby: &Lobby, engine: &dyn En
             Some(_) => accepted.push(order),
         }
     }
-    accepted
+    (accepted, refused)
 }
 
 pub fn host_bot_orders(lobby: &Lobby, engine: &mut dyn Engine, bots: &mut Bots, ticks: u32) -> Vec<Order> {

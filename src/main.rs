@@ -4,7 +4,6 @@ mod rts;
 mod camera_rig;
 mod offscreen;
 mod features;
-#[cfg(test)]
 mod games;
 mod s1;
 mod engine;

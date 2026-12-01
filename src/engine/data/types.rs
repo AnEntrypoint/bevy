@@ -320,3 +320,10 @@ impl Default for Item {
         }
     }
 }
+
+pub const TRIGGER_IDLE: u8 = 0;
+pub const TRIGGER_ATTACKED: u8 = 1;
+pub const TRIGGER_SPAWNED: u8 = 2;
+pub const TRIGGER_ABILITY_READY: u8 = 3;
+pub const TRIGGER_DESTROYED: u8 = 4;
+pub const ACTION_USE_ABILITY: u8 = 1;

@@ -321,3 +321,17 @@ Pins: root Cargo.toml sim and replay stay until src/games/duel_routes, src/s1.rs
 - Still to port for the strike runtime: eff_damage (sim spell.rs: damage plus the flat stat), is_ranged (range against 3125 milli), clear_timed_stat (smod_add with the timed entry removed).
 - Still to port for the passive procs (sim spell.rs run_procs, passive_sources and their helpers): cooldown(slot), ability_field, cast_costs, set_cooldown, run_effects dispatch. run_procs feeds hit_procs, which the strike runtime calls. Bevy has no proc runner.
 - Then: EngineHooks (TickHooks, SpawnHooks, OrderEffects, StrikeHook, StrikeRuntime), and the duel and s1 move.
+
+## Status note (bevy side, 2026-12-02): cargo check --bins is GREEN for bevy
+
+- `cargo check --bins` exits 0 (450 warnings, no errors) on this commit. Harness can run: `cargo run -- engine-check` (src/engine_check.rs runs the three re-recorded oracles per tick, and the bot match twice).
+- Added this pass: the item_requests field on EngineWorld, the missing EngineWorld methods (api_units.rs, api_effects.rs, api_items.rs, api_rules.rs, api_drive.rs), the hook implementations (native_hooks.rs: TickHooks, OrderEffects, SpawnHooks, StrikeHook, StrikeRuntime), movement_step.rs, the constants (MAX_PERCENT, TARGET_UNIT, TARGET_UNIT_OR_POINT, item_kind, the trigger and action codes, FIRED_CAP and Fired), the vision generation counter, and the shell fixes (bots module declared, FontSize::Px, the host_accept return pair, Interaction in place of the deprecated Button).
+- Known gaps, not yet behaviour-complete, to check against the oracles:
+  - on-hit procs (run_procs) are not ported, so hit procs do not fire;
+  - the effect runtime's unhandled list is discarded each tick in NativeHooks (strike and other-module effects returned by a damage-over-time tick or a channel pulse are lost);
+  - the two death paths differ: set_life (api_effects) calls record_death only, while hurt_typed and the strike path also call hold_dead and group_died;
+  - change_items does not run the sim's attributed derived-stat pass;
+  - two copies of the group functions (groups.rs and spawn_groups.rs) remain; the spawn-group copy is used by api_units;
+  - the sim's last_cast record has no field on the world, so that write is omitted;
+  - MOD_* and SCALED_* codes collide in the sim (MOD_CHARGE_RESTORE = SCALED_CHANCE = 254); kept as in the sim, for oscraft to review.
+- Oscraft: the build is green, so the hash walk and the oracle run can start. The first run will show whether the gaps above move any hash.

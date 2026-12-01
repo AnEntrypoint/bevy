@@ -108,7 +108,7 @@ fn prereqs(cat: &Catalog, target_kind: u8, target: usize) -> Vec<Req> {
             if q.requirement_kind == 0 {
                 (q.requirement != NO_INDEX && (q.requirement as usize) < cat.units.len()).then_some(Req::Unit(q.requirement as usize))
             } else {
-                (q.requirement as usize < cat.research.len()).then_some(Req::Research(q.requirement as usize))
+                ((q.requirement as usize) < cat.research.len()).then_some(Req::Research(q.requirement as usize))
             }
         })
         .collect()
