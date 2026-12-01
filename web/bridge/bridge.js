@@ -68,6 +68,7 @@ const run = async () => {
     fsm: createFSM(xstate), xstate, relayPool: pool, auth,
     namespace: 'bevy-bridge-witness', iceServers: [],
   });
+  Object.defineProperty(log, 'dc', { enumerable: true, get: () => [...session.peers.entries()].map(([k, p]) => [k.slice(0, 6), p.dc?.readyState ?? 'none', p.dcUnreliable?.readyState ?? 'none']) });
   const send = (bytes) => session.broadcast(bytes);
   const peers = new Map();
   let hostStarted = false;
@@ -222,6 +223,9 @@ const run = async () => {
     if (frame.kind === KIND.HELLO) {
       if (frame.protocol !== PROTOCOL) { log.error = 'protocol mismatch ' + frame.protocol; return; }
       if (role === 'host') {
+        const helloKey = (event.detail?.peerPubkey ?? 'unknown').slice(0, 6);
+        log.helloSeen = log.helloSeen || {};
+        log.helloSeen[helloKey] = (log.helloSeen[helloKey] || 0) + 1;
         const peer = peers.get(event.detail?.peerPubkey) ?? addPeer(event.detail?.peerPubkey ?? 'unknown');
         peer.player = frame.role === 1 ? 1 : 0;
         log.peerRole = frame.role;
