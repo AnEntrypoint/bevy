@@ -252,4 +252,5 @@ fn init_slot(w: &mut EngineWorld, hooks: &mut impl SpawnHooks, i: usize, player:
         w.has_seer[player as usize] = true;
     }
     touch(w, i);
+    super::buckets::bucket_add(w, i);
 }

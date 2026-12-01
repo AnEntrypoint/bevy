@@ -184,6 +184,7 @@ pub struct EngineWorld {
     pub ground: GroundState,
     pub stats: Stats,
     pub logs: CommandLog,
+    pub item_requests: Vec<super::api_items::ItemRequest>,
     pub missiles: Missiles,
     pub researched: Vec<u8>,
     pub obstacles: Vec<super::obstacles::Obstacle>,
@@ -192,6 +193,10 @@ pub struct EngineWorld {
     pub move_tree_regrow: u32,
     pub tree_guard: i32,
     pub dest_requests: Vec<(u32, u8)>,
+    pub bucket_n: Vec<u8>,
+    pub bucket_idx: Vec<u32>,
+    pub bucket_over: Vec<Vec<u32>>,
+    pub bucket_over_cells: Vec<u32>,
     pub walk_probe: Vec<[u32; super::combat::issue::WALK_PROBE_CODES]>,
     pub dest_id: Vec<u8>,
     pub dest_step: Vec<u8>,
@@ -233,6 +238,7 @@ impl EngineWorld {
         let cat_digest = super::digest::catalog_digest(&cat, &grid);
         let acquire = super::acquire::per_kind(&cat);
         let props_init = cat.props.clone();
+        let buckets = super::buckets::new_buckets((grid.w * grid.h).max(1));
         let research_slots = cat.research.len() * MAX_PLAYERS;
         let xp_curve = cat.tune.xp_curve.clone();
         EngineWorld {
@@ -360,6 +366,7 @@ impl EngineWorld {
             ground: GroundState::default(),
             stats: Stats::default(),
             logs: CommandLog::new(),
+            item_requests: Vec::new(),
             missiles: Missiles::default(),
             researched: vec![0; research_slots],
             obstacles: Vec::new(),
@@ -368,6 +375,10 @@ impl EngineWorld {
             move_tree_regrow: 0,
             tree_guard: 0,
             dest_requests: Vec::new(),
+            bucket_n: buckets.0,
+            bucket_idx: buckets.1,
+            bucket_over: buckets.2,
+            bucket_over_cells: Vec::new(),
             walk_probe: vec![[0; super::combat::issue::WALK_PROBE_CODES]; cap],
             dest_id: vec![0; cap],
             dest_step: vec![0; cap],
@@ -403,3 +414,5 @@ impl EngineWorld {
         }
     }
 }
+
+pub const MAX_PERCENT: u16 = 1000;
