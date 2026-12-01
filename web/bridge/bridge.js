@@ -94,11 +94,13 @@ const run = async () => {
       const started = performance.now();
       duel.step();
       const stepSpent = performance.now() - started;
+      const hs = performance.now();
       const hash = duel.hash();
       log.tick = duel.tick();
       log.lastHash = hash;
       hostDigest = fnvString(hostDigest, hash + ';');
       checkAgainstOracle(t, hash, 'host');
+      const hashSpent = performance.now() - hs;
       const tv = performance.now();
       const views = [toView(duel.view(0)), toView(duel.view(1))];
       const h0 = viewHash(views[0]);
@@ -147,7 +149,7 @@ const run = async () => {
       log.tickMsTotal += spent;
       if (spent > log.tickMsMax) {
         log.tickMsMax = spent;
-        log.tickMsMaxDetail = { t, total: +spent.toFixed(3), step: +stepSpent.toFixed(3), broadcast: +bcastSpent.toFixed(3), view: +viewSpent.toFixed(3), peerLoop: +peerSpent.toFixed(3), encode: +encSpent.toFixed(3), send: +sendSpent.toFixed(3), fullFrames: anyFull, peers: peers.size };
+        log.tickMsMaxDetail = { t, total: +spent.toFixed(3), step: +stepSpent.toFixed(3), hash: +hashSpent.toFixed(3), broadcast: +bcastSpent.toFixed(3), view: +viewSpent.toFixed(3), peerLoop: +peerSpent.toFixed(3), encode: +encSpent.toFixed(3), send: +sendSpent.toFixed(3), fullFrames: anyFull, peers: peers.size };
       }
       if (pace > 0) await new Promise((resolve) => setTimeout(resolve, pace));
       else if (t % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
