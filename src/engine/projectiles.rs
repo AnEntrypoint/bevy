@@ -3,6 +3,7 @@ use super::world::EngineWorld;
 
 pub const MISSILE_CAP: usize = 128;
 
+#[derive(Clone)]
 pub struct Missiles {
     pub alive: Vec<u8>,
     pub timer: Vec<i32>,

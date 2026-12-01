@@ -13,8 +13,6 @@ pub const ITEM_FLAG_MASK: u16 = 63;
 pub const NEUTRAL_TIERS: u8 = 5;
 
 pub const FILTER_MASSIVE: u32 = 1 << 8;
-pub const STAT_SLOT_0: usize = 0;
-pub const STAT_DAMAGE: usize = 1;
 
 use super::data::types::Item;
 use super::fixed;
@@ -322,3 +320,50 @@ pub fn change_items<R>(w: &mut EngineWorld, unit: usize, attributed: bool, edit:
     apply_item_delta(w, unit, &before, &after, attributed);
     out
 }
+
+pub const STAT_SLOT_0: usize = 0;
+pub const STAT_DAMAGE: usize = 1;
+pub const STAT_HEALTH: usize = 2;
+pub const STAT_SLOT_3: usize = 3;
+pub const STAT_MOVE_SPEED: usize = 7;
+pub const STAT_ATTACK_SPEED: usize = 8;
+pub const STAT_HEALTH_REGEN: usize = 9;
+pub const STAT_SLOT_10: usize = 10;
+pub const STAT_MAGIC_RESIST: usize = 11;
+pub const STAT_EVASION: usize = 12;
+pub const STAT_SPELL_AMP: usize = 13;
+pub const STAT_LIFESTEAL: usize = 14;
+pub const STAT_SPELL_LIFESTEAL: usize = 15;
+pub const STAT_ATTACK_RANGE: usize = 17;
+pub const STAT_STATUS_RESIST: usize = 18;
+pub const STAT_COOLDOWN_REDUCTION: usize = 19;
+pub const STAT_CRIT_CHANCE: usize = 22;
+pub const STAT_CRIT_MULTIPLIER: usize = 23;
+pub const STAT_CLEAVE: usize = 24;
+pub const STAT_CLEAVE_DISTANCE: usize = 25;
+pub const STAT_CLEAVE_START_WIDTH: usize = 26;
+pub const STAT_CLEAVE_END_WIDTH: usize = 27;
+pub const STAT_BASH_CHANCE: usize = 28;
+pub const STAT_BASH_DURATION: usize = 29;
+pub const STAT_SPEED_PCT: usize = 30;
+pub const STAT_BASH_DAMAGE: usize = 38;
+pub const STAT_BASH_CHANCE_RANGED: usize = 39;
+pub const STAT_BASH_COOLDOWN: usize = 40;
+pub const STAT_BLOCK_CHANCE: usize = 41;
+pub const STAT_BLOCK_AMOUNT: usize = 42;
+pub const STAT_SPELL_BLOCK: usize = 43;
+pub const STAT_TRUE_STRIKE: usize = 44;
+pub const STAT_BLOCK_CHANCE_NONHERO: usize = 45;
+pub const STAT_CREEP_DAMAGE_PCT: usize = 46;
+pub const STAT_TRUE_SIGHT: usize = 47;
+
+pub const ITEM_STATS: [&str; ITEM_STAT_COUNT] = [
+    "armor", "damage", "health", "mana", "strength", "agility", "intelligence", "move_speed", "attack_speed",
+    "health_regen", "mana_regen", "magic_resist", "evasion", "spell_amp", "lifesteal", "spell_lifesteal",
+    "cast_range", "attack_range", "status_resist", "cooldown_reduction", "gold_per_min", "xp_per_min",
+    "crit_chance", "crit_multiplier", "cleave", "cleave_distance", "cleave_start_width", "cleave_end_width",
+    "bash_chance", "bash_duration", "speed_pct", "slow_resist", "hp_regen_amp", "mana_regen_amp",
+    "mana_cost_reduction", "night_vision", "scepter", "shard", "bash_damage", "bash_chance_ranged", "bash_cooldown",
+    "block_chance", "block_amount", "spell_block", "true_strike", "block_chance_nonhero",
+    "creep_damage_pct", "true_sight",
+];
