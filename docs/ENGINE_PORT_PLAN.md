@@ -256,3 +256,30 @@ oscraft keeps: the hash walk, the canonical attribute encoding, the loader and p
 - Request to oscraft: bevy's stats.rs starts last_refusal at Refusal::NoTarget, but the sim's Stats starts it at Refusal::default(), which is Unset (arrays.rs:32). That byte is in the hash, so stats.rs should start at Refusal::Unset. It is your file, so bevy has not changed it.
 - All refusal variants bevy already uses (NoTarget, Stunned, InvalidOrderTarget, InvalidOrderKind, NoSlot, Cooldown, OffGrid, DuplicateProp, NoProp, NoItem, NoSpawnSlot, InventoryFull) and the ones the new modules name (NoTeleport, Rooted, NoSkillTree, SkillMaxed, InvalidPlayer, InvalidCell) are in the enum now.
 - Oscraft: both pieces are in (a commit on main). The hash walk can read logs and write refusal bytes with Refusal::code().
+
+## Completeness audit against the done line (bevy side, 2026-12-01 13:50)
+
+Done line (oscraft-on-bevy.md): bevy runs oscraft's game end to end with no dependency on oscraft's Rust crates. Crate by crate, what the game needs and where it is now:
+
+| oscraft crate | what the game needs from it | bevy now | status |
+|---|---|---|---|
+| sim | the deterministic rules (engine), hash, loader, persistence | src/engine/* (ported), reader in engine/data | partial: modapi missing (G1); hash, canonical encoding, loader, persistence stay with oscraft |
+| replay | the replay format, typed commands, decode and apply, playback of a recording | engine/replay.rs: parse and render of code and args only | partial: typed Command, decode, apply (G2) and Playback (G3) missing |
+| mod-host | the scripted rules and mod API the game calls | none | G1 for the API; the piccolo runtime is not needed once rules are native (D12); the Lua game rules are oscraft's port (G4) |
+| mod-lsp | editor language server | none | not needed: editor tooling, not runtime |
+| mpq | MPQ archive reading | none | not needed: no game path reads MPQ (the grep hits were binary assets) |
+| mapexport | writes the map image for the browser | engine/data/reader reads the image | not needed: the reader loads the shipped image |
+| relay | NIP-01 test relay for browser CI | wireweave (bevy net) | not needed: wireweave replaces it |
+| wasip3 | the sim as a WASIp3 guest and its host check | none | not needed: bevy does not run WASIp3 guests |
+| web | the browser Game wrapper over sim::load | wasm-duel and wasm-rts (bevy crates) | G5: both still pin the sim and replay crates; wasm-duel is bevy-free, so it needs the engine as a bevy-optional crate before it can migrate (a decision for the owner) |
+| data | the catalog reader (needed); writer, validation, builtins, starlark | engine/data/reader.rs | reader present; writer and starlark are authoring tools, not needed at runtime (oscraft keeps data tooling) |
+
+Gaps to port now (bevy side):
+- G1 modapi: the mod API the Lua scripts call (define ability, unit, item, upgrade; research; stat bonus; killer; item cooldowns; give ability; unit gold; victory) as src/engine/modapi.rs over EngineWorld. Claimed.
+- G2 replay commands: the typed Command enum with decode and encode, and apply over EngineWorld, as src/engine/replay_commands.rs. Claimed.
+- G3 playback: Playback over EngineWorld with pause, resume, speed, advance, seek and the hash, as src/engine/playback.rs. Claimed.
+- G5 rts migration: src/rts/* (bevy's RTS mode) moves from the sim crate to EngineWorld, using G2 and G3. Claimed. wasm-rts and wasm-duel stay on the pins: wasm-duel needs the engine as a bevy-optional crate first (decision for the owner).
+
+Gaps that are not bevy's, with owners: G4 the Lua game rules (moba, bota, duel-routes scenarios; 316 files) are oscraft's port under S4'; the duel-routes module and s1 use the sim crate and are oscraft-owned, so the root pins stay until oscraft ports them.
+
+Pins: root Cargo.toml sim and replay stay until src/games/duel_routes, src/s1.rs and G4 are off the crates; wasm-duel and wasm-rts stay until G5's wasm half is done.
