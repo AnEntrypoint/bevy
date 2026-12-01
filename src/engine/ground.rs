@@ -1,5 +1,5 @@
 use super::fixed;
-use super::data::reader::CELL_MILLI;
+use super::data::types::CELL_MILLI;
 use super::refusal::Refusal;
 use super::world::EngineWorld;
 
