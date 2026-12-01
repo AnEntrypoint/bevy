@@ -232,3 +232,11 @@ bevy takes these from oscraft's sim at 73ddd41d, each as src/engine/<name>.rs wi
 - filters.rs (4 lines): the target filter bits.
 
 oscraft keeps: the hash walk, the canonical attribute encoding, the loader and persistence.
+
+## Status note (bevy side, 2026-12-01 13:37): behaviours, diplomacy, spawn groups, obstacles, filters
+
+- Written, not built: src/engine/behaviours.rs, diplomacy.rs, spawn_groups.rs, obstacles.rs, filters.rs. The bevy engine list for the port is now empty: every module on bevy's list is written (limits.rs was skipped because movement.rs already has the same cell_has_room).
+- Duplicate to retire at validation: spawn_groups.rs and oscraft's groups.rs both define mark_group, group_died, tick_groups, is_spawn_group_unit, set_respawn, set_respawn_kind, set_respawn_heading and set_group_home. The groups.rs copies differ from the sim (set_respawn lacks the attributed delegation; tick_groups writes heading directly). Keep one.
+- filters.rs holds meets_filter and filter_bits (the sim's filter functions from rules.rs and aggro.rs); the sim's filters.rs itself is empty.
+- Missing EngineWorld pieces these files assume (not defined yet): fields obstacles, tree_guard, obstacle_cover, move_tree_half, move_tree_regrow, block_log (earlier), and the trigger state Fired and FIRED_CAP with AggroState.fired; methods spawn_at, set_heading, set_attributed_respawn, set_alliance, reject, bump_vision_generation (fog.rs); constants TRIGGER_IDLE, TRIGGER_ATTACKED, TRIGGER_SPAWNED, TRIGGER_ABILITY_READY, TRIGGER_DESTROYED and ACTION_USE_ABILITY (the sim's ACTION code 2 conflicts with bevy's ACTION_CODES = 2 in reader.rs); Refusal variants InvalidPlayer and InvalidCell.
+- Left for oscraft: the hash walk, the canonical attribute encoding, the loader and persistence.

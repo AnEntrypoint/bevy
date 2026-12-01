@@ -47,3 +47,8 @@ pub mod damage_by;
 pub mod execute;
 pub mod spell_block;
 pub mod carry;
+pub mod behaviours;
+pub mod diplomacy;
+pub mod spawn_groups;
+pub mod obstacles;
+pub mod filters;
