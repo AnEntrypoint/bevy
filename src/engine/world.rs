@@ -10,6 +10,8 @@ use super::attributes::AttributedState;
 use super::combat::swing::Swing;
 use super::chase::ChaseState;
 use super::orders::memory::OrderMemory;
+use super::orders::queue::OrderQueue;
+use super::groups::GroupState;
 use super::combat::credit::{HitterTable, KillQueue};
 use super::grid::{Grid, DEFAULT_MAX_FIELDS};
 
@@ -170,6 +172,8 @@ pub struct EngineWorld {
     pub swing: Swing,
     pub chase: ChaseState,
     pub order_memory: OrderMemory,
+    pub order_queue: OrderQueue,
+    pub groups: GroupState,
     pub acquire: Vec<i32>,
     pub slow_mul: Vec<i32>,
 
@@ -326,6 +330,8 @@ impl EngineWorld {
             swing: Swing::new(cap),
             chase: ChaseState::new(cap),
             order_memory: OrderMemory::new(cap),
+            order_queue: OrderQueue::new(cap),
+            groups: GroupState::new(cap),
             acquire,
             channel_left: vec![0; cap],
             channel_ai: vec![-1; cap],
