@@ -4,6 +4,7 @@ pub mod fixed;
 pub mod fog;
 pub mod grid;
 pub mod inventory;
+pub mod production;
 pub mod replay;
 pub mod spell;
 pub mod units;

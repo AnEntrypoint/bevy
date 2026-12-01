@@ -51,6 +51,21 @@ pub struct Routed(pub u8);
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OrderKind(pub u8);
 
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Train {
+    pub kind: u32,
+    pub left: i32,
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrainHold;
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResearchJob {
+    pub research: u16,
+    pub left: i32,
+}
+
 #[derive(Resource, Default, Debug)]
 pub struct UnitTable {
     pub slots: Vec<Entity>,
