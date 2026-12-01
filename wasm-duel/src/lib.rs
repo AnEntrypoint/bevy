@@ -7,6 +7,7 @@ const IMAGE: &[u8] = include_bytes!("../../testdata/duel-routes/duel-routes.osdt
 const RULES: &str = include_str!("../../testdata/duel-routes/attr_rules.txt");
 const REPLAY: &str = include_str!("../../testdata/duel-routes/duel-routes.replay");
 const STRESS_IMAGE: &[u8] = include_bytes!("../../testdata/stress-routes/stress-routes.osdt");
+const STRESS_MAX_UNITS: usize = 4096;
 const STRESS_RULES: &str = include_str!("../../testdata/stress-routes/attr_rules.txt");
 const STRESS_REPLAY: &str = include_str!("../../testdata/stress-routes/stress-routes.replay");
 
@@ -35,7 +36,7 @@ impl Duel {
     }
 
     pub fn stress() -> Result<Duel, JsValue> {
-        let mut sim = sim::load(STRESS_IMAGE, MAX_UNITS).map_err(|e| JsValue::from_str(&format!("load: {e:?}")))?;
+        let mut sim = sim::load(STRESS_IMAGE, STRESS_MAX_UNITS).map_err(|e| JsValue::from_str(&format!("load: {e:?}")))?;
         if !sim.set_attr_rules_text(STRESS_RULES) {
             return Err(JsValue::from_str("the stress-routes rules text is refused"));
         }
