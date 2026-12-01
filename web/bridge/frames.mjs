@@ -27,7 +27,7 @@ export const decodeFrame = (bytes) => {
     const orders = [];
     for (let i = 0; i < count; i += 1) {
       const at = 2 + i * ORDER_BYTES;
-      orders.push({ player: bodyView.getUint8(at), cmd: bodyView.getUint8(at + 1), unit: bodyView.getUint32(at + 2, true), x: bodyView.getInt32(at + 6, true), y: bodyView.getInt32(at + 10, true) });
+      orders.push({ player: bodyView.getUint8(at), cmd: bodyView.getUint8(at + 1), unit: bodyView.getUint32(at + 2, true), x: bodyView.getInt32(at + 6, true), y: bodyView.getInt32(at + 10, true), aux: bodyView.getInt32(at + 14, true) });
     }
     return { kind, tick, orders };
   }
@@ -43,7 +43,7 @@ export const helloFrame = (role, seed) => {
   return encodeFrame(KIND.HELLO, 0, body);
 };
 
-export const ORDER_BYTES = 14;
+export const ORDER_BYTES = 18;
 
 export const ordersFrame = (tick, orders) => {
   const body = new ArrayBuffer(2 + orders.length * ORDER_BYTES);
@@ -56,6 +56,7 @@ export const ordersFrame = (tick, orders) => {
     view.setUint32(at + 2, order.unit, true);
     view.setInt32(at + 6, order.x, true);
     view.setInt32(at + 10, order.y, true);
+    view.setInt32(at + 14, order.aux ?? 0, true);
   });
   return encodeFrame(KIND.ORDERS, tick, body);
 };

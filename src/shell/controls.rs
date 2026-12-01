@@ -14,7 +14,7 @@ pub fn move_orders(selection: &Selection, owner_of: impl Fn(u32) -> Option<Playe
         .0
         .iter()
         .filter(|&&unit| owner_of(unit) == Some(player))
-        .map(|&unit| Order { player, unit, kind: MOVE, x, y })
+        .map(|&unit| Order::new(player, unit, MOVE, x, y))
         .collect()
 }
 

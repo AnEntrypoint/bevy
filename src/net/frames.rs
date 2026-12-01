@@ -33,9 +33,10 @@ pub struct WireOrder {
     pub unit: u32,
     pub x: i32,
     pub y: i32,
+    pub aux: i32,
 }
 
-pub const ORDER_BYTES: usize = 14;
+pub const ORDER_BYTES: usize = 18;
 
 fn header(kind: Kind, tick: u64, body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(9 + body.len());
@@ -62,6 +63,7 @@ pub fn encode(frame: &Frame) -> Vec<u8> {
                 body.extend_from_slice(&o.unit.to_le_bytes());
                 body.extend_from_slice(&o.x.to_le_bytes());
                 body.extend_from_slice(&o.y.to_le_bytes());
+                body.extend_from_slice(&o.aux.to_le_bytes());
             }
             header(Kind::Orders, *tick, &body)
         }
@@ -103,6 +105,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, String> {
                         unit: u32::from_le_bytes(body[at + 2..at + 6].try_into().unwrap()),
                         x: i32::from_le_bytes(body[at + 6..at + 10].try_into().unwrap()),
                         y: i32::from_le_bytes(body[at + 10..at + 14].try_into().unwrap()),
+                        aux: i32::from_le_bytes(body[at + 14..at + 18].try_into().unwrap()),
                     }
                 })
                 .collect();
@@ -128,7 +131,7 @@ mod tests {
     fn every_kind_round_trips() {
         let frames = vec![
             Frame::Hello { role: 2, seed: 20261130, protocol: PROTOCOL },
-            Frame::Orders { tick: 96, orders: vec![WireOrder { player: 1, cmd: 0, unit: 9, x: -65536, y: 131072 }] },
+            Frame::Orders { tick: 96, orders: vec![WireOrder { player: 1, cmd: 0, unit: 9, x: -65536, y: 131072, aux: -7 }] },
             Frame::Hash { tick: 97, hash: 0xdead_beef_0102_0304 },
             Frame::Snapshot { tick: 100, body: vec![1, 2, 3] },
             Frame::Delta { tick: 101, body: vec![] },
@@ -149,7 +152,7 @@ mod tests {
 
     #[test]
     fn a_short_orders_frame_is_refused() {
-        let mut bytes = encode(&Frame::Orders { tick: 1, orders: vec![WireOrder { player: 0, cmd: 0, unit: 0, x: 0, y: 0 }] });
+        let mut bytes = encode(&Frame::Orders { tick: 1, orders: vec![WireOrder { player: 0, cmd: 0, unit: 0, x: 0, y: 0, aux: 0 }] });
         bytes.pop();
         assert!(decode(&bytes).is_err());
     }

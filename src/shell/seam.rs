@@ -1,6 +1,20 @@
+use crate::engine::bots::{BotCmd, Bots};
+use crate::engine::world::EngineWorld;
+
 pub type PlayerId = u8;
 
 pub const MAX_SEATS: usize = 10;
+
+pub const ORDER_MOVE: u8 = 0;
+pub const ORDER_STOP: u8 = 1;
+pub const ORDER_ATTACK_MOVE: u8 = 2;
+pub const ORDER_HOLD: u8 = 4;
+pub const ACT_ATTACK: u8 = 10;
+pub const ACT_CAST: u8 = 11;
+pub const ACT_ITEM: u8 = 12;
+pub const ACT_ITEM_POINT: u8 = 13;
+pub const ACT_BUY: u8 = 14;
+pub const ACT_SKILL: u8 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeatKind {
@@ -26,9 +40,40 @@ pub struct Order {
     pub kind: u8,
     pub x: i32,
     pub y: i32,
+    pub aux: i32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl Order {
+    pub fn new(player: PlayerId, unit: u32, kind: u8, x: i32, y: i32) -> Order {
+        Order { player, unit, kind, x, y, aux: 0 }
+    }
+}
+
+pub fn command_to_order(cmd: &BotCmd, player: PlayerId) -> Order {
+    match *cmd {
+        BotCmd::Order { unit, x, y } => Order { player, unit: unit as u32, kind: ORDER_MOVE, x, y, aux: 0 },
+        BotCmd::Attack { unit, target } => Order { player, unit: unit as u32, kind: ACT_ATTACK, x: 0, y: 0, aux: target as i32 },
+        BotCmd::Cast { unit, slot, target } => Order { player, unit: unit as u32, kind: ACT_CAST, x: i32::from(slot), y: 0, aux: target.map_or(-1, |t| t as i32) },
+        BotCmd::UseItem { unit, slot, target: Some(t), .. } => Order { player, unit: unit as u32, kind: ACT_ITEM, x: i32::from(slot), y: 0, aux: t as i32 },
+        BotCmd::UseItem { unit, slot, target: None, x, y } => Order { player, unit: unit as u32, kind: ACT_ITEM_POINT, x, y, aux: i32::from(slot) },
+        BotCmd::Buy { unit, item } => Order { player, unit: unit as u32, kind: ACT_BUY, x: 0, y: 0, aux: item as i32 },
+        BotCmd::SkillUp { unit, slot } => Order { player, unit: unit as u32, kind: ACT_SKILL, x: i32::from(slot), y: 0, aux: 0 },
+    }
+}
+
+pub fn bot_orders_from(world: &EngineWorld, bots: &mut Bots, ticks: u32) -> Vec<Order> {
+    bots.tick(world, ticks)
+        .iter()
+        .filter_map(|cmd| {
+            let unit = match *cmd {
+                BotCmd::Order { unit, .. } | BotCmd::Attack { unit, .. } | BotCmd::Cast { unit, .. } | BotCmd::UseItem { unit, .. } | BotCmd::Buy { unit, .. } | BotCmd::SkillUp { unit, .. } => unit,
+            };
+            let player = *world.player.get(unit)?;
+            Some(command_to_order(cmd, player))
+        })
+        .collect()
+}
+
 pub struct UnitView {
     pub id: u32,
     pub x: i32,
@@ -45,8 +90,14 @@ pub trait Engine: Send + Sync + 'static {
     fn owner_of(&self, unit: u32) -> Option<PlayerId>;
     fn view(&self, player: PlayerId) -> Vec<UnitView>;
     fn units_of(&self, player: PlayerId) -> Vec<u32>;
-    fn bot_orders(&mut self, seat: PlayerId) -> Vec<Order>;
+    fn bot_orders(&mut self, bots: &mut Bots, ticks: u32) -> Vec<Order>;
 }
 
 #[derive(bevy::prelude::Resource)]
 pub struct EngineHandle(pub Box<dyn Engine>);
+
+impl EngineHandle {
+    pub fn bot_orders(&mut self, bots: &mut Bots, ticks: u32) -> Vec<Order> {
+        self.0.bot_orders(bots, ticks)
+    }
+}

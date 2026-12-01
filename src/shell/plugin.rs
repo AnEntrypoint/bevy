@@ -43,11 +43,11 @@ impl Plugin for ShellPlugin {
 }
 
 fn to_wire(o: &Order) -> WireOrder {
-    WireOrder { player: o.player, cmd: o.kind, unit: o.unit, x: o.x, y: o.y }
+    WireOrder { player: o.player, cmd: o.kind, unit: o.unit, x: o.x, y: o.y, aux: o.aux }
 }
 
 fn from_wire(w: &WireOrder) -> Order {
-    Order { player: w.player, unit: w.unit, kind: w.cmd, x: w.x, y: w.y }
+    Order { player: w.player, unit: w.unit, kind: w.cmd, x: w.x, y: w.y, aux: w.aux }
 }
 
 fn match_tick(
@@ -56,6 +56,7 @@ fn match_tick(
     mut net: ResMut<Net>,
     mut outbox: ResMut<Outbox>,
     mut check: ResMut<HashCheck>,
+    mut bots: ResMut<crate::engine::bots::Bots>,
 ) {
     let inbox = net.drain_frames();
     if lobby.is_host {
@@ -69,8 +70,8 @@ fn match_tick(
         }
         let (mut accepted, refused) = rules::host_accept(&incoming, &lobby, engine.0.as_ref());
         check.refused += refused.len() as u32;
-        accepted.extend(rules::host_bot_orders(&lobby, engine.0.as_mut()));
         let tick = engine.0.tick_number();
+        accepted.extend(rules::host_bot_orders(&lobby, engine.0.as_mut(), &mut bots, tick));
         if let Err(e) = engine.0.tick(&accepted) {
             check.last_error = Some(e);
             return;

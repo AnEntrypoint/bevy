@@ -1,5 +1,6 @@
 use super::lobby::Lobby;
-use super::seam::{Engine, Order, PlayerId};
+use super::seam::{Engine, Order};
+use crate::engine::bots::Bots;
 use crate::net::frames::WireOrder;
 
 pub struct Refused {
@@ -12,7 +13,7 @@ pub fn host_accept(incoming: &[(u32, WireOrder)], lobby: &Lobby, engine: &dyn En
     let mut accepted = Vec::new();
     let mut refused = Vec::new();
     for &(peer, w) in incoming {
-        let order = Order { player: w.player, unit: w.unit, kind: w.cmd, x: w.x, y: w.y };
+        let order = Order { player: w.player, unit: w.unit, kind: w.cmd, x: w.x, y: w.y, aux: w.aux };
         match lobby.human_seat_of(peer) {
             None => refused.push(Refused { peer, unit: w.unit, reason: "sender has no seat" }),
             Some(seat) if seat != w.player => refused.push(Refused { peer, unit: w.unit, reason: "order names another seat" }),
@@ -23,22 +24,20 @@ pub fn host_accept(incoming: &[(u32, WireOrder)], lobby: &Lobby, engine: &dyn En
     accepted
 }
 
-pub fn host_bot_orders(lobby: &Lobby, engine: &mut dyn Engine) -> Vec<Order> {
-    let mut out = Vec::new();
-    for seat in lobby.bot_seats() {
-        for o in engine.bot_orders(seat) {
-            if engine.owner_of(o.unit) == Some(seat) {
-                out.push(o);
-            }
-        }
-    }
-    out
+pub fn host_bot_orders(lobby: &Lobby, engine: &mut dyn Engine, bots: &mut Bots, ticks: u32) -> Vec<Order> {
+    let bot_seats = lobby.bot_seats();
+    engine
+        .bot_orders(bots, ticks)
+        .into_iter()
+        .filter(|o| bot_seats.contains(&o.player) && engine.owner_of(o.unit) == Some(o.player))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::seam::{UnitView};
+    use crate::shell::seam::{UnitView, ORDER_MOVE};
+    use crate::shell::seam::PlayerId;
 
     struct Fake {
         owners: Vec<(u32, PlayerId)>,
@@ -51,13 +50,13 @@ mod tests {
         fn owner_of(&self, unit: u32) -> Option<PlayerId> { self.owners.iter().find(|(u, _)| *u == unit).map(|(_, o)| *o) }
         fn view(&self, _: PlayerId) -> Vec<UnitView> { Vec::new() }
         fn units_of(&self, _: PlayerId) -> Vec<u32> { Vec::new() }
-        fn bot_orders(&mut self, seat: PlayerId) -> Vec<Order> {
-            vec![Order { player: seat, unit: 5, kind: 0, x: 1, y: 1 }]
+        fn bot_orders(&mut self, _: &mut Bots, _: u32) -> Vec<Order> {
+            vec![Order::new(2, 5, ORDER_MOVE, 1, 1), Order::new(0, 1, ORDER_MOVE, 1, 1)]
         }
     }
 
     fn order(unit: u32, player: u8) -> WireOrder {
-        WireOrder { player, cmd: 0, unit, x: 0, y: 0 }
+        WireOrder { player, cmd: 0, unit, x: 0, y: 0, aux: 0 }
     }
 
     #[test]
@@ -82,12 +81,15 @@ mod tests {
     }
 
     #[test]
-    fn bot_seats_order_their_own_units_only() {
+    fn bot_orders_pass_only_for_bot_seats_and_owned_units() {
         let mut lobby = Lobby::new(true);
+        lobby.claim(0, 7).unwrap();
         lobby.fill_with_bots().unwrap();
-        let mut engine = Fake { owners: vec![(5, 2)] };
-        let orders = host_bot_orders(&lobby, &mut engine);
+        let mut engine = Fake { owners: vec![(5, 2), (1, 0)] };
+        let mut bots = Bots::default();
+        let orders = host_bot_orders(&lobby, &mut engine, &mut bots, 0);
         assert_eq!(orders.len(), 1);
         assert_eq!(orders[0].player, 2);
+        assert_eq!(orders[0].unit, 5);
     }
 }
