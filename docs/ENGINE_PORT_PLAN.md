@@ -140,3 +140,9 @@ Avian owns body integration and collision queries where the sim does them by han
 - Inflict is bevy's (damage.rs, InflictRules and Inflicted, adapted onto the world); oscraft does not port it again.
 - Still open for oscraft: items (the inventory and store: drop and pickup of ground items, the item requests, the strike damage behind StrikeHook: evasion, item stats, crit, cleave, lifesteal), the rest of the sim (stats, the spell runtime tick, the order dispatch that issue_order_kind and order_attack_or_approach are in movement.rs), and the hash (hash.rs, which needs world.hash.catalog_digest referenced in world.rs).
 - Known gap: world.rs calls super::hash::catalog_digest, which does not exist yet; it is the first thing the hash step adds.
+
+## Decision (bevy side, 2026-12-01 13:08): bots run on the host only
+
+- Bots run on the host only. Their commands leave the host as ordinary orders from their seat, through the same accepted-order broadcast a human's orders use, and a replay carries them as recorded commands.
+- Clients never run bots. So the bot state (targets, retreats, shop index, cast timers, seen maximum hp) needs no hashing and no sync, and the float decisions cannot desync anyone; they only have to be reproducible on the host, which the recording captures.
+- Order gains an aux field for the actions that need a third value (cast and item target, item point slot, buy index, skill slot); the wire order grows from 14 to 18 bytes.
