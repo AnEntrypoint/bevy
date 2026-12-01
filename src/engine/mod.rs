@@ -52,6 +52,7 @@ pub mod carry;
 pub mod behaviours;
 pub mod diplomacy;
 pub mod buckets;
+pub mod procs;
 pub mod spawn;
 pub mod spawn_groups;
 pub mod obstacles;
