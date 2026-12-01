@@ -18,6 +18,7 @@ pub mod props;
 pub mod refusal;
 pub mod replay;
 pub mod spell;
+pub mod stats;
 pub mod status;
 pub mod timed_life;
 pub mod units;
