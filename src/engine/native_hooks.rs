@@ -235,12 +235,7 @@ impl OrderEffects for NativeHooks {
     }
 
     fn order_attack(&mut self, w: &mut EngineWorld, unit: usize, target: usize) -> Result<(), Refusal> {
-        issue::order_attack(w, self, unit, target).map_err(|refusal| match refusal {
-            issue::Refusal::NoTarget => super::refusal::Refusal::NoTarget,
-            issue::Refusal::Stunned => super::refusal::Refusal::Stunned,
-            issue::Refusal::InvalidOrderTarget => super::refusal::Refusal::InvalidOrderTarget,
-            issue::Refusal::Cooldown => super::refusal::Refusal::Cooldown,
-        })
+        issue::order_attack(w, self, unit, target)
     }
 
     fn strikes_on_move(&self, w: &EngineWorld, unit: usize) -> bool {
