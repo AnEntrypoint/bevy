@@ -4,7 +4,7 @@ import { createDataSession } from '/web/vendor/wireweave/src/data.js';
 import { NostrAuth } from '/web/vendor/wireweave/src/auth.js';
 import { RelayPool } from '/web/vendor/wireweave/src/relay-pool.js';
 import { KIND, PROTOCOL, decodeFrame, encodeFrame, helloFrame, hashFrame } from './frames.mjs';
-import { visibleSet, deltaFor, applyDelta, encodeSnapshot, decodeSnapshot } from './interest.mjs';
+import { deltaFor, applyDelta, encodeSnapshot, decodeSnapshot } from './interest.mjs';
 import init, { Duel } from '/web/wasm-duel/bevy-duel-wasm.js';
 
 const NostrTools = window.NostrTools;
@@ -15,8 +15,9 @@ const role = params.get('role') || 'host';
 const relay = params.get('relay');
 const room = params.get('room') || 'witness';
 const ticks = Number(params.get('ticks') || 1280);
+const pace = Number(params.get('pace') || 0);
 const seedParam = BigInt(params.get('seed') || '20261130');
-const VIEW_PLAYER = 1;
+const MY_PLAYER = role === 'host' ? 0 : 1;
 const FULL_EVERY = 20;
 const HOST_START_MS = 3000;
 const FNV_OFFSET = 0xcbf29ce484222325n;
@@ -40,9 +41,11 @@ const viewHash = (view) => {
 const toView = (json) => new Map(JSON.parse(json).map(([id, x, y, hp, owner]) => [id, { id, x, y, hp, owner }]));
 
 const log = {
-  role, ticks, tick: 0, peers: 0, peerKeys: [], done: false, error: null,
+  role, ticks, player: MY_PLAYER, tick: 0, peers: 0, peerKeys: [], done: false, error: null,
   oracleRows: 0, oracleMismatches: 0, hashMismatches: 0, viewMismatches: 0,
   digest: null, lastHash: null, fullFrames: 0, deltaFrames: 0, clientTick: 0,
+  viewDigest: null, otherViewDigest: null, viewsDiffer: 0, joins: 0, joinTick: null,
+  clientViewDigest: null, clientViewCount: 0,
 };
 window.__bridge = log;
 
@@ -66,12 +69,11 @@ const run = async () => {
     namespace: 'bevy-bridge-witness', iceServers: [],
   });
   const send = (bytes) => session.broadcast(bytes);
-  let clientKey = null;
+  const peers = new Map();
   let hostStarted = false;
   let hostDigest = FNV_OFFSET;
-  let hostView = new Map();
-  let clientView = new Map();
-  let clientOwnView = null;
+  let peerViewDigest = FNV_OFFSET;
+  let ownViewDigest = FNV_OFFSET;
   const pendingHashes = new Map();
 
   const checkAgainstOracle = (tick, hash, who) => {
@@ -92,28 +94,49 @@ const run = async () => {
       log.lastHash = hash;
       hostDigest = fnvString(hostDigest, hash + ';');
       checkAgainstOracle(t, hash, 'host');
-      const view = toView(duel.view(VIEW_PLAYER));
-      const full = (t - 1) % FULL_EVERY === 0;
-      const delta = full ? deltaFor(new Map(), view) : deltaFor(hostView, view);
-      const payload = encodeSnapshot(t, delta);
-      if (clientKey) session.send(clientKey, encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, t, payload));
-      if (full) log.fullFrames += 1; else log.deltaFrames += 1;
-      hostView = view;
-      log.hostViewHash = viewHash(view);
+      const views = [toView(duel.view(0)), toView(duel.view(1))];
+      const h0 = viewHash(views[0]);
+      const h1 = viewHash(views[1]);
+      if (h0 !== h1) log.viewsDiffer += 1;
+      ownViewDigest = fnvString(ownViewDigest, h0 + ';');
+      peerViewDigest = fnvString(peerViewDigest, h1 + ';');
+      for (const peer of peers.values()) {
+        if (peer.player === undefined) continue;
+        const view = views[peer.player];
+        peer.digest = fnvString(peer.digest, viewHash(view) + ';');
+        peer.count += 1;
+        const full = peer.needFull || (t - 1) % FULL_EVERY === 0;
+        const delta = full ? deltaFor(new Map(), view) : deltaFor(peer.prev, view);
+        session.send(peer.key, encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, t, encodeSnapshot(t, delta)));
+        if (full) { peer.needFull = false; peer.fulls += 1; } else peer.deltas += 1;
+        peer.prev = view;
+      }
       send(hashFrame(t, BigInt('0x' + hash)));
-      if (t % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+      if (pace > 0) await new Promise((resolve) => setTimeout(resolve, pace));
+      else if (t % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
     }
+    const firstPeer = [...peers.values()][0];
+    log.viewDigest = firstPeer ? firstPeer.digest.toString(16) : null;
+    log.viewCount = firstPeer ? firstPeer.count : 0;
+    log.peerDigests = [...peers.values()].map((p) => ({ player: p.player, count: p.count }));
+    log.otherViewDigest = ownViewDigest.toString(16);
     log.digest = hostDigest.toString(16);
+    log.fullFrames = [...peers.values()].reduce((n, p) => n + p.fulls, 0);
+    log.deltaFrames = [...peers.values()].reduce((n, p) => n + p.deltas, 0);
     log.done = true;
   };
 
+  let clientView = new Map();
+  let clientOwnView = null;
+  let clientDigest = FNV_OFFSET;
+  let clientCount = 0;
   const clientStepTo = (t) => {
     while (duel.tick() < t) {
       duel.step();
       const c = duel.tick();
       const hash = duel.hash();
       checkAgainstOracle(c, hash, 'client');
-      clientOwnView = toView(duel.view(VIEW_PLAYER));
+      clientOwnView = toView(duel.view(MY_PLAYER));
       log.clientTick = c;
       log.clientLastHash = hash;
       if (pendingHashes.has(c)) {
@@ -125,12 +148,13 @@ const run = async () => {
 
   session.addEventListener('peer-open', (event) => {
     const key = event.detail?.peerPubkey ?? 'unknown';
-    if (!log.peerKeys.includes(key)) log.peerKeys.push(key);
-    log.peers = log.peerKeys.length;
-    if (log.peerKeys.length === 1) {
-      clientKey = key;
-      send(helloFrame(role === 'host' ? 0 : 1, seedParam));
+    if (!peers.has(key)) {
+      peers.set(key, { key, player: undefined, needFull: true, prev: new Map(), fulls: 0, deltas: 0, digest: FNV_OFFSET, count: 0 });
+      log.joins += 1;
     }
+    log.peerKeys = [...peers.keys()];
+    log.peers = peers.size;
+    send(helloFrame(MY_PLAYER === 0 ? 0 : 1, seedParam));
   });
 
   session.addEventListener('data', (event) => {
@@ -138,16 +162,23 @@ const run = async () => {
     if (frame.kind === KIND.HELLO) {
       if (frame.protocol !== PROTOCOL) { log.error = 'protocol mismatch ' + frame.protocol; return; }
       if (role === 'host') {
+        const peer = [...peers.values()][0];
+        if (peer) peer.player = frame.role === 1 ? 1 : 0;
         log.peerRole = frame.role;
-        setTimeout(hostRun, HOST_START_MS);
+        if (!hostStarted) setTimeout(hostRun, HOST_START_MS);
       }
     } else if (frame.kind === KIND.SNAPSHOT || frame.kind === KIND.DELTA) {
       const snap = decodeSnapshot(frame.body);
       if (snap.tick !== frame.tick) { log.error = 'snapshot tick mismatch'; return; }
       clientStepTo(frame.tick);
-      if (frame.kind === KIND.SNAPSHOT) clientView = new Map();
+      if (frame.kind === KIND.SNAPSHOT) { clientView = new Map(); log.clientFulls = (log.clientFulls || 0) + 1; }
       applyDelta(clientView, snap.delta);
-      if (clientOwnView && viewHash(clientView) !== viewHash(clientOwnView)) log.viewMismatches += 1;
+      const h = viewHash(clientView);
+      clientDigest = fnvString(clientDigest, h + ';');
+      clientCount += 1;
+      if (clientOwnView && h !== viewHash(clientOwnView)) log.viewMismatches += 1;
+      log.clientViewDigest = clientDigest.toString(16);
+      log.clientViewCount = clientCount;
     } else if (frame.kind === KIND.HASH) {
       if (role === 'client') {
         const hash = frame.hash.toString(16).padStart(16, '0');
