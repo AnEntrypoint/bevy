@@ -27,14 +27,16 @@ ws_host=$(curl -s http://127.0.0.1:$host_chrome_port/json/version | node -e "let
 sess_host=$(playwriter session new --direct "$ws_host" 2>&1 | sed -n 's/.*Session \([0-9]*\) created.*/\1/p')
 echo SESSION $sess HOST_SESSION $sess_host >> "$out/witness.out"
 live_q=""
+seats=${BRIDGE_SEATS:-2}
+scen=${BRIDGE_SCENARIO:-duel}
 [ "${BRIDGE_LIVE:-}" = 1 ] && live_q="&live=1"
-base="http://127.0.0.1:$page_port/web/bridge/index.html?relay=ws://127.0.0.1:$relay_port&room=fanout-$(date +%s%N)&ticks=$ticks&pace=$pace$live_q"
+base="http://127.0.0.1:$page_port/web/bridge/index.html?relay=ws://127.0.0.1:$relay_port&room=fanout-$(date +%s%N)&ticks=$ticks&pace=$pace&seats=$seats&scenario=$scen$live_q"
 session_for() { if [ "$1" = host ]; then echo "$sess_host"; else echo "$sess"; fi; }
 open_page() {
   playwriter -s "$(session_for $1)" -e "state.logs = state.logs || {}; const p = await context.newPage(); state.$1 = p; await p.goto('$base&$2', {waitUntil:'commit', timeout: 8000}); console.log('OPENED $1');" 2>&1 | tail -1 >> "$out/witness.out"
 }
 open_page host "role=host&expect=$n"
-for i in $(seq 0 $((n - 1))); do open_page f$i "role=client&player=$((i % 2))"; done
+for i in $(seq 0 $((n - 1))); do open_page f$i "role=client&player=$((i % seats))"; done
 names="host"
 for i in $(seq 0 $((n - 1))); do names="$names f$i"; done
 read_side() {

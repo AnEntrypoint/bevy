@@ -17,6 +17,9 @@ const room = params.get('room') || 'witness';
 const ticks = Number(params.get('ticks') || 1280);
 const pace = Number(params.get('pace') || 0);
 const expect = Number(params.get('expect') || 0);
+const SEATS = Number(params.get('seats') || 2);
+const SCENARIO = params.get('scenario') || 'duel';
+const ORACLE_PATH = SCENARIO === 'stress' ? '/testdata/stress-routes/stress-routes.hashes' : '/testdata/duel-routes/duel-routes.hashes';
 const live = params.get('live') === '1';
 const ORDER_EVERY = 40;
 const HOST_HELLO_ROLE = 2;
@@ -57,14 +60,14 @@ window.__bridge = log;
 const run = async () => {
   await init();
   const oracle = new Map();
-  const table = await (await fetch('/testdata/duel-routes/duel-routes.hashes')).text();
+  const table = await (await fetch(ORACLE_PATH)).text();
   for (const line of table.split('\n')) {
     const [tick, hash] = line.trim().split(/\s+/);
     if (tick !== undefined && hash !== undefined) oracle.set(Number(tick), hash);
   }
   log.oracleRows = oracle.size;
 
-  const duel = live ? Duel.live() : new Duel();
+  const duel = live ? Duel.live() : (SCENARIO === 'stress' ? Duel.stress() : new Duel());
   const auth = new NostrAuth({ nostrTools: NostrTools });
   auth.generateKey();
   const pool = new RelayPool({ relays: [relay], verifyEvent: NostrTools.verifyEvent });
@@ -142,7 +145,7 @@ const run = async () => {
     log.tickMsTotal = 0;
     log.tickMsMax = 0;
     log.tickHist = new Array(65).fill(0);
-    let prevViews = [new Map(), new Map()];
+    let prevViews = Array.from({ length: SEATS }, () => new Map());
     for (let t = 1; t <= ticks; t += 1) {
       const started = performance.now();
       duel.step();
@@ -158,9 +161,10 @@ const run = async () => {
       if (hashSpent > 5) log.hashOver5 = (log.hashOver5 || 0) + 1;
       if (hashSpent > 15) log.hashOver15 = (log.hashOver15 || 0) + 1;
       const tv = performance.now();
-      const views = [toView(duel.view(0)), toView(duel.view(1))];
-      const h0 = viewHash(views[0]);
-      const h1 = viewHash(views[1]);
+      const views = Array.from({ length: SEATS }, (_, p) => toView(duel.view(p)));
+      const hashes = views.map(viewHash);
+      const h0 = hashes[0];
+      const h1 = hashes[1];
       const viewSpent = performance.now() - tv;
       const tp = performance.now();
       let encSpent = 0;
@@ -169,7 +173,7 @@ const run = async () => {
       if (h0 !== h1) log.viewsDiffer += 1;
       ownViewDigest = fnvString(ownViewDigest, h0 + ';');
       peerViewDigest = fnvString(peerViewDigest, h1 + ';');
-      const frames = [new Map(), new Map()];
+      const frames = views.map(() => new Map());
       const frameFor = (player, full) => {
         const kind = full ? 'full' : 'delta';
         if (!frames[player].has(kind)) {
@@ -181,7 +185,6 @@ const run = async () => {
         }
         return frames[player].get(kind);
       };
-      const hashes = [h0, h1];
       for (const peer of peers.values()) {
         if (peer.player === undefined) continue;
         peer.digest = fnvString(peer.digest, hashes[peer.player] + ';');
@@ -353,7 +356,7 @@ const run = async () => {
         log.helloSeen = log.helloSeen || {};
         log.helloSeen[helloKey] = (log.helloSeen[helloKey] || 0) + 1;
         const peer = peers.get(event.detail?.peerPubkey) ?? addPeer(event.detail?.peerPubkey ?? 'unknown');
-        peer.player = frame.role === 1 ? 1 : 0;
+        peer.player = frame.role < SEATS ? frame.role : 0;
         log.peerRole = frame.role;
         const seated = [...peers.values()].filter((p) => p.player !== undefined).length;
         if (!hostStarted && seated >= expect) setTimeout(live ? liveHostRun : hostRun, expect ? 0 : HOST_START_MS);
