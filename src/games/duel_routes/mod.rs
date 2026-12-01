@@ -5,6 +5,8 @@ mod harness;
 #[cfg(test)]
 mod harvest_tests;
 #[cfg(test)]
+mod unit_rules_tests;
+#[cfg(test)]
 mod economy_tests;
 #[cfg(test)]
 mod tests;
@@ -12,6 +14,7 @@ mod tests;
 mod clock;
 mod economy;
 mod harvest;
+mod unit_rules;
 mod data;
 mod hash;
 mod world;
