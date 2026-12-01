@@ -148,7 +148,7 @@ pub struct BotStats {
     pub heals: u32,
 }
 
-#[derive(Default)]
+#[derive(Default, bevy::prelude::Resource)]
 pub struct Bots {
     pub seats: Vec<BotSeat>,
     pub max_hp_seen: BTreeMap<usize, i32>,

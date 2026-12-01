@@ -36,6 +36,8 @@ impl Plugin for ShellPlugin {
             .init_resource::<Outbox>()
             .init_resource::<HashCheck>()
             .init_resource::<Selection>()
+            .init_resource::<crate::engine::bots::Bots>()
+            .add_systems(Update, super::bots_link::sync_bots)
             .add_systems(FixedUpdate, match_tick.run_if(in_state(AppState::Match)));
     }
 }
