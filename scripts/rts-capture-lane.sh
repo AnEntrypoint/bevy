@@ -17,7 +17,7 @@ case "$lane" in
   20.5) idx=2 ;;
   *) echo CAPTURE_REFUSED unknown lane $lane; exit 2 ;;
 esac
-slot=$(( (from / 64) % 7 ))
+slot=${RTS_SLOT:-$(( (from / 64) % 7 ))}
 port=$((8092 + idx * 10 + slot))
 dbg=$((9333 + idx * 10 + slot))
 part="$lane-$from"
@@ -35,7 +35,8 @@ echo SESSION $sess
 captured=0
 expected=0
 call_tick() {
-  playwriter -s "$sess" -e "const EXTRA_QUERY='${RTS_EXTRA:-}'; const OUT='$out'; const BASE='http://127.0.0.1:$port/web/wasm-rts/index.html'; const LANE='$lane'; const TICK=$1; const STEP='$2'; $(cat scripts/rts-capture-tick.js)" 2>&1
+  timeout_ms=10000; [ "$2" = shot ] && timeout_ms=180000
+  playwriter -s "$sess" --timeout "$timeout_ms" -e "const EXTRA_QUERY='${RTS_EXTRA:-}'; const OUT='$out'; const BASE='http://127.0.0.1:$port/web/wasm-rts/index.html'; const LANE='$lane'; const TICK=$1; const STEP='$2'; $(cat scripts/rts-capture-tick.js)" 2>&1
 }
 for tick in $(seq "$from" 64 "$to"); do
   expected=$((expected+1))
