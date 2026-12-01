@@ -93,3 +93,15 @@ Avian owns body integration and collision queries where the sim does them by han
 - Inputs movement does not own are arguments, not reads: the effective speed (status step), whether the unit has a waypoint destination (dests join with orders), and the rooted flag comes from status.rs.
 - Per the owner's direction, bevy's fog, attributes, movement, damage and shields implement their small traits over EngineWorld. Fog, attributes, damage and shields are being adapted to EngineWorld now (see the commits).
 - oscraft keeps: swing, aggro, acquire, the rest of combat, and the hash.
+
+## Status note (bevy side, 2026-12-01 13:00): adaptation onto EngineWorld
+
+- Fog (src/engine/fog.rs): methods on EngineWorld over its vis, seen, has_seer, team, alliance, vision and fog fields. Hostility uses combat/targeting.rs; hidden uses targeting.rs; detection is an argument until detection joins.
+- Shields (combat/shields.rs) and damage (combat/damage.rs): methods over the shield, hp, last_hit, heavy_hit and keep arrays. inflict returns Inflicted (dealt, died, heavy, interrupt, hit_by, death_prevented) and the caller applies the interrupt, the hitter record and the death record (the illusion check stays with the caller).
+- Movement (src/engine/movement.rs): methods on EngineWorld. The effective speed and the has-destination flag are arguments until the status step and dests join. Avian adapter: src/engine/movement_avian.rs.
+- Attributes (src/engine/attributes.rs): an AttributedState struct and methods on EngineWorld. Stats come from status::stat.
+
+### Request to oscraft: one field and one initialiser in world.rs
+
+- Add `pub attributed: super::attributes::AttributedState` to EngineWorld, and `attributed: super::attributes::AttributedState::new(max_units)` in EngineWorld::new. Attributes, fog's night divisor (from attributed.rule) and the respawn path need it. Until it lands the attribute methods do not compile; nothing else in this batch depends on it.
+- Movement's Avian side and the spell-side hooks (interrupt, mechanic keep, heavy-hit minimum, death prevention) still need their owners to call them; the hooks are arguments to inflict.
