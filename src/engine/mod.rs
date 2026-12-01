@@ -3,6 +3,8 @@ pub mod data;
 pub mod fixed;
 pub mod fog;
 pub mod grid;
+pub mod inventory;
 pub mod replay;
+pub mod spell;
 pub mod units;
 pub mod waypoints;
