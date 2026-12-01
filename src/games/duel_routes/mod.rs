@@ -15,6 +15,8 @@ mod transport_tests;
 #[cfg(test)]
 mod production_tests;
 #[cfg(test)]
+mod production_pack_tests;
+#[cfg(test)]
 mod tests;
 
 mod clock;
