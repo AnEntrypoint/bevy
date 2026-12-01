@@ -118,3 +118,11 @@ Avian owns body integration and collision queries where the sim does them by han
 - attack takes the walking flag from the caller: movement owns the speed state the sim's walking() reads.
 - Still open for oscraft: orders and order memory and queue, groups (group_died), acquire, chase, expiry, items (the strike damage behind StrikeHook: evasion, item stats, crit, cleave, lifesteal), props and ground items, the rest of the sim, and the hash.
 - bot AI and the engine side of fill-with-bots are bevy's (decision, 2026-12-01 13:00); oscraft drops them.
+
+## Claim (bevy side, 2026-12-01 13:05): bots and fill-with-bots, engine side
+
+- bevy takes the bot AI and the engine side of fill-with-bots from oscraft, so oscraft can stay on combat and the rest of the sim. Source: oscraft's Lua bot (mods/bot_lib.lua and scenarios/moba/bots.lua at 73ddd41d). Port: src/engine/bots.rs, deterministic functions of the world and each seat's own state, with the commands it emits as the output (orders, attack, cast, use item, buy, skill up). Commands go into the command log, so a bot match replays from its recording.
+- Seat assignment and removal: Bots::seat and Bots::remove, synced to the lobby's bot seats by Bots::sync (the shell calls it; the lobby is bevy's).
+- Game queries the bot needs that are not in EngineWorld yet are trait methods on BotWorld: gold per player (economy), and the hero's item slots (items). EngineWorld implements what it holds; the rest returns the empty value until those modules join.
+- Float arithmetic is f64 with sqrt (not pow), so the bots decide identically on any IEEE-754 platform.
+- Bot state (targets, retreats, shop index, cast timers, seen maximum hp) is not in EngineWorld. The recording carries the bots' commands, so replay does not need it; a host and client each running bots from the same state must hold it in their own Bots value.
