@@ -64,6 +64,7 @@ pub trait BotWorld {
     fn gold(&self, player: u8) -> i32;
     fn ready_item(&self, hero: usize, name: &str) -> Option<u8>;
     fn ready_abilities(&self, hero: usize) -> Vec<u8>;
+    fn ability_slots(&self, hero: usize) -> Vec<u8>;
 }
 
 impl BotWorld for EngineWorld {
@@ -109,6 +110,13 @@ impl BotWorld for EngineWorld {
 
     fn ready_item(&self, _hero: usize, _name: &str) -> Option<u8> {
         None
+    }
+
+    fn ability_slots(&self, hero: usize) -> Vec<u8> {
+        (0..ABILITY_SLOTS)
+            .filter(|&slot| self.abil_idx[hero * ABILITY_SLOTS + slot] >= 0)
+            .map(|slot| slot as u8)
+            .collect()
     }
 
     fn ready_abilities(&self, hero: usize) -> Vec<u8> {
@@ -369,10 +377,9 @@ impl Bots {
     }
 
     fn learn_skills(w: &dyn BotWorld, hero: usize, out: &mut Vec<BotCmd>) {
-        for slot in 0..ABILITY_SLOTS as u8 {
-            let _ = slot;
+        for slot in w.ability_slots(hero) {
+            out.push(BotCmd::SkillUp { unit: hero, slot });
         }
-        let _ = (w, hero, out);
     }
 
     fn cast_ready(&mut self, w: &dyn BotWorld, index: usize, hero: usize, target: usize, ticks: u32, out: &mut Vec<BotCmd>) {
