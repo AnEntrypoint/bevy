@@ -174,3 +174,10 @@ Avian owns body integration and collision queries where the sim does them by han
 - src/engine/spell_runtime.rs: statuses, buffs, cooldowns (abilities and items), timed stat modifiers, damage over time, channel progress; effects through SpellHooks. Not in this slice: chains, zones, charges, auras, item auras, displacement (the effect side).
 - BotWorld::ready_item scans the hero's inventory for a named item with no cooldown.
 - To check in the validation pass: that changed_at is the sim's touch stamp; that the bounty goes to the killer's player; the ability extension period field; the status slow index; that inv_kind holds the catalog item index.
+
+## Claim (bevy side, 2026-12-01 13:18): spell effects, healers and projectiles
+
+- bevy takes the spell effects that the runtime triggers (damage, heal, status with resist and source, damage over time, timed stat mods, resource effects, effect dispatch: src/engine/spell_effects.rs), and the EffectRuntime that implements SpellHooks for the runtime's damage-over-time ticks, channel pulses and finished casts.
+- bevy takes healers (heal over time on a target or in an area: src/engine/healers.rs) and projectiles (missiles that apply an ability's effects on arrival: src/engine/projectiles.rs).
+- Request to oscraft: the missile arrays (alive, timer, caster, ability, target, x, y) join EngineWorld as a Missiles field, or bevy's Missiles value is held beside it. Until then projectiles take the Missiles value as an argument.
+- Not in these: the strike effect (returned to oscraft's strike damage as Unhandled::Strike), the other effect kinds (displace, wall, point move, refresh, damage-by, item form, execute, chain, zone), which return Unhandled::OtherModule for their owners, and rank scaling of effects (apply_effects reads the catalog's raw values).
