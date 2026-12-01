@@ -42,10 +42,36 @@ fi
 read_side() {
   playwriter -s "$sess" -e "const v = await state.$1.evaluate(() => JSON.stringify(window.__bridge ?? null)).catch((e) => 'EVAL_ERROR ' + e.message); console.log('BRIDGE_$1 ' + v);" 2>&1
 }
+reconnect=${BRIDGE_RECONNECT:-}
+observe=${BRIDGE_OBSERVE:-}
+reconnected=0
+observed=0
 for _ in $(seq 1 $deadline); do
+  if [ -n "$observe" ] && [ "$observed" = 0 ]; then
+    ht=$(playwriter -s "$sess" -e "const v = await state.host.evaluate(() => window.__bridge ? window.__bridge.tick : 0); console.log('HOSTTICK ' + v);" 2>&1 | grep -o "HOSTTICK [0-9]*" | cut -d' ' -f2)
+    if [ -n "$ht" ] && [ "$ht" -ge "$observe" ]; then
+      echo "OBSERVER_AT_HOST_TICK $ht" >> "$out/witness.out"
+      open_role c2 "role=client&player=0"
+      observed=1
+    fi
+  fi
+  if [ -n "$reconnect" ] && [ "$reconnected" = 0 ]; then
+    ht=$(playwriter -s "$sess" -e "const v = await state.host.evaluate(() => window.__bridge ? window.__bridge.tick : 0); console.log('HOSTTICK ' + v);" 2>&1 | grep -o "HOSTTICK [0-9]*" | cut -d' ' -f2)
+    if [ -n "$ht" ] && [ "$ht" -ge "$reconnect" ]; then
+      playwriter -s "$sess" -e "console.log('OLD ' + JSON.stringify(await state.c1.evaluate(() => window.__bridge ?? null)));" 2>&1 | grep "^OLD \|OLD {" | sed 's/^.*OLD //' > "$out/c1old.json"
+      playwriter -s "$sess" -e "await state.c1.close(); console.log('DROPPED');" 2>&1 | tail -1 >> "$out/witness.out"
+      echo "DROP_AT_HOST_TICK $ht" >> "$out/witness.out"
+      open_role c1 "role=client&player=1"
+      reconnected=1
+    fi
+  fi
   h=$(read_side host); a=$(read_side c0); b=$(read_side c1)
   printf '%s\n%s\n%s\n' "$h" "$a" "$b" > "$out/last-poll.txt"
-  if echo "$h" | grep -q '"done":true' && echo "$a" | grep -q '"done":true' && echo "$b" | grep -q '"done":true'; then break; fi
+  if [ -n "$observe" ]; then d=$(read_side c2); printf '%s\n' "$d" >> "$out/last-poll.txt"; fi
+  done_all=1
+  for x in "$h" "$a" "$b"; do echo "$x" | grep -q '"done":true' || done_all=0; done
+  if [ -n "$observe" ]; then echo "$d" | grep -q '"done":true' || done_all=0; fi
+  if [ "$done_all" = 1 ] && { [ -z "$observe" ] || [ "$observed" = 1 ]; } && { [ -z "$reconnect" ] || [ "$reconnected" = 1 ]; }; then break; fi
   sleep 2
 done
 node -e "
@@ -58,7 +84,8 @@ const parse = (tag) => {
   const text = line.slice(at + tag.length + 1).trim();
   try { return JSON.parse(text); } catch (e) { return { parseError: String(e.message), raw: text.slice(0, 200) }; }
 };
-fs.writeFileSync('$out/match-state.json', JSON.stringify({ host: parse('BRIDGE_host'), c0: parse('BRIDGE_c0'), c1: parse('BRIDGE_c1') }, null, 1));
+const old = (() => { try { return JSON.parse(fs.readFileSync('$out/c1old.json', 'utf8')); } catch (e) { return null; } })();
+fs.writeFileSync('$out/match-state.json', JSON.stringify({ host: parse('BRIDGE_host'), c0: parse('BRIDGE_c0'), c1: parse('BRIDGE_c1'), c2: lines.find((l) => l.includes('BRIDGE_c2')) ? parse('BRIDGE_c2') : null, c1old: old }, null, 1));
 " 2>&1
 node scripts/bridge-match-check.cjs "$out/match-state.json" $ticks $join > "$out/witness.out.summary" 2>&1
 cat "$out/witness.out.summary"

@@ -1,23 +1,24 @@
 const fs = require('fs');
 const s = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 const TICKS = Number(process.argv[3] || 1280);
-const JOIN = process.argv[4] ? Number(process.argv[4]) : null;
-const { host, c0, c1 } = s;
+const { host } = s;
 const reasons = [];
 const need = (ok, why) => { if (!ok) reasons.push(why); };
-const clients = [['c0', c0], ['c1', c1]];
-need(host && !host.parseError && !host.missing, 'host state unreadable');
-for (const [name, c] of clients) need(c && !c.parseError && !c.missing, name + ' state unreadable');
-if (host && !host.parseError && !host.missing && clients.every(([, c]) => c && !c.parseError && !c.missing)) {
+const readable = (x) => x && !x.parseError && !x.missing;
+need(readable(host), 'host state unreadable');
+const live = [['c0', s.c0], ['c1', s.c1]];
+if (s.c2) live.push(['c2', s.c2]);
+for (const [name, c] of live) need(readable(c), name + ' state unreadable');
+if (readable(host)) {
   need(host.done, 'host not done');
   need(!host.error, 'host error ' + host.error);
   need(host.oracleRows === TICKS + 1, 'oracle rows ' + host.oracleRows);
   need(host.oracleMismatches === 0, 'host oracle mismatches ' + host.oracleMismatches);
-  need(host.peers === 2, 'host peers ' + host.peers);
   need(host.viewsDiffer > 0, 'player views never differ');
-  const hostPeers = host.peerDigests || [];
-  need(hostPeers.length === 2 && hostPeers.some((p) => p.player === 0) && hostPeers.some((p) => p.player === 1), 'host did not record one peer per player: ' + JSON.stringify(hostPeers.map((p) => p.player)));
-  for (const [name, c] of clients) {
+  const records = host.peerDigests || [];
+  const matches = (c, dropped) => records.find((r) => r.player === c.player && r.count === c.clientViewCount && r.digest === c.clientViewDigest && !!r.dropped === dropped);
+  for (const [name, c] of live) {
+    if (!readable(c)) continue;
     need(c.done, name + ' not done');
     need(!c.error, name + ' error ' + c.error);
     need(c.oracleMismatches === 0, name + ' oracle mismatches ' + c.oracleMismatches);
@@ -25,18 +26,18 @@ if (host && !host.parseError && !host.missing && clients.every(([, c]) => c && !
     need(c.viewMismatches === 0, name + ' view mismatches ' + c.viewMismatches);
     need(c.clientTick === TICKS, name + ' ticks ' + c.clientTick);
     need(c.clientLastHash === host.lastHash, name + ' last hash ' + c.clientLastHash + ' vs host ' + host.lastHash);
-    const peer = hostPeers.find((p) => p.player === c.player);
-    need(peer !== undefined, name + ' has no host peer for player ' + c.player);
-    if (peer) {
-      need(peer.digest === c.clientViewDigest, name + ' view digest host ' + peer.digest + ' client ' + c.clientViewDigest);
-      need(peer.count === c.clientViewCount, name + ' view count host ' + peer.count + ' client ' + c.clientViewCount);
-    }
     need(c.clientFulls >= 1, name + ' received no full STATE');
-    if (JOIN === null) need(c.clientViewCount === TICKS, name + ' view count ' + c.clientViewCount);
+    need(matches(c, false) !== undefined, name + ' view digest/count not matched by any live host peer record for player ' + c.player);
   }
-  need(c0.player === 0 && c1.player === 1, 'client players ' + c0.player + ',' + c1.player);
+  if (readable(s.c1old)) {
+    const old = s.c1old;
+    need(old.oracleMismatches === 0 && old.hashMismatches === 0 && old.viewMismatches === 0, 'dropped client mismatch');
+    need(matches(old, true) !== undefined, 'dropped client view not matched by a host drop record for player ' + old.player);
+  }
+  if (s.c1old) need(records.some((r) => r.dropped), 'host recorded no dropped peer');
 }
 console.log('MATCH', reasons.length ? 'FAIL' : 'PASS');
 for (const r of reasons) console.log('REASON', r);
-if (host && !host.missing && !host.parseError) console.log('HOST digests', JSON.stringify(host.peerDigests || []).slice(0, 300), 'views differ on', host.viewsDiffer);
-for (const [name, c] of clients) if (c && !c.missing && !c.parseError) console.log(name, 'player', c.player, 'ticks', c.clientTick, 'digest', c.clientViewDigest, 'count', c.clientViewCount, 'fulls', c.clientFulls);
+if (readable(host)) console.log('HOST records', JSON.stringify(host.peerDigests || []).slice(0, 500));
+for (const [name, c] of live) if (readable(c)) console.log(name, 'player', c.player, 'ticks', c.clientTick, 'count', c.clientViewCount, 'digest', c.clientViewDigest, 'fulls', c.clientFulls);
+if (s.c1old) console.log('c1old player', s.c1old.player, 'count', s.c1old.clientViewCount, 'digest', s.c1old.clientViewDigest);

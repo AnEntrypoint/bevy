@@ -118,7 +118,7 @@ const run = async () => {
     const firstPeer = [...peers.values()][0];
     log.viewDigest = firstPeer ? firstPeer.digest.toString(16) : null;
     log.viewCount = firstPeer ? firstPeer.count : 0;
-    log.peerDigests = [...peers.values()].map((p) => ({ player: p.player, count: p.count, digest: p.digest.toString(16) }));
+    log.peerDigests = [...log.closed, ...[...peers.values()].map((p) => ({ player: p.player, count: p.count, digest: p.digest.toString(16) }))];
     log.otherViewDigest = ownViewDigest.toString(16);
     log.digest = hostDigest.toString(16);
     log.fullFrames = [...peers.values()].reduce((n, p) => n + p.fulls, 0);
@@ -157,9 +157,18 @@ const run = async () => {
     send(helloFrame(role === 'host' ? 0 : MY_PLAYER, seedParam));
   });
 
+  log.closed = [];
+  session.addEventListener('peer-close', (event) => {
+    const key = event.detail?.peerPubkey;
+    const peer = peers.get(key);
+    if (!peer) return;
+    log.closed.push({ player: peer.player, count: peer.count, digest: peer.digest.toString(16), dropped: true });
+    peers.delete(key);
+    log.peers = peers.size;
+  });
+
   session.addEventListener('data', (event) => {
     const frame = decodeFrame(new Uint8Array(event.detail.data));
-    const fromKey = event.detail?.peerPubkey;
     if (frame.kind === KIND.HELLO) {
       if (frame.protocol !== PROTOCOL) { log.error = 'protocol mismatch ' + frame.protocol; return; }
       if (role === 'host') {
