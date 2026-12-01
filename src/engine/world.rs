@@ -203,6 +203,7 @@ impl EngineWorld {
         let vcells = (vw * vh) as usize;
         let paths = Pool::new(grid.w, grid.h, DEFAULT_MAX_FIELDS);
         let cat_digest = super::hash::catalog_digest(&cat, &grid);
+        let acquire = super::acquire::per_kind(&cat);
         let xp_curve = cat.tune.xp_curve.clone();
         EngineWorld {
             grid,
@@ -322,7 +323,7 @@ impl EngineWorld {
             attributed: AttributedState::new(cap),
             swing: Swing::new(cap),
             chase: ChaseState::new(cap),
-            acquire: super::acquire::per_kind(&cat),
+            acquire,
             channel_left: vec![0; cap],
             channel_ai: vec![-1; cap],
             channel_x: vec![0; cap],
