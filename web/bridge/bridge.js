@@ -149,8 +149,8 @@ const run = async () => {
       if (hashSpent > 5) log.hashOver5 = (log.hashOver5 || 0) + 1;
       if (hashSpent > 15) log.hashOver15 = (log.hashOver15 || 0) + 1;
       const tv = performance.now();
-      const hashes = Array.from({ length: SEATS }, (_, p) => duel.seat_hash(p).toString(16));
       const deltas = Array.from({ length: SEATS }, (_, p) => duel.seat_delta(p));
+      const hashes = Array.from({ length: SEATS }, (_, p) => duel.last_hash(p).toString(16));
       const viewSpent = performance.now() - tv;
       const tp = performance.now();
       let encSpent = 0;

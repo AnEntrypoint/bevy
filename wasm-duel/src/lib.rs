@@ -55,15 +55,87 @@ fn fnv(recs: impl Iterator<Item = Rec>) -> u64 {
     h
 }
 
-fn encode(upserts: &[Rec], removes: &[u16]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(8 + upserts.len() * 8 + removes.len() * 2);
-    out.extend_from_slice(&(upserts.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(removes.len() as u32).to_le_bytes());
-    for r in upserts {
-        out.extend_from_slice(&r.bytes());
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
     }
-    for id in removes {
-        out.extend_from_slice(&id.to_le_bytes());
+}
+
+fn get_varint(b: &[u8], at: &mut usize) -> Result<u64, String> {
+    let mut v: u64 = 0;
+    let mut shift = 0;
+    loop {
+        let byte = *b.get(*at).ok_or("truncated varint")?;
+        *at += 1;
+        v |= u64::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return Ok(v);
+        }
+        shift += 7;
+        if shift > 63 {
+            return Err("varint too long".to_owned());
+        }
+    }
+}
+
+fn zigzag(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}
+
+fn unzigzag(u: u64) -> i64 {
+    ((u >> 1) as i64) ^ -((u & 1) as i64)
+}
+
+fn encode(prev: &[Rec], cur: &[Rec]) -> Vec<u8> {
+    let (up, rm) = diff(prev, cur);
+    let mut out = Vec::with_capacity(8 + up.len() * 6 + rm.len() * 2);
+    put_varint(&mut out, up.len() as u64);
+    put_varint(&mut out, rm.len() as u64);
+    let mut last = 0u64;
+    for r in &up {
+        let base = match prev.binary_search_by_key(&r.id, |p| p.id) {
+            Ok(i) => prev[i],
+            Err(_) => Rec { id: r.id, x: 0, y: 0, hp: 0, owner: 0 },
+        };
+        put_varint(&mut out, u64::from(r.id) - last);
+        last = u64::from(r.id);
+        let mut mask = 0u8;
+        if r.x != base.x {
+            mask |= 1;
+        }
+        if r.y != base.y {
+            mask |= 2;
+        }
+        if r.hp != base.hp {
+            mask |= 4;
+        }
+        if r.owner != base.owner {
+            mask |= 8;
+        }
+        out.push(mask);
+        if mask & 1 != 0 {
+            put_varint(&mut out, zigzag(i64::from(r.x) - i64::from(base.x)));
+        }
+        if mask & 2 != 0 {
+            put_varint(&mut out, zigzag(i64::from(r.y) - i64::from(base.y)));
+        }
+        if mask & 4 != 0 {
+            out.push(r.hp);
+        }
+        if mask & 8 != 0 {
+            out.push(r.owner);
+        }
+    }
+    let mut last = 0u64;
+    for id in &rm {
+        put_varint(&mut out, u64::from(*id) - last);
+        last = u64::from(*id);
     }
     out
 }
@@ -120,23 +192,43 @@ impl Mirror {
     }
 
     pub fn apply(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
-        if bytes.len() < 8 {
-            return Err(JsValue::from_str("short delta"));
+        let fail = |e: String| JsValue::from_str(&e);
+        let mut at = 0usize;
+        let n_up = get_varint(bytes, &mut at).map_err(fail)?;
+        let n_rm = get_varint(bytes, &mut at).map_err(fail)?;
+        let mut id = 0u64;
+        for _ in 0..n_up {
+            id += get_varint(bytes, &mut at).map_err(fail)?;
+            let key = u16::try_from(id).map_err(|_| JsValue::from_str("unit id out of range"))?;
+            let mut r = self.recs.get(&key).copied().unwrap_or(Rec { id: key, x: 0, y: 0, hp: 0, owner: 0 });
+            let mask = *bytes.get(at).ok_or_else(|| JsValue::from_str("truncated mask"))?;
+            at += 1;
+            if mask & 1 != 0 {
+                let d = unzigzag(get_varint(bytes, &mut at).map_err(fail)?);
+                r.x = (i64::from(r.x) + d) as i16;
+            }
+            if mask & 2 != 0 {
+                let d = unzigzag(get_varint(bytes, &mut at).map_err(fail)?);
+                r.y = (i64::from(r.y) + d) as i16;
+            }
+            if mask & 4 != 0 {
+                r.hp = *bytes.get(at).ok_or_else(|| JsValue::from_str("truncated hp"))?;
+                at += 1;
+            }
+            if mask & 8 != 0 {
+                r.owner = *bytes.get(at).ok_or_else(|| JsValue::from_str("truncated owner"))?;
+                at += 1;
+            }
+            self.recs.insert(key, r);
         }
-        let up = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-        let rm = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-        if bytes.len() != 8 + up * 8 + rm * 2 {
-            return Err(JsValue::from_str("delta length mismatch"));
+        let mut id = 0u64;
+        for _ in 0..n_rm {
+            id += get_varint(bytes, &mut at).map_err(fail)?;
+            let key = u16::try_from(id).map_err(|_| JsValue::from_str("unit id out of range"))?;
+            self.recs.remove(&key);
         }
-        let mut at = 8;
-        for _ in 0..up {
-            let r = Rec::from_bytes(&bytes[at..at + 8]);
-            self.recs.insert(r.id, r);
-            at += 8;
-        }
-        for _ in 0..rm {
-            self.recs.remove(&u16::from_le_bytes([bytes[at], bytes[at + 1]]));
-            at += 2;
+        if at != bytes.len() {
+            return Err(JsValue::from_str("trailing bytes in delta"));
         }
         Ok(())
     }
@@ -151,10 +243,11 @@ pub struct Duel {
     sim: Sim,
     player: Option<Replayer>,
     views: Vec<Vec<Rec>>,
+    hashes: Vec<u64>,
 }
 
 fn duel(sim: Sim, player: Option<Replayer>) -> Duel {
-    Duel { sim, player, views: Vec::new() }
+    Duel { sim, player, views: Vec::new(), hashes: Vec::new() }
 }
 
 fn start() -> Result<Sim, JsValue> {
@@ -250,14 +343,20 @@ impl Duel {
         let slot = usize::from(seat);
         if self.views.len() <= slot {
             self.views.resize(slot + 1, Vec::new());
+            self.hashes.resize(slot + 1, 0);
         }
-        let (up, rm) = diff(&self.views[slot], &cur);
+        self.hashes[slot] = fnv(cur.iter().copied());
+        let bytes = encode(&self.views[slot], &cur);
         self.views[slot] = cur;
-        encode(&up, &rm)
+        bytes
+    }
+
+    pub fn last_hash(&self, seat: u8) -> u64 {
+        self.hashes.get(usize::from(seat)).copied().unwrap_or(0)
     }
 
     pub fn seat_full(&self, seat: u8) -> Vec<u8> {
-        encode(&self.current(seat), &[])
+        encode(&[], &self.current(seat))
     }
 
     pub fn seat_hash(&self, seat: u8) -> u64 {
