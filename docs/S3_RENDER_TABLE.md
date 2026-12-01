@@ -20,29 +20,29 @@ Ticks checked: 21 of 21. Tolerance (mean absolute error, 0-255): 10.0. Verdict: 
 
 | Tick | MAE | Sim tick | Hash = oracle | Alive | All units | In lane |
 |---|---|---|---|---|---|---|
-| 0 | 7.206 | 0 | start state, see note | 11 | 11 | 3 |
-| 64 | 6.67 | 64 | yes | 11 | 11 | 2 |
-| 128 | 6.661 | 128 | yes | 11 | 11 | 2 |
-| 192 | 6.661 | 192 | yes | 11 | 11 | 2 |
-| 256 | 6.661 | 256 | yes | 11 | 11 | 2 |
-| 320 | 6.661 | 320 | yes | 11 | 11 | 2 |
-| 384 | 6.661 | 384 | yes | 11 | 11 | 2 |
-| 448 | 6.661 | 448 | yes | 11 | 11 | 2 |
-| 512 | 6.661 | 512 | yes | 11 | 11 | 2 |
-| 576 | 6.661 | 576 | yes | 11 | 11 | 2 |
-| 640 | 6.661 | 640 | yes | 11 | 11 | 2 |
-| 704 | 6.661 | 704 | yes | 11 | 11 | 2 |
-| 768 | 6.661 | 768 | yes | 11 | 11 | 2 |
-| 832 | 6.661 | 832 | yes | 11 | 11 | 2 |
-| 896 | 6.661 | 896 | yes | 11 | 11 | 2 |
-| 960 | 6.661 | 960 | yes | 11 | 11 | 2 |
-| 1024 | 6.661 | 1024 | yes | 11 | 11 | 2 |
-| 1088 | 6.661 | 1088 | yes | 11 | 11 | 2 |
-| 1152 | 6.661 | 1152 | yes | 11 | 11 | 2 |
-| 1216 | 6.661 | 1216 | yes | 11 | 11 | 2 |
-| 1280 | 6.661 | 1280 | yes | 11 | 11 | 2 |
+| 0 | 7.179 | 0 | start state, see note | 11 | 11 | 3 |
+| 64 | 6.573 | 64 | yes | 11 | 11 | 2 |
+| 128 | 6.559 | 128 | yes | 11 | 11 | 2 |
+| 192 | 6.559 | 192 | yes | 11 | 11 | 2 |
+| 256 | 6.559 | 256 | yes | 11 | 11 | 2 |
+| 320 | 6.559 | 320 | yes | 11 | 11 | 2 |
+| 384 | 6.559 | 384 | yes | 11 | 11 | 2 |
+| 448 | 6.559 | 448 | yes | 11 | 11 | 2 |
+| 512 | 6.559 | 512 | yes | 11 | 11 | 2 |
+| 576 | 6.559 | 576 | yes | 11 | 11 | 2 |
+| 640 | 6.559 | 640 | yes | 11 | 11 | 2 |
+| 704 | 6.559 | 704 | yes | 11 | 11 | 2 |
+| 768 | 6.559 | 768 | yes | 11 | 11 | 2 |
+| 832 | 6.559 | 832 | yes | 11 | 11 | 2 |
+| 896 | 6.559 | 896 | yes | 11 | 11 | 2 |
+| 960 | 6.559 | 960 | yes | 11 | 11 | 2 |
+| 1024 | 6.559 | 1024 | yes | 11 | 11 | 2 |
+| 1088 | 6.559 | 1088 | yes | 11 | 11 | 2 |
+| 1152 | 6.559 | 1152 | yes | 11 | 11 | 2 |
+| 1216 | 6.559 | 1216 | yes | 11 | 11 | 2 |
+| 1280 | 6.559 | 1280 | yes | 11 | 11 | 2 |
 
-Mean MAE 6.69, max 7.21 at tick 0, min 6.66.
+Mean MAE 6.59, max 7.18 at tick 0, min 6.56.
 
 ### Lane 12.5
 
@@ -50,29 +50,29 @@ Ticks checked: 21 of 21. Tolerance (mean absolute error, 0-255): 10.0. Verdict: 
 
 | Tick | MAE | Sim tick | Hash = oracle | Alive | All units | In lane |
 |---|---|---|---|---|---|---|
-| 0 | 8.389 | 0 | start state, see note | 11 | 11 | 5 |
-| 64 | 6.04 | 64 | yes | 11 | 11 | 7 |
-| 128 | 6.046 | 128 | yes | 11 | 11 | 7 |
-| 192 | 6.046 | 192 | yes | 11 | 11 | 7 |
-| 256 | 6.046 | 256 | yes | 11 | 11 | 7 |
-| 320 | 6.046 | 320 | yes | 11 | 11 | 7 |
-| 384 | 6.046 | 384 | yes | 11 | 11 | 7 |
-| 448 | 6.046 | 448 | yes | 11 | 11 | 7 |
-| 512 | 6.046 | 512 | yes | 11 | 11 | 7 |
-| 576 | 6.046 | 576 | yes | 11 | 11 | 7 |
-| 640 | 6.046 | 640 | yes | 11 | 11 | 7 |
-| 704 | 6.046 | 704 | yes | 11 | 11 | 7 |
-| 768 | 6.046 | 768 | yes | 11 | 11 | 7 |
-| 832 | 6.046 | 832 | yes | 11 | 11 | 7 |
-| 896 | 6.046 | 896 | yes | 11 | 11 | 7 |
-| 960 | 6.046 | 960 | yes | 11 | 11 | 7 |
-| 1024 | 6.046 | 1024 | yes | 11 | 11 | 7 |
-| 1088 | 6.046 | 1088 | yes | 11 | 11 | 7 |
-| 1152 | 6.046 | 1152 | yes | 11 | 11 | 7 |
-| 1216 | 6.046 | 1216 | yes | 11 | 11 | 7 |
-| 1280 | 6.046 | 1280 | yes | 11 | 11 | 7 |
+| 0 | 8.376 | 0 | start state, see note | 11 | 11 | 5 |
+| 64 | 5.963 | 64 | yes | 11 | 11 | 7 |
+| 128 | 5.97 | 128 | yes | 11 | 11 | 7 |
+| 192 | 5.97 | 192 | yes | 11 | 11 | 7 |
+| 256 | 5.97 | 256 | yes | 11 | 11 | 7 |
+| 320 | 5.97 | 320 | yes | 11 | 11 | 7 |
+| 384 | 5.97 | 384 | yes | 11 | 11 | 7 |
+| 448 | 5.97 | 448 | yes | 11 | 11 | 7 |
+| 512 | 5.97 | 512 | yes | 11 | 11 | 7 |
+| 576 | 5.97 | 576 | yes | 11 | 11 | 7 |
+| 640 | 5.97 | 640 | yes | 11 | 11 | 7 |
+| 704 | 5.97 | 704 | yes | 11 | 11 | 7 |
+| 768 | 5.97 | 768 | yes | 11 | 11 | 7 |
+| 832 | 5.97 | 832 | yes | 11 | 11 | 7 |
+| 896 | 5.97 | 896 | yes | 11 | 11 | 7 |
+| 960 | 5.97 | 960 | yes | 11 | 11 | 7 |
+| 1024 | 5.97 | 1024 | yes | 11 | 11 | 7 |
+| 1088 | 5.97 | 1088 | yes | 11 | 11 | 7 |
+| 1152 | 5.97 | 1152 | yes | 11 | 11 | 7 |
+| 1216 | 5.97 | 1216 | yes | 11 | 11 | 7 |
+| 1280 | 5.97 | 1280 | yes | 11 | 11 | 7 |
 
-Mean MAE 6.16, max 8.39 at tick 0, min 6.04.
+Mean MAE 6.08, max 8.38 at tick 0, min 5.96.
 
 <!-- S3-TICKS:END -->
 
@@ -91,19 +91,31 @@ So a flat colour at the reference mean is the best static terrain: rest-class MA
 
 ## Units (open, small)
 
-Measured on the candidate's own silhouette (pixels inside each projected unit box that are neither sky nor the flat ground colour), with `scripts/rts-units-mae.py`, the units are 0.24% of pixels and about 0.1 of the overall error. The earlier "warm and green" reading (78, 88, 70 against 60, 71, 73) came from a mask that also counted the ground inside each box, so it is withdrawn.
+Measured on the candidate's own silhouette (pixels inside each projected unit box that are neither sky nor the flat ground colour), with `scripts/rts-units-mae.py` and summarised by `scripts/rts-units-summary.py`. Units are about 0.2% of pixels, so their share of the overall error is small; the units term itself is still open.
 
-Corrected at tick 64, lane 4.5 (reference against ours, mean RGB over the silhouette):
+Fix applied: the scene's sun now comes from the reference's light vector normalize(0.4, 1, 0.6) (commit 8541d49). Before it the sun came from the mirrored side. At tick 64, lane 4.5, unit MAE went from 48.6 to 41.6. Ground error is unchanged in the full-tick table.
 
-- character-archer (14,476 pixels): reference (62, 58, 41), ours (93, 95, 117). Ours is about 1.5 times brighter and shifted toward blue.
-- arc-warden-skinned (3,212 pixels): reference (34, 25, 30), ours (19, 16, 23). Ours is darker.
+Per model, current build (tick 64):
 
-Experiments, each one capture of lane 4.5 at tick 64:
+- Lane 4.5, character-archer (13,638 px): reference (62, 58, 41), ours (65, 67, 85). Blue cast remains.
+- Lane 4.5, arc-warden-skinned (3,481 px): reference (35, 26, 30), ours (17, 9, 29). Darker, blue cast.
+- Lane 12.5 (seven models): every model is brighter and bluer than the reference; for example tender-skinned (5,752 px) reference (55, 60, 51), ours (86, 106, 115).
 
-- Ambient tint neutral (1, 1, 1), in place of (0.85, 0.92, 1.0): unit colour unchanged to within 1 level. The ambient light does not drive the unit colour.
-- Unit materials with metallic 0: the warden moves toward the reference (darker), the archer gets brighter. Mean unit MAE 48.63 against 48.56 for the baseline. Not adopted. The archer's glTF material already has metallic 0, and the warden's has no PBR block (metallic defaults to 1 under glTF), so that experiment changed only the warden.
+Unit MAE over 21 ticks: lane 4.5 mean 41.1 (34.6 to 41.6), lane 12.5 mean 40.1 (39.2 to 40.1).
 
-Open lead: the archer's lit colour. Its base-colour texture comes embedded as KTX2 and is sampled through the decoder, and the direct light is white at illuminance 3500. The next check is the archer's texture decoded to RGB against the reference's implied base colour, before changing any light.
+Experiments (one capture each, lane 4.5, tick 64, and not adopted):
+
+- Neutral ambient tint (1, 1, 1) in place of (0.85, 0.92, 1.0): units unchanged to within one level.
+- Unit materials metallic 0: the warden darkens toward the reference and the archer brightens; net unit MAE unchanged (48.6 against 48.6).
+- Linear (not sRGB) decode of the embedded unit textures: the archer is unchanged, since it uses an external texture; the warden brightens and turns bluer, so worse.
+- Ambient brightness 0, 80 (current), 300 with the sun at 3500: unit MAE 45.2, 41.6, 44.3. Sun 2000, 1750, 1500, 1000 at ambient 80: 33.8, 22.4, 23.3, 26.4 on units, but the whole frame worsens from 6.6 to 10 to 13, because the ground is lit by the same sun. The sun level cannot be lowered without refitting the ground.
+
+Findings that rule causes out:
+
+- The embedded unit textures (warden, tender) are R8G8B8A8_UNORM (vkFormat 37), read as raw values. Sampling them as sRGB (decode, then shade linearly, then encode) is the multiplicative match for the reference's gamma-space shading, so the decode is correct.
+- The archer and the obelisks use an external `Textures/colormap.ktx2` (a PNG copy in the assets, mean RGB 132/109/111). Its warm colour is not the cause of the archer's blue cast, which points at the lit result or at the decode of that external texture, not yet checked.
+
+Next lead: decode the external colormap PNG and the archer's material to a per-pixel base colour, compare it with the reference's implied base colour, then check whether the cast comes from the texture path (`asset_server.load` with default settings, which may apply a different colour space) or from the lit result.
 
 ## Stage status
 
