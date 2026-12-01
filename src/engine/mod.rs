@@ -52,8 +52,6 @@ pub mod behaviours;
 pub mod diplomacy;
 pub mod buckets;
 pub mod spawn;
-pub mod buckets;
-pub mod spawn;
 pub mod spawn_groups;
 pub mod obstacles;
 pub mod filters;
