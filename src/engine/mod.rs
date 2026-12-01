@@ -10,6 +10,7 @@ pub mod inventory;
 pub mod production;
 pub mod replay;
 pub mod spell;
+pub mod status;
 pub mod units;
 pub mod waypoints;
 pub mod world;
