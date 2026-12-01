@@ -36,3 +36,4 @@ for (const r of reasons) console.log('REASON', r);
 console.log('BYTES_PER_CLIENT_PER_SECOND min', Math.min(...bytesPerSec), 'max', Math.max(...bytesPerSec), 'list', JSON.stringify(bytesPerSec));
 console.log('HOST_TICK_MS mean', meanTick === null ? 'n/a' : meanTick.toFixed(3), 'max', maxTick === null ? 'n/a' : maxTick.toFixed(3));
 console.log('SECONDS_OF_REPLAY', seconds, 'ROWS', JSON.stringify(rows.slice(0, 3)));
+if (readable(host) && host.tickMsMaxDetail) console.log('HOST_TICK_MAX_DETAIL', JSON.stringify(host.tickMsMaxDetail));

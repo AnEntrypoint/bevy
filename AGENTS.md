@@ -4,6 +4,7 @@ Non-obvious facts for automated edits. Architecture and measured costs live in R
 
 ## Rules
 
+- The host learns of a dropped peer only when its data channel closes, so the host's drop count can be past the dropped client's last view; `scripts/bridge-match-check.cjs` checks the dropped client against its own per-tick verification, not an exact digest at the drop.
 - Agent operating routine, git workflow, checks and secrets handling: `docs/AGENT-INTERFACE.md`.
 - The world runtime is `src/world.rs` (load, spawn, physics, report), `src/spec.rs` (jayzee object spec), `src/tree.rs` (world tree and cells), `src/runtime.rs` (fixed-step systems) and `src/script/` (rquickjs host and prelude).
 - `initialized` in the script host is keyed by `(entity, script)`, not by entity: a policy can rewrite `behavior` at runtime and every newly added script must receive `onJayzee`.

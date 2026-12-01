@@ -97,9 +97,15 @@ const run = async () => {
       log.lastHash = hash;
       hostDigest = fnvString(hostDigest, hash + ';');
       checkAgainstOracle(t, hash, 'host');
+      const tv = performance.now();
       const views = [toView(duel.view(0)), toView(duel.view(1))];
       const h0 = viewHash(views[0]);
       const h1 = viewHash(views[1]);
+      const viewSpent = performance.now() - tv;
+      const tp = performance.now();
+      let encSpent = 0;
+      let sendSpent = 0;
+      let anyFull = false;
       if (h0 !== h1) log.viewsDiffer += 1;
       ownViewDigest = fnvString(ownViewDigest, h0 + ';');
       peerViewDigest = fnvString(peerViewDigest, h1 + ';');
@@ -110,18 +116,27 @@ const run = async () => {
         peer.count += 1;
         const full = peer.needFull || (t - 1) % FULL_EVERY === 0;
         const delta = full ? deltaFor(new Map(), view) : deltaFor(peer.prev, view);
+        const te = performance.now();
         const frameBytes = encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, t, encodeSnapshot(t, delta));
+        encSpent += performance.now() - te;
+        const ts = performance.now();
         session.send(peer.key, frameBytes);
+        sendSpent += performance.now() - ts;
+        anyFull = anyFull || full;
         peer.bytes += frameBytes.byteLength;
         if (full) { peer.needFull = false; peer.fulls += 1; } else peer.deltas += 1;
         peer.prev = view;
       }
+      const peerSpent = performance.now() - tp;
       const hashBytes = hashFrame(t, BigInt('0x' + hash));
       send(hashBytes);
       for (const peer of peers.values()) peer.hashBytes += hashBytes.byteLength;
       const spent = performance.now() - started;
       log.tickMsTotal += spent;
-      if (spent > log.tickMsMax) log.tickMsMax = spent;
+      if (spent > log.tickMsMax) {
+        log.tickMsMax = spent;
+        log.tickMsMaxDetail = { t, total: +spent.toFixed(3), view: +viewSpent.toFixed(3), peerLoop: +peerSpent.toFixed(3), encode: +encSpent.toFixed(3), send: +sendSpent.toFixed(3), fullFrames: anyFull, peers: peers.size };
+      }
       if (pace > 0) await new Promise((resolve) => setTimeout(resolve, pace));
       else if (t % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
     }

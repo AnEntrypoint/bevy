@@ -31,7 +31,6 @@ if (readable(host)) {
   }
   if (readable(s.c1old)) {
     const old = s.c1old;
-    // The host learns of a drop only when the peer's data channel closes, so its drop count can be past the client's last view; the dropped client's own views are verified per tick against its simulation instead.
     need(old.oracleMismatches === 0 && old.hashMismatches === 0 && old.viewMismatches === 0, 'dropped client mismatch');
     const drop = records.find((r) => r.dropped && r.player === old.player);
     need(drop !== undefined, 'no host drop record for player ' + old.player);
