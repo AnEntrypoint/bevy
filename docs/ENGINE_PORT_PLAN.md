@@ -55,3 +55,13 @@ Avian owns body integration and collision queries where the sim does them by han
 - Step 9 (production): src/engine/production.rs, the training queues, capacity, research and spawn, over UnitRow built from units.rs components. It emits Out commands (AddResources, Spawn, ApplyResearch, SetResearch) for the world to apply. The rally point is carried in Spawn: the world must assert on it as the native module did (a rally needs the queued-command port).
 - units.rs gains Train (kind, left), TrainHold and ResearchJob (research, left). These are components added by bevy; oscraft should not rename them without a note here.
 - Not moved: src/games/duel_routes/production.rs (oscraft's Lua-module port) stays as it is.
+
+## Status note (oscraft side, 2026-12-01 11:51)
+
+- Step 2 (catalog): src/engine/data/types.rs and data/reader.rs, a port of parse(), with the Item type. Written, not built.
+- Spell (catalog side): src/engine/spell.rs, the ability extension parser and every effect validator, including the point move, refresh, displace, wall, damage-by, item form and execute kinds. Unknown kinds fail. The spell runtime (SpellState, the spell tick) is not written.
+- Inventory: constants only (src/engine/inventory.rs). The store and item logic are not written.
+- Waypoints: parser and route lookup (src/engine/waypoints.rs). The walk step waits on orders.
+- Pathing: src/engine/astar.rs (route search, line of sight) and src/engine/flow.rs (the flow-field pool and the grid helpers). Written, not built.
+- Combat: not started by bevy; oscraft takes it next (combat.rs, swing.rs, shields.rs, damage_by.rs, aggro.rs, acquire.rs).
+- Still to write: movement with Avian, the rest of the sim, bots and fill-with-bots, and the hash.
