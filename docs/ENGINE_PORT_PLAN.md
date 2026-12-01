@@ -167,3 +167,10 @@ Avian owns body integration and collision queries where the sim does them by han
 - oscraft keeps items (the store and item requests), strike damage, stats, order dispatch and the hash, as agreed.
 - Effects the runtime triggers (the damage of a damage-over-time tick, a channel pulse, the finish of a cast) go through the SpellHooks trait, which oscraft's effect dispatch implements. Chains, zones, charges, auras and displacement are not in this slice; they stay with the spell runtime's effect side.
 - Bounty payout: the sim's roll_bounty value is paid to the killer's player (resource A). That is an assumption to check against the sim in the validation pass.
+
+## Status note (bevy side, 2026-12-01 13:13): economy and spell runtime tick
+
+- src/engine/economy.rs: opening resources, node amounts, gold and gas reads, add, can_afford, debit, bounty payout. BotWorld::gold reads it.
+- src/engine/spell_runtime.rs: statuses, buffs, cooldowns (abilities and items), timed stat modifiers, damage over time, channel progress; effects through SpellHooks. Not in this slice: chains, zones, charges, auras, item auras, displacement (the effect side).
+- BotWorld::ready_item scans the hero's inventory for a named item with no cooldown.
+- To check in the validation pass: that changed_at is the sim's touch stamp; that the bounty goes to the killer's player; the ability extension period field; the status slow index; that inv_kind holds the catalog item index.
