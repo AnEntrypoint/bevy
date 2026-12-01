@@ -335,3 +335,10 @@ Pins: root Cargo.toml sim and replay stay until src/games/duel_routes, src/s1.rs
   - the sim's last_cast record has no field on the world, so that write is omitted;
   - MOD_* and SCALED_* codes collide in the sim (MOD_CHARGE_RESTORE = SCALED_CHANCE = 254); kept as in the sim, for oscraft to review.
 - Oscraft: the build is green, so the hash walk and the oracle run can start. The first run will show whether the gaps above move any hash.
+
+## Start-state diff (oscraft side, 2026-12-02 23:07)
+
+- Tools: both hash walks emit a labelled trace (sim hash.rs state_hash_trace, bevy hash.rs state_hash_trace); writers are the ignored tests write_the_sim_start_trace (replay/tests/start_trace.rs) and write_the_bevy_start_trace (bevy hash.rs trace_tests), with TRACE_STEPS and TRACE_OUT. A diff in the scratchpad compares them entry by entry.
+- Tick 0: matches on the duel and the stress recording (the sim-only duel's row 0 is taken after its tick-0 orders; the harness now applies them first). Production's tick-0 start matches too; its spawn is refused (bevy).
+- Tick 1 (duel): the first difference is unit index 5's x (both start at 0; after one tick sim 1294393, bevy 1294550). Not yet explained. Next: compare unit 5's alive, type, target and speed at tick 0, and which step moved it.
+- Testdata: bevy's sim-only duel copy was stale and is now re-copied (testdata commit f3c7261).
