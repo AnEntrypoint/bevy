@@ -29,9 +29,9 @@ clients.forEach((c, i) => {
 });
 need(records.filter((r) => !r.dropped).length >= N, 'host recorded ' + records.length + ' peers for ' + N + ' clients');
 const bytesPerSec = records.filter((r) => !r.dropped && r.bytes !== undefined).map((r) => Math.round(r.bytes / Math.max(r.count, 1) * 16));
-const BYTES_BUDGET = 1510;
-const MEAN_TICK_BUDGET_MS = 10;
-const MAX_TICK_BUDGET_MS = 31.25;
+const BYTES_BUDGET = Number(process.env.BYTES_BUDGET || 1510);
+const MEAN_TICK_BUDGET_MS = Number(process.env.MEAN_TICK_MS || 10);
+const MAX_TICK_BUDGET_MS = Number(process.env.P99_TICK_MS || 31.25);
 const meanTick = readable(host) && host.tickMsTotal !== undefined ? host.tickMsTotal / TICKS : null;
 const maxTick = readable(host) ? host.tickMsMax : null;
 need(bytesPerSec.length > 0 && Math.max(...bytesPerSec) <= BYTES_BUDGET, 'bytes per client per second over budget ' + BYTES_BUDGET);

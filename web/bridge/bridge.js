@@ -4,8 +4,7 @@ import { createDataSession } from '/web/vendor/wireweave/src/data.js';
 import { NostrAuth } from '/web/vendor/wireweave/src/auth.js';
 import { RelayPool } from '/web/vendor/wireweave/src/relay-pool.js';
 import { KIND, PROTOCOL, decodeFrame, encodeFrame, helloFrame, hashFrame, ordersFrame } from './frames.mjs';
-import { deltaFor, applyDelta, encodeSnapshot, decodeSnapshot } from './interest.mjs';
-import init, { Duel } from '/web/wasm-duel/bevy-duel-wasm.js';
+import init, { Duel, Mirror } from '/web/wasm-duel/bevy-duel-wasm.js';
 
 const NostrTools = window.NostrTools;
 if (typeof NostrTools?.generateSecretKey !== 'function') throw new Error('nostr-tools v2 bundle missing generateSecretKey');
@@ -26,7 +25,6 @@ const HOST_HELLO_ROLE = 2;
 const ONE = 65536;
 const seedParam = BigInt(params.get('seed') || '20261130');
 const MY_PLAYER = role === 'host' ? 0 : Number(params.get('player') ?? 1);
-const FULL_EVERY = 20;
 const HOST_START_MS = 3000;
 const FNV_OFFSET = 0xcbf29ce484222325n;
 const FNV_PRIME = 0x100000001b3n;
@@ -38,15 +36,6 @@ const fnvString = (hash, text) => {
   return h;
 };
 
-const viewHash = (view) => {
-  let hash = FNV_OFFSET;
-  for (const e of [...view.values()].sort((a, b) => a.id - b.id)) {
-    hash = fnvString(hash, [e.id, e.x, e.y, e.hp, e.owner].join(',') + ';');
-  }
-  return hash.toString(16);
-};
-
-const toView = (json) => new Map(JSON.parse(json).map(([id, x, y, hp, owner]) => [id, { id, x, y, hp, owner }]));
 
 const log = {
   role, ticks, player: role === 'host' ? 0 : MY_PLAYER, tick: 0, peers: 0, peerKeys: [], done: false, error: null,
@@ -145,7 +134,6 @@ const run = async () => {
     log.tickMsTotal = 0;
     log.tickMsMax = 0;
     log.tickHist = new Array(65).fill(0);
-    let prevViews = Array.from({ length: SEATS }, () => new Map());
     for (let t = 1; t <= ticks; t += 1) {
       const started = performance.now();
       duel.step();
@@ -161,43 +149,34 @@ const run = async () => {
       if (hashSpent > 5) log.hashOver5 = (log.hashOver5 || 0) + 1;
       if (hashSpent > 15) log.hashOver15 = (log.hashOver15 || 0) + 1;
       const tv = performance.now();
-      const views = Array.from({ length: SEATS }, (_, p) => toView(duel.view(p)));
-      const hashes = views.map(viewHash);
-      const h0 = hashes[0];
-      const h1 = hashes[1];
+      const hashes = Array.from({ length: SEATS }, (_, p) => duel.seat_hash(p).toString(16));
+      const deltas = Array.from({ length: SEATS }, (_, p) => duel.seat_delta(p));
       const viewSpent = performance.now() - tv;
       const tp = performance.now();
       let encSpent = 0;
       let sendSpent = 0;
       let anyFull = false;
+      const h0 = hashes[0];
+      const h1 = hashes[1];
       if (h0 !== h1) log.viewsDiffer += 1;
       ownViewDigest = fnvString(ownViewDigest, h0 + ';');
       peerViewDigest = fnvString(peerViewDigest, h1 + ';');
-      const frames = views.map(() => new Map());
-      const frameFor = (player, full) => {
-        const kind = full ? 'full' : 'delta';
-        if (!frames[player].has(kind)) {
-          const te = performance.now();
-          const view = views[player];
-          const delta = full ? deltaFor(new Map(), view) : deltaFor(prevViews[player], view);
-          frames[player].set(kind, encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, t, encodeSnapshot(t, delta)));
-          encSpent += performance.now() - te;
-        }
-        return frames[player].get(kind);
-      };
+      const fulls = new Map();
       for (const peer of peers.values()) {
         if (peer.player === undefined) continue;
         peer.digest = fnvString(peer.digest, hashes[peer.player] + ';');
         peer.count += 1;
-        const full = peer.needFull || (t - 1) % FULL_EVERY === 0;
-        const frameBytes = frameFor(peer.player, full);
+        const full = peer.needFull;
+        const te = performance.now();
+        if (full && !fulls.has(peer.player)) fulls.set(peer.player, duel.seat_full(peer.player));
+        const frameBytes = encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, t, full ? fulls.get(peer.player) : deltas[peer.player]);
+        encSpent += performance.now() - te;
         const ts = performance.now();
         session.send(peer.key, frameBytes);
         sendSpent += performance.now() - ts;
         peer.bytes += frameBytes.byteLength;
         if (full) { peer.needFull = false; peer.fulls += 1; anyFull = true; } else peer.deltas += 1;
       }
-      prevViews = views;
       const peerSpent = performance.now() - tp;
       const hashBytes = hashFrame(t, BigInt('0x' + hash));
       const bc = performance.now();
@@ -225,8 +204,7 @@ const run = async () => {
     log.done = true;
   };
 
-  let clientView = new Map();
-  let clientOwnView = null;
+  const mirror = new Mirror();
   let clientDigest = FNV_OFFSET;
   let clientCount = 0;
   const clientStepTo = (t) => {
@@ -235,7 +213,6 @@ const run = async () => {
       const c = duel.tick();
       const hash = duel.hash();
       checkAgainstOracle(c, hash, 'client');
-      clientOwnView = toView(duel.view(MY_PLAYER));
       log.clientTick = c;
       log.clientLastHash = hash;
       if (pendingHashes.has(c)) {
@@ -362,16 +339,14 @@ const run = async () => {
         if (!hostStarted && seated >= expect) setTimeout(live ? liveHostRun : hostRun, expect ? 0 : HOST_START_MS);
       }
     } else if (frame.kind === KIND.SNAPSHOT || frame.kind === KIND.DELTA) {
-      const snap = decodeSnapshot(frame.body);
-      if (snap.tick !== frame.tick) { log.error = 'snapshot tick mismatch'; return; }
       if (!gotFrames) { gotFrames = true; clearInterval(helloTimer); }
       clientStepTo(frame.tick);
-      if (frame.kind === KIND.SNAPSHOT) { clientView = new Map(); log.clientFulls = (log.clientFulls || 0) + 1; }
-      applyDelta(clientView, snap.delta);
-      const h = viewHash(clientView);
-      clientDigest = fnvString(clientDigest, h + ';');
+      if (frame.kind === KIND.SNAPSHOT) { mirror.reset(); log.clientFulls = (log.clientFulls || 0) + 1; }
+      mirror.apply(frame.body);
+      const h = mirror.hash();
+      clientDigest = fnvString(clientDigest, h.toString(16) + ';');
       clientCount += 1;
-      if (clientOwnView && h !== viewHash(clientOwnView)) log.viewMismatches += 1;
+      if (h !== duel.seat_hash(MY_PLAYER)) log.viewMismatches += 1;
       log.clientViewDigest = clientDigest.toString(16);
       log.clientViewCount = clientCount;
     } else if (frame.kind === KIND.HASH) {
