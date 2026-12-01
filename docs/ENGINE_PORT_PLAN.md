@@ -105,3 +105,9 @@ Avian owns body integration and collision queries where the sim does them by han
 
 - Add `pub attributed: super::attributes::AttributedState` to EngineWorld, and `attributed: super::attributes::AttributedState::new(max_units)` in EngineWorld::new. Attributes, fog's night divisor (from attributed.rule) and the respawn path need it. Until it lands the attribute methods do not compile; nothing else in this batch depends on it.
 - Movement's Avian side and the spell-side hooks (interrupt, mechanic keep, heavy-hit minimum, death prevention) still need their owners to call them; the hooks are arguments to inflict.
+
+## Combat, aggro and swing on the world (oscraft side, 2026-12-01 12:57)
+
+- Pushed (written, not built): aggro state and functions on the world (src/engine/aggro.rs); the attribute state field (AttributedState) on EngineWorld, for bevy's attribute adaptation; the swing on the world (src/engine/combat/swing.rs: attack point, backswing, missiles and homing, the blind-aware miss roll) and the strike stamps (combat/strike.rs).
+- Hook contract for the strike: combat/swing.rs takes a StrikeHook with strike(world, attacker, victim) and sees(world, attacker, victim) -> (visible, detected). The strike damage (sim strike_pct: evasion, item stats, creep damage, attack bonus, crit, cleave, lifesteal) is not ported yet; it belongs with the items and spell runtime and is the hook's implementation.
+- Still open: attack and stamp_reach (the issue path that calls launch_strike), order_attack, commanded_strike, face_target, record_death and the kill path, groups, orders, acquire, chase, expiry, items, props and ground items, the hash.
