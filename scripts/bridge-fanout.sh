@@ -25,7 +25,7 @@ base="http://127.0.0.1:$page_port/web/bridge/index.html?relay=ws://127.0.0.1:$re
 open_page() {
   playwriter -s "$sess" -e "state.logs = state.logs || {}; const p = await context.newPage(); state.$1 = p; await p.goto('$base&$2', {waitUntil:'commit', timeout: 8000}); console.log('OPENED $1');" 2>&1 | tail -1 >> "$out/witness.out"
 }
-open_page host "role=host"
+open_page host "role=host&expect=$n"
 for i in $(seq 0 $((n - 1))); do open_page f$i "role=client&player=$((i % 2))"; done
 names="host"
 for i in $(seq 0 $((n - 1))); do names="$names f$i"; done

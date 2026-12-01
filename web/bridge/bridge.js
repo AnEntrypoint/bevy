@@ -16,6 +16,7 @@ const relay = params.get('relay');
 const room = params.get('room') || 'witness';
 const ticks = Number(params.get('ticks') || 1280);
 const pace = Number(params.get('pace') || 0);
+const expect = Number(params.get('expect') || 0);
 const seedParam = BigInt(params.get('seed') || '20261130');
 const MY_PLAYER = role === 'host' ? 0 : Number(params.get('player') ?? 1);
 const FULL_EVERY = 20;
@@ -229,7 +230,8 @@ const run = async () => {
         const peer = peers.get(event.detail?.peerPubkey) ?? addPeer(event.detail?.peerPubkey ?? 'unknown');
         peer.player = frame.role === 1 ? 1 : 0;
         log.peerRole = frame.role;
-        if (!hostStarted) setTimeout(hostRun, HOST_START_MS);
+        const seated = [...peers.values()].filter((p) => p.player !== undefined).length;
+        if (!hostStarted && seated >= expect) setTimeout(hostRun, expect ? 0 : HOST_START_MS);
       }
     } else if (frame.kind === KIND.SNAPSHOT || frame.kind === KIND.DELTA) {
       const snap = decodeSnapshot(frame.body);
