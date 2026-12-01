@@ -52,3 +52,4 @@ pub mod diplomacy;
 pub mod spawn_groups;
 pub mod obstacles;
 pub mod filters;
+pub mod command_log;

@@ -3,8 +3,6 @@ use super::inventory::{item_stat, STAT_SPELL_BLOCK};
 use super::spell::{FLAG_PIERCE, TARGET_UNIT, TARGET_UNIT_OR_POINT};
 use super::world::EngineWorld;
 
-pub(crate) const BLOCK_LOG_CAP: usize = 256;
-
 impl EngineWorld {
     pub(crate) fn absorbs_cast(&mut self, caster: usize, ai: usize, target: i32) -> bool {
         let ability = self.cat.abilities[ai];
@@ -25,9 +23,7 @@ impl EngineWorld {
         if item_stat(self, j, STAT_SPELL_BLOCK) <= 0 {
             self.block_until[j] = 0;
         }
-        if self.block_log.len() < BLOCK_LOG_CAP {
-            self.block_log.push((j as u32, caster as u32, ai as u16));
-        }
+        self.logs.push_block(j as u32, caster as u32, ai as u16);
         true
     }
 
@@ -42,9 +38,6 @@ impl EngineWorld {
     }
 
     pub fn take_blocks(&mut self) -> Vec<(usize, usize, usize)> {
-        std::mem::take(&mut self.block_log)
-            .into_iter()
-            .map(|(t, c, a)| (t as usize, c as usize, a as usize))
-            .collect()
+        self.logs.take_blocks()
     }
 }

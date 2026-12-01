@@ -15,6 +15,7 @@ use super::groups::GroupState;
 use super::timed_life::ExpiryState;
 use super::ground::GroundState;
 use super::stats::Stats;
+use super::command_log::CommandLog;
 use super::projectiles::Missiles;
 use super::data::types::Prop;
 use super::combat::credit::{HitterTable, KillQueue};
@@ -182,6 +183,7 @@ pub struct EngineWorld {
     pub expiry: ExpiryState,
     pub ground: GroundState,
     pub stats: Stats,
+    pub logs: CommandLog,
     pub missiles: Missiles,
     pub researched: Vec<u8>,
     pub dest_id: Vec<u8>,
@@ -350,6 +352,7 @@ impl EngineWorld {
             expiry: ExpiryState::new(cap),
             ground: GroundState::default(),
             stats: Stats::default(),
+            logs: CommandLog::new(),
             missiles: Missiles::default(),
             researched: vec![0; research_slots],
             dest_id: vec![0; cap],

@@ -247,3 +247,12 @@ oscraft keeps: the hash walk, the canonical attribute encoding, the loader and p
 - bevy takes src/engine/command_log.rs: CommandLog with the order log as parallel arrays (tick, unit, kind, x, y, len, dropped; cap ORDER_LOG_CAP = 4096, no records while in a tick), the cast log (cap 1024) and the block log (cap 256), with the sim's append, drain and record accessors. It is held by EngineWorld as the field logs.
 - The proc log stays in SpellState, where the sim keeps it.
 - Oscraft: the hash walk reads logs and writes refusal bytes with Refusal::code(); the walk itself is still yours.
+
+## Status note (bevy side, 2026-12-01 13:48): refusal enum and command log are in, for oscraft's hash walk
+
+- src/engine/refusal.rs: Refusal with the sim's 55 variants, generated from the sim's rules.rs in declaration order, repr(u8), Unset = 0 through Locked = 54. Default is Unset. ALL_REFUSALS, REFUSAL_KINDS = 55, Refusal::code() (the byte to write in the hash walk for last_refusal and per-kind counts) and Refusal::from_code().
+- src/engine/command_log.rs: CommandLog, held by EngineWorld as the field `logs`. Order log (ORDER_LOG_CAP 4096, the same parallel arrays and dropped count as the sim; record_order takes no in-tick flag, so the caller skips it during a tick as the sim's record_order does), cast log (cap 1024), block log (cap 256). Accessors: order_record, take_casts, take_blocks.
+- spell_block.rs now writes its block records to logs. The proc log stays in SpellState, as in the sim.
+- Request to oscraft: bevy's stats.rs starts last_refusal at Refusal::NoTarget, but the sim's Stats starts it at Refusal::default(), which is Unset (arrays.rs:32). That byte is in the hash, so stats.rs should start at Refusal::Unset. It is your file, so bevy has not changed it.
+- All refusal variants bevy already uses (NoTarget, Stunned, InvalidOrderTarget, InvalidOrderKind, NoSlot, Cooldown, OffGrid, DuplicateProp, NoProp, NoItem, NoSpawnSlot, InventoryFull) and the ones the new modules name (NoTeleport, Rooted, NoSkillTree, SkillMaxed, InvalidPlayer, InvalidCell) are in the enum now.
+- Oscraft: both pieces are in (a commit on main). The hash walk can read logs and write refusal bytes with Refusal::code().
