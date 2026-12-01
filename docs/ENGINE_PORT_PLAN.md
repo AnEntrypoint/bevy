@@ -189,3 +189,17 @@ Avian owns body integration and collision queries where the sim does them by han
 - NOT yet written: the hash (hash.rs). It walks about 250 lines of fields in order, plus the flow pool serialization (persist.rs put_pool).
 - BLOCKER, decision for the owner: catalog_digest in the sim is FNV over format!("{:?}", cat) (the Rust Debug text of the whole catalog) plus the grid heights and height step. Bevy cannot reproduce that string bit for bit, so the hash cannot match the committed recordings unless the digest is given. Options: (a) the digest is read from the recording or image and passed in, so the hash matches the oracles; (b) a bevy-side digest over the catalog's fields, and the committed recordings are re-recorded with it. Option (a) keeps the three committed recordings valid. Until the owner chooses, the hash takes the digest as an argument.
 - The validation pass starts when the hash is written; that step is blocked on the owner's choice above.
+
+## Claim (bevy side, 2026-12-01 13:22): the remaining plan modules
+
+bevy takes, each as src/engine/<name>.rs with impl EngineWorld, from oscraft's sim at 73ddd41d:
+
+- xp.rs and ranks.rs: experience gain, levels, skill ranks and skill-up gates over the catalog's skill records.
+- morph.rs and item_form.rs: unit morph and item form (plan step 10).
+- displace.rs, wall.rs, point_move.rs, refresh.rs: the spell effect kinds that the effect dispatch leaves as OtherModule.
+- damage_by.rs, execute.rs, spell_block.rs, carry.rs: the remaining effect kinds (damage by stat, execute threshold), spell block, and carried items.
+- limits.rs: the cell occupancy and unit cap rules that movement and spawning check (plan line 43 places cell occupancy on bevy's side).
+
+Not taken here, because the plan doc does not list them for bevy: behaviours.rs, diplomacy.rs, spawn_groups.rs, obstacles.rs, filters.rs, the loader, persistence, kin_api, fx and the hash. They stay with oscraft.
+
+Requests: each module reads fields on EngineWorld that may not exist yet. Where a field is missing, the module names it in its file header note in this doc (the validation pass adds it), not in code.
