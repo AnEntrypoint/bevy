@@ -227,6 +227,7 @@ const run = async () => {
     } else if (frame.kind === KIND.SNAPSHOT || frame.kind === KIND.DELTA) {
       const snap = decodeSnapshot(frame.body);
       if (snap.tick !== frame.tick) { log.error = 'snapshot tick mismatch'; return; }
+      if (!gotFrames) { gotFrames = true; clearInterval(helloTimer); }
       clientStepTo(frame.tick);
       if (frame.kind === KIND.SNAPSHOT) { clientView = new Map(); log.clientFulls = (log.clientFulls || 0) + 1; }
       applyDelta(clientView, snap.delta);
@@ -250,6 +251,8 @@ const run = async () => {
     }
   } catch (e) { log.error = 'data: ' + (e.stack || e); } });
   session.addEventListener('error', (event) => { log.error = event.detail?.message || 'error'; });
+  let gotFrames = false;
+  const helloTimer = role === 'host' ? null : setInterval(() => { if (!gotFrames) send(helloFrame(MY_PLAYER, seedParam)); }, 1000);
   await session.connect(room, { displayName: role });
 };
 
