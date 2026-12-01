@@ -378,3 +378,28 @@ pub fn catalog_digest(cat: &Catalog, grid: &Grid) -> u64 {
     }
     h
 }
+
+pub fn attr_bytes(rules: &super::attributes::AttrRules, defs: &[Option<super::attributes::AttrDef>]) -> Vec<u8> {
+    let mut c = Canon(Vec::new());
+    c.bool(rules.aggro_priority);
+    c.bool(rules.channel_damage_interrupt);
+    c.i32(rules.aggro_hold_s);
+    c.i32(rules.waypoint_reach_milli);
+    c.len(defs.len());
+    for d in defs {
+        match d {
+            None => c.u8(0),
+            Some(d) => {
+                c.u8(1);
+                c.u8(d.primary);
+                for &v in d.base.iter().chain(d.gain.iter()) {
+                    c.i32(v);
+                }
+                for v in [d.mana, d.mana_regen, d.hp_regen, d.armor, d.magic_resist, d.bat, d.damage] {
+                    c.i32(v);
+                }
+            }
+        }
+    }
+    c.0
+}
