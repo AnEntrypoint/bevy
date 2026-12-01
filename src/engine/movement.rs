@@ -69,25 +69,38 @@ impl EngineWorld {
     }
 
     pub fn separation(&self, i: usize) -> (i32, i32) {
+        let (gw, gh) = (self.grid.w as i32, self.grid.h as i32);
+        let cx = fixed::to_int(self.pos_x[i]);
+        let cy = fixed::to_int(self.pos_y[i]);
         let mut vx = 0i32;
         let mut vy = 0i32;
-        for j in self.near_cells(i, self.pos_x[i], self.pos_y[i]) {
-            if j == i || self.alive[j] == 0 || self.flying[j] != self.flying[i] {
-                continue;
-            }
-            let mut sx = self.pos_x[i].wrapping_sub(self.pos_x[j]);
-            let sy = self.pos_y[i].wrapping_sub(self.pos_y[j]);
-            if sx == 0 && sy == 0 {
-                sx = if i < j { -1 } else { 1 };
-            }
-            let sd2 = sx as i64 * sx as i64 + sy as i64 * sy as i64;
-            let min_d = self.radius[i].wrapping_add(self.radius[j]) as i64;
-            let md2 = min_d * min_d;
-            if sd2 < md2 {
-                let d = (fixed::sqrt((sd2 >> SHIFT) as i32) as i64).max(1);
-                let half = (min_d - d) / 8;
-                vx = vx.wrapping_add((sx as i64 * half / d) as i32);
-                vy = vy.wrapping_add((sy as i64 * half / d) as i32);
+        for oy in -1..=1i32 {
+            for ox in -1..=1i32 {
+                let nx = cx + ox;
+                let ny = cy + oy;
+                if nx < 0 || ny < 0 || nx >= gw || ny >= gh {
+                    continue;
+                }
+                let cell = (ny * gw + nx) as usize;
+                for j in super::buckets::bucket_members(self, cell) {
+                    if j == i || self.alive[j] == 0 || self.flying[j] != self.flying[i] {
+                        continue;
+                    }
+                    let mut sx = self.pos_x[i].wrapping_sub(self.pos_x[j]);
+                    let sy = self.pos_y[i].wrapping_sub(self.pos_y[j]);
+                    if sx == 0 && sy == 0 {
+                        sx = if i < j { -1 } else { 1 };
+                    }
+                    let sd2 = sx as i64 * sx as i64 + sy as i64 * sy as i64;
+                    let min_d = self.radius[i].wrapping_add(self.radius[j]) as i64;
+                    let md2 = min_d * min_d;
+                    if sd2 < md2 {
+                        let d = (fixed::sqrt((sd2 >> fixed::SHIFT) as i32) as i64).max(1);
+                        let half = (min_d - d) / 8;
+                        vx = vx.wrapping_add((sx as i64 * half / d) as i32);
+                        vy = vy.wrapping_add((sy as i64 * half / d) as i32);
+                    }
+                }
             }
         }
         (vx, vy)
