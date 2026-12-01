@@ -203,3 +203,9 @@ bevy takes, each as src/engine/<name>.rs with impl EngineWorld, from oscraft's s
 Not taken here, because the plan doc does not list them for bevy: behaviours.rs, diplomacy.rs, spawn_groups.rs, obstacles.rs, filters.rs, the loader, persistence, kin_api, fx and the hash. They stay with oscraft.
 
 Requests: each module reads fields on EngineWorld that may not exist yet. Where a field is missing, the module names it in its file header note in this doc (the validation pass adds it), not in code.
+
+## Hash walk: findings (oscraft side, 2026-12-01 13:26)
+
+- Correction: the sim's state_hash DOES hash the stats record (deaths, vision refreshes, casts, casts refused, missiles lost, ability damage, buffs dropped, summoned, refused-by counts, last refusal). The earlier note that stats are not hashed was wrong; the walk emits them.
+- Remaining Debug dependence: the sim hashes format!("{:?}{:?}", attributed.rules, attributed.defs). The owner's decision is that nothing depends on Debug text, so this needs a canonical encoding of the attribute rules and definitions in the sim (and the same bytes in bevy) before the oracles are re-recorded.
+- The walk itself has been read end to end (state_hash in sim/hash.rs, including the conditional sections: props, item locks, block timers, counters, ground items, xp rates, unit scale, hold fire, strike on move, turn step, move trees, obstacles, the grid heights, the unit arrays, the spell and swing tables, the stats). It is not yet written in bevy.
