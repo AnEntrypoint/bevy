@@ -1,6 +1,5 @@
 use super::astar;
-use super::fixed::ONE;
-use super::grid::{Grid, COST_DIAGONAL, COST_STRAIGHT, DEFAULT_MAX_FIELDS, DEFAULT_TICK_BUDGET, FIRST_BUILD_BUDGET, MOVE_THRESHOLD, NB_COST, NB_DX, NB_DY, NB_FX, NB_FY, NO_DIR, REBUILD_CADENCE, SOLID};
+use super::grid::{Grid, COST_DIAGONAL, DEFAULT_MAX_FIELDS, DEFAULT_TICK_BUDGET, FIRST_BUILD_BUDGET, MOVE_THRESHOLD, NB_COST, NB_DX, NB_DY, NB_FX, NB_FY, NO_DIR, REBUILD_CADENCE, SOLID};
 
 impl Grid {
     pub fn set_tile(&mut self, x: i32, y: i32, tile: u8) -> bool {
@@ -434,6 +433,3 @@ fn destination(g: &Grid, cell: (i32, i32)) -> Option<(i32, i32)> {
         g.nearest_walkable(cell.0, cell.1, 8)
     }
 }
-
-pub const UNIT_ONE: i32 = ONE;
-pub const STRAIGHT: i32 = COST_STRAIGHT;
