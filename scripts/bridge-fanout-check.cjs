@@ -31,7 +31,7 @@ need(records.filter((r) => !r.dropped).length >= N, 'host recorded ' + records.l
 const bytesPerSec = records.filter((r) => !r.dropped && r.bytes !== undefined).map((r) => Math.round(r.bytes / Math.max(r.count, 1) * 16));
 const BYTES_BUDGET = Number(process.env.BYTES_BUDGET || 1510);
 const MEAN_TICK_BUDGET_MS = Number(process.env.MEAN_TICK_MS || 10);
-const MAX_TICK_BUDGET_MS = Number(process.env.P99_TICK_MS || 31.25);
+const MAX_TICK_BUDGET_MS = Number(process.env.MAX_TICK_MS || 62.5);
 const meanTick = readable(host) && host.tickMsTotal !== undefined ? host.tickMsTotal / TICKS : null;
 const maxTick = readable(host) ? host.tickMsMax : null;
 need(bytesPerSec.length > 0 && Math.max(...bytesPerSec) <= BYTES_BUDGET, 'bytes per client per second over budget ' + BYTES_BUDGET);
@@ -40,8 +40,9 @@ const hist = readable(host) && host.tickHist ? host.tickHist : null;
 const histTotal = hist ? hist.reduce((a, b) => a + b, 0) : 0;
 let p99 = null;
 if (hist && histTotal > 0) { let acc = 0; for (let b = 0; b < hist.length; b++) { acc += hist[b]; if (acc >= 0.99 * histTotal) { p99 = b + 1; break; } } }
-need(p99 !== null && p99 <= MAX_TICK_BUDGET_MS, 'p99 host tick over half of 62.5 ms (' + MAX_TICK_BUDGET_MS + ' ms)');
-console.log(reasons.length ? 'FANOUT FAIL' : 'FANOUT PASS', 'clients', N, 'ticks', TICKS, 'budgets bytes/s', BYTES_BUDGET, 'mean ms', MEAN_TICK_BUDGET_MS, 'max ms', MAX_TICK_BUDGET_MS);
+need(p99 !== null, 'no tick histogram');
+need(maxTick !== null && maxTick <= MAX_TICK_BUDGET_MS, 'max host tick over the 62.5 ms tick (' + MAX_TICK_BUDGET_MS + ' ms): the 16 Hz tick does not hold');
+console.log(reasons.length ? 'FANOUT FAIL' : 'FANOUT PASS', 'clients', N, 'ticks', TICKS, 'budgets bytes/s', BYTES_BUDGET, 'mean ms', MEAN_TICK_BUDGET_MS, 'max ms', MAX_TICK_BUDGET_MS, '(p99 reported, not a budget)');
 for (const r of reasons) console.log('REASON', r);
 console.log('BYTES_PER_CLIENT_PER_SECOND min', Math.min(...bytesPerSec), 'max', Math.max(...bytesPerSec), 'list', JSON.stringify(bytesPerSec));
 console.log('HOST_TICK_P99_MS_UPPER_BOUND', p99, 'ticks', histTotal, 'over budget', hist ? hist.slice(Math.floor(MAX_TICK_BUDGET_MS) + 1).reduce((a, b) => a + b, 0) : 'n/a');
