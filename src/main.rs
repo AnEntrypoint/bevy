@@ -6,6 +6,7 @@ mod offscreen;
 mod features;
 #[cfg(test)]
 mod games;
+mod s1;
 mod features_ecs;
 #[cfg(test)]
 mod fire_stage_map;
@@ -157,6 +158,7 @@ fn main() {
             .unwrap_or(fallback)
     };
     match args.first().map(String::as_str) {
+        Some("duel-s1") => std::process::exit(s1::run_all()),
         Some("bench") => bench::run(number(1, 2000), number(2, 300)),
         Some("bench-phases") => bench::phases(number(1, 500), number(2, 300)),
         Some("bench-schedules") => bench::schedules(number(1, 500), number(2, 300)),
