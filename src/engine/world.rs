@@ -12,6 +12,7 @@ use super::chase::ChaseState;
 use super::orders::memory::OrderMemory;
 use super::orders::queue::OrderQueue;
 use super::groups::GroupState;
+use super::timed_life::ExpiryState;
 use super::combat::credit::{HitterTable, KillQueue};
 use super::grid::{Grid, DEFAULT_MAX_FIELDS};
 
@@ -174,6 +175,7 @@ pub struct EngineWorld {
     pub order_memory: OrderMemory,
     pub order_queue: OrderQueue,
     pub groups: GroupState,
+    pub expiry: ExpiryState,
     pub acquire: Vec<i32>,
     pub slow_mul: Vec<i32>,
 
@@ -332,6 +334,7 @@ impl EngineWorld {
             order_memory: OrderMemory::new(cap),
             order_queue: OrderQueue::new(cap),
             groups: GroupState::new(cap),
+            expiry: ExpiryState::new(cap),
             acquire,
             channel_left: vec![0; cap],
             channel_ai: vec![-1; cap],
