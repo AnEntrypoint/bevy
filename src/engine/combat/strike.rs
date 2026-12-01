@@ -77,3 +77,12 @@ pub fn stamp_land(w: &mut EngineWorld, i: usize, b: usize) {
         stamp.land = now;
     }
 }
+
+pub fn strike_stop(w: &EngineWorld, i: usize, target: usize) -> (i32, i32) {
+    let (anchor, d2) = strike_measure(w, i, target);
+    let d = isqrt(d2).max(1);
+    let r = w.range_q[i] as i64 * 3 / 4;
+    let dx = w.pos_x[i] as i64 - anchor.0 as i64;
+    let dy = w.pos_y[i] as i64 - anchor.1 as i64;
+    ((anchor.0 as i64 + dx * r / d) as i32, (anchor.1 as i64 + dy * r / d) as i32)
+}

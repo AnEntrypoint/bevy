@@ -195,3 +195,10 @@ fn land_swing(w: &mut EngineWorld, hook: &mut impl StrikeHook, i: usize) {
     stamp_land(w, i, b);
     hook.strike(w, i, b);
 }
+
+pub fn interrupt_for_move(w: &mut EngineWorld, i: usize) {
+    if w.swing.point[i] > 0 {
+        cancel_swing(w, i);
+    }
+    w.swing.recover[i] = 0;
+}
