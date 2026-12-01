@@ -70,7 +70,7 @@ const clients = [];
 for (let i = 0; i < $n; i++) clients.push(parse('BRIDGE_f' + i));
 fs.writeFileSync('$out/fanout-state.json', JSON.stringify({ host: parse('BRIDGE_host'), clients }, null, 1));
 " 2>&1
-if [ "${BRIDGE_LIVE:-}" = 1 ]; then node scripts/bridge-live-check.cjs "$out/fanout-state.json" $ticks $n > "$out/witness.out.summary" 2>&1; else node scripts/bridge-fanout-check.cjs "$out/fanout-state.json" $ticks $n > "$out/witness.out.summary" 2>&1; fi
+if [ "${BRIDGE_LIVE:-}" = 1 ]; then node scripts/bridge-live-check.cjs "$out/fanout-state.json" $ticks $n > "$out/witness.out.summary" 2>&1; node scripts/bridge-live-replay.mjs "$out/fanout-state.json" >> "$out/witness.out.summary" 2>&1; else node scripts/bridge-fanout-check.cjs "$out/fanout-state.json" $ticks $n > "$out/witness.out.summary" 2>&1; fi
 cat "$out/witness.out.summary"
 kill $relay $serve $chrome 2>/dev/null
 kill $chrome_host 2>/dev/null
