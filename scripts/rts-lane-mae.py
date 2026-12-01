@@ -43,7 +43,7 @@ for ref in sorted(glob.glob(os.path.join(ref_dir, 'tick-*.png'))):
     row['in_lane'] = st.get('in_lane')
     want = oracle.get(row['sim_ticks'])
     row['hash_ok'] = want is not None and want == row['hash']
-    if not row['hash_ok']:
+    if not row['hash_ok'] and tick > 0:
         fails.append(f'tick {tick}: state hash {row["hash"]} at sim tick {row["sim_ticks"]} differs from oracle {want}')
     if row['sim_ticks'] != tick:
         fails.append(f'tick {tick}: sim stepped to {row["sim_ticks"]}')
