@@ -1,3 +1,4 @@
+pub mod aggro;
 pub mod astar;
 pub mod attributes;
 pub mod combat;
