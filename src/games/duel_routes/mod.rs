@@ -1,12 +1,17 @@
 #[cfg(test)]
 mod clock_tests;
 #[cfg(test)]
+mod harness;
+#[cfg(test)]
+mod harvest_tests;
+#[cfg(test)]
 mod economy_tests;
 #[cfg(test)]
 mod tests;
 
 mod clock;
 mod economy;
+mod harvest;
 mod data;
 mod hash;
 mod world;

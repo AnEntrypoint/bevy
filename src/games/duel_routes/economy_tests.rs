@@ -1,17 +1,15 @@
 use replay::Command;
 
-use super::data::{IMAGE, REPLAY, RULES, TESTDATA_MODULES};
+use super::data::{IMAGE, MOD_REPLAY, RULES};
+use super::harness::{apply_before, tagged};
 use super::economy::EconomyStart;
 use super::world::DuelWorld;
 
 fn lines_of(module: &str) -> Vec<(u32, String)> {
-    TESTDATA_MODULES
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(3, ' ');
-            let tick: u32 = parts.next()?.parse().ok()?;
-            (parts.next()? == module).then(|| (tick, parts.next().unwrap_or_default().to_owned()))
-        })
+    tagged()
+        .into_iter()
+        .filter(|t| t.module == module)
+        .map(|t| (t.tick, t.line))
         .collect()
 }
 
@@ -21,9 +19,11 @@ fn encode_all(commands: &[Command]) -> Vec<String> {
 
 #[test]
 fn economy_start_writes_the_lua_commands_at_tick_one() {
-    let mut world = DuelWorld::load(IMAGE, RULES, REPLAY).expect("the duel loads");
+    let mut world = DuelWorld::load(IMAGE, RULES, MOD_REPLAY).expect("the duel loads");
     world.step(&[]).expect("tick one");
+    let tagged = tagged();
     let mut sim = world.sim.clone();
+    apply_before(&mut sim, &tagged, 1, "economy_start");
     let mut module = EconomyStart::default();
     let mut out = Vec::new();
     module.on_tick(&mut sim, &mut out);
@@ -34,7 +34,7 @@ fn economy_start_writes_the_lua_commands_at_tick_one() {
 
 #[test]
 fn economy_start_is_silent_after_its_first_tick() {
-    let mut world = DuelWorld::load(IMAGE, RULES, REPLAY).expect("the duel loads");
+    let mut world = DuelWorld::load(IMAGE, RULES, MOD_REPLAY).expect("the duel loads");
     world.step(&[]).expect("tick one");
     let mut sim = world.sim.clone();
     let mut module = EconomyStart::default();
