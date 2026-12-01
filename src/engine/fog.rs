@@ -1,20 +1,49 @@
 use super::fixed;
+use super::grid::Grid;
+use super::units::{Owner, Position};
 
 pub const MAX_PLAYERS: usize = 16;
 pub const VIS_SCALE: i32 = 2;
 
-pub trait FogWorld {
-    fn count(&self) -> usize;
-    fn alive(&self, i: usize) -> bool;
-    fn owner(&self, i: usize) -> usize;
-    fn pos_fixed(&self, i: usize) -> (i32, i32);
-    fn sight_cells(&self, i: usize) -> i32;
-    fn night_sight_cells(&self, i: usize) -> Option<i32>;
-    fn is_night(&self) -> bool;
-    fn night_sight_divisor(&self) -> i32;
-    fn elevation_milli(&self, x: i32, y: i32) -> i32;
-    fn hostile(&self, p: u8, q: usize) -> bool;
-    fn hidden_by_invisibility(&self, p: u8, i: usize) -> bool;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FogUnit {
+    pub alive: bool,
+    pub owner: Owner,
+    pub pos: Position,
+    pub sight: i32,
+    pub night_sight: Option<i32>,
+}
+
+pub trait Relations {
+    fn hostile(&self, p: u8, q: u8) -> bool;
+    fn hidden(&self, _p: u8, _unit: usize) -> bool {
+        false
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct View<'a> {
+    pub grid: &'a Grid,
+    pub units: &'a [FogUnit],
+    pub relations: &'a dyn Relations,
+    pub night: bool,
+    pub night_divisor: i32,
+}
+
+impl<'a> View<'a> {
+    fn cell(&self, unit: usize) -> (i32, i32) {
+        let p = self.units[unit].pos;
+        (fixed::to_int(p.x), fixed::to_int(p.y))
+    }
+
+    fn sight_cells(&self, unit: usize) -> i32 {
+        let u = self.units[unit];
+        if !self.night {
+            u.sight
+        } else {
+            u.night_sight.unwrap_or(u.sight / self.night_divisor.max(1))
+        }
+    }
 }
 
 pub struct Vision {
@@ -76,39 +105,33 @@ impl Vision {
         }
     }
 
-    pub fn refresh(&mut self, world: &dyn FogWorld) {
+    pub fn refresh(&mut self, view: &View) {
         self.refreshes += 1;
         self.generation = self.generation.wrapping_add(1);
         let vc = self.vc;
-        let night = world.is_night();
-        let night_div = world.night_sight_divisor().max(1);
         for p in 0..MAX_PLAYERS {
             if self.has_seer[p] {
                 self.vis[p * vc..(p + 1) * vc].fill(0);
             }
         }
-        for i in 0..world.count() {
-            if !world.alive(i) {
+        for i in 0..view.units.len() {
+            let u = view.units[i];
+            if !u.alive {
                 continue;
             }
-            let p = world.owner(i);
+            let p = usize::from(u.owner.0);
             if p >= MAX_PLAYERS {
                 continue;
             }
-            let r = if !night {
-                world.sight_cells(i)
-            } else {
-                world.night_sight_cells(i).unwrap_or(world.sight_cells(i) / night_div)
-            };
+            let r = view.sight_cells(i);
             if r <= 0 {
                 continue;
             }
             let rc = ((r + VIS_SCALE - 1) / VIS_SCALE).max(1);
-            let (px, py) = world.pos_fixed(i);
-            let (cx, cy) = (fixed::to_int(px), fixed::to_int(py));
+            let (cx, cy) = view.cell(i);
             let ccx = cx / VIS_SCALE;
             let ccy = cy / VIS_SCALE;
-            let unit_elev = world.elevation_milli(cx, cy);
+            let unit_elev = view.grid.elevation_milli(cx, cy);
             let base = p * vc;
             for dy in -rc..=rc {
                 let y = ccy + dy;
@@ -123,30 +146,29 @@ impl Vision {
                 }
                 let row = base + (y * self.w) as usize;
                 for x in x0..=x1 {
-                    if world.elevation_milli(x * VIS_SCALE, y * VIS_SCALE) <= unit_elev {
+                    if view.grid.elevation_milli(x * VIS_SCALE, y * VIS_SCALE) <= unit_elev {
                         self.vis[row + x as usize] = 1;
                     }
                 }
             }
         }
-        self.remember_seen(world);
+        self.remember_seen(view);
     }
 
-    fn remember_seen(&mut self, world: &dyn FogWorld) {
-        for i in 0..world.count() {
-            if !world.alive(i) {
+    fn remember_seen(&mut self, view: &View) {
+        for i in 0..view.units.len() {
+            let u = view.units[i];
+            if !u.alive {
                 continue;
             }
-            let owner = world.owner(i);
             for p in 0..MAX_PLAYERS {
-                if !self.has_seer[p] || !world.hostile(p as u8, owner) || !self.sees(world, p as u8, i) {
+                if !self.has_seer[p] || !view.relations.hostile(p as u8, u.owner.0) || !self.sees(view, p as u8, i) {
                     continue;
                 }
                 let k = p * self.cap + i;
-                let (x, y) = world.pos_fixed(i);
                 self.seen[k] = 1;
-                self.seen_x[k] = x;
-                self.seen_y[k] = y;
+                self.seen_x[k] = u.pos.x;
+                self.seen_y[k] = u.pos.y;
             }
         }
     }
@@ -178,29 +200,28 @@ impl Vision {
         (0..self.vc).map(|at| u8::from(self.plane_seen_at(p, at))).collect()
     }
 
-    pub fn sees(&self, world: &dyn FogWorld, p: u8, i: usize) -> bool {
+    pub fn sees(&self, view: &View, p: u8, i: usize) -> bool {
         if usize::from(p) >= MAX_PLAYERS {
             return false;
         }
-        let (px, py) = world.pos_fixed(i);
-        let cx = fixed::to_int(px) / VIS_SCALE;
-        let cy = fixed::to_int(py) / VIS_SCALE;
+        let (cx, cy) = view.cell(i);
+        let (cx, cy) = (cx / VIS_SCALE, cy / VIS_SCALE);
         if cx < 0 || cy < 0 || cx >= self.w || cy >= self.h {
             return false;
         }
         self.plane_seen_at(p, (cy * self.w + cx) as usize)
     }
 
-    pub fn visible(&self, world: &dyn FogWorld, p: u8, i: usize) -> bool {
-        if i >= world.count() {
+    pub fn visible(&self, view: &View, p: u8, i: usize) -> bool {
+        let Some(u) = view.units.get(i) else {
             return false;
-        }
-        if world.owner(i) == usize::from(p) {
+        };
+        if usize::from(u.owner.0) == usize::from(p) {
             return true;
         }
-        if world.hidden_by_invisibility(p, i) {
+        if view.relations.hidden(p, i) {
             return false;
         }
-        !self.enabled || self.sees(world, p, i)
+        !self.enabled || self.sees(view, p, i)
     }
 }
