@@ -41,6 +41,8 @@ if (readable(host)) {
   }
   if (s.c1old) need(records.some((r) => r.dropped), 'host recorded no dropped peer');
 }
+const rateTicks = TICKS / 16;
+for (const r of (host && host.peerDigests) || []) console.log('BYTES player', r.player, r.dropped ? 'dropped' : 'live', 'count', r.count, 'bytes', r.bytes, 'bytes/s at 16 Hz', r.bytes !== undefined ? Math.round(r.bytes / Math.max(r.count, 1) * 16) : 'n/a', 'rate ticks', rateTicks);
 console.log('MATCH', reasons.length ? 'FAIL' : 'PASS');
 for (const r of reasons) console.log('REASON', r);
 if (readable(host)) console.log('HOST records', JSON.stringify(host.peerDigests || []).slice(0, 500));

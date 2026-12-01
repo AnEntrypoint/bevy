@@ -107,18 +107,22 @@ const run = async () => {
         peer.count += 1;
         const full = peer.needFull || (t - 1) % FULL_EVERY === 0;
         const delta = full ? deltaFor(new Map(), view) : deltaFor(peer.prev, view);
-        session.send(peer.key, encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, t, encodeSnapshot(t, delta)));
+        const frameBytes = encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, t, encodeSnapshot(t, delta));
+        session.send(peer.key, frameBytes);
+        peer.bytes += frameBytes.byteLength;
         if (full) { peer.needFull = false; peer.fulls += 1; } else peer.deltas += 1;
         peer.prev = view;
       }
-      send(hashFrame(t, BigInt('0x' + hash)));
+      const hashBytes = hashFrame(t, BigInt('0x' + hash));
+      send(hashBytes);
+      for (const peer of peers.values()) peer.hashBytes += hashBytes.byteLength;
       if (pace > 0) await new Promise((resolve) => setTimeout(resolve, pace));
       else if (t % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
     }
     const firstPeer = [...peers.values()][0];
     log.viewDigest = firstPeer ? firstPeer.digest.toString(16) : null;
     log.viewCount = firstPeer ? firstPeer.count : 0;
-    log.peerDigests = [...log.closed, ...[...peers.values()].map((p) => ({ player: p.player, count: p.count, digest: p.digest.toString(16) }))];
+    log.peerDigests = [...log.closed, ...[...peers.values()].map((p) => ({ player: p.player, count: p.count, digest: p.digest.toString(16), bytes: p.bytes + p.hashBytes }))];
     log.otherViewDigest = ownViewDigest.toString(16);
     log.digest = hostDigest.toString(16);
     log.fullFrames = [...peers.values()].reduce((n, p) => n + p.fulls, 0);
@@ -149,7 +153,7 @@ const run = async () => {
   session.addEventListener('peer-open', (event) => {
     const key = event.detail?.peerPubkey ?? 'unknown';
     if (!peers.has(key)) {
-      peers.set(key, { key, player: undefined, needFull: true, prev: new Map(), fulls: 0, deltas: 0, digest: FNV_OFFSET, count: 0 });
+      peers.set(key, { key, player: undefined, needFull: true, prev: new Map(), fulls: 0, deltas: 0, digest: FNV_OFFSET, count: 0, bytes: 0, hashBytes: 0 });
       log.joins += 1;
     }
     log.peerKeys = [...peers.keys()];
