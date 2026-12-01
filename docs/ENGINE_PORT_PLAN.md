@@ -312,3 +312,12 @@ Pins: root Cargo.toml sim and replay stay until src/games/duel_routes, src/s1.rs
   - visible/detected answers for StrikeHook and OrderEffects (bevy fog and items).
   - An EngineHooks struct implementing TickHooks, SpawnHooks, OrderEffects, StrikeHook and StrikeRuntime over these.
 - Then move duel_routes and s1 onto EngineWorld, file by file.
+
+## Status (oscraft side, 2026-12-02 22:36): what the hook implementation still needs
+
+- integrate's refusal: the sim records the cell-full refusal inside integrate; bevy's integrate returns Err(CellFull) without recording it. Resolved: the movement step records it (movement_step.rs, 1fc6d65).
+- refresh_passives: bevy already has it (api_units.rs, EngineWorld::refresh_passives); the spawn hook calls it.
+- interrupt_channel, apply_status, heal_unit, collect_units: bevy has them on EngineWorld (spell_effects.rs).
+- Still to port for the strike runtime: eff_damage (sim spell.rs: damage plus the flat stat), is_ranged (range against 3125 milli), clear_timed_stat (smod_add with the timed entry removed).
+- Still to port for the passive procs (sim spell.rs run_procs, passive_sources and their helpers): cooldown(slot), ability_field, cast_costs, set_cooldown, run_effects dispatch. run_procs feeds hit_procs, which the strike runtime calls. Bevy has no proc runner.
+- Then: EngineHooks (TickHooks, SpawnHooks, OrderEffects, StrikeHook, StrikeRuntime), and the duel and s1 move.
