@@ -207,7 +207,7 @@ pub fn parse_ext(
 pub fn spell_effect_error(e: &Effect) -> Option<&'static str> {
     let ok = match e.kind {
         K_DOT => e.p0 >= 0 && e.p1 >= 1 && e.p2 >= 1 && spell_type_valid(e.p3),
-        K_STATUS => (0..PENDING_STATUS_KINDS).contains(&e.p0) && e.p1 >= 1,
+        K_STATUS => (0..STATUS_KINDS as i32).contains(&e.p0) && e.p1 >= 1,
         K_TIMED_STAT => (0..STAT_COUNT as i32).contains(&e.p0) && e.p2 >= 1 && (0..=1).contains(&e.p3),
         K_AOE => e.p0 >= 0 && (0..=63).contains(&e.p1) && (0..=16).contains(&e.p2) && e.p3 >= 0,
         K_CHAIN => e.p0 >= 0 && e.p1 >= 0 && e.p2 >= 0 && spell_type_valid(e.p3 & CHAIN_TYPE_MASK),
@@ -220,4 +220,4 @@ pub fn spell_effect_error(e: &Effect) -> Option<&'static str> {
     (!ok).then_some("spell effect parameters")
 }
 
-const PENDING_STATUS_KINDS: i32 = 0;
+pub const STATUS_KINDS: usize = 17;
