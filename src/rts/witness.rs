@@ -1,6 +1,7 @@
-use super::{load_image, native_hashes, script, Order, RtsHashes, RtsOrders, RtsSimPlugin};
+use super::{advance, load_image, native_hashes, script, unit_alive, unit_position, unit_visible_to, Order, RtsHashes, RtsOrders, RtsSimPlugin};
+use crate::engine::fixed::{from_int, ONE};
+use crate::shell::seam::Engine;
 use bevy::prelude::*;
-use sim::fixed::{from_int, ONE};
 use std::path::{Path, PathBuf};
 
 const IMAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/rts/duel-routes.osdt");
@@ -49,8 +50,8 @@ fn flip_first_order(text: &str) -> String {
 }
 
 fn grid_centre_orders() -> String {
-    let sim = load_image(Path::new(IMAGE), Path::new(crate::rts::RULES));
-    let grid = sim.grid();
+    let world = load_image(Path::new(IMAGE), Path::new(crate::rts::RULES));
+    let grid = &world.grid;
     let (x, y) = (from_int((grid.w / 2) as i32), from_int((grid.h / 2) as i32));
     format!("0 order_all 0 {x} {y}\n0 order_all 1 {x} {y}\n640 order_all 1 {x} {y}\n")
 }
@@ -107,7 +108,7 @@ fn bevy_fixed_update_matches_oscraft_native_hashes() {
 #[test]
 fn duel_frame_state_matches_oscraft_frames() {
     let orders = script::parse(OSCRAFT_ORDERS).expect("oscraft orders");
-    let mut sim = load_image(Path::new(IMAGE), Path::new(crate::rts::RULES));
+    let mut world = load_image(Path::new(IMAGE), Path::new(crate::rts::RULES));
     let frames: Vec<serde_json::Value> = FRAME_STATE.lines().map(|line| serde_json::from_str(line).expect("frame line")).collect();
     let mut next = 0;
     let mut checked = 0;
@@ -115,27 +116,27 @@ fn duel_frame_state_matches_oscraft_frames() {
         if tick % 64 == 0 {
             let frame = frames.iter().find(|frame| frame["tick"] == tick).unwrap_or_else(|| panic!("no frame at tick {tick}"));
             let state = &frame["state"];
-            assert_eq!(state["simUnits"].as_u64(), Some(sim.count() as u64), "simUnits at tick {tick}");
-            let shown = (0..sim.count()).filter(|&i| sim.alive(i) && sim.visible(0, i)).count();
+            assert_eq!(state["simUnits"].as_u64(), Some(world.n as u64), "simUnits at tick {tick}");
+            let shown = (0..world.n).filter(|&i| unit_alive(&world, i) && unit_visible_to(&world, 0, i)).count();
             assert_eq!(state["shownToPlayer"].as_u64(), Some(shown as u64), "shownToPlayer at tick {tick}");
             for sample in state["samplePositions"].as_array().expect("sample positions") {
                 let index = sample[0].as_u64().expect("unit index") as usize;
-                let (x, y) = sim.position_fixed(index);
+                let (x, y) = unit_position(&world, index);
                 let (x, y) = (x as f64 / ONE as f64, y as f64 / ONE as f64);
                 assert_eq!(sample[2].as_f64().unwrap(), x, "unit {index} x at tick {tick}");
                 assert_eq!(sample[3].as_f64().unwrap(), y, "unit {index} y at tick {tick}");
-                assert_eq!(sample[4].as_u64() == Some(1), sim.visible(1, index), "unit {index} visibility at tick {tick}");
+                assert_eq!(sample[4].as_u64() == Some(1), unit_visible_to(&world, 1, index), "unit {index} visibility at tick {tick}");
             }
             checked += 1;
         }
         if tick == 1280 {
             break;
         }
-        while next < orders.len() && orders[next].0 <= sim.ticks() {
-            orders[next].1.apply(&mut sim);
+        while next < orders.len() && orders[next].0 <= Engine::tick_number(&world) {
+            orders[next].1.apply(&mut world);
             next += 1;
         }
-        sim.tick();
+        advance(&mut world);
     }
     assert_eq!(checked, 21);
 }
@@ -146,12 +147,12 @@ fn lane_fits_match_oscraft_lane_frames() {
     let orders = script::parse(OSCRAFT_ORDERS).expect("oscraft orders");
     for (lane, text) in LANE_STATES {
         let frames: Vec<serde_json::Value> = text.lines().map(|line| serde_json::from_str(line).expect("frame line")).collect();
-        let mut sim = load_image(Path::new(IMAGE), Path::new(crate::rts::RULES));
+        let mut world = load_image(Path::new(IMAGE), Path::new(crate::rts::RULES));
         let mut next = 0;
         for tick in 0..=1280u32 {
             if tick % 64 == 0 {
-                let units: Vec<Unit> = (0..sim.count()).filter(|&i| sim.alive(i)).map(|i| {
-                    let (x, z) = sim.position_fixed(i);
+                let units: Vec<Unit> = (0..world.n).filter(|&i| unit_alive(&world, i)).map(|i| {
+                    let (x, z) = unit_position(&world, i);
                     Unit { id: i, x: x as f64 / ONE as f64, z: z as f64 / ONE as f64 }
                 }).collect();
                 let fit = capture_fit(&lane_units(&units, Some(lane))).unwrap_or_else(|error| panic!("lane {lane} tick {tick}: {error}"));
@@ -169,11 +170,11 @@ fn lane_fits_match_oscraft_lane_frames() {
             if tick == 1280 {
                 break;
             }
-            while next < orders.len() && orders[next].0 <= sim.ticks() {
-                orders[next].1.apply(&mut sim);
+            while next < orders.len() && orders[next].0 <= Engine::tick_number(&world) {
+                orders[next].1.apply(&mut world);
                 next += 1;
             }
-            sim.tick();
+            advance(&mut world);
         }
     }
 }

@@ -1,6 +1,7 @@
-use super::Order;
+use super::{advance, unit_alive, unit_position, unit_visible_to, Order};
+use crate::engine::world::EngineWorld;
+use crate::shell::seam::Engine;
 use serde::{Deserialize, Serialize};
-use sim::Sim;
 
 pub const SNAPSHOT_EVERY: u32 = 20;
 
@@ -39,12 +40,12 @@ pub enum StreamError {
     Gap { expected: u32, got: u32 },
 }
 
-fn units(sim: &Sim, viewer: Option<u8>) -> Vec<UnitState> {
-    (0..sim.count())
-        .filter(|&i| viewer.is_none_or(|player| sim.visible(player, i)))
+fn units(world: &EngineWorld, viewer: Option<u8>) -> Vec<UnitState> {
+    (0..world.n)
+        .filter(|&i| viewer.is_none_or(|player| unit_visible_to(world, player, i)))
         .map(|i| {
-            let (x, y) = sim.position_fixed(i);
-            UnitState { unit: i as u32, x, y, alive: sim.alive(i) }
+            let (x, y) = unit_position(world, i);
+            UnitState { unit: i as u32, x, y, alive: unit_alive(world, i) }
         })
         .collect()
 }
@@ -53,10 +54,10 @@ fn changed(previous: &[UnitState], now: &[UnitState]) -> Vec<UnitState> {
     now.iter().enumerate().filter(|(i, state)| previous.get(*i) != Some(state)).map(|(_, state)| *state).collect()
 }
 
-pub fn next_message(sim: &Sim, previous: &mut Vec<UnitState>, viewer: Option<u8>) -> RtsMessage {
-    let tick = sim.ticks();
-    let hash = sim.state_hash();
-    let now = units(sim, viewer);
+pub fn next_message(world: &EngineWorld, previous: &mut Vec<UnitState>, viewer: Option<u8>) -> RtsMessage {
+    let tick = Engine::tick_number(world);
+    let hash = Engine::hash(world);
+    let now = units(world, viewer);
     let message = if tick % SNAPSHOT_EVERY == 0 {
         RtsMessage::Snapshot { tick, hash, units: now.clone() }
     } else {
@@ -66,23 +67,23 @@ pub fn next_message(sim: &Sim, previous: &mut Vec<UnitState>, viewer: Option<u8>
     message
 }
 
-pub fn server_stream(mut sim: Sim, orders: &[(u32, OrderWire)], ticks: u32, viewer: Option<u8>) -> Vec<RtsMessage> {
+pub fn server_stream(mut world: EngineWorld, orders: &[(u32, OrderWire)], ticks: u32, viewer: Option<u8>) -> Vec<RtsMessage> {
     let mut previous: Vec<UnitState> = Vec::new();
     let mut next = 0;
     let mut messages = Vec::new();
     for _ in 0..ticks {
-        let tick = sim.ticks();
+        let tick = Engine::tick_number(&world);
         let mut due = Vec::new();
         while next < orders.len() && orders[next].0 <= tick {
             due.push(orders[next].1);
-            orders[next].1.command().apply(&mut sim);
+            orders[next].1.command().apply(&mut world);
             next += 1;
         }
         if !due.is_empty() {
             messages.push(RtsMessage::Orders { tick, orders: due });
         }
-        sim.tick();
-        messages.push(next_message(&sim, &mut previous, viewer));
+        advance(&mut world);
+        messages.push(next_message(&world, &mut previous, viewer));
     }
     messages
 }
@@ -127,21 +128,21 @@ impl Mirror {
 mod tests {
     use super::*;
     use crate::rts::load_image;
-    use sim::fixed::from_int;
+    use crate::engine::fixed::from_int;
     use std::path::Path;
 
     const IMAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/rts/duel-routes.osdt");
 
-    fn centre_orders(sim: &Sim) -> Vec<(u32, OrderWire)> {
-        let grid = sim.grid();
+    fn centre_orders(world: &EngineWorld) -> Vec<(u32, OrderWire)> {
+        let grid = &world.grid;
         let (x, y) = (from_int((grid.w / 2) as i32), from_int((grid.h / 2) as i32));
         vec![(0, OrderWire::OrderAll { player: 0, x, y }), (0, OrderWire::OrderAll { player: 1, x, y })]
     }
 
     fn stream(ticks: u32) -> Vec<RtsMessage> {
-        let sim = load_image(Path::new(IMAGE), Path::new(crate::rts::RULES));
-        let orders = centre_orders(&sim);
-        server_stream(sim, &orders, ticks, None)
+        let world = load_image(Path::new(IMAGE), Path::new(crate::rts::RULES));
+        let orders = centre_orders(&world);
+        server_stream(world, &orders, ticks, None)
     }
 
     #[test]
@@ -227,6 +228,6 @@ mod bytes {
         assert!(all_bytes > 0);
         assert!(viewer_bytes < all_bytes, "interest filtering did not reduce the stream");
         assert!(viewer_bytes as f64 / seconds <= VIEW_CAP_BYTES_PER_SECOND, "player 0 stream is over the cap");
-        assert!(load_image(Path::new(IMAGE), Path::new(crate::rts::RULES)).fog_on(), "duel-routes has no fog, so the filter cannot reduce it");
+        assert!(load_image(Path::new(IMAGE), Path::new(crate::rts::RULES)).fog, "duel-routes has no fog, so the filter cannot reduce it");
     }
 }

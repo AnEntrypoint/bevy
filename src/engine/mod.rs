@@ -53,3 +53,6 @@ pub mod spawn_groups;
 pub mod obstacles;
 pub mod filters;
 pub mod command_log;
+pub mod modapi;
+pub mod replay_commands;
+pub mod playback;

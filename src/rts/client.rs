@@ -1,9 +1,10 @@
-use super::{load_image, script};
+use super::{advance, load_image, script, unit_alive, unit_position};
+use crate::engine::world::EngineWorld;
 use crate::offscreen::{add_target, capture, headless_app, render_lock, write_png};
+use crate::shell::seam::Engine;
 use bevy::camera::RenderTarget;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
-use sim::Sim;
 use std::path::Path;
 
 const IMAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/rts/duel-routes.osdt");
@@ -14,40 +15,40 @@ pub struct View {
     pub yaw: f32,
 }
 
-pub fn stepped(ticks: u32) -> Sim {
-    let mut sim = load_image(Path::new(IMAGE), Path::new(crate::rts::RULES));
+pub fn stepped(ticks: u32) -> EngineWorld {
+    let mut engine = load_image(Path::new(IMAGE), Path::new(crate::rts::RULES));
     let orders = script::parse(ORDERS).expect("orders");
     let mut next = 0;
     for _ in 0..ticks {
-        let tick = sim.ticks();
+        let tick = Engine::tick_number(&engine);
         while next < orders.len() && orders[next].0 <= tick {
-            orders[next].1.apply(&mut sim);
+            orders[next].1.apply(&mut engine);
             next += 1;
         }
-        sim.tick();
+        advance(&mut engine);
     }
-    sim
+    engine
 }
 
-fn units(sim: &Sim) -> Vec<Vec3> {
-    (0..sim.count())
-        .filter(|&i| sim.alive(i))
+fn units(engine: &EngineWorld) -> Vec<Vec3> {
+    (0..engine.n)
+        .filter(|&i| unit_alive(engine, i))
         .map(|i| {
-            let (x, y) = sim.position_fixed(i);
+            let (x, y) = unit_position(engine, i);
             Vec3::new(x as f32 / 65536.0, 0.5, y as f32 / 65536.0)
         })
         .collect()
 }
 
-pub fn hud(sim: &Sim) -> String {
-    format!("tick {} units {}", sim.ticks(), units(sim).len())
+pub fn hud(engine: &EngineWorld) -> String {
+    format!("tick {} units {}", Engine::tick_number(engine), units(engine).len())
 }
 
-pub fn render(sim: &Sim, view: &View) -> Image {
+pub fn render(engine: &EngineWorld, view: &View) -> Image {
     let _serial = render_lock();
     let mut app = headless_app();
     let target = add_target(&mut app, TextureFormat::Rgba8UnormSrgb);
-    let positions = units(sim);
+    let positions = units(engine);
     let (cx, cz) = positions
         .iter()
         .fold((0.0_f32, 0.0_f32), |(x, z), p| (x + p.x, z + p.z));
@@ -62,7 +63,7 @@ pub fn render(sim: &Sim, view: &View) -> Image {
     for position in positions {
         world.spawn((Mesh3d(mesh_unit.clone()), MeshMaterial3d(mat_unit.clone()), Transform::from_translation(position)));
     }
-    world.spawn((Text::new(hud(sim)), Node { position_type: PositionType::Absolute, left: Val::Px(8.0), top: Val::Px(8.0), ..default() }));
+    world.spawn((Text::new(hud(engine)), Node { position_type: PositionType::Absolute, left: Val::Px(8.0), top: Val::Px(8.0), ..default() }));
     world.spawn((DirectionalLight { illuminance: 8000.0, ..default() }, Transform::from_xyz(4.0, 8.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y)));
     let eye = centre + Vec3::new(view.yaw.sin(), 1.0, view.yaw.cos()) * 40.0;
     world.spawn((
@@ -85,25 +86,25 @@ mod tests {
 
     #[test]
     fn hud_names_the_tick_and_the_units_drawn() {
-        let sim = stepped(64);
-        assert_eq!(hud(&sim), format!("tick 64 units {}", units(&sim).len()));
+        let engine = stepped(64);
+        assert_eq!(hud(&engine), format!("tick 64 units {}", units(&engine).len()));
     }
 
     #[test]
     fn the_same_state_renders_the_same_pixels() {
-        let sim = stepped(64);
+        let engine = stepped(64);
         let view = View { ticks: 64, yaw: 0.0 };
-        let first = render(&sim, &view);
-        let second = render(&sim, &view);
+        let first = render(&engine, &view);
+        let second = render(&engine, &view);
         assert_eq!(changed_pixels(&first, &second), 0);
         write_png(&first, "rts-client-64");
     }
 
     #[test]
     fn a_different_camera_changes_the_pixels() {
-        let sim = stepped(64);
-        let first = render(&sim, &View { ticks: 64, yaw: 0.0 });
-        let second = render(&sim, &View { ticks: 64, yaw: 1.2 });
+        let engine = stepped(64);
+        let first = render(&engine, &View { ticks: 64, yaw: 0.0 });
+        let second = render(&engine, &View { ticks: 64, yaw: 1.2 });
         assert!(changed_pixels(&first, &second) > 20, "the camera change did not reach the image");
     }
 }

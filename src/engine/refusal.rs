@@ -128,3 +128,15 @@ impl Refusal {
         ALL_REFUSALS.get(usize::from(code)).copied()
     }
 }
+impl super::world::EngineWorld {
+    pub fn refuse(&mut self, refusal: Refusal) {
+        self.stats.casts_refused += 1;
+        self.stats.refused_by[usize::from(refusal.code())] += 1;
+        self.stats.last_refusal = refusal;
+    }
+
+    pub fn reject(&mut self, refusal: Refusal) -> Refusal {
+        self.refuse(refusal);
+        refusal
+    }
+}

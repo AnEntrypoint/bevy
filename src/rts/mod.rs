@@ -9,8 +9,10 @@ pub mod script;
 #[cfg(test)]
 mod witness;
 
+use crate::engine::adapter::load_native;
+use crate::engine::world::EngineWorld;
+use crate::shell::seam::Engine;
 use bevy::prelude::*;
-use sim::Sim;
 use std::path::{Path, PathBuf};
 
 pub const RTS_TICKS_PER_SECOND: f64 = 16.0;
@@ -23,16 +25,16 @@ pub enum Order {
 }
 
 impl Order {
-    pub fn apply(&self, sim: &mut Sim) {
-        match *self {
-            Order::Order { unit, x, y } => sim.order(unit, x, y),
-            Order::OrderAll { player, x, y } => sim.order_all(player, x, y),
-        }
+    pub fn apply(&self, world: &mut EngineWorld) {
+        let _ = match *self {
+            Order::Order { unit, x, y } => world.order_unit(unit, x, y),
+            Order::OrderAll { player, x, y } => world.order_all(player, x, y),
+        };
     }
 }
 
 #[derive(Resource)]
-pub struct RtsSim(pub Sim);
+pub struct RtsSim(pub EngineWorld);
 
 #[derive(Resource, Default)]
 pub struct RtsOrders {
@@ -67,15 +69,30 @@ impl Plugin for RtsSimPlugin {
 #[cfg(test)]
 pub(crate) const RULES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/rts/attr_rules.txt");
 
-pub fn load_image(image: &Path, rules: &Path) -> Sim {
-    let mut sim = sim::load_file(image, RTS_MAX_UNITS).unwrap_or_else(|error| panic!("rts image {}: {error:?}", image.display()));
+pub fn load_image(image: &Path, rules: &Path) -> EngineWorld {
+    let bytes = std::fs::read(image).unwrap_or_else(|error| panic!("rts image {}: {error}", image.display()));
     let text = std::fs::read_to_string(rules).unwrap_or_else(|error| panic!("rts rules {}: {error}", rules.display()));
-    assert!(sim.set_attr_rules_text(&text), "rts rules {} refused", rules.display());
-    sim
+    load_native(&bytes, &text, RTS_MAX_UNITS).unwrap_or_else(|error| panic!("rts image {}: {error}", image.display()))
+}
+
+pub(crate) fn advance(world: &mut EngineWorld) {
+    Engine::tick(world, &[]).expect("rts tick");
+}
+
+pub(crate) fn unit_position(world: &EngineWorld, unit: usize) -> (i32, i32) {
+    (world.pos_x[unit], world.pos_y[unit])
+}
+
+pub(crate) fn unit_alive(world: &EngineWorld, unit: usize) -> bool {
+    world.alive[unit] != 0
+}
+
+pub(crate) fn unit_visible_to(world: &EngineWorld, viewer: u8, unit: usize) -> bool {
+    world.visible(viewer, unit, &|_, _| false)
 }
 
 pub(crate) fn step_rts_sim(mut rts: ResMut<RtsSim>, mut orders: ResMut<RtsOrders>, mut hashes: ResMut<RtsHashes>) {
-    let tick = rts.0.ticks();
+    let tick = Engine::tick_number(&rts.0);
     let orders = &mut *orders;
     while let Some((at, order)) = orders.list.get(orders.next) {
         if *at > tick {
@@ -84,22 +101,22 @@ pub(crate) fn step_rts_sim(mut rts: ResMut<RtsSim>, mut orders: ResMut<RtsOrders
         order.apply(&mut rts.0);
         orders.next += 1;
     }
-    rts.0.tick();
-    hashes.0.push((rts.0.ticks(), rts.0.state_hash()));
+    advance(&mut rts.0);
+    hashes.0.push((Engine::tick_number(&rts.0), Engine::hash(&rts.0)));
 }
 
 #[cfg(test)]
-pub fn native_hashes(mut sim: Sim, orders: &[(u32, Order)], ticks: usize) -> Vec<(u32, u64)> {
+pub fn native_hashes(mut world: EngineWorld, orders: &[(u32, Order)], ticks: usize) -> Vec<(u32, u64)> {
     let mut next = 0;
     let mut hashes = Vec::with_capacity(ticks);
     for _ in 0..ticks {
-        let tick = sim.ticks();
+        let tick = Engine::tick_number(&world);
         while next < orders.len() && orders[next].0 <= tick {
-            orders[next].1.apply(&mut sim);
+            orders[next].1.apply(&mut world);
             next += 1;
         }
-        sim.tick();
-        hashes.push((sim.ticks(), sim.state_hash()));
+        advance(&mut world);
+        hashes.push((Engine::tick_number(&world), Engine::hash(&world)));
     }
     hashes
 }
