@@ -1,0 +1,126 @@
+use bevy::prelude::*;
+
+use super::controls::Selection;
+use super::lobby::Lobby;
+use super::rules;
+use super::seam::{EngineHandle, Order};
+use crate::net::frames::{Frame, WireOrder, PROTOCOL};
+use crate::net::transport::Net;
+
+pub const LOCAL_PEER: u32 = u32::MAX;
+
+#[derive(States, Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AppState {
+    #[default]
+    Lobby,
+    Match,
+}
+
+#[derive(Resource, Default)]
+pub struct Outbox(pub Vec<WireOrder>);
+
+#[derive(Resource, Default, Debug)]
+pub struct HashCheck {
+    pub checked: u32,
+    pub mismatches: u32,
+    pub refused: u32,
+    pub last_hash: u64,
+    pub last_error: Option<String>,
+}
+
+pub struct ShellPlugin;
+
+impl Plugin for ShellPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_state::<AppState>()
+            .init_resource::<Outbox>()
+            .init_resource::<HashCheck>()
+            .init_resource::<Selection>()
+            .add_systems(FixedUpdate, match_tick.run_if(in_state(AppState::Match)));
+    }
+}
+
+fn to_wire(o: &Order) -> WireOrder {
+    WireOrder { player: o.player, cmd: o.kind, unit: o.unit, x: o.x, y: o.y }
+}
+
+fn from_wire(w: &WireOrder) -> Order {
+    Order { player: w.player, unit: w.unit, kind: w.cmd, x: w.x, y: w.y }
+}
+
+fn match_tick(
+    mut lobby: ResMut<Lobby>,
+    mut engine: ResMut<EngineHandle>,
+    mut net: ResMut<Net>,
+    mut outbox: ResMut<Outbox>,
+    mut check: ResMut<HashCheck>,
+    mut next: ResMut<NextState<AppState>>,
+) {
+    let inbox = net.drain_frames();
+    if lobby.is_host {
+        let mut incoming: Vec<(u32, WireOrder)> = outbox.0.drain(..).map(|w| (LOCAL_PEER, w)).collect();
+        for (peer, frame) in inbox {
+            match frame {
+                Ok(Frame::Orders { orders, .. }) => incoming.extend(orders.into_iter().map(|w| (peer, w))),
+                Ok(_) => {}
+                Err(e) => check.last_error = Some(e),
+            }
+        }
+        let (mut accepted, refused) = rules::host_accept(&incoming, &lobby, engine.0.as_ref());
+        check.refused += refused.len() as u32;
+        accepted.extend(rules::host_bot_orders(&lobby, engine.0.as_mut()));
+        let tick = engine.0.tick_number();
+        if let Err(e) = engine.0.tick(&accepted) {
+            check.last_error = Some(e);
+            return;
+        }
+        net.send_frame_all(&Frame::Orders { tick: u64::from(tick), orders: accepted.iter().map(to_wire).collect() });
+        let hash = engine.0.hash();
+        check.last_hash = hash;
+        net.send_frame_all(&Frame::Hash { tick: u64::from(engine.0.tick_number()), hash });
+        return;
+    }
+
+    if !lobby.started {
+        next.set(AppState::Lobby);
+    }
+    for (_, frame) in inbox {
+        match frame {
+            Ok(Frame::Orders { tick, orders }) => {
+                let tick = tick as u32;
+                while engine.0.tick_number() < tick {
+                    if let Err(e) = engine.0.tick(&[]) {
+                        check.last_error = Some(e);
+                        return;
+                    }
+                }
+                let accepted: Vec<Order> = orders.iter().map(from_wire).collect();
+                if let Err(e) = engine.0.tick(&accepted) {
+                    check.last_error = Some(e);
+                    return;
+                }
+                check.checked += 1;
+            }
+            Ok(Frame::Hash { tick, hash }) => {
+                if engine.0.tick_number() as u64 == tick {
+                    if engine.0.hash() != hash {
+                        check.mismatches += 1;
+                    }
+                }
+            }
+            Ok(Frame::Lobby { body }) => {
+                if let Err(e) = lobby.adopt(&body) {
+                    check.last_error = Some(e.to_owned());
+                }
+            }
+            Ok(_) => {}
+            Err(e) => check.last_error = Some(e),
+        }
+    }
+    let _ = PROTOCOL;
+    if !outbox.0.is_empty() {
+        let tick = u64::from(engine.0.tick_number());
+        let orders = std::mem::take(&mut outbox.0);
+        net.send_frame_all(&Frame::Orders { tick, orders });
+    }
+}

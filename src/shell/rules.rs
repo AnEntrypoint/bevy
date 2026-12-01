@@ -35,10 +35,6 @@ pub fn host_bot_orders(lobby: &Lobby, engine: &mut dyn Engine) -> Vec<Order> {
     out
 }
 
-pub fn seat_of_host_bot(seat: PlayerId) -> PlayerId {
-    seat
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
