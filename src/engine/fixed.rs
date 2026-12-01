@@ -14,40 +14,8 @@ pub fn round(v: i32) -> i32 {
     v.wrapping_add(HALF) >> SHIFT
 }
 
-pub fn mul(a: i32, b: i32) -> i32 {
-    ((a as i64 * b as i64) >> SHIFT) as i32
-}
-
-pub fn to_float(v: i32) -> f64 {
-    v as f64 / ONE as f64
-}
-
 pub fn from_milli(m: i32) -> i32 {
     ((m as i64 * ONE as i64) / 1000) as i32
-}
-
-fn bits(v: u64) -> u32 {
-    64 - v.leading_zeros()
-}
-
-pub fn sqrt(a: i32) -> i32 {
-    if a <= 0 {
-        return 0;
-    }
-    let x = (a as i64) << SHIFT;
-    let mut g: i64 = 1i64 << (bits(a as u64) / 2 + SHIFT / 2);
-    for _ in 0..8 {
-        if g == 0 {
-            break;
-        }
-        let next = (g + x / g) >> 1;
-        if next == g || next == g + 1 {
-            g = next;
-            break;
-        }
-        g = next;
-    }
-    g as i32
 }
 
 pub fn isqrt(n: i32) -> i32 {
@@ -63,4 +31,23 @@ pub fn isqrt(n: i32) -> i32 {
         r = (r + q) >> 1;
     }
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isqrt_is_the_floor_root() {
+        for n in 0..1000 {
+            let r = isqrt(n);
+            assert!(r * r <= n && (r + 1) * (r + 1) > n, "n = {n}");
+        }
+    }
+
+    #[test]
+    fn cells_round_trip_through_fixed_point() {
+        assert_eq!(to_int(from_int(7)), 7);
+        assert_eq!(round(from_int(7) + HALF), 8);
+    }
 }
