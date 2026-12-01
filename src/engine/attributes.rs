@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 
 use super::data::reader::Catalog;
 use super::fixed;
-use super::units::{Attributed, Position};
 
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,22 +117,50 @@ impl AttrRules {
     }
 }
 
-pub trait UnitStats {
-    fn stat(&self, unit: usize, slot: usize) -> i32;
-}
-
-use super::spell::{S_HEALTH, S_SLOT_13, S_SLOT_15};
-
-pub const TICKS_PER_SECOND: u32 = 16;
-
-#[derive(Default)]
-pub struct AttrTable {
+#[derive(Clone, Debug, Default)]
+pub struct AttributedState {
     pub rules: AttrRules,
     pub named: BTreeMap<String, i32>,
     pub defs: Vec<Option<AttrDef>>,
+    pub is_attributed: Vec<u8>,
+    pub home_x: Vec<i32>,
+    pub home_y: Vec<i32>,
+    pub waiting: Vec<u8>,
+    pub respawn_at: Vec<u32>,
+    pub gold: Vec<i32>,
+    pub mana_max: Vec<i32>,
 }
 
-impl AttrTable {
+impl AttributedState {
+    pub fn new(cap: usize) -> Self {
+        AttributedState {
+            rules: AttrRules::default(),
+            named: BTreeMap::new(),
+            defs: Vec::new(),
+            is_attributed: vec![0; cap],
+            home_x: vec![0; cap],
+            home_y: vec![0; cap],
+            waiting: vec![0; cap],
+            respawn_at: vec![0; cap],
+            gold: vec![0; cap],
+            mana_max: vec![0; cap],
+        }
+    }
+
+    pub fn rule(&self, key: &str) -> Option<i32> {
+        match key {
+            "aggro_priority" => Some(i32::from(self.rules.aggro_priority)),
+            "channel_damage_interrupt" => Some(i32::from(self.rules.channel_damage_interrupt)),
+            "aggro_hold_s" => Some(self.rules.aggro_hold_s),
+            "waypoint_reach_milli" => Some(self.rules.waypoint_reach_milli),
+            _ => self.named.get(key).copied(),
+        }
+    }
+
+    pub fn kind_def(&self, kind: i32) -> Option<AttrDef> {
+        usize::try_from(kind).ok().and_then(|k| self.defs.get(k).copied().flatten())
+    }
+
     pub fn load(&mut self, unit_index: &dyn Fn(&str) -> Option<usize>, unit_count: usize, text: &str) -> bool {
         let mut rest = String::new();
         let mut defs = self.defs.clone();
@@ -159,192 +186,128 @@ impl AttrTable {
         self.defs = defs;
         true
     }
+}
 
-    pub fn rule(&self, key: &str) -> Option<i32> {
-        match key {
-            "aggro_priority" => Some(i32::from(self.rules.aggro_priority)),
-            "channel_damage_interrupt" => Some(i32::from(self.rules.channel_damage_interrupt)),
-            "aggro_hold_s" => Some(self.rules.aggro_hold_s),
-            "waypoint_reach_milli" => Some(self.rules.waypoint_reach_milli),
-            _ => self.named.get(key).copied(),
+pub const COUNTER_NONE: i64 = 0;
+
+impl super::world::EngineWorld {
+    pub fn is_attributed(&self, i: usize) -> bool {
+        self.attributed.is_attributed.get(i).is_some_and(|&h| h != 0)
+    }
+
+    pub fn unit_max_mana(&self, i: usize) -> i32 {
+        if !self.is_attributed(i) {
+            return 0;
         }
+        let base = self.attributed.kind_def(self.type_of[i]).map_or(0, |d| d.mana);
+        base + super::status::stat(self, i, super::spell::S_SLOT_15)
     }
 
-    pub fn kind_def(&self, kind: u32) -> Option<AttrDef> {
-        self.defs.get(kind as usize).copied().flatten()
-    }
-
-    pub fn field(&self, kind: u32, name: &str) -> Option<i32> {
-        let d = self.kind_def(kind)?;
-        Some(match name {
-            "primary" => i32::from(d.primary),
-            "str" => d.base[0],
-            "agi" => d.base[1],
-            "int" => d.base[2],
-            "str_gain" => d.gain[0],
-            "agi_gain" => d.gain[1],
-            "int_gain" => d.gain[2],
-            "mana" => d.mana,
-            "mana_regen" => d.mana_regen,
-            "hp_regen" => d.hp_regen,
-            "armor" => d.armor,
-            "mr" => d.magic_resist,
-            "bat" => d.bat,
-            "damage" => d.damage,
-            _ => return None,
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AttrRow {
-    pub alive: bool,
-    pub kind: u32,
-    pub attributed: Option<Attributed>,
-    pub gold: i32,
-    pub energy: i32,
-    pub mana_max: i32,
-    pub hp: i32,
-    pub hp_max: i32,
-    pub armor: i32,
-    pub damage: i32,
-    pub period: i32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AttrOut {
-    Revive { unit: usize, x: i32, y: i32 },
-}
-
-pub struct Ctx<'a> {
-    pub cat: &'a Catalog,
-    pub table: &'a AttrTable,
-    pub stats: &'a dyn UnitStats,
-    pub ticks: u32,
-}
-
-fn q16(x100: i64) -> i32 {
-    (x100 * fixed::ONE as i64 / 100) as i32
-}
-
-pub fn unit_max_mana(ctx: &Ctx, u: usize, row: &AttrRow) -> i32 {
-    if row.attributed.is_none() {
-        return 0;
-    }
-    let base = ctx.table.kind_def(row.kind).map_or(0, |d| d.mana);
-    base + ctx.stats.stat(u, S_SLOT_15)
-}
-
-pub fn unit_mana_regen_x100(ctx: &Ctx, u: usize, row: &AttrRow) -> i32 {
-    if row.attributed.is_none() {
-        return 0;
-    }
-    ctx.table.kind_def(row.kind).map_or(0, |d| d.mana_regen) + ctx.stats.stat(u, S_SLOT_13)
-}
-
-pub fn apply_attr_stats(ctx: &Ctx, u: usize, row: &mut AttrRow) {
-    if row.attributed.is_none() || !row.alive {
-        return;
-    }
-    let Some(def) = ctx.cat.units.get(row.kind as usize).copied() else {
-        return;
-    };
-    let hd = ctx.table.kind_def(row.kind);
-    let new_max = fixed::from_int(def.health + ctx.stats.stat(u, S_HEALTH));
-    let old_max = row.hp_max;
-    row.hp_max = new_max;
-    row.hp = (row.hp + (new_max - old_max)).clamp(0, new_max);
-    let armor_x100 = hd.map_or(i64::from(def.armor) * 100, |d| i64::from(d.armor));
-    row.armor = q16(armor_x100);
-    if def.has_weapon() {
-        let base = hd.map_or(0, |d| i64::from(d.damage));
-        let base = if base > 0 { base } else { i64::from(def.weapon_damage) * 100 };
-        row.damage = q16(base);
-        if let Some(d) = hd.filter(|d| d.bat > 0) {
-            let den = 10_000i64;
-            let ticks = (2 * i64::from(TICKS_PER_SECOND) * i64::from(d.bat) * 100 + den) / (2 * den);
-            row.period = ticks.max(1) as i32;
+    pub fn unit_mana_regen_x100(&self, i: usize) -> i32 {
+        if !self.is_attributed(i) {
+            return 0;
         }
+        self.attributed.kind_def(self.type_of[i]).map_or(0, |d| d.mana_regen) + super::status::stat(self, i, super::spell::S_SLOT_13)
     }
-    let mana_max = unit_max_mana(ctx, u, row);
-    let old_mana = row.mana_max;
-    row.mana_max = mana_max;
-    row.energy = (row.energy + (mana_max - old_mana)).clamp(0, mana_max);
-}
 
-pub fn regen_mana(ctx: &Ctx, u: usize, row: &mut AttrRow) {
-    let max = row.mana_max;
-    let rate = i64::from(unit_mana_regen_x100(ctx, u, row));
-    if rate <= 0 || row.energy >= max {
-        return;
+    pub fn attribute_unit(&mut self, i: usize, x: i32, y: i32) {
+        let a = &mut self.attributed;
+        a.is_attributed[i] = 1;
+        a.home_x[i] = x;
+        a.home_y[i] = y;
+        a.waiting[i] = 0;
+        a.respawn_at[i] = 0;
+        a.gold[i] = 0;
+        a.mana_max[i] = 0;
+        self.energy[i] = 0;
+        self.apply_attr_stats(i);
+        self.hp[i] = self.hp_max[i];
     }
-    let per = 100 * i64::from(TICKS_PER_SECOND);
-    let t = i64::from(ctx.ticks);
-    let gain = ((t + 1) * rate / per - t * rate / per) as i32;
-    if gain > 0 {
-        row.energy = (row.energy + gain).min(max);
+
+    pub fn hold_dead(&mut self, j: usize) {
+        if !self.is_attributed(j) {
+            return;
+        }
+        self.attributed.waiting[j] = 1;
+        self.attributed.respawn_at[j] = u32::MAX;
     }
-}
 
-pub fn attribute_unit(ctx: &Ctx, u: usize, row: &mut AttrRow, home: Position) {
-    row.attributed = Some(Attributed { home, waiting: false, respawn_at: 0 });
-    row.gold = 0;
-    row.mana_max = 0;
-    row.energy = 0;
-    apply_attr_stats(ctx, u, row);
-    row.hp = row.hp_max;
-}
-
-pub fn hold_dead(row: &mut AttrRow) {
-    if let Some(a) = row.attributed.as_mut() {
-        a.waiting = true;
-        a.respawn_at = u32::MAX;
-    }
-}
-
-pub fn set_respawn(row: &mut AttrRow, ticks: u32, delay_s: Option<u32>) -> Result<(), &'static str> {
-    let Some(a) = row.attributed.as_mut() else {
-        return Err("not an attributed unit");
-    };
-    if row.alive || !a.waiting {
-        return Err("not a dead attributed unit");
-    }
-    a.respawn_at = match delay_s {
-        Some(s) => ticks.wrapping_add(s.saturating_mul(TICKS_PER_SECOND)),
-        None => u32::MAX,
-    };
-    Ok(())
-}
-
-pub fn tick_respawns(ctx: &Ctx, rows: &mut [AttrRow], out: &mut Vec<AttrOut>) {
-    for (u, row) in rows.iter_mut().enumerate() {
-        if let Some(a) = row.attributed {
-            if a.waiting && ctx.ticks >= a.respawn_at {
-                out.push(AttrOut::Revive { unit: u, x: a.home.x, y: a.home.y });
-            }
-            if row.alive {
-                regen_mana(ctx, u, row);
+    pub fn apply_attr_stats(&mut self, i: usize) {
+        if !self.is_attributed(i) || self.alive[i] == 0 || self.type_of[i] < 0 {
+            return;
+        }
+        let Some(def) = self.cat.units.get(self.type_of[i] as usize).copied() else { return };
+        let hd = self.attributed.kind_def(self.type_of[i]);
+        let q16 = |x100: i64| (x100 * i64::from(fixed::ONE) / 100) as i32;
+        let old_max = self.hp_max[i];
+        let new_max = fixed::from_int(def.health + super::status::stat(self, i, super::spell::S_HEALTH));
+        self.hp_max[i] = new_max;
+        self.hp[i] = (self.hp[i] + (new_max - old_max)).clamp(0, new_max);
+        let armor_x100 = hd.map_or(i64::from(def.armor) * 100, |d| i64::from(d.armor));
+        self.armor[i] = q16(armor_x100);
+        if def.has_weapon() {
+            let base = hd.map_or(0, |d| i64::from(d.damage));
+            let base = if base > 0 { base } else { i64::from(def.weapon_damage) * 100 };
+            self.damage[i] = q16(base);
+            if let Some(d) = hd.filter(|d| d.bat > 0) {
+                let den = 10_000i64;
+                let ticks = (2 * 16 * i64::from(d.bat) * 100 + den) / (2 * den);
+                self.period[i] = ticks.max(1) as i32;
             }
         }
+        let mana_max = self.unit_max_mana(i);
+        let old_mana = self.attributed.mana_max[i];
+        self.attributed.mana_max[i] = mana_max;
+        self.energy[i] = (self.energy[i] + (mana_max - old_mana)).clamp(0, mana_max);
     }
-}
 
-pub fn finish_revive(ctx: &Ctx, u: usize, row: &mut AttrRow) {
-    row.mana_max = 0;
-    apply_attr_stats(ctx, u, row);
-    row.hp = row.hp_max;
-    if let Some(a) = row.attributed.as_mut() {
-        a.waiting = false;
+    pub fn regen_mana(&mut self, i: usize) {
+        let max = self.attributed.mana_max[i];
+        let rate = i64::from(self.unit_mana_regen_x100(i));
+        if rate <= 0 || self.energy[i] >= max {
+            return;
+        }
+        let per = 100 * 16i64;
+        let t = i64::from(self.ticks);
+        let gain = ((t + 1) * rate / per - t * rate / per) as i32;
+        if gain > 0 {
+            self.energy[i] = (self.energy[i] + gain).min(max);
+        }
     }
-}
 
-pub fn set_mana_within(row: &mut AttrRow, mana: i32) -> bool {
-    if !row.alive {
-        return false;
+    pub fn set_mana_within(&mut self, i: usize, mana: i32) -> bool {
+        if i >= self.n || self.alive[i] == 0 {
+            return false;
+        }
+        let cap = if self.is_attributed(i) { self.attributed.mana_max[i] } else { i32::MAX };
+        self.energy[i] = mana.clamp(0, cap);
+        true
     }
-    let cap = if row.attributed.is_some() { row.mana_max } else { i32::MAX };
-    row.energy = mana.clamp(0, cap);
-    true
+
+    pub fn set_respawn(&mut self, i: usize, delay_s: Option<u32>) -> Result<(), &'static str> {
+        if !self.is_attributed(i) || self.alive[i] != 0 || self.attributed.waiting[i] != 1 {
+            return Err("not a dead attributed unit");
+        }
+        self.attributed.respawn_at[i] = match delay_s {
+            Some(s) => self.ticks.wrapping_add(s.saturating_mul(16)),
+            None => u32::MAX,
+        };
+        Ok(())
+    }
+
+    pub fn due_respawns(&self) -> Vec<(usize, i32, i32)> {
+        (0..self.n)
+            .filter(|&i| self.attributed.waiting[i] != 0 && self.ticks >= self.attributed.respawn_at[i])
+            .map(|i| (i, self.attributed.home_x[i], self.attributed.home_y[i]))
+            .collect()
+    }
+
+    pub fn finish_revive(&mut self, i: usize) {
+        self.attributed.mana_max[i] = 0;
+        self.apply_attr_stats(i);
+        self.hp[i] = self.hp_max[i];
+        self.attributed.waiting[i] = 0;
+    }
 }
 
 pub fn xp_bounty(cat: &Catalog, kind: u32) -> i32 {
