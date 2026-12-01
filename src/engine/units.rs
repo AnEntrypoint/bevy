@@ -66,6 +66,31 @@ pub struct ResearchJob {
     pub left: i32,
 }
 
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Attributed {
+    pub home: Position,
+    pub waiting: bool,
+    pub respawn_at: u32,
+}
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Gold(pub i32);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Energy(pub i32);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ManaMax(pub i32);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Armor(pub i32);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Damage(pub i32);
+
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Period(pub i32);
+
 #[derive(Resource, Default, Debug)]
 pub struct UnitTable {
     pub slots: Vec<Entity>,
