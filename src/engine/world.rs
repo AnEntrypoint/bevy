@@ -8,6 +8,7 @@ use super::spell::SpellState;
 use super::aggro::AggroState;
 use super::attributes::AttributedState;
 use super::combat::swing::Swing;
+use super::combat::credit::{HitterTable, KillQueue};
 use super::grid::{Grid, DEFAULT_MAX_FIELDS};
 
 pub const MAX_PLAYERS: usize = 16;
@@ -110,8 +111,8 @@ pub struct EngineWorld {
     pub unit_deaths: Vec<u32>,
     pub unit_credits: Vec<u32>,
     pub killer: Vec<i32>,
-    pub hitter_id: Vec<i32>,
-    pub hitter_tick: Vec<u32>,
+    pub hitters: HitterTable,
+    pub kill_queue: KillQueue,
     pub armour_scale: Vec<i32>,
     pub speed_floor: Vec<i32>,
     pub speed_cap: Vec<i32>,
@@ -271,8 +272,8 @@ impl EngineWorld {
             unit_deaths: vec![0; cap],
             unit_credits: vec![0; cap],
             killer: vec![-1; cap],
-            hitter_id: vec![-1; cap * 4],
-            hitter_tick: vec![0; cap * 4],
+            hitters: HitterTable::new(cap),
+            kill_queue: KillQueue::default(),
             armour_scale: vec![fixed::ONE; cap],
             speed_floor: vec![0; cap],
             speed_cap: vec![i32::MAX; cap],
