@@ -133,3 +133,10 @@ Avian owns body integration and collision queries where the sim does them by han
 - Seats: Bots::seat, Bots::remove, Bots::sync (to the lobby's bot seats). The shell syncs the Bots resource to the Lobby on every change (src/shell/bots_link.rs).
 - Open, for the engine adapter (EngineHandle::bot_orders): map BotCmd to the shell's Order (attack and move to the order kinds; cast, use item, buy and skill up join with spells, items and the economy). Until then bot seats issue no commands.
 - Open in the world: gold per player (economy) and the hero's item slots (items); both return empty values in BotWorld for now. The Bots state (targets, retreats, shop index, cast timers, seen maximum hp) is not hashed. Replay needs only the recorded commands, but a live host and client must each run the bots from the same state, so the state has to be carried in both.
+
+## Orders, groups, expiry, props and ground on the world (oscraft side, 2026-12-01 13:05)
+
+- Pushed (written, not built): acquire (the per-type table and setter) and chase state (acquire.rs, chase.rs); order memory (orders/memory.rs); the order queue and spawn groups (orders/queue.rs, groups.rs); timed life and expiry (timed_life.rs, with spawning and shield expiry as arguments); props and the ground item store (props.rs, ground.rs); the shared refusal enum (refusal.rs).
+- Inflict is bevy's (damage.rs, InflictRules and Inflicted, adapted onto the world); oscraft does not port it again.
+- Still open for oscraft: items (the inventory and store: drop and pickup of ground items, the item requests, the strike damage behind StrikeHook: evasion, item stats, crit, cleave, lifesteal), the rest of the sim (stats, the spell runtime tick, the order dispatch that issue_order_kind and order_attack_or_approach are in movement.rs), and the hash (hash.rs, which needs world.hash.catalog_digest referenced in world.rs).
+- Known gap: world.rs calls super::hash::catalog_digest, which does not exist yet; it is the first thing the hash step adds.
