@@ -111,3 +111,10 @@ Avian owns body integration and collision queries where the sim does them by han
 - Pushed (written, not built): aggro state and functions on the world (src/engine/aggro.rs); the attribute state field (AttributedState) on EngineWorld, for bevy's attribute adaptation; the swing on the world (src/engine/combat/swing.rs: attack point, backswing, missiles and homing, the blind-aware miss roll) and the strike stamps (combat/strike.rs).
 - Hook contract for the strike: combat/swing.rs takes a StrikeHook with strike(world, attacker, victim) and sees(world, attacker, victim) -> (visible, detected). The strike damage (sim strike_pct: evasion, item stats, creep damage, attack bonus, crit, cleave, lifesteal) is not ported yet; it belongs with the items and spell runtime and is the hook's implementation.
 - Still open: attack and stamp_reach (the issue path that calls launch_strike), order_attack, commanded_strike, face_target, record_death and the kill path, groups, orders, acquire, chase, expiry, items, props and ground items, the hash.
+
+## Combat issue, facing and death on the world (oscraft side, 2026-12-01 13:01)
+
+- Pushed (written, not built): facing (src/engine/facing.rs: angle, turn, face-target, face-move); the strike issue path (combat/issue.rs: attack, commanded strike, order attack, reach stamp, the walk probe), with the walking state passed in from movement; the death record (combat/death.rs) with the hitter table and kill queue on the world.
+- attack takes the walking flag from the caller: movement owns the speed state the sim's walking() reads.
+- Still open for oscraft: orders and order memory and queue, groups (group_died), acquire, chase, expiry, items (the strike damage behind StrikeHook: evasion, item stats, crit, cleave, lifesteal), props and ground items, the rest of the sim, and the hash.
+- bot AI and the engine side of fill-with-bots are bevy's (decision, 2026-12-01 13:00); oscraft drops them.
