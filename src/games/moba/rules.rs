@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::engine::replay_commands::Command;
 use crate::engine::world::EngineWorld;
 
-use super::{camps, clock, item_forms, protection, unit_rules, waves};
+use super::{camps, clock, item_forms, protection, targeting, unit_rules, waves};
 
 pub const TICKS_PER_SECOND: i64 = 16;
 
@@ -34,6 +34,8 @@ pub struct MobaRules {
     pub waves: waves::State,
     pub camps_ready: bool,
     pub protection: protection::State,
+    pub died_at: BTreeMap<usize, i64>,
+    pub picked_at: BTreeMap<usize, i64>,
 }
 
 impl MobaRules {
@@ -50,15 +52,17 @@ impl MobaRules {
         self.applied.insert(unit, rec);
     }
 
-    pub fn on_died(&mut self, unit: usize) {
+    pub fn on_died(&mut self, unit: usize, now: i64) {
         self.applied.remove(&unit);
+        self.died_at.insert(unit, now);
     }
 
     pub fn observe(&mut self, w: &mut EngineWorld) {
         let now: BTreeSet<usize> = (0..w.n).filter(|&u| w.alive[u] != 0).collect();
         let gone: Vec<usize> = self.seen.difference(&now).copied().collect();
+        let now_ticks = i64::from(w.ticks);
         for u in gone {
-            self.on_died(u);
+            self.on_died(u, now_ticks);
         }
         let fresh: Vec<usize> = now.difference(&self.seen).copied().collect();
         for u in fresh {
@@ -77,6 +81,7 @@ impl MobaRules {
         clock::on_tick(self, w);
         camps::on_tick(self, w);
         protection::on_tick(self, w);
+        targeting::on_tick(self, w);
         item_forms::on_tick(self, w);
         unit_rules::on_tick(self, w);
     }

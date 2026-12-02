@@ -4,6 +4,7 @@ pub mod externals;
 pub mod item_forms;
 pub mod protection;
 pub mod rules;
+pub mod targeting;
 pub mod turn_rates;
 pub mod unit_rules;
 pub mod waves;

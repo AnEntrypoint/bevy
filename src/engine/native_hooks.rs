@@ -26,7 +26,7 @@ const RANGED_REACH_MILLI: i32 = 3125;
 
 pub struct NativeHooks;
 
-fn unit_detected(w: &EngineWorld, player: u8, unit: usize) -> bool {
+pub(crate) fn unit_detected(w: &EngineWorld, player: u8, unit: usize) -> bool {
     status::status_left(w, unit, REVEALED) > 0
         || (0..w.n).any(|k| {
             if w.alive[k] == 0 || !w.shares_sight(player, w.player[k]) {
@@ -46,7 +46,7 @@ fn unit_detected(w: &EngineWorld, player: u8, unit: usize) -> bool {
         })
 }
 
-fn visible_to(w: &EngineWorld, player: u8, unit: usize) -> bool {
+pub(crate) fn visible_to(w: &EngineWorld, player: u8, unit: usize) -> bool {
     w.visible(player, unit, &|q: u8, j: usize| unit_detected(w, q, j))
 }
 

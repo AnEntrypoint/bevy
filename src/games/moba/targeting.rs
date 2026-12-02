@@ -1,0 +1,181 @@
+use crate::engine::aggro::{aggro_target, class_override_of};
+use crate::engine::combat::issue::strikes_on_move;
+use crate::engine::combat::strike::{is_structure, strike_ready};
+use crate::engine::combat::targeting::can_target;
+use crate::engine::native_hooks::{unit_detected, visible_to};
+use crate::engine::replay_commands::Command;
+use crate::engine::status::{self, disarmed, stunned, TAUNT};
+use crate::engine::world::EngineWorld;
+
+use super::rules::{rule, MobaRules};
+
+const NO_UNIT: i32 = -1;
+const HERO_KIND: u8 = 2;
+const STRUCTURE_KIND: u8 = 1;
+const PLAIN_KIND: u8 = 0;
+const FINISH_PERCENT: i64 = 25;
+const AGGRO_PRIORITY: &str = "aggro_priority";
+
+fn alive(w: &EngineWorld, u: i32) -> bool {
+    usize::try_from(u).ok().is_some_and(|k| k < w.n && w.alive[k] != 0)
+}
+
+fn kind_of(w: &EngineWorld, u: usize) -> u8 {
+    let hero = if w.is_attributed(u) { HERO_KIND } else { PLAIN_KIND };
+    let structure = if is_structure(w, u) { STRUCTURE_KIND } else { PLAIN_KIND };
+    hero + structure
+}
+
+fn can_target_pair(w: &EngineWorld, i: usize, j: usize) -> bool {
+    let player = w.player[i];
+    can_target(w, i, j, visible_to(w, player, j), unit_detected(w, player, j))
+}
+
+fn can_strike_pair(w: &EngineWorld, i: usize, j: usize) -> bool {
+    let player = w.player[i];
+    !stunned(w, i) && !disarmed(w, i) && strike_ready(w, i, j, visible_to(w, player, j), unit_detected(w, player, j))
+}
+
+fn reach(w: &EngineWorld, unit: usize, range: i32) -> Vec<(usize, i64)> {
+    let r = i64::from(range.max(0));
+    let r2 = r * r;
+    let (ux, uy) = (i64::from(w.pos_x[unit]), i64::from(w.pos_y[unit]));
+    let mut pairs = Vec::new();
+    for j in 0..w.n {
+        let (dx, dy) = (i64::from(w.pos_x[j]) - ux, i64::from(w.pos_y[j]) - uy);
+        let d2 = dx * dx + dy * dy;
+        if d2 <= r2 && can_target_pair(w, unit, j) {
+            pairs.push((j, d2));
+        }
+    }
+    pairs
+}
+
+fn within(w: &EngineWorld, a: usize, b: usize, range: i32) -> bool {
+    let (dx, dy) = (i64::from(w.pos_x[a]) - i64::from(w.pos_x[b]), i64::from(w.pos_y[a]) - i64::from(w.pos_y[b]));
+    let r = i64::from(range);
+    dx * dx + dy * dy <= r * r
+}
+
+fn threat_rank(w: &EngineWorld, unit: usize, candidate: usize) -> i64 {
+    let attacking = w.attack_order[candidate] == unit as i32 || w.strike_target[candidate] == unit as i32;
+    let finishable = i64::from(w.hp[candidate]) * 100 <= i64::from(w.hp_max[candidate]) * FINISH_PERCENT;
+    let caster = w.energy[candidate] > 0;
+    i64::from(if attacking { 0 } else { 4 }) + i64::from(if finishable { 0 } else { 2 }) + i64::from(if caster { 0 } else { 1 })
+}
+
+fn class_order(forced: Option<u8>, attacker: u8, candidate: u8, aggro_target: bool, priority: i64) -> u8 {
+    if let Some(c) = forced {
+        return c;
+    }
+    if priority != 1 || attacker & HERO_KIND != 0 {
+        return 0;
+    }
+    let candidate_hero = candidate & HERO_KIND != 0;
+    if attacker & STRUCTURE_KIND != 0 {
+        if aggro_target {
+            0
+        } else if candidate == PLAIN_KIND {
+            1
+        } else if candidate_hero {
+            2
+        } else {
+            3
+        }
+    } else if candidate == PLAIN_KIND {
+        0
+    } else if candidate_hero {
+        1
+    } else {
+        2
+    }
+}
+
+fn best_in_reach(w: &EngineWorld, unit: usize, range: i32, aggro: i32, threat: bool, priority: i64) -> i32 {
+    let forced = class_override_of(w, unit);
+    let attacker = kind_of(w, unit);
+    let mut best = NO_UNIT;
+    let mut best_class: Option<u8> = None;
+    let mut best_rank = 0;
+    let mut best_d2 = 0;
+    for (j, d2) in reach(w, unit, range) {
+        let class = class_order(forced, attacker, kind_of(w, j), aggro == j as i32, priority);
+        let rank = if threat { threat_rank(w, unit, j) } else { 0 };
+        let better = match best_class {
+            None => true,
+            Some(bc) => {
+                class < bc
+                    || (class == bc
+                        && (rank < best_rank || (rank == best_rank && (d2 < best_d2 || (d2 == best_d2 && (j as i32) < best)))))
+            }
+        };
+        if better {
+            best = j as i32;
+            best_class = Some(class);
+            best_rank = rank;
+            best_d2 = d2;
+        }
+    }
+    best
+}
+
+fn taunter(w: &EngineWorld, unit: usize) -> Option<usize> {
+    if status::status_left(w, unit, TAUNT) <= 0 {
+        return None;
+    }
+    usize::try_from(w.spell.taunter[unit]).ok().filter(|&t| t < w.n && w.alive[t] != 0)
+}
+
+fn strike_choice(rules: &mut MobaRules, w: &EngineWorld, unit: usize, priority: i64) -> i32 {
+    let damage = w.damage[unit];
+    let range = w.range_q[unit];
+    if damage <= 0 {
+        return NO_UNIT;
+    }
+    if let Some(t) = taunter(w, unit) {
+        if within(w, unit, t, range) && can_target_pair(w, unit, t) {
+            return t as i32;
+        }
+    }
+    let ordered = w.attack_order[unit];
+    if alive(w, ordered) && can_target_pair(w, unit, ordered as usize) {
+        return ordered;
+    }
+    let last = w.strike_target[unit];
+    let died_at = rules.died_at.get(&(last as usize)).copied().unwrap_or(-1);
+    let picked_at = rules.picked_at.get(&unit).copied().unwrap_or(0);
+    let last_died_since_picked = last >= 0 && died_at >= picked_at;
+    if alive(w, last) && !last_died_since_picked && can_strike_pair(w, unit, last as usize) && can_target_pair(w, unit, last as usize) {
+        return last;
+    }
+    let pick = best_in_reach(w, unit, range, aggro_target(w, unit), strikes_on_move(w, unit), priority);
+    if pick >= 0 {
+        rules.picked_at.insert(unit, i64::from(w.ticks));
+    }
+    pick
+}
+
+pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
+    let priority = rule(w, AGGRO_PRIORITY);
+    if !rules.unported.iter().any(|n| n == UNPORTED_REDIRECT) {
+        rules.unported.push(UNPORTED_REDIRECT.to_owned());
+    }
+    for u in 0..w.n {
+        if w.alive[u] == 0 {
+            continue;
+        }
+        let target = strike_choice(rules, w, u, priority);
+        if w.order_kind[u] == ORDER_ATTACK_MOVE || w.order_kind[u] == ORDER_PATROL {
+            let note = UNPORTED_HOLD.to_owned();
+            if !rules.unported.contains(&note) {
+                rules.unported.push(note);
+            }
+        }
+        rules.queued.push(Command::SetStrike { unit: u, target });
+    }
+}
+
+const ORDER_ATTACK_MOVE: u8 = 2;
+const ORDER_PATROL: u8 = 3;
+const UNPORTED_REDIRECT: &str = "targeting: aggro redirect and attack-order memory (targeting.lua settle_redirect, note_attack_order) are not ported";
+const UNPORTED_HOLD: &str = "targeting: attack-move and patrol hold (targeting.lua set_attack_hold) is not ported";
