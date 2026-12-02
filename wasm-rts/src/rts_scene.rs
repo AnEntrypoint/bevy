@@ -120,6 +120,7 @@ struct Frame {
     hash: u64,
     alive: usize,
     all_units: usize,
+    control: u64,
 }
 
 #[derive(Component)]
@@ -258,7 +259,7 @@ fn report_ready(mut frame: ResMut<Frame>, units: Query<(Entity, &RtsUnit)>, came
         let window = web_sys::window().expect("window");
         let _ = js_sys::Reflect::set(&window, &"__rtsReady".into(), &true.into());
         let boxes = unit_boxes(&units, &cameras, &meshes);
-        let state = format!("{{\"tick\":{},\"sim_ticks\":{},\"hash\":\"{:016x}\",\"alive\":{},\"all_units\":{},\"in_lane\":{},\"distance\":{},\"units\":{},\"boxes\":[{}]}}", frame.request.tick, frame.sim_ticks, frame.hash, frame.alive, frame.all_units, expected, frame.fit.distance, expected, boxes);
+        let state = format!("{{\"tick\":{},\"sim_ticks\":{},\"hash\":\"{:016x}\",\"control\":\"{:016x}\",\"alive\":{},\"all_units\":{},\"in_lane\":{},\"distance\":{},\"units\":{},\"boxes\":[{}]}}", frame.request.tick, frame.sim_ticks, frame.hash, frame.control, frame.alive, frame.all_units, expected, frame.fit.distance, expected, boxes);
         let _ = js_sys::Reflect::set(&window, &"__rtsState".into(), &state.into());
     }
 }
@@ -359,7 +360,7 @@ fn bake_ground(
     };
     let image = Image::new(Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 }, TextureDimension::D2, baked, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     let texture = images.add(image);
-    if let Some(material) = materials.get_mut(&ground.0) { material.base_color_texture = Some(texture); }
+    if let Some(mut material) = materials.get_mut(&ground.0) { material.base_color_texture = Some(texture); }
     baked_flag.0 = true;
 }
 
@@ -374,9 +375,12 @@ pub fn add(app: &mut App, request: Request) {
     let sim_ticks = world.tick_number();
     let alive = (0..world.n).filter(|&i| world.alive[i] != 0).count();
     let all_units = units_of(&world, None).len();
-    app.insert_resource(GroundControl(ground_splat::control_map(&world.grid)));
+    let control = ground_splat::control_map(&world.grid);
+    let control_sum = control.checksum();
+    app.insert_resource(GroundControl(control));
     app.insert_resource(GroundBaked::default());
-    app.insert_resource(Frame { request, fit, frames: 0, reported: false, sim_ticks, hash, alive, all_units })
+    app.insert_resource(Frame {
+        control: control_sum, request, fit, frames: 0, reported: false, sim_ticks, hash, alive, all_units })
         .add_systems(Startup, setup)
         .add_systems(Update, (spawn_units, attach_models, fit_models, report_ready).chain())
         .add_systems(Update, bake_ground);

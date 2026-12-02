@@ -389,6 +389,7 @@ mod tests {
 
     #[test]
     fn the_attack_bit_shifts_past_the_kind_bits() {
+        use super::super::world::MAX_PLAYERS;
         assert_eq!(SPELL_ATTACK_SHIFT, 2);
         assert_eq!(MAX_PLAYERS, 16);
     }

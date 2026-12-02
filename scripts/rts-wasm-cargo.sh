@@ -12,3 +12,4 @@ rc=$?
 echo CARGO_END $(date +%H:%M:%S)
 ls -la target/wasm-rts/wasm32-unknown-unknown/$profile/bevy_rts_wasm.wasm 2>&1
 echo RTS_CARGO_RC $rc
+exit $rc

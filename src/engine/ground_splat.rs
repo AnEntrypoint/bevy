@@ -180,6 +180,17 @@ fn round_half_up(x: f64) -> u8 {
 
 pub struct ControlMap { pub w: usize, pub h: usize, pub data: Vec<[u8; 4]>, pub variant: Vec<u8> }
 
+impl ControlMap {
+    pub fn checksum(&self) -> u64 {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for d in &self.data {
+            for &b in d { hash = (hash ^ u64::from(b)).wrapping_mul(0x100000001b3); }
+        }
+        for &v in &self.variant { hash = (hash ^ u64::from(v)).wrapping_mul(0x100000001b3); }
+        hash
+    }
+}
+
 pub fn control_map(grid: &Grid) -> ControlMap {
     let (w, h) = (grid.w, grid.h);
     let n = w * h;
