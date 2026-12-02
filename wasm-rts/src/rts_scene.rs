@@ -47,6 +47,9 @@ pub struct Request {
     pub fog_player: Option<u8>,
     pub ground_tile: f32,
     pub ground_tint: f32,
+    pub ground_nearest: bool,
+    pub ambient_scale: f32,
+    pub sun_scale: f32,
 }
 
 pub fn request() -> Option<Request> {
@@ -55,7 +58,10 @@ pub fn request() -> Option<Request> {
     let fog_player = (query_value("fog").as_deref() == Some("1")).then_some(1);
     let ground_tile = query_value("gtile").and_then(|v| v.parse().ok()).unwrap_or(GROUND_TILE);
     let ground_tint = query_value("gtint").and_then(|v| v.parse().ok()).unwrap_or(GROUND_TINT);
-    Some(Request { tick, lane, fog_player, ground_tile, ground_tint })
+    let ground_nearest = query_value("gfilter").as_deref() == Some("nearest");
+    let ambient_scale = query_value("gamb").and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let sun_scale = query_value("gsun").and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    Some(Request { tick, lane, fog_player, ground_tile, ground_tint, ground_nearest, ambient_scale, sun_scale })
 }
 
 fn replay_at(tick: u32) -> EngineWorld {
@@ -129,14 +135,15 @@ fn sizes() -> HashMap<String, f32> {
 }
 
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, asset_server: Res<AssetServer>, frame: Res<Frame>) {
+    let nearest = frame.request.ground_nearest;
     let ground_texture: Handle<Image> = asset_server
         .load_builder()
-        .with_settings(|settings: &mut ImageLoaderSettings| {
+        .with_settings(move |settings: &mut ImageLoaderSettings| {
             settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                 address_mode_u: ImageAddressMode::Repeat,
                 address_mode_v: ImageAddressMode::Repeat,
-                mag_filter: ImageFilterMode::Linear,
-                min_filter: ImageFilterMode::Linear,
+                mag_filter: if nearest { ImageFilterMode::Nearest } else { ImageFilterMode::Linear },
+                min_filter: if nearest { ImageFilterMode::Nearest } else { ImageFilterMode::Linear },
                 ..default()
             });
         })
@@ -157,7 +164,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         Transform::from_translation(eye).looking_at(target, Vec3::Y),
     ));
     let sun = Vec3::new(0.4, 1.0, 0.6).normalize() * 10.0;
-    commands.spawn((DirectionalLight { illuminance: SUN_ILLUMINANCE, shadow_maps_enabled: false, ..default() }, Transform::from_translation(sun).looking_at(Vec3::ZERO, Vec3::Y)));
+    commands.spawn((DirectionalLight { illuminance: SUN_ILLUMINANCE * frame.request.sun_scale, shadow_maps_enabled: false, ..default() }, Transform::from_translation(sun).looking_at(Vec3::ZERO, Vec3::Y)));
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(MAP_WIDTH, MAP_DEPTH))),
         MeshMaterial3d(materials.add(StandardMaterial {
@@ -326,7 +333,7 @@ fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: 
 
 pub fn add(app: &mut App, request: Request) {
     app.insert_resource(ClearColor(Color::srgb(SKY.0, SKY.1, SKY.2)));
-    app.insert_resource(GlobalAmbientLight { color: Color::srgb(AMBIENT_TINT.0, AMBIENT_TINT.1, AMBIENT_TINT.2), brightness: AMBIENT_BRIGHTNESS, ..default() });
+    app.insert_resource(GlobalAmbientLight { color: Color::srgb(AMBIENT_TINT.0, AMBIENT_TINT.1, AMBIENT_TINT.2), brightness: AMBIENT_BRIGHTNESS * request.ambient_scale, ..default() });
     let world = replay_at(request.tick);
     let units: Vec<capture::Unit> = units_of(&world, None).into_iter().map(|(unit, _)| unit).collect();
     let lane = capture::lane_units(&units, request.lane);
