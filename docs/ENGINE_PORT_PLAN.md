@@ -349,3 +349,11 @@ Pins: root Cargo.toml sim and replay stay until src/games/duel_routes, src/s1.rs
 - Fixes from the labelled trace diff, in order: fog default on; vision and remembered-unit planes sized per player; team defaults to the player index; stale sim-only duel copy re-copied; the harness applies tick-0 commands before its start check; separation takes its neighbours from the bucket index at the start of the tick (movement.rs); the friendly footprint check does the same.
 - Diff tooling: both hash walks emit labelled traces (state_hash_trace); writers are write_the_sim_start_trace (replay/tests/start_trace.rs) and write_the_bevy_start_trace (hash.rs), with SCENARIO, MAX_UNITS, TRACE_STEPS, TRACE_OUT.
 - Open: production's spawn refusal (bevy); the bot match's accepted orders (bevy/adapter); the procs hookup in NativeHooks::hit_procs; move duel_routes and s1 onto the world (sim and replay pins).
+
+## Bot match diagnosis (oscraft side, 2026-12-02 07:24)
+
+- Bot seats get no units because heroes come from the map's draft, and the native engine has no draft. The moba start holds only units of players 0 and 1 (42 and 41) and the neutral player 255 (44). Lobby fill_with_bots only marks seats as bots; no pick spawns a hero.
+- Orders are refused for the same reason: bot_orders_from and host_bot_orders only command units the seat owns, and a bot without a hero owns nothing to command.
+- The draft is scenarios/moba/draft.lua (1049 lines: modes, claims, cards, picks) with draft_data.lua (30) and bots.lua and bot_lib.lua (362). Porting it is the fix; the moba bot match is the test.
+- Fixed this step: the spell validator accepts unknown kinds as the sim does (the moba image loads); the bot match runs on testdata/moba.
+- Open: port the draft (hero pick, hero spawn at the seat's start, Start to begin), then rerun the bot match: seats with units and accepted orders.
