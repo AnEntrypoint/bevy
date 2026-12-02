@@ -62,6 +62,7 @@ impl MobaRules {
         let gone: Vec<usize> = self.seen.difference(&now).copied().collect();
         let now_ticks = i64::from(w.ticks);
         for u in gone {
+            self.emit(w, Command::RollBounty { unit: u });
             self.on_died(u, now_ticks);
         }
         let fresh: Vec<usize> = now.difference(&self.seen).copied().collect();
