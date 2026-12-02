@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::engine::adapter::{apply_replay_command, load_native};
+use crate::engine::adapter::load_native;
+use crate::engine::replay_commands::decode_command_line;
 use crate::engine::bots::Bots;
 use crate::engine::replay::Recording;
 use crate::engine::world::EngineWorld;
@@ -66,6 +67,22 @@ pub fn parse_oracle(text: &str) -> Result<BTreeMap<u32, u64>, String> {
     Ok(rows)
 }
 
+fn apply_due(world: &mut EngineWorld, now: u32, commands: &mut std::iter::Peekable<std::slice::Iter<'_, crate::engine::replay::Command>>) -> Result<(), String> {
+    while let Some(cmd) = commands.peek() {
+        if cmd.tick < now {
+            return Err(format!("command at tick {} arrived after tick {now}", cmd.tick));
+        }
+        if cmd.tick != now {
+            break;
+        }
+        let line = cmd.tokens.join(" ");
+        let typed = decode_command_line(&line).ok_or_else(|| format!("tick {now}: undecodable command {line}"))?;
+        typed.apply(world);
+        commands.next();
+    }
+    Ok(())
+}
+
 pub fn check_case(case: &Case) -> CaseReport {
     let mut report = CaseReport::default();
     let outcome = (|| -> Result<(), String> {
@@ -75,26 +92,11 @@ pub fn check_case(case: &Case) -> CaseReport {
         let checkpoints: BTreeMap<u32, u64> = recording.checks.iter().copied().collect();
         let mut world: EngineWorld = load_native(case.image, case.rules, recording.header.max_units)?;
         let mut commands = recording.commands.iter().peekable();
-        while let Some(cmd) = commands.peek() {
-            if cmd.tick != 0 {
-                break;
-            }
-            apply_replay_command(&mut world, &cmd.tokens).map_err(|e| format!("tick 0: {e}"))?;
-            commands.next();
-        }
-        report.start_mismatch = oracle.get(&0).is_none_or(|&h| h != world.hash());
+        report.start_mismatch = recording.header.init != world.hash();
+        apply_due(&mut world, 0, &mut commands)?;
         while world.tick_number() < last {
             let now = world.tick_number();
-            while let Some(cmd) = commands.peek() {
-                if cmd.tick < now {
-                    return Err(format!("command at tick {} arrived after tick {now}", cmd.tick));
-                }
-                if cmd.tick != now {
-                    break;
-                }
-                apply_replay_command(&mut world, &cmd.tokens).map_err(|e| format!("tick {now}: {e}"))?;
-                commands.next();
-            }
+            apply_due(&mut world, now, &mut commands)?;
             Engine::tick(&mut world, &[]).map_err(|e| format!("tick {now}: {e}"))?;
             let reached = world.tick_number();
             let got = world.hash();

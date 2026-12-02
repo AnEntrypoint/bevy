@@ -403,3 +403,18 @@ pub fn attr_bytes(rules: &super::attributes::AttrRules, defs: &[Option<super::at
     }
     c.0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::catalog_digest;
+    use crate::engine::data::reader;
+
+    const DUEL: &[u8] = include_bytes!("../../testdata/duel-routes/duel-routes.osdt");
+
+    #[test]
+    fn the_catalog_digest_of_the_committed_image_is_stable_across_loads() {
+        let (cat_a, grid_a) = reader::parse(DUEL).expect("the committed image loads");
+        let (cat_b, grid_b) = reader::parse(DUEL).expect("the committed image loads");
+        assert_eq!(catalog_digest(&cat_a, &grid_a), catalog_digest(&cat_b, &grid_b));
+    }
+}

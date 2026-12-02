@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
-use crate::engine::adapter::{apply_replay_command, load_native};
+use crate::engine::adapter::load_native;
+use crate::engine::replay_commands::decode_command_line;
 use crate::engine::hash::state_hash;
 use crate::engine::replay::Recording;
 use crate::engine::world::EngineWorld;
@@ -68,7 +69,9 @@ fn apply_due(run: &mut NativeRun, now: u32) -> Result<(), String> {
         if *tick != now {
             break;
         }
-        apply_replay_command(&mut run.world, tokens).map_err(|e| format!("tick {now}: {e}"))?;
+        let line = tokens.join(" ");
+        let command = decode_command_line(&line).ok_or_else(|| format!("tick {now}: undecodable command {line}"))?;
+        command.apply(&mut run.world);
         run.cursor += 1;
     }
     Ok(())

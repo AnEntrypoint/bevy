@@ -165,3 +165,29 @@ pub fn play(rec: &Recording, sim: &mut dyn Replayable) -> Result<(), ReplayError
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod committed_recordings {
+    use super::Recording;
+
+    const DUEL: &str = include_str!("../../testdata/duel-routes/duel-routes.replay");
+    const PRODUCTION: &str = include_str!("../../testdata/production-routes/production-routes-mod.replay");
+    const STRESS: &str = include_str!("../../testdata/stress-routes/stress-routes.replay");
+
+    #[test]
+    fn the_committed_recordings_parse_with_commands_and_checkpoints() {
+        for text in [DUEL, PRODUCTION, STRESS] {
+            let recording = Recording::parse(text).expect("the committed recording parses");
+            assert!(!recording.commands.is_empty());
+            assert!(!recording.checks.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_committed_recordings_render_back_to_their_bytes() {
+        for text in [DUEL, PRODUCTION, STRESS] {
+            let recording = Recording::parse(text).expect("the committed recording parses");
+            assert_eq!(recording.render(), text);
+        }
+    }
+}

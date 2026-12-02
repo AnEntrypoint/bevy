@@ -140,3 +140,25 @@ impl super::world::EngineWorld {
         refusal
     }
 }
+#[cfg(test)]
+mod tests {
+    use super::{Refusal, ALL_REFUSALS, REFUSAL_KINDS};
+
+    #[test]
+    fn the_sim_has_fifty_five_refusals_numbered_from_unset() {
+        assert_eq!(REFUSAL_KINDS, 55);
+        assert_eq!(ALL_REFUSALS.len(), 55);
+        assert_eq!(Refusal::Unset.code(), 0);
+        assert_eq!(Refusal::Locked.code(), 54);
+        assert_eq!(Refusal::default(), Refusal::Unset);
+    }
+
+    #[test]
+    fn every_refusal_code_round_trips_and_is_its_position() {
+        for (position, refusal) in ALL_REFUSALS.iter().enumerate() {
+            assert_eq!(usize::from(refusal.code()), position);
+            assert_eq!(Refusal::from_code(refusal.code()), Some(*refusal));
+        }
+        assert_eq!(Refusal::from_code(55), None);
+    }
+}

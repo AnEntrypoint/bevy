@@ -16,62 +16,11 @@ pub fn load_native(image: &[u8], rules: &str, max_units: usize) -> Result<Engine
     Ok(w)
 }
 
-fn arg<T: std::str::FromStr>(tokens: &[String], i: usize) -> Result<T, String> {
-    tokens.get(i).ok_or_else(|| format!("missing argument {i}"))?.parse::<T>().map_err(|_| format!("bad argument {i}: {}", tokens[i]))
-}
-
 pub fn apply_replay_command(w: &mut EngineWorld, tokens: &[String]) -> Result<(), String> {
-    match tokens.first().map(String::as_str) {
-        Some("o") => w.order_unit(arg(tokens, 1)?, arg(tokens, 2)?, arg(tokens, 3)?),
-        Some("oa") => w.order_all(arg(tokens, 1)?, arg(tokens, 2)?, arg(tokens, 3)?),
-        Some("ar") => {
-            w.add_resources(arg(tokens, 1)?, arg(tokens, 2)?, arg(tokens, 3)?);
-            Ok(())
-        }
-        Some("sc") => {
-            let night: u8 = arg(tokens, 1)?;
-            w.set_clock(night != 0, [arg(tokens, 2)?, arg(tokens, 3)?, arg(tokens, 4)?]);
-            Ok(())
-        }
-        Some("ai") => {
-            let name: String = arg(tokens, 1)?;
-            let research = w.research_index(&name).ok_or_else(|| format!("unknown research {name}"))?;
-            if w.apply_research(research, arg(tokens, 2)?) { Ok(()) } else { Err("research refused".to_owned()) }
-        }
-        Some("ss") => {
-            w.set_speed_bounds(arg(tokens, 1)?, arg(tokens, 2)?, arg(tokens, 3)?);
-            Ok(())
-        }
-        Some("sx") => {
-            w.set_miss_chance(arg(tokens, 1)?, arg(tokens, 2)?);
-            Ok(())
-        }
-        Some("sq") => {
-            w.set_armour_scale(arg(tokens, 1)?, arg(tokens, 2)?);
-            Ok(())
-        }
-        Some("dk") => {
-            w.set_damage_keep(arg(tokens, 1)?, arg(tokens, 2)?);
-            Ok(())
-        }
-        Some("mk") => {
-            w.set_magic_keep(arg(tokens, 1)?, arg(tokens, 2)?);
-            Ok(())
-        }
-        Some("rk") => {
-            w.set_response_keep(arg(tokens, 1)?, arg(tokens, 2)?);
-            Ok(())
-        }
-        Some("sf") => {
-            let (player, kind, x, y): (PlayerId, u32, i32, i32) = (arg(tokens, 1)?, arg(tokens, 2)?, arg(tokens, 3)?, arg(tokens, 4)?);
-            if w.spawn_for(player, kind, x, y).is_some() { Ok(()) } else { Err("spawn refused".to_owned()) }
-        }
-        Some("tk") => {
-            w.take_resource(arg(tokens, 1)?, arg(tokens, 2)?);
-            Ok(())
-        }
-        other => Err(format!("unsupported replay command {}", other.unwrap_or(""))),
-    }
+    let line = tokens.join(" ");
+    let command = super::replay_commands::decode_command_line(&line).ok_or_else(|| format!("unsupported replay command {line}"))?;
+    command.apply(w);
+    Ok(())
 }
 
 impl Engine for EngineWorld {
@@ -104,5 +53,21 @@ impl Engine for EngineWorld {
 
     fn bot_orders(&mut self, bots: &mut Bots, ticks: u32) -> Vec<Order> {
         bot_orders_from(self, bots, ticks)
+    }
+}
+
+#[cfg(test)]
+mod production_spawn {
+    use super::load_native;
+
+    const PRODUCTION: &[u8] = include_bytes!("../../testdata/production-routes/production-routes.osdt");
+    const PRODUCTION_RULES: &str = include_str!("../../testdata/production-routes/attr_rules.txt");
+
+    #[test]
+    fn the_first_production_spawn_is_on_a_blocked_cell_so_both_sides_refuse_it() {
+        let w = load_native(PRODUCTION, PRODUCTION_RULES, 1024).expect("the production image loads");
+        let (cx, cy) = (4usize, 6usize);
+        assert!(!w.grid.walkable(cx as i32, cy as i32), "cell ({cx},{cy}) carries the image's blocked flag");
+        assert!(w.cat.units.get(5).is_some_and(|def| !def.is_air()), "kind 5 is a ground unit");
     }
 }

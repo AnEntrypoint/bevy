@@ -36,7 +36,7 @@ pub fn fits(w: &mut EngineWorld, kind: u32, x: i32, y: i32) -> bool {
         return false;
     }
     if !w.cell_has_room(x, y) {
-        w.stats.last_refusal = Refusal::CellFull;
+        w.refuse(Refusal::CellFull);
         return false;
     }
     true

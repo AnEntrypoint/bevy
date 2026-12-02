@@ -551,13 +551,15 @@ mod trace_tests {
     #[test]
     #[ignore]
     fn write_the_bevy_start_trace() {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/duel-routes");
-        let image = std::fs::read(format!("{root}/duel-routes.osdt")).expect("the duel image");
+        let scenario = std::env::var("SCENARIO").unwrap_or_else(|_| "duel-routes".to_owned());
+        let root = format!("{}/testdata/{scenario}", env!("CARGO_MANIFEST_DIR"));
+        let image = std::fs::read(format!("{root}/{scenario}.osdt")).expect("the image");
         let rules = std::fs::read_to_string(format!("{root}/attr_rules.txt")).expect("the rules");
         let steps: u32 = std::env::var("TRACE_STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-        let mut w = load_native(&image, &rules, 1024).expect("load the duel");
+        let max_units: usize = std::env::var("MAX_UNITS").ok().and_then(|s| s.parse().ok()).unwrap_or(1024);
+        let mut w = load_native(&image, &rules, max_units).expect("load the duel");
         if steps > 0 {
-            let text = std::fs::read_to_string(format!("{root}/duel-routes.replay")).expect("the replay");
+            let text = std::fs::read_to_string(format!("{root}/{scenario}.replay")).expect("the replay");
             let rec = Recording::parse(&text).expect("parse the replay");
             let mut commands = rec.commands.iter().peekable();
             for _ in 0..steps {
