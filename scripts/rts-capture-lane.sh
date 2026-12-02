@@ -26,7 +26,7 @@ rm -f "$out/capture-$part.out"
 echo LANE_START $part $(date +%H:%M:%S)
 PORT=$port python3 scripts/serve-wasm.py > "$out/serve-$part.out" 2>&1 &
 serve=$!
-/usr/lib/chromium/chromium.real --headless=new --no-sandbox --enable-unsafe-swiftshader --remote-debugging-port=$dbg --user-data-dir="$out/profile-$part" about:blank > "$out/chrome-$part.out" 2>&1 &
+${RTS_CHROME:-/config/.local/bin/chrome} --headless=new --no-sandbox --enable-unsafe-swiftshader --remote-debugging-port=$dbg --user-data-dir="$out/profile-$part" about:blank > "$out/chrome-$part.out" 2>&1 &
 chrome=$!
 for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:$port/web/wasm-rts/index.html && curl -sf -o /dev/null http://127.0.0.1:$dbg/json/version && break; sleep 1; done
 ws=$(curl -s http://127.0.0.1:$dbg/json/version | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).webSocketDebuggerUrl))")
@@ -55,6 +55,7 @@ for tick in $(seq "$from" 64 "$to"); do
   fi
 done
 echo CAPTURED $captured of $expected
+[ "$captured" = "$expected" ] || { echo LANE_FAILED $part; kill $serve $chrome 2>/dev/null; exit 5; }
 kill $serve 2>/dev/null
 kill $chrome 2>/dev/null
 echo LANE_END $part $(date +%H:%M:%S)
