@@ -7,6 +7,7 @@ use crate::engine::replay_commands::Command;
 use crate::engine::status::{self, disarmed, invulnerable, stunned, PHYSICAL_IMMUNE, TAUNT};
 use crate::engine::world::EngineWorld;
 
+use super::redirect;
 use super::rules::{rule, MobaRules};
 
 const NO_UNIT: i32 = -1;
@@ -51,7 +52,7 @@ fn reach(w: &EngineWorld, unit: usize, range: i32) -> Vec<(usize, i64)> {
     pairs
 }
 
-fn within(w: &EngineWorld, a: usize, b: usize, range: i32) -> bool {
+pub(crate) fn within(w: &EngineWorld, a: usize, b: usize, range: i32) -> bool {
     let (dx, dy) = (i64::from(w.pos_x[a]) - i64::from(w.pos_x[b]), i64::from(w.pos_y[a]) - i64::from(w.pos_y[b]));
     let r = i64::from(range);
     dx * dx + dy * dy <= r * r
@@ -161,12 +162,16 @@ fn strike_choice(rules: &mut MobaRules, w: &EngineWorld, unit: usize, priority: 
 
 pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
     let priority = rule(w, AGGRO_PRIORITY);
-    if !rules.unported.iter().any(|n| n == UNPORTED_REDIRECT) {
-        rules.unported.push(UNPORTED_REDIRECT.to_owned());
+    if !rules.unported.iter().any(|n| n == UNPORTED_HIT) {
+        rules.unported.push(UNPORTED_HIT.to_owned());
     }
+    redirect::settle_all(rules, w);
     for u in 0..w.n {
         if w.alive[u] == 0 {
             continue;
+        }
+        if w.is_attributed(u) {
+            redirect::note_attack_order(rules, w, u);
         }
         let mut target = strike_choice(rules, w, u, priority);
         if w.order_kind[u] == ORDER_ATTACK_MOVE || w.order_kind[u] == ORDER_PATROL {
@@ -182,4 +187,4 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
 
 const ORDER_ATTACK_MOVE: u8 = 2;
 const ORDER_PATROL: u8 = 3;
-const UNPORTED_REDIRECT: &str = "targeting: aggro redirect and attack-order memory (targeting.lua settle_redirect, note_attack_order) are not ported";
+const UNPORTED_HIT: &str = "targeting: on_hit (the hit-path aggro redirect) and on_attacked (the auto-attack order memory) need the engine's hit and attacked events, which the moba plugin does not see yet";

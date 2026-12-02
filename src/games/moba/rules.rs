@@ -37,6 +37,7 @@ pub struct MobaRules {
     pub early_next: usize,
     pub upgraded: BTreeMap<usize, i64>,
     pub upgraded_level: Option<i64>,
+    pub redirect: super::redirect::State,
     pub died_at: BTreeMap<usize, i64>,
     pub picked_at: BTreeMap<usize, i64>,
 }
@@ -58,6 +59,7 @@ impl MobaRules {
     pub fn on_died(&mut self, unit: usize, now: i64) {
         self.applied.remove(&unit);
         self.died_at.insert(unit, now);
+        self.redirect.seen.insert(unit, -1);
     }
 
     pub fn observe(&mut self, w: &mut EngineWorld) {
