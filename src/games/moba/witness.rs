@@ -19,7 +19,7 @@ pub struct Report {
     pub ticks: u32,
     pub checkpoints: usize,
     pub hash_mismatch: Option<(u32, u64, u64)>,
-    pub command_mismatch: Option<(u32, usize, Option<String>, Option<String>)>,
+    pub command_mismatch: Option<(u32, Vec<(usize, Option<String>, Option<String>)>)>,
     pub unported: Vec<String>,
 }
 
@@ -70,8 +70,12 @@ pub fn run() -> Result<Report, String> {
         rules.on_tick(&mut world);
         let want = recorded.get(&(t + 1)).cloned().unwrap_or_default();
         if rules.issued != want && report.command_mismatch.is_none() {
-            let index = (0..rules.issued.len().max(want.len())).find(|&i| rules.issued.get(i) != want.get(i)).unwrap_or(0);
-            report.command_mismatch = Some((t + 1, index, rules.issued.get(index).cloned(), want.get(index).cloned()));
+            let diffs: Vec<(usize, Option<String>, Option<String>)> = (0..rules.issued.len().max(want.len()))
+                .filter(|&i| rules.issued.get(i) != want.get(i))
+                .take(20)
+                .map(|i| (i, rules.issued.get(i).cloned(), want.get(i).cloned()))
+                .collect();
+            report.command_mismatch = Some((t + 1, diffs));
         }
         if report.hash_mismatch.is_some() {
             break;
@@ -92,8 +96,10 @@ pub fn run_all() -> i32 {
             for note in &report.unported {
                 println!("  unported: {note}");
             }
-            if let Some((t, index, issued, recorded)) = report.command_mismatch {
-                println!("  first command difference tick {t} index {index}: issued {issued:?} recorded {recorded:?}");
+            if let Some((t, diffs)) = report.command_mismatch {
+                for (index, issued, recorded) in diffs {
+                    println!("  command difference tick {t} index {index}: issued {issued:?} recorded {recorded:?}");
+                }
             }
             i32::from(!pass)
         }
