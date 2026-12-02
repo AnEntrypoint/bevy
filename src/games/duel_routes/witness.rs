@@ -45,12 +45,21 @@ pub fn run() -> Result<Report, String> {
         report.hash_mismatch = Some((0, state_hash(&world), oracle[&0]));
         return Ok(report);
     }
+    dump_trace(&world, 0);
     let mut rules = Rules::default();
     for t in 0..last {
         for tokens in inputs.get(&t).into_iter().flatten() {
             apply_replay_command(&mut world, tokens).map_err(|e| format!("tick {t}: {e}"))?;
         }
         Engine::tick(&mut world, &[]).map_err(|e| format!("tick {t}: {e}"))?;
+        report.ticks = t + 1;
+        let got = state_hash(&world);
+        if let Some(&want) = oracle.get(&(t + 1)) {
+            if want != got && report.hash_mismatch.is_none() {
+                report.hash_mismatch = Some((t + 1, got, want));
+                dump_trace(&world, t + 1);
+            }
+        }
         rules.on_tick(&mut world);
         let want = recorded.get(&(t + 1)).cloned().unwrap_or_default();
         if t + 1 == 1 {
@@ -59,14 +68,6 @@ pub fn run() -> Result<Report, String> {
         if rules.issued != want && report.command_mismatch.is_none() {
             report.command_mismatch = Some((t + 1, rules.issued.clone(), want));
             report.diagnostic = super::harvest::describe(&world);
-        }
-        report.ticks = t + 1;
-        let got = state_hash(&world);
-        if let Some(&want) = oracle.get(&(t + 1)) {
-            if want != got && report.hash_mismatch.is_none() {
-                report.hash_mismatch = Some((t + 1, got, want));
-                dump_trace(&world);
-            }
         }
         if report.hash_mismatch.is_some() {
             break;
@@ -83,8 +84,9 @@ fn first_difference(issued: &[String], want: &[String]) -> String {
     }
 }
 
-fn dump_trace(world: &EngineWorld) {
-    let Ok(path) = std::env::var("DUEL_TRACE_OUT") else { return };
+fn dump_trace(world: &EngineWorld, tick: u32) {
+    let Ok(dir) = std::env::var("DUEL_TRACE_DIR") else { return };
+    let path = format!("{dir}/bevy-trace-{tick}.txt");
     let mut out = String::new();
     for (label, bytes) in crate::engine::hash::state_hash_trace(world) {
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
