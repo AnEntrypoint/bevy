@@ -1,3 +1,4 @@
+pub mod camps;
 pub mod clock;
 pub mod externals;
 pub mod item_forms;
