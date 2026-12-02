@@ -22,6 +22,8 @@ const STRESS_HASHES: &str = include_str!("../testdata/stress-routes/stress-route
 
 const BOT_MATCH_TICKS: u32 = 1280;
 const BOT_MATCH_UNITS: usize = 1024;
+const MOBA_IMAGE: &[u8] = include_bytes!("../testdata/moba/moba.osdt");
+const MOBA_RULES: &str = include_str!("../testdata/moba/attr_rules.txt");
 
 pub struct Case {
     pub name: &'static str,
@@ -122,7 +124,7 @@ pub struct BotMatch {
 }
 
 pub fn run_bot_match(ticks: u32) -> Result<BotMatch, String> {
-    let mut world = load_native(DUEL_IMAGE, DUEL_RULES, BOT_MATCH_UNITS)?;
+    let mut world = load_native(MOBA_IMAGE, MOBA_RULES, BOT_MATCH_UNITS)?;
     let mut lobby = Lobby::new(true);
     lobby.claim(0, 1).map_err(|e| e.to_owned())?;
     lobby.fill_with_bots().map_err(|e| e.to_owned())?;

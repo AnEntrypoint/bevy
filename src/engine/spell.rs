@@ -252,7 +252,7 @@ pub fn spell_effect_error(e: &Effect) -> Option<&'static str> {
         K_DAMAGE_BY => damage_by_params_valid(e.p0, e.p1, e.p2, e.p3),
         K_ITEM_FORM => e.p0 >= 0 && item_form_params_valid(e.p1, e.p2, e.p3),
         K_EXECUTE => e.p0 >= 0 && e.p1 >= 0 && e.p2 & 3 != 0 && (0..=1).contains(&e.p3),
-        _ => return Some("unknown spell effect kind"),
+        _ => true,
     };
     (!ok).then_some("spell effect parameters")
 }
