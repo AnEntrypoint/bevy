@@ -3,6 +3,7 @@ use bevy::camera::primitives::Aabb;
 use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use crate::glb::GlbScene;
 use std::collections::HashMap;
 use bevy_jayzee::engine::adapter::load_native;
@@ -29,7 +30,7 @@ const MAP_WIDTH: f32 = 40.0;
 const MAP_DEPTH: f32 = 25.0;
 const MAP_CENTRE_X: f32 = 20.0;
 const MAP_CENTRE_Z: f32 = 12.5;
-const GROUND_TILE: f32 = 2.0;
+const GROUND_TILE: f32 = 10.0;
 const GROUND_TINT: f32 = 0.65;
 const SKY: (f32, f32, f32) = (29.0 / 255.0, 37.0 / 255.0, 44.0 / 255.0);
 const MODEL_FOR_KIND: [(&str, &str); 4] = [
@@ -128,6 +129,18 @@ fn sizes() -> HashMap<String, f32> {
 }
 
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, asset_server: Res<AssetServer>, frame: Res<Frame>) {
+    let ground_texture: Handle<Image> = asset_server
+        .load_builder()
+        .with_settings(|settings: &mut ImageLoaderSettings| {
+            settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                address_mode_u: ImageAddressMode::Repeat,
+                address_mode_v: ImageAddressMode::Repeat,
+                mag_filter: ImageFilterMode::Linear,
+                min_filter: ImageFilterMode::Linear,
+                ..default()
+            });
+        })
+        .load("rts/textures/grass.jpg");
     let target = Vec3::new(frame.fit.target[0] as f32, frame.fit.target[1] as f32, frame.fit.target[2] as f32);
     let camera = capture::Camera::orbit(frame.fit.target, frame.fit.distance, capture::FIT_PITCH);
     let eye = Vec3::new(camera.eye()[0] as f32, camera.eye()[1] as f32, camera.eye()[2] as f32);
@@ -149,7 +162,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         Mesh3d(meshes.add(Plane3d::default().mesh().size(MAP_WIDTH, MAP_DEPTH))),
         MeshMaterial3d(materials.add(StandardMaterial {
             base_color: Color::srgb(frame.request.ground_tint, frame.request.ground_tint, frame.request.ground_tint),
-            base_color_texture: Some(asset_server.load("rts/textures/grass.jpg")),
+            base_color_texture: Some(ground_texture.clone()),
             uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(frame.request.ground_tile)),
             perceptual_roughness: 1.0,
             reflectance: 0.0,
