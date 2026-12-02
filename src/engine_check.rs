@@ -130,6 +130,13 @@ pub fn run_bot_match(ticks: u32) -> Result<BotMatch, String> {
     lobby.fill_with_bots().map_err(|e| e.to_owned())?;
     lobby.start().map_err(|e| e.to_owned())?;
     let bot_seats = lobby.bot_seats();
+    let mut hooks = crate::engine::native_hooks::NativeHooks;
+    let mut taken: Vec<&'static str> = Vec::new();
+    for &seat in &bot_seats {
+        let Some(hero) = crate::engine::draft::random_free_hero(&mut world, &taken) else { break };
+        taken.push(hero);
+        crate::engine::draft::seat_pick(&mut world, &mut hooks, seat, hero);
+    }
     let mut bots = Bots::default();
     bots.sync(&bot_seats);
     let mut hashes = Vec::with_capacity(ticks as usize);

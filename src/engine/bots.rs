@@ -81,7 +81,7 @@ impl BotWorld for EngineWorld {
     }
 
     fn is_hero(&self, u: usize) -> bool {
-        usize::try_from(self.type_of[u]).ok().and_then(|k| self.cat.units.get(k)).is_some_and(|unit| self.cat.name(unit.name) == "hero")
+        self.is_attributed(u)
     }
 
     fn hp(&self, u: usize) -> i32 {
