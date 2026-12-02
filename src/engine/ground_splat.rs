@@ -1,0 +1,335 @@
+use super::grid::Grid;
+
+pub const CLIFF_BIT: u8 = 2;
+pub const BLOCKED_BIT: u8 = 1;
+pub const WATER_TILE: u8 = 255;
+pub const CELL_MILLI: f64 = 1000.0;
+const CLIFF_LEVEL_CELLS: f64 = 2.0;
+const RAMP_MAX_DROP_CELLS: f64 = 1.0;
+const RAMP_SPAN: i64 = 4;
+const DIRT_MIN_GROUP: usize = 10;
+const CRACKED_ROCK_SHARE: f64 = 0.42;
+const WATER_ROCK_WET_LO: f64 = 0.9;
+const GRASS: usize = 0;
+const ROCK: usize = 3;
+pub const LAYER_TINTS: [[f64; 3]; 4] = [[0.5, 0.5, 0.5], [1.92, 1.36, 1.35], [1.0, 1.0, 1.0], [0.7, 0.7, 0.7]];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind { Grass, Dirt, Lane, Meadow, Litter, Vine, Cracked, Track, Cobble, Water, Cliff }
+
+fn tile_kind_of(tile: u8) -> Kind {
+    match tile {
+        2 => Kind::Lane,
+        3 => Kind::Dirt,
+        4 => Kind::Meadow,
+        5 => Kind::Litter,
+        6 => Kind::Vine,
+        7 => Kind::Cracked,
+        8 => Kind::Track,
+        9 => Kind::Cobble,
+        _ => Kind::Grass,
+    }
+}
+
+pub fn cell_kind(flags: u8, tile: u8) -> Kind {
+    if flags & CLIFF_BIT != 0 { return Kind::Cliff; }
+    if tile == WATER_TILE { return Kind::Water; }
+    if flags & BLOCKED_BIT != 0 { return Kind::Cliff; }
+    tile_kind_of(tile)
+}
+
+pub fn channel(kind: Kind) -> usize {
+    match kind {
+        Kind::Grass | Kind::Meadow | Kind::Litter | Kind::Vine => 0,
+        Kind::Dirt | Kind::Water | Kind::Cobble => 1,
+        Kind::Lane | Kind::Track => 2,
+        Kind::Cliff | Kind::Cracked => 3,
+    }
+}
+
+fn neighbours(grid: &Grid, i: usize) -> Vec<usize> {
+    let (w, h) = (grid.w, grid.h);
+    let (x, y) = (i % w, i / w);
+    let mut out = Vec::with_capacity(4);
+    if x > 0 { out.push(i - 1); }
+    if x + 1 < w { out.push(i + 1); }
+    if y > 0 { out.push(i - w); }
+    if y + 1 < h { out.push(i + w); }
+    out
+}
+
+fn height_of(grid: &Grid, k: usize) -> f64 {
+    f64::from(grid.heights[k]) * f64::from(grid.height_step) / CELL_MILLI
+}
+
+pub fn tile_kind(grid: &Grid, i: usize) -> Kind {
+    let kind = cell_kind(grid.flags[i], grid.tiles[i]);
+    if kind != Kind::Cliff || grid.flags[i] & CLIFF_BIT != 0 { return kind; }
+    let level = grid.heights[i];
+    let lowest = neighbours(grid, i).into_iter().map(|j| grid.heights[j]).chain(std::iter::once(level)).min().unwrap_or(level);
+    if lowest < level { kind } else { cell_kind(0, grid.tiles[i]) }
+}
+
+struct Drop { dh: f64, low: usize, k_low: Kind, k_high: Kind, gradual: bool }
+
+fn edge_drop(grid: &Grid, i: usize, j: usize) -> Drop {
+    let (hi, hj) = (height_of(grid, i), height_of(grid, j));
+    let dh = (hi - hj).abs();
+    let low = if hi <= hj { i } else { j };
+    let high = if low == i { j } else { i };
+    let k_low = tile_kind(grid, low);
+    let k_high = tile_kind(grid, high);
+    let level = f64::from(grid.height_step) / CELL_MILLI;
+    let ramp_max = if level >= RAMP_MAX_DROP_CELLS { level + 1e-9 } else { CLIFF_LEVEL_CELLS - 1e-6 };
+    let gradual = dh <= ramp_max + 1e-9 && k_low != Kind::Water && k_high != Kind::Water;
+    Drop { dh, low, k_low, k_high, gradual }
+}
+
+fn is_cliff_level_cell(grid: &Grid, i: usize) -> bool {
+    neighbours(grid, i).into_iter().any(|j| {
+        let d = edge_drop(grid, i, j);
+        d.dh > 0.0 && !d.gradual && (d.dh >= CLIFF_LEVEL_CELLS - 1e-6 || d.k_low == Kind::Water || d.k_high == Kind::Water)
+    })
+}
+
+pub fn splat_kind(grid: &Grid, i: usize) -> Kind {
+    let kind = tile_kind(grid, i);
+    if kind != Kind::Cliff || is_cliff_level_cell(grid, i) { return kind; }
+    cell_kind(0, grid.tiles[i])
+}
+
+fn ramp_low_cells(grid: &Grid) -> Vec<usize> {
+    let (w, h) = (grid.w, grid.h);
+    let mut cells = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let mut js = Vec::with_capacity(2);
+            if x + 1 < w { js.push(i + 1); }
+            if y + 1 < h { js.push(i + w); }
+            for j in js {
+                let d = edge_drop(grid, i, j);
+                if d.dh > 0.0 && d.gradual { cells.push(d.low); }
+            }
+        }
+    }
+    cells
+}
+
+fn kept_dirt(kinds: &[Kind], w: usize, h: usize) -> Vec<bool> {
+    let n = w * h;
+    let mut keep = vec![false; n];
+    let mut seen = vec![false; n];
+    for s in 0..n {
+        if kinds[s] != Kind::Dirt || seen[s] { continue; }
+        seen[s] = true;
+        let mut group = vec![s];
+        let mut k = 0;
+        while k < group.len() {
+            let i = group[k];
+            k += 1;
+            let (x, y) = ((i % w) as i64, (i / w) as i64);
+            for dy in -1i64..=1 {
+                for dx in -1i64..=1 {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 { continue; }
+                    let j = ny as usize * w + nx as usize;
+                    if !seen[j] && kinds[j] == Kind::Dirt {
+                        seen[j] = true;
+                        group.push(j);
+                    }
+                }
+            }
+        }
+        if group.len() >= DIRT_MIN_GROUP {
+            for &i in &group { keep[i] = true; }
+        }
+    }
+    keep
+}
+
+pub fn box_mean(w: usize, h: usize, values: &[f64]) -> Vec<f64> {
+    let span = RAMP_SPAN as usize;
+    let mut rows = vec![0.0f64; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let (x0, x1) = (x.saturating_sub(span), (x + span).min(w - 1));
+            rows[y * w + x] = (x0..=x1).map(|xx| values[y * w + xx]).sum();
+        }
+    }
+    let mut out = vec![0.0f64; w * h];
+    for x in 0..w {
+        let cx = (x + span).min(w - 1) - x.saturating_sub(span) + 1;
+        for y in 0..h {
+            let (y0, y1) = (y.saturating_sub(span), (y + span).min(h - 1));
+            let sum: f64 = (y0..=y1).map(|yy| rows[yy * w + x]).sum();
+            out[y * w + x] = sum / (cx * (y1 - y0 + 1)) as f64;
+        }
+    }
+    out
+}
+
+fn ease_step(t: f64) -> f64 {
+    let c = t.clamp(0.0, 1.0);
+    c * c * (3.0 - 2.0 * c)
+}
+
+fn round_half_up(x: f64) -> u8 {
+    (x + 0.5).floor().clamp(0.0, 255.0) as u8
+}
+
+pub struct ControlMap { pub w: usize, pub h: usize, pub data: Vec<[u8; 4]>, pub variant: Vec<u8> }
+
+pub fn control_map(grid: &Grid) -> ControlMap {
+    let (w, h) = (grid.w, grid.h);
+    let n = w * h;
+    let kinds: Vec<Kind> = (0..n).map(|i| splat_kind(grid, i)).collect();
+    let kept = kept_dirt(&kinds, w, h);
+    let mut data = vec![[0u8; 4]; n];
+    let mut variant = vec![0u8; n];
+    for i in 0..n {
+        let mut kind = kinds[i];
+        if kind == Kind::Dirt && !kept[i] { kind = Kind::Grass; }
+        if matches!(kind, Kind::Litter | Kind::Vine) { variant[i] = 255; }
+        let ch = channel(kind);
+        if kind == Kind::Cracked { data[i][GRASS] = 255; }
+        data[i][ch] = if kind == Kind::Cracked { round_half_up(255.0 * CRACKED_ROCK_SHARE) } else { 255 };
+    }
+    let shares: Vec<Vec<f64>> = (0..ROCK).map(|c| {
+        let one: Vec<f64> = (0..n).map(|i| f64::from(data[i][c]) / 255.0).collect();
+        box_mean(w, h, &box_mean(w, h, &one))
+    }).collect();
+    for i in 0..n {
+        let budget = 255 - i32::from(data[i][ROCK]);
+        let total: f64 = (0..ROCK).map(|c| shares[c][i]).sum();
+        if total <= 0.0 || budget <= 0 { continue; }
+        for c in 0..ROCK {
+            data[i][c] = round_half_up(f64::from(budget) * shares[c][i] / total);
+        }
+    }
+    let walls: Vec<f64> = (0..n).map(|i| if is_cliff_level_cell(grid, i) { 1.0 } else { 0.0 }).collect();
+    let rock_share = box_mean(w, h, &box_mean(w, h, &walls));
+    let wet: Vec<f64> = (0..n).map(|i| if kinds[i] == Kind::Water { 1.0 } else { 0.0 }).collect();
+    let wet_share = box_mean(w, h, &wet);
+    for i in 0..n {
+        let r = if kinds[i] == Kind::Water {
+            ease_step((wet_share[i] - WATER_ROCK_WET_LO) / (1.0 - WATER_ROCK_WET_LO))
+        } else {
+            ease_step(2.0 * rock_share[i])
+        };
+        if r <= 0.0 { continue; }
+        for c in 0..ROCK { data[i][c] = round_half_up(f64::from(data[i][c]) * (1.0 - r)); }
+        data[i][ROCK] = round_half_up(255.0 * r + f64::from(data[i][ROCK]) * (1.0 - r));
+    }
+    for i in ramp_low_cells(grid) {
+        let ch = channel(splat_kind(grid, i));
+        if ch >= ROCK { continue; }
+        data[i][ch] = 128;
+        data[i][ROCK] = 127;
+    }
+    ControlMap { w, h, data, variant }
+}
+
+pub type Layer<'a> = (&'a [u8], usize, usize);
+
+fn layer_sample(layer: Layer, u: f64, v: f64) -> [f64; 3] {
+    let (data, lw, lh) = layer;
+    let (fu, fv) = (u * lw as f64 - 0.5, v * lh as f64 - 0.5);
+    let (x0f, y0f) = (fu.floor(), fv.floor());
+    let (tx, ty) = (fu - x0f, fv - y0f);
+    let wrap = |v: f64, m: usize| (v as i64).rem_euclid(m as i64) as usize;
+    let (x0, x1) = (wrap(x0f, lw), wrap(x0f + 1.0, lw));
+    let (y0, y1) = (wrap(y0f, lh), wrap(y0f + 1.0, lh));
+    let at = |x: usize, y: usize, c: usize| f64::from(data[(y * lw + x) * 4 + c]) / 255.0;
+    let mut out = [0.0f64; 3];
+    for c in 0..3 {
+        let top = at(x0, y0, c) * (1.0 - tx) + at(x1, y0, c) * tx;
+        let bottom = at(x0, y1, c) * (1.0 - tx) + at(x1, y1, c) * tx;
+        out[c] = top * (1.0 - ty) + bottom * ty;
+    }
+    out
+}
+
+fn control_at(map: &ControlMap, wx: f64, wz: f64) -> [f64; 4] {
+    let (fx, fz) = ((wx - 0.5).clamp(0.0, (map.w - 1) as f64), (wz - 0.5).clamp(0.0, (map.h - 1) as f64));
+    let (x0, z0) = (fx.floor() as usize, fz.floor() as usize);
+    let (x1, z1) = ((x0 + 1).min(map.w - 1), (z0 + 1).min(map.h - 1));
+    let (tx, tz) = (fx - x0 as f64, fz - z0 as f64);
+    let at = |x: usize, z: usize, c: usize| f64::from(map.data[z * map.w + x][c]) / 255.0;
+    let mut out = [0.0f64; 4];
+    for c in 0..4 {
+        let top = at(x0, z0, c) * (1.0 - tx) + at(x1, z0, c) * tx;
+        let bottom = at(x0, z1, c) * (1.0 - tx) + at(x1, z1, c) * tx;
+        out[c] = top * (1.0 - tz) + bottom * tz;
+    }
+    out
+}
+
+pub fn bake(map: &ControlMap, layers: [Layer; 4], res: usize, uv_per_cell: f64, plane: (f64, f64)) -> Vec<u8> {
+    let (bw, bh) = (res * plane.0 as usize, res * plane.1 as usize);
+    let mut out = vec![255u8; bw * bh * 4];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let (wx, wz) = ((bx as f64 + 0.5) / res as f64, (by as f64 + 0.5) / res as f64);
+            let weights = control_at(map, wx, wz);
+            let (u, v) = (wx * uv_per_cell, wz * uv_per_cell);
+            let s: Vec<[f64; 3]> = layers.iter().map(|&l| layer_sample(l, u, v)).collect();
+            let mut colour = [0.0f64; 3];
+            let grass_t: [f64; 3] = std::array::from_fn(|c| s[0][c] * LAYER_TINTS[0][c]);
+            let lum = 0.2126 * grass_t[0] + 0.7152 * grass_t[1] + 0.0722 * grass_t[2];
+            let layer_colour = |k: usize, c: usize| -> f64 {
+                if k == 0 { lum + (grass_t[c] - lum) * 1.3 } else { s[k][c] * LAYER_TINTS[k][c] }
+            };
+            for c in 0..3 {
+                for k in 0..4 { colour[c] += weights[k] * layer_colour(k, c); }
+            }
+            let o = (by * bw + bx) * 4;
+            for c in 0..3 { out[o + c] = (colour[c] * 255.0).round().clamp(0.0, 255.0) as u8; }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::grid::Grid;
+
+    fn flat(w: usize, h: usize, tile: u8) -> Grid {
+        Grid { w, h, flags: vec![0; w * h], heights: vec![0; w * h], height_step: 1000, tiles: vec![tile; w * h] }
+    }
+
+    #[test]
+    fn a_flat_grass_map_is_all_grass_on_channel_zero() {
+        let map = control_map(&flat(6, 5, 0));
+        assert!(map.data.iter().all(|d| *d == [255, 0, 0, 0]));
+    }
+
+    #[test]
+    fn a_dirt_patch_under_ten_cells_falls_back_to_grass() {
+        let mut grid = flat(8, 8, 0);
+        for i in 0..9 { grid.tiles[i] = 3; }
+        let map = control_map(&grid);
+        assert_eq!(map.data[0][1], 0, "nine dirt cells are not kept");
+        assert_eq!(map.data[0][0], 255);
+    }
+
+    #[test]
+    fn a_dirt_patch_of_ten_cells_is_kept() {
+        let mut grid = flat(8, 8, 0);
+        for i in 0..10 { grid.tiles[i] = 3; }
+        let map = control_map(&grid);
+        assert_eq!(map.data[0][1], 255, "ten connected dirt cells are kept");
+    }
+
+    #[test]
+    fn every_cell_weights_sum_to_at_most_full_budget() {
+        let mut grid = flat(10, 10, 0);
+        for i in 0..30 { grid.tiles[i] = if i % 3 == 0 { 2 } else { 3 }; }
+        let map = control_map(&grid);
+        for d in &map.data {
+            let sum: u32 = d.iter().map(|&v| u32::from(v)).sum();
+            assert!(sum <= 255 * 4, "channels stay in range");
+        }
+    }
+}

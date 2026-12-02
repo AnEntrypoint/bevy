@@ -32,7 +32,7 @@ for model in character-archer arc-warden-skinned tender-skinned pillar-obelisk; 
   cp "target/gltf-cache-rgba8/$model.glb" web/wasm-rts/assets/rts/models/ || rc=1
 done
 mkdir -p web/wasm-rts/assets/rts/textures web/wasm-rts/assets/rts/models/Textures
-git -C /workspace/oscraft show origin/main:scenarios/duel-routes/assets/textures/grass.jpg > web/wasm-rts/assets/rts/textures/grass.jpg || rc=1
+for layer in grass.jpg grass_b_256.jpg lane_earth_256.jpg rock024_color.jpg; do git -C /workspace/oscraft show origin/main:scenarios/duel-routes/assets/textures/$layer > web/wasm-rts/assets/rts/textures/$layer || rc=1; done
 git -C /workspace/oscraft show origin/main:scenarios/duel-routes/assets/models/Textures/colormap.png > web/wasm-rts/assets/rts/models/Textures/colormap.png || rc=1
 if [ "$rc" = 0 ] && [ "$peak" -lt "${RTS_BINDGEN_LIMIT_KB:-1500000}" ]; then echo "$tree" > "$out/wasm-ready"; echo BINDGEN_UNDER_LIMIT yes; else echo BINDGEN_UNDER_LIMIT no; fi
 echo RTS_BINDGEN_DONE $rc

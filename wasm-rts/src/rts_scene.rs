@@ -3,6 +3,10 @@ use bevy::camera::primitives::Aabb;
 use bevy::camera::{PerspectiveProjection, Projection};
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
+use bevy::asset::RenderAssetUsages;
+use bevy::image::Image;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy_jayzee::engine::ground_splat;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use crate::glb::GlbScene;
 use std::collections::HashMap;
@@ -135,19 +139,8 @@ fn sizes() -> HashMap<String, f32> {
 }
 
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, asset_server: Res<AssetServer>, frame: Res<Frame>) {
-    let nearest = frame.request.ground_nearest;
-    let ground_texture: Handle<Image> = asset_server
-        .load_builder()
-        .with_settings(move |settings: &mut ImageLoaderSettings| {
-            settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::Repeat,
-                mag_filter: if nearest { ImageFilterMode::Nearest } else { ImageFilterMode::Linear },
-                min_filter: if nearest { ImageFilterMode::Nearest } else { ImageFilterMode::Linear },
-                ..default()
-            });
-        })
-        .load("rts/textures/grass.jpg");
+    let layers: [Handle<Image>; 4] = ["rts/textures/grass.jpg", "rts/textures/grass_b_256.jpg", "rts/textures/lane_earth_256.jpg", "rts/textures/rock024_color.jpg"].map(|path| asset_server.load(path));
+    commands.insert_resource(GroundLayers(layers));
     let target = Vec3::new(frame.fit.target[0] as f32, frame.fit.target[1] as f32, frame.fit.target[2] as f32);
     let camera = capture::Camera::orbit(frame.fit.target, frame.fit.distance, capture::FIT_PITCH);
     let eye = Vec3::new(camera.eye()[0] as f32, camera.eye()[1] as f32, camera.eye()[2] as f32);
@@ -165,16 +158,11 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     ));
     let sun = Vec3::new(0.4, 1.0, 0.6).normalize() * 10.0;
     commands.spawn((DirectionalLight { illuminance: SUN_ILLUMINANCE * frame.request.sun_scale, shadow_maps_enabled: false, ..default() }, Transform::from_translation(sun).looking_at(Vec3::ZERO, Vec3::Y)));
+    let ground_material = materials.add(StandardMaterial { base_color: Color::WHITE, unlit: true, perceptual_roughness: 1.0, reflectance: 0.0, ..default() });
+    commands.insert_resource(GroundMaterial(ground_material.clone()));
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(MAP_WIDTH, MAP_DEPTH))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color: Color::srgb(frame.request.ground_tint, frame.request.ground_tint, frame.request.ground_tint),
-            base_color_texture: Some(ground_texture.clone()),
-            uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(frame.request.ground_tile)),
-            perceptual_roughness: 1.0,
-            reflectance: 0.0,
-            ..default()
-        })),
+        MeshMaterial3d(ground_material),
         Transform::from_xyz(MAP_CENTRE_X, 0.0, MAP_CENTRE_Z),
     ));
     let mut handles = HashMap::new();
@@ -331,6 +319,50 @@ fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: 
     }
 }
 
+#[derive(Resource)]
+struct GroundLayers([Handle<Image>; 4]);
+
+#[derive(Resource)]
+struct GroundMaterial(Handle<StandardMaterial>);
+
+#[derive(Resource)]
+struct GroundControl(ground_splat::ControlMap);
+
+#[derive(Resource, Default)]
+struct GroundBaked(bool);
+
+const GROUND_RES: usize = 16;
+const GROUND_UV_PER_CELL: f64 = 0.25;
+
+fn bake_ground(
+    mut baked_flag: ResMut<GroundBaked>,
+    layers: Res<GroundLayers>,
+    control: Res<GroundControl>,
+    ground: Res<GroundMaterial>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    if baked_flag.0 { return; }
+    let (baked, size) = {
+        let mut sources: Vec<(&[u8], usize, usize)> = Vec::with_capacity(4);
+        for handle in &layers.0 {
+            let Some(image) = images.get(handle) else { return };
+            let Some(bytes) = image.data.as_deref() else { return };
+            let size = image.texture_descriptor.size;
+            let (w, h) = (size.width as usize, size.height as usize);
+            assert_eq!(bytes.len(), w * h * 4, "ground layer is RGBA8");
+            sources.push((bytes, w, h));
+        }
+        let four: [ground_splat::Layer; 4] = std::array::from_fn(|k| sources[k]);
+        let baked = ground_splat::bake(&control.0, four, GROUND_RES, GROUND_UV_PER_CELL, (MAP_WIDTH as f64, MAP_DEPTH as f64));
+        (baked, (MAP_WIDTH as u32 * GROUND_RES as u32, MAP_DEPTH as u32 * GROUND_RES as u32))
+    };
+    let image = Image::new(Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 }, TextureDimension::D2, baked, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
+    let texture = images.add(image);
+    if let Some(material) = materials.get_mut(&ground.0) { material.base_color_texture = Some(texture); }
+    baked_flag.0 = true;
+}
+
 pub fn add(app: &mut App, request: Request) {
     app.insert_resource(ClearColor(Color::srgb(SKY.0, SKY.1, SKY.2)));
     app.insert_resource(GlobalAmbientLight { color: Color::srgb(AMBIENT_TINT.0, AMBIENT_TINT.1, AMBIENT_TINT.2), brightness: AMBIENT_BRIGHTNESS * request.ambient_scale, ..default() });
@@ -342,7 +374,10 @@ pub fn add(app: &mut App, request: Request) {
     let sim_ticks = world.tick_number();
     let alive = (0..world.n).filter(|&i| world.alive[i] != 0).count();
     let all_units = units_of(&world, None).len();
+    app.insert_resource(GroundControl(ground_splat::control_map(&world.grid)));
+    app.insert_resource(GroundBaked::default());
     app.insert_resource(Frame { request, fit, frames: 0, reported: false, sim_ticks, hash, alive, all_units })
         .add_systems(Startup, setup)
-        .add_systems(Update, (spawn_units, attach_models, fit_models, report_ready).chain());
+        .add_systems(Update, (spawn_units, attach_models, fit_models, report_ready).chain())
+        .add_systems(Update, bake_ground);
 }
