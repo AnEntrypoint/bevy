@@ -30,7 +30,7 @@ const MAP_DEPTH: f32 = 25.0;
 const MAP_CENTRE_X: f32 = 20.0;
 const MAP_CENTRE_Z: f32 = 12.5;
 const GROUND_TILE: f32 = 2.0;
-const GROUND_TINT: f32 = 0.5;
+const GROUND_TINT: f32 = 0.65;
 const SKY: (f32, f32, f32) = (29.0 / 255.0, 37.0 / 255.0, 44.0 / 255.0);
 const MODEL_FOR_KIND: [(&str, &str); 4] = [
     ("skirmisher", "character-archer"),
