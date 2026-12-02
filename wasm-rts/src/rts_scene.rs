@@ -29,7 +29,8 @@ const MAP_WIDTH: f32 = 40.0;
 const MAP_DEPTH: f32 = 25.0;
 const MAP_CENTRE_X: f32 = 20.0;
 const MAP_CENTRE_Z: f32 = 12.5;
-const GROUND: (f32, f32, f32) = (67.0 / 255.0, 72.0 / 255.0, 12.0 / 255.0);
+const GROUND_TILE: f32 = 8.0;
+const GROUND_TINT: f32 = 1.0;
 const SKY: (f32, f32, f32) = (29.0 / 255.0, 37.0 / 255.0, 44.0 / 255.0);
 const MODEL_FOR_KIND: [(&str, &str); 4] = [
     ("skirmisher", "character-archer"),
@@ -43,13 +44,17 @@ pub struct Request {
     pub tick: u32,
     pub lane: Option<f64>,
     pub fog_player: Option<u8>,
+    pub ground_tile: f32,
+    pub ground_tint: f32,
 }
 
 pub fn request() -> Option<Request> {
     let tick = query_value("tick")?.parse().ok()?;
     let lane = query_value("lane").and_then(|lane| if lane == "all" { None } else { lane.parse().ok() });
     let fog_player = (query_value("fog").as_deref() == Some("1")).then_some(1);
-    Some(Request { tick, lane, fog_player })
+    let ground_tile = query_value("gtile").and_then(|v| v.parse().ok()).unwrap_or(GROUND_TILE);
+    let ground_tint = query_value("gtint").and_then(|v| v.parse().ok()).unwrap_or(GROUND_TINT);
+    Some(Request { tick, lane, fog_player, ground_tile, ground_tint })
 }
 
 fn replay_at(tick: u32) -> EngineWorld {
@@ -142,7 +147,14 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.spawn((DirectionalLight { illuminance: SUN_ILLUMINANCE, shadow_maps_enabled: false, ..default() }, Transform::from_translation(sun).looking_at(Vec3::ZERO, Vec3::Y)));
     commands.spawn((
         Mesh3d(meshes.add(Plane3d::default().mesh().size(MAP_WIDTH, MAP_DEPTH))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(GROUND.0, GROUND.1, GROUND.2), perceptual_roughness: 1.0, reflectance: 0.0, ..default() })),
+        MeshMaterial3d(materials.add(StandardMaterial {
+            base_color: Color::srgb(frame.request.ground_tint, frame.request.ground_tint, frame.request.ground_tint),
+            base_color_texture: Some(asset_server.load("rts/textures/grass.jpg")),
+            uv_transform: bevy::math::Affine2::from_scale(Vec2::splat(frame.request.ground_tile)),
+            perceptual_roughness: 1.0,
+            reflectance: 0.0,
+            ..default()
+        })),
         Transform::from_xyz(MAP_CENTRE_X, 0.0, MAP_CENTRE_Z),
     ));
     let mut handles = HashMap::new();
