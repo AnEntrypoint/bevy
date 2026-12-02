@@ -21,6 +21,7 @@ pub struct Report {
     pub hash_mismatch: Option<(u32, u64, u64)>,
     pub command_mismatch: Option<(u32, Vec<(usize, Option<String>, Option<String>)>)>,
     pub unported: Vec<String>,
+    pub armour_notes: Vec<String>,
 }
 
 fn dump_trace(world: &EngineWorld, tick: u32) {
@@ -75,6 +76,16 @@ pub fn run() -> Result<Report, String> {
                 .take(20)
                 .map(|i| (i, rules.issued.get(i).cloned(), want.get(i).cloned()))
                 .collect();
+            for (_, issued, _) in &diffs {
+                if let Some(text) = issued.as_deref().filter(|s| s.starts_with("sq ")) {
+                    let unit: usize = text.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);
+                    if unit < world.n && report.armour_notes.len() < 12 {
+                        let name = usize::try_from(world.type_of[unit]).ok().and_then(|k| world.cat.units.get(k)).map(|d| world.cat.name(d.name).to_owned()).unwrap_or_default();
+                        let attr = world.attributed.kind_def(world.type_of[unit]).map_or(0, |d| d.armor);
+                        report.armour_notes.push(format!("unit {unit} {name} player {} base armor {} S_ARMOR {} S_ARMOR_X100 {} attr armor {} issued {text}", world.player[unit], world.armor[unit], crate::engine::status::stat(&world, unit, crate::engine::spell::S_ARMOR), crate::engine::status::stat(&world, unit, crate::engine::spell::S_ARMOR_X100), attr));
+                    }
+                }
+            }
             report.command_mismatch = Some((t + 1, diffs));
         }
         if report.hash_mismatch.is_some() {
@@ -95,6 +106,9 @@ pub fn run_all() -> i32 {
             }
             for note in &report.unported {
                 println!("  unported: {note}");
+            }
+            for note in &report.armour_notes {
+                println!("  armour: {note}");
             }
             if let Some((t, diffs)) = report.command_mismatch {
                 for (index, issued, recorded) in diffs {
