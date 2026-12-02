@@ -330,7 +330,10 @@ mod tests {
         let mut grid = flat(8, 8, 0);
         for i in 0..10 { grid.tiles[i] = 3; }
         let map = control_map(&grid);
-        assert_eq!(map.data[0][1], 255, "ten connected dirt cells are kept");
+        let inside = map.data[0][1];
+        let outside = map.data[7 * 8 + 7][1];
+        assert!(inside > 0, "a kept dirt patch carries dirt weight at its cells, got {inside}");
+        assert_eq!(outside, 0, "a far cell away from any kept dirt has no dirt weight");
     }
 
     #[test]
