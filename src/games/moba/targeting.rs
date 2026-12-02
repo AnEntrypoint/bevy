@@ -4,7 +4,7 @@ use crate::engine::combat::strike::{is_structure, strike_ready};
 use crate::engine::combat::targeting::can_target;
 use crate::engine::native_hooks::{unit_detected, visible_to};
 use crate::engine::replay_commands::Command;
-use crate::engine::status::{self, disarmed, stunned, TAUNT};
+use crate::engine::status::{self, disarmed, invulnerable, stunned, PHYSICAL_IMMUNE, TAUNT};
 use crate::engine::world::EngineWorld;
 
 use super::rules::{rule, MobaRules};
@@ -119,6 +119,10 @@ fn best_in_reach(w: &EngineWorld, unit: usize, range: i32, aggro: i32, threat: b
     best
 }
 
+fn strike_lands(w: &EngineWorld, j: usize) -> bool {
+    status::status_left(w, j, PHYSICAL_IMMUNE) == 0 && !invulnerable(w, j) && w.response_keep.get(j).copied().unwrap_or(100) != 0
+}
+
 fn taunter(w: &EngineWorld, unit: usize) -> Option<usize> {
     if status::status_left(w, unit, TAUNT) <= 0 {
         return None;
@@ -164,12 +168,13 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
         if w.alive[u] == 0 {
             continue;
         }
-        let target = strike_choice(rules, w, u, priority);
+        let mut target = strike_choice(rules, w, u, priority);
         if w.order_kind[u] == ORDER_ATTACK_MOVE || w.order_kind[u] == ORDER_PATROL {
-            let note = UNPORTED_HOLD.to_owned();
-            if !rules.unported.contains(&note) {
-                rules.unported.push(note);
+            if target >= 0 && !strike_lands(w, target as usize) {
+                target = NO_UNIT;
             }
+            let hold = target >= 0 && can_strike_pair(w, u, target as usize);
+            rules.queued.push(Command::SetHoldOverride { unit: u, hold: Some(hold) });
         }
         rules.queued.push(Command::SetStrike { unit: u, target });
     }
@@ -178,4 +183,3 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
 const ORDER_ATTACK_MOVE: u8 = 2;
 const ORDER_PATROL: u8 = 3;
 const UNPORTED_REDIRECT: &str = "targeting: aggro redirect and attack-order memory (targeting.lua settle_redirect, note_attack_order) are not ported";
-const UNPORTED_HOLD: &str = "targeting: attack-move and patrol hold (targeting.lua set_attack_hold) is not ported";
