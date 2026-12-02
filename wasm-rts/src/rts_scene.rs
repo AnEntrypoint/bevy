@@ -5,6 +5,12 @@ use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
 use crate::glb::GlbScene;
 use std::collections::HashMap;
+use bevy_jayzee::engine::adapter::load_native;
+use bevy_jayzee::engine::fixed;
+use bevy_jayzee::engine::replay::Recording;
+use bevy_jayzee::engine::replay_commands::decode_command_line;
+use bevy_jayzee::engine::world::EngineWorld;
+use bevy_jayzee::shell::seam::Engine;
 
 #[path = "../../src/rts/capture.rs"]
 mod capture;
@@ -13,7 +19,7 @@ const IMAGE: &[u8] = include_bytes!("../../testdata/duel-routes/duel-routes.osdt
 const RULES: &str = include_str!("../../testdata/duel-routes/attr_rules.txt");
 const REPLAY: &str = include_str!("../../testdata/duel-routes/duel-routes.replay");
 const PROP_SIZES: &str = include_str!("../../testdata/rts/prop_sizes.json");
-const MAX_UNITS: usize = replay::duel::MAX_UNITS;
+const MAX_UNITS: usize = 1024;
 const MODEL_FALLBACK_SIZE: f32 = 1.8;
 const SETTLE_FRAMES: u32 = 10;
 const AMBIENT_BRIGHTNESS: f32 = 80.0;
@@ -46,24 +52,40 @@ pub fn request() -> Option<Request> {
     Some(Request { tick, lane, fog_player })
 }
 
-fn replay_at(tick: u32) -> sim::Sim {
-    let mut sim = sim::load(IMAGE, MAX_UNITS).expect("duel-routes image");
-    assert!(sim.set_attr_rules_text(RULES), "duel-routes rules refused");
-    let recording = replay::Recording::parse(REPLAY).expect("duel-routes replay parses");
-    let mut player = replay::Replayer::new(recording, &sim).expect("duel-routes replay starts");
-    while sim.ticks() < tick {
-        player.step(&mut sim).expect("duel-routes replay steps");
+fn replay_at(tick: u32) -> EngineWorld {
+    let mut world = load_native(IMAGE, RULES, MAX_UNITS).expect("duel-routes image");
+    let recording = Recording::parse(REPLAY).expect("duel-routes replay parses");
+    let mut commands = recording.commands.iter().peekable();
+    while world.tick_number() < tick {
+        let now = world.tick_number();
+        while let Some(command) = commands.peek() {
+            if command.tick != now {
+                break;
+            }
+            let line = command.tokens.join(" ");
+            let decoded = decode_command_line(&line).expect("duel-routes command decodes");
+            decoded.apply(&mut world);
+            commands.next();
+        }
+        Engine::tick(&mut world, &[]).expect("duel-routes tick");
     }
-    sim
+    world
 }
 
-fn units_of(sim: &sim::Sim, fog_player: Option<u8>) -> Vec<(capture::Unit, String)> {
-    (0..sim.count())
-        .filter(|&i| sim.alive(i) && fog_player.is_none_or(|p| sim.visible(p, i)))
+fn kind_name(world: &EngineWorld, unit: usize) -> String {
+    usize::try_from(world.type_of[unit])
+        .ok()
+        .and_then(|kind| world.cat.units.get(kind))
+        .map(|def| world.cat.name(def.name).to_string())
+        .unwrap_or_default()
+}
+
+fn units_of(world: &EngineWorld, fog_player: Option<u8>) -> Vec<(capture::Unit, String)> {
+    (0..world.n)
+        .filter(|&i| world.alive[i] != 0 && fog_player.is_none_or(|p| world.visible(p, i, &|_, _| false)))
         .map(|i| {
-            let (x, z) = sim.position_fixed(i);
-            let unit = capture::Unit { id: i, x: f64::from(x) / f64::from(sim::fixed::ONE), z: f64::from(z) / f64::from(sim::fixed::ONE) };
-            (unit, sim.kind_name(i).unwrap_or("").to_string())
+            let unit = capture::Unit { id: i, x: f64::from(world.pos_x[i]) / f64::from(fixed::ONE), z: f64::from(world.pos_y[i]) / f64::from(fixed::ONE) };
+            (unit, kind_name(world, i))
         })
         .collect()
 }
@@ -135,8 +157,8 @@ fn spawn_units(mut commands: Commands, frame: Res<Frame>, mut done: Local<bool>)
         return;
     }
     *done = true;
-    let sim = replay_at(frame.request.tick);
-    for (unit, kind) in units_of(&sim, frame.request.fog_player) {
+    let world = replay_at(frame.request.tick);
+    for (unit, kind) in units_of(&world, frame.request.fog_player) {
         if frame.request.lane.is_some_and(|lane| (unit.z - lane).abs() > capture::LANE_REACH) {
             continue;
         }
@@ -280,14 +302,14 @@ fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: 
 pub fn add(app: &mut App, request: Request) {
     app.insert_resource(ClearColor(Color::srgb(SKY.0, SKY.1, SKY.2)));
     app.insert_resource(GlobalAmbientLight { color: Color::srgb(AMBIENT_TINT.0, AMBIENT_TINT.1, AMBIENT_TINT.2), brightness: AMBIENT_BRIGHTNESS, ..default() });
-    let sim = replay_at(request.tick);
-    let units: Vec<capture::Unit> = units_of(&sim, None).into_iter().map(|(unit, _)| unit).collect();
+    let world = replay_at(request.tick);
+    let units: Vec<capture::Unit> = units_of(&world, None).into_iter().map(|(unit, _)| unit).collect();
     let lane = capture::lane_units(&units, request.lane);
     let fit = capture::capture_fit(&lane).expect("lane fit");
-    let hash = sim.state_hash();
-    let sim_ticks = sim.ticks();
-    let alive = sim.alive_count();
-    let all_units = units_of(&sim, None).len();
+    let hash = world.state_hash();
+    let sim_ticks = world.tick_number();
+    let alive = (0..world.n).filter(|&i| world.alive[i] != 0).count();
+    let all_units = units_of(&world, None).len();
     app.insert_resource(Frame { request, fit, frames: 0, reported: false, sim_ticks, hash, alive, all_units })
         .add_systems(Startup, setup)
         .add_systems(Update, (spawn_units, attach_models, fit_models, report_ready).chain());
