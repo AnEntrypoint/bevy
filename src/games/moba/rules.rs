@@ -35,6 +35,8 @@ pub struct MobaRules {
     pub camps_ready: bool,
     pub protection: protection::State,
     pub early_next: usize,
+    pub upgraded: BTreeMap<usize, i64>,
+    pub upgraded_level: Option<i64>,
     pub died_at: BTreeMap<usize, i64>,
     pub picked_at: BTreeMap<usize, i64>,
 }
