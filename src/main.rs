@@ -1,14 +1,10 @@
+use bevy_jayzee::{engine, engine_check, net, s1, shell};
 #[cfg(test)]
 mod rts;
 #[cfg(test)]
 mod camera_rig;
 mod offscreen;
 mod features;
-mod s1;
-mod engine;
-mod engine_check;
-mod shell;
-mod net;
 mod features_ecs;
 #[cfg(test)]
 mod fire_stage_map;
