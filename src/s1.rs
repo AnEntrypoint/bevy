@@ -1,12 +1,16 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use replay::{Recording, Replayer};
 
-use crate::games::duel_routes::{parse_hashes, DuelWorld};
+use crate::engine::adapter::{apply_replay_command, load_native};
+use crate::engine::hash::state_hash;
+use crate::engine::replay::Recording;
+use crate::engine::world::EngineWorld;
+use crate::engine_check::parse_oracle;
+use crate::shell::seam::Engine;
+
 const IMAGE: &[u8] = include_bytes!("../testdata/duel-routes/duel-routes.osdt");
 const RULES: &str = include_str!("../testdata/duel-routes/attr_rules.txt");
 const REPLAY: &str = include_str!("../testdata/duel-routes/duel-routes.replay");
@@ -27,14 +31,20 @@ pub struct Recording16 {
     pub rules: &'static str,
     pub replay: &'static str,
     pub hashes: &'static str,
-    pub unit_cap: usize,
 }
 
 pub const RECORDINGS: [Recording16; 3] = [
-    Recording16 { name: "duel", image: IMAGE, rules: RULES, replay: REPLAY, hashes: HASHES, unit_cap: 1024 },
-    Recording16 { name: "production", image: PROD_IMAGE, rules: RULES, replay: PROD_REPLAY, hashes: PROD_HASHES, unit_cap: 1024 },
-    Recording16 { name: "stress", image: STRESS_IMAGE, rules: STRESS_RULES, replay: STRESS_REPLAY, hashes: STRESS_HASHES, unit_cap: 4096 },
+    Recording16 { name: "duel", image: IMAGE, rules: RULES, replay: REPLAY, hashes: HASHES },
+    Recording16 { name: "production", image: PROD_IMAGE, rules: RULES, replay: PROD_REPLAY, hashes: PROD_HASHES },
+    Recording16 { name: "stress", image: STRESS_IMAGE, rules: STRESS_RULES, replay: STRESS_REPLAY, hashes: STRESS_HASHES },
 ];
+
+#[derive(Resource)]
+pub struct NativeRun {
+    world: EngineWorld,
+    commands: Vec<(u32, Vec<String>)>,
+    cursor: usize,
+}
 
 #[derive(Resource, Default)]
 pub struct Witness {
@@ -49,12 +59,28 @@ pub struct Witness {
     pub done: bool,
 }
 
-fn step_and_check(mut world: ResMut<DuelWorld>, mut witness: ResMut<Witness>) {
+fn apply_due(run: &mut NativeRun, now: u32) -> Result<(), String> {
+    while run.cursor < run.commands.len() {
+        let (tick, tokens) = &run.commands[run.cursor];
+        if *tick < now {
+            return Err(format!("command at tick {tick} arrived after tick {now}"));
+        }
+        if *tick != now {
+            break;
+        }
+        apply_replay_command(&mut run.world, tokens).map_err(|e| format!("tick {now}: {e}"))?;
+        run.cursor += 1;
+    }
+    Ok(())
+}
+
+fn step_and_check(mut run: ResMut<NativeRun>, mut witness: ResMut<Witness>) {
     if witness.done {
         return;
     }
     let started = Instant::now();
-    if let Err(e) = world.step(&[]) {
+    let now = run.world.ticks;
+    if let Err(e) = apply_due(&mut run, now).and_then(|()| Engine::tick(&mut run.world, &[])) {
         witness.error = Some(e);
         witness.done = true;
         return;
@@ -62,7 +88,8 @@ fn step_and_check(mut world: ResMut<DuelWorld>, mut witness: ResMut<Witness>) {
     let ms = started.elapsed().as_secs_f64() * 1000.0;
     witness.step_ms_total += ms;
     witness.step_ms_max = witness.step_ms_max.max(ms);
-    let (tick, hash) = world.hash();
+    let tick = run.world.ticks;
+    let hash = state_hash(&run.world);
     witness.checked += 1;
     match witness.oracle.get(&tick).copied() {
         None => witness.missing += 1,
@@ -74,27 +101,25 @@ fn step_and_check(mut world: ResMut<DuelWorld>, mut witness: ResMut<Witness>) {
     }
 }
 
-pub fn load(rec: &Recording16) -> Result<DuelWorld, String> {
-    let mut sim = sim::load(rec.image, rec.unit_cap).map_err(|e| format!("load: {e:?}"))?;
-    if !sim.set_attr_rules_text(rec.rules) {
-        return Err("the rules text is refused".to_owned());
-    }
+pub fn load(rec: &Recording16) -> Result<NativeRun, String> {
     let recording = Recording::parse(rec.replay).map_err(|e| format!("parse: {e:?}"))?;
-    let player = Replayer::new(recording, &sim).map_err(|e| format!("start: {e:?}"))?;
-    Ok(DuelWorld { sim, player: Mutex::new(player) })
+    let world = load_native(rec.image, rec.rules, recording.header.max_units)?;
+    let commands: Vec<(u32, Vec<String>)> = recording.commands.iter().map(|c| (c.tick, c.tokens.clone())).collect();
+    let mut run = NativeRun { world, commands, cursor: 0 };
+    apply_due(&mut run, 0)?;
+    Ok(run)
 }
 
 pub fn run(rec: &Recording16) -> Result<Witness, String> {
-    let world = load(rec)?;
-    let rows = parse_hashes(rec.hashes)?;
-    let start_ok = rows.first().is_some_and(|&(t, h)| t == 0 && h == world.hash().1);
-    let last = rows.last().map(|&(t, _)| t).ok_or("no oracle rows")?;
-    let oracle: BTreeMap<u32, u64> = rows.into_iter().collect();
+    let run = load(rec)?;
+    let oracle = parse_oracle(rec.hashes)?;
+    let last = *oracle.keys().last().ok_or("no oracle rows")?;
+    let start_ok = oracle.get(&0).is_some_and(|&h| h == state_hash(&run.world));
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / TICK_HZ)))
         .insert_resource(Time::<Fixed>::from_hz(TICK_HZ))
-        .insert_resource(world)
+        .insert_resource(run)
         .insert_resource(Witness { oracle, last, ..default() })
         .add_systems(FixedUpdate, step_and_check);
     let mut updates = 0u32;
@@ -120,7 +145,9 @@ pub fn run_all() -> i32 {
                 for (t, got, want) in w.mismatches.iter().take(5) {
                     println!("  tick {t}: {got:016x} vs oracle {want:016x}");
                 }
-                if !ok { code = 1; }
+                if !ok {
+                    code = 1;
+                }
             }
             Err(e) => {
                 println!("S1 {} FAIL {e}", rec.name);
