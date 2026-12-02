@@ -60,7 +60,7 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
     let mut h = Fnv::new(trace);
     h.at("cat_digest_cap_as_u64");
     h.u64s(&[w.cat_digest, w.cap as u64]);
-    h.at("u8_from_abil_on_u8_from_fog");
+    h.at("abil_on_as_u8_fog_as_u8");
     h.bytes(&[u8::from(w.abil_on), u8::from(w.fog)]);
     h.at("pool_bytes_paths");
     h.bytes(&pool_bytes(&w.paths));
