@@ -357,3 +357,11 @@ Pins: root Cargo.toml sim and replay stay until src/games/duel_routes, src/s1.rs
 - The draft is scenarios/moba/draft.lua (1049 lines: modes, claims, cards, picks) with draft_data.lua (30) and bots.lua and bot_lib.lua (362). Porting it is the fix; the moba bot match is the test.
 - Fixed this step: the spell validator accepts unknown kinds as the sim does (the moba image loads); the bot match runs on testdata/moba.
 - Open: port the draft (hero pick, hero spawn at the seat's start, Start to begin), then rerun the bot match: seats with units and accepted orders.
+
+## Draft and bot match (oscraft side, 2026-12-02 07:32)
+
+- Pushed (873114d): the hero list (draft_data.rs, generated from draft_data.lua) and the free-pick draw and seat pick (draft.rs: spawn the hero at the seat's start and enrol it, as heroes.lua's seat_pick does). Bots draw a free hero each. The harness does this after lobby start.
+- Fixed: BotWorld::is_hero was a name check; the Lua's units.is_hero is game.is_attributed, now the same.
+- Result: bot-filled match on the moba image: 9 bot seats with heroes, 30080 accepted orders, deterministic (engine-check PASS).
+- Not ported: the draft modes (captains mode, captains draft, random, single, reverse: draft.lua, about 1050 lines), the claim window, the timers and the panels. The bot path uses the free pick only. The lobby wiring is in the harness, not in bevy's lobby (fill_with_bots does not yet draw heroes).
+- Next: the duel_routes and s1 move, the pins, and deleting rust/.
