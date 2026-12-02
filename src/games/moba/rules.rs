@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::engine::replay_commands::Command;
 use crate::engine::world::EngineWorld;
 
-use super::{clock, unit_rules};
+use super::{clock, item_forms, unit_rules};
 
 pub const TICKS_PER_SECOND: i64 = 16;
 
@@ -28,6 +28,7 @@ pub struct MobaRules {
     pub issued: Vec<String>,
     pub applied: BTreeMap<usize, Record>,
     pub seen: BTreeSet<usize>,
+    pub unported: Vec<String>,
 }
 
 impl MobaRules {
@@ -63,6 +64,7 @@ impl MobaRules {
         self.issued.clear();
         self.observe(w);
         clock::on_tick(self, w);
+        item_forms::on_tick(self, w);
         unit_rules::on_tick(self, w);
     }
 }

@@ -20,6 +20,7 @@ pub struct Report {
     pub checkpoints: usize,
     pub hash_mismatch: Option<(u32, u64, u64)>,
     pub command_mismatch: Option<(u32, usize, Option<String>, Option<String>)>,
+    pub unported: Vec<String>,
 }
 
 fn dump_trace(world: &EngineWorld, tick: u32) {
@@ -76,6 +77,7 @@ pub fn run() -> Result<Report, String> {
             break;
         }
     }
+    report.unported = rules.unported.clone();
     Ok(report)
 }
 
@@ -86,6 +88,9 @@ pub fn run_all() -> i32 {
             println!("MOBA {} ticks {} checkpoints {}", if pass { "PASS" } else { "FAIL" }, report.ticks, report.checkpoints);
             if let Some((t, got, want)) = report.hash_mismatch {
                 println!("  hash tick {t}: {got:016x} vs oracle {want:016x}");
+            }
+            for note in &report.unported {
+                println!("  unported: {note}");
             }
             if let Some((t, index, issued, recorded)) = report.command_mismatch {
                 println!("  first command difference tick {t} index {index}: issued {issued:?} recorded {recorded:?}");
