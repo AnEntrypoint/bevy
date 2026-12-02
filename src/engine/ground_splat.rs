@@ -327,13 +327,13 @@ mod tests {
 
     #[test]
     fn a_dirt_patch_of_ten_cells_is_kept() {
-        let mut grid = flat(8, 8, 0);
+        let mut grid = flat(20, 20, 0);
         for i in 0..10 { grid.tiles[i] = 3; }
         let map = control_map(&grid);
         let inside = map.data[0][1];
-        let outside = map.data[7 * 8 + 7][1];
+        let outside = map.data[19 * 20 + 19][1];
         assert!(inside > 0, "a kept dirt patch carries dirt weight at its cells, got {inside}");
-        assert_eq!(outside, 0, "a far cell away from any kept dirt has no dirt weight");
+        assert_eq!(outside, 0, "a cell beyond the two box passes' reach (16 cells) has no dirt weight");
     }
 
     #[test]
