@@ -107,6 +107,6 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
     }
     for (u, pct) in changes {
         rules.protection.sent.insert(u, pct);
-        rules.emit(w, Command::Reduction { unit: u as u32, pct: pct as u8 });
+        rules.queued.push(Command::Reduction { unit: u as u32, pct: pct as u8 });
     }
 }
