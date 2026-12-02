@@ -21,6 +21,8 @@ pub struct Report {
     pub ticks: u32,
     pub hash_mismatch: Option<(u32, u64, u64)>,
     pub command_mismatch: Option<(u32, Vec<String>, Vec<String>)>,
+    pub diagnostic: String,
+    pub first_diff: String,
 }
 
 pub fn run() -> Result<Report, String> {
@@ -48,17 +50,22 @@ pub fn run() -> Result<Report, String> {
         for tokens in inputs.get(&t).into_iter().flatten() {
             apply_replay_command(&mut world, tokens).map_err(|e| format!("tick {t}: {e}"))?;
         }
+        Engine::tick(&mut world, &[]).map_err(|e| format!("tick {t}: {e}"))?;
         rules.on_tick(&mut world);
         let want = recorded.get(&(t + 1)).cloned().unwrap_or_default();
+        if t + 1 == 1 {
+            report.first_diff = first_difference(&rules.issued, &want);
+        }
         if rules.issued != want && report.command_mismatch.is_none() {
             report.command_mismatch = Some((t + 1, rules.issued.clone(), want));
+            report.diagnostic = super::harvest::describe(&world);
         }
-        Engine::tick(&mut world, &[]).map_err(|e| format!("tick {t}: {e}"))?;
         report.ticks = t + 1;
         let got = state_hash(&world);
         if let Some(&want) = oracle.get(&(t + 1)) {
             if want != got && report.hash_mismatch.is_none() {
                 report.hash_mismatch = Some((t + 1, got, want));
+                dump_trace(&world);
             }
         }
         if report.hash_mismatch.is_some() {
@@ -66,6 +73,24 @@ pub fn run() -> Result<Report, String> {
         }
     }
     Ok(report)
+}
+
+fn first_difference(issued: &[String], want: &[String]) -> String {
+    let n = issued.len().max(want.len());
+    match (0..n).find(|&i| issued.get(i) != want.get(i)) {
+        None => format!("tick 1 commands: issued {} recorded {} first difference: none", issued.len(), want.len()),
+        Some(i) => format!("tick 1 commands: issued {} recorded {} first difference index {i}: issued {:?} recorded {:?}", issued.len(), want.len(), issued.get(i), want.get(i)),
+    }
+}
+
+fn dump_trace(world: &EngineWorld) {
+    let Ok(path) = std::env::var("DUEL_TRACE_OUT") else { return };
+    let mut out = String::new();
+    for (label, bytes) in crate::engine::hash::state_hash_trace(world) {
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        out.push_str(&format!("{label}\t{hex}\n"));
+    }
+    let _ = std::fs::write(path, out);
 }
 
 pub fn run_all() -> i32 {
@@ -76,9 +101,11 @@ pub fn run_all() -> i32 {
             if let Some((t, got, want)) = report.hash_mismatch {
                 println!("  hash tick {t}: {got:016x} vs oracle {want:016x}");
             }
+            println!("  {}", report.first_diff);
             if let Some((t, got, want)) = report.command_mismatch {
                 println!("  commands tick {t}: issued {got:?} vs recorded {want:?}");
             }
+            print!("{}", report.diagnostic);
             i32::from(!pass)
         }
         Err(e) => {

@@ -48,7 +48,7 @@ enum Role {
     Producer,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {
     Actor,
     Mineral,
@@ -341,4 +341,33 @@ pub fn on_tick(rules: &mut Rules, w: &mut EngineWorld) {
         state.trips.insert(u, t);
     }
     rules.harvest = state;
+}
+
+pub fn describe(w: &EngineWorld) -> String {
+    let mut out = String::new();
+    let ctx = survey(w);
+    for u in units_of(w, None) {
+        let class = class_of(w, u);
+        let kind_name = usize::try_from(w.type_of[u]).ok().and_then(|k| w.cat.units.get(k)).map(|d| w.cat.name(d.name).to_owned()).unwrap_or_default();
+        out.push_str(&format!(
+            "unit {u} {kind_name} player {} class {:?} kind {} pos ({:.2},{:.2}) amount {} radius {}\n",
+            w.player[u],
+            class,
+            w.kind[u],
+            f64::from(w.pos_x[u]) / 65536.0,
+            f64::from(w.pos_y[u]) / 65536.0,
+            w.amount[u],
+            w.radius[u],
+        ));
+    }
+    for &u in &ctx.workers {
+        let here = position(w, u);
+        let mut seen: Vec<(i64, usize)> = ctx.res.iter().enumerate().map(|(i, e)| (dist2(here, (e.x, e.y)), i)).collect();
+        seen.sort();
+        for (d2, i) in seen.iter().take(4) {
+            let e = &ctx.res[*i];
+            out.push_str(&format!("worker {u} -> resource {} at ({:.2},{:.2}) gas {} dist {:.3} usable {}\n", e.id, e.x as f64 / 65536.0, e.y as f64 / 65536.0, e.gas, (*d2 as f64).sqrt() / 65536.0, usable(w, &ctx, w.player[u], e)));
+        }
+    }
+    out
 }
