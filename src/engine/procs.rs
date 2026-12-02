@@ -115,6 +115,28 @@ fn run_effects(w: &mut EngineWorld, caster: usize, ai: usize, x: i32, y: i32, ta
     }
 }
 
+pub fn tick_auras(w: &mut EngineWorld, i: usize) {
+    for (ai, slot) in passive_sources(w, i) {
+        if cooldown(w, slot) > 0 {
+            continue;
+        }
+        let ext = ext_of(w, ai);
+        if ext.flags & FLAG_AURA == 0 {
+            continue;
+        }
+        let ability = w.cat.abilities[ai];
+        if let Slot::Ability(idx) = slot {
+            if ability.skill.is_some() && w.abil_rank[idx] == 0 {
+                continue;
+            }
+        }
+        let period = w.ability_field(i, ai, SCALED_PERIOD, ext.period).max(1);
+        set_cooldown(w, slot, period);
+        let (x, y) = (w.pos_x[i], w.pos_y[i]);
+        let _ = run_effects(w, i, ai, x, y, i as i32);
+    }
+}
+
 pub fn hit_procs(w: &mut EngineWorld, attacker: usize, victim: usize) -> Vec<Unhandled> {
     w.spell.hits_made[attacker] += 1;
     let mut out = run_procs(w, attacker, victim, FLAG_PROC_ATTACK, victim as i32);

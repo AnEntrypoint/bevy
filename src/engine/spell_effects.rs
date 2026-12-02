@@ -344,6 +344,7 @@ impl EngineWorld {
                 self.execute_effect(caster, eff, target);
                 None
             }
+            K_AOE => self.aoe_effect(caster, eff, tx, ty),
             other => Some(Unhandled::OtherModule(other)),
         }
     }
@@ -390,5 +391,71 @@ mod tests {
     fn the_attack_bit_shifts_past_the_kind_bits() {
         assert_eq!(SPELL_ATTACK_SHIFT, 2);
         assert_eq!(MAX_PLAYERS, 16);
+    }
+}
+
+impl EngineWorld {
+    pub(crate) fn aoe_effect(&mut self, caster: usize, eff: Effect, tx: i32, ty: i32) -> Option<Unhandled> {
+        let ai = self.spell.cur_ai.max(0) as usize;
+        let first = self.spell.cur_eff.max(0) as usize;
+        let Some(ab) = self.cat.abilities.get(ai).copied() else { return None };
+        let n = eff.p2.max(0) as usize;
+        let inners: Vec<(usize, Effect)> = (1..=n).filter_map(|e| self.cat.effects.get(ab.effect_first as usize + first + e).copied().map(|eff| (first + e, eff))).collect();
+        if eff.p1 & 16 != 0 {
+            let (x, y) = (self.pos_x[caster], self.pos_y[caster]);
+            for (index, inner) in inners {
+                self.spell.cur_eff = index as i32;
+                if let Some(u) = self.spell_effect(caster, inner, x, y, caster as i32) {
+                    return Some(u);
+                }
+            }
+            return None;
+        }
+        if eff.p1 & 8 != 0 || (eff.p3 as u32) & !0xFFF != 0 {
+            return Some(Unhandled::OtherModule(eff.kind));
+        }
+        let (cx, cy) = if eff.p1 & 4 != 0 { (self.pos_x[caster], self.pos_y[caster]) } else { (tx, ty) };
+        let radius = fixed::from_milli(eff.p0) as i64;
+        let land_only = eff.p1 & 1 != 0;
+        let p = self.player[caster];
+        let wanted = (eff.p3 as u32) & 0xFFF;
+        let structure: u32 = 1 << 6;
+        let mut picked: Vec<usize> = Vec::new();
+        for j in 0..self.n {
+            if picked.len() >= AOE_CAP {
+                break;
+            }
+            if self.alive[j] == 0 {
+                continue;
+            }
+            let (dx, dy) = ((self.pos_x[j] - cx) as i64, (self.pos_y[j] - cy) as i64);
+            if dx * dx + dy * dy > radius * radius {
+                continue;
+            }
+            let friend = !self.hostile_players(p, self.player[j]);
+            let team_ok = match eff.p1 & 3 {
+                0 => !friend,
+                1 => friend,
+                2 => friend && j != caster,
+                _ => true,
+            };
+            let kind_ok = if wanted == 0 { self.filter[j] & structure == 0 } else { self.filter[j] & wanted == wanted };
+            let airborne = self.flying[j] != 0;
+            if !team_ok || !kind_ok || (land_only && airborne) || self.turned_away(caster, j) {
+                continue;
+            }
+            picked.push(j);
+        }
+        let mut first_unhandled = None;
+        for j in picked {
+            let (x, y) = (self.pos_x[j], self.pos_y[j]);
+            for &(index, inner) in &inners {
+                self.spell.cur_eff = index as i32;
+                if let Some(u) = self.spell_effect(caster, inner, x, y, j as i32) {
+                    first_unhandled.get_or_insert(u);
+                }
+            }
+        }
+        first_unhandled
     }
 }

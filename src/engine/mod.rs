@@ -33,6 +33,7 @@ pub mod orders;
 pub mod movement_avian;
 pub mod economy;
 pub mod spell_runtime;
+pub mod procs;
 pub mod spell_effects;
 pub mod healers;
 pub mod projectiles;

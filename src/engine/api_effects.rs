@@ -221,7 +221,7 @@ impl EngineWorld {
         (self.spell.upg[unit] >> cond) & 1 != 0
     }
 
-    fn ability_field(&self, caster: usize, ai: usize, which: u8, base: i32) -> i32 {
+    pub(crate) fn ability_field(&self, caster: usize, ai: usize, which: u8, base: i32) -> i32 {
         let Some(ext) = self.cat.ext.get(ai) else { return base };
         let rank = self.rank_of(caster, ai).clamp(1, SKILL_RANKS) - 1;
         let scaled_code = match which { MOD_RANGE => Some(SCALED_CAST_RANGE), SCALED_PERIOD | SCALED_CHANCE => Some(which), _ => None };
@@ -238,7 +238,7 @@ impl EngineWorld {
         v
     }
 
-    fn cast_costs(&self, caster: usize, ai: usize, energy: i32, cooldown: i32) -> (i32, i32) {
+    pub(crate) fn cast_costs(&self, caster: usize, ai: usize, energy: i32, cooldown: i32) -> (i32, i32) {
         let energy = self.ability_field(caster, ai, MOD_ENERGY, energy).max(0);
         let cooldown = self.ability_field(caster, ai, MOD_COOLDOWN, cooldown).max(0);
         let cdr = i64::from(status::bounded_stat(self, caster, S_CDR));

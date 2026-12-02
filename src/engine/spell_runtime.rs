@@ -141,6 +141,7 @@ impl EngineWorld {
             }
             self.tick_tmods(i);
             self.tick_dots(i, hooks);
+            super::procs::tick_auras(self, i);
         }
     }
 }
