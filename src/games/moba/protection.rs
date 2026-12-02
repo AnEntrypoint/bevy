@@ -100,8 +100,7 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
     for u in (0..w.n).filter(|&u| w.alive[u] != 0) {
         let fountain = if rules.protection.fountains.contains(&u) { 100 } else { 0 };
         let pct = chain_pct(&rules.protection, w, u).max(fountain);
-        let prev = rules.protection.sent.get(&u).copied().unwrap_or(0);
-        if prev != pct {
+        if rules.protection.sent.get(&u) != Some(&pct) {
             changes.push((u, pct));
         }
     }
