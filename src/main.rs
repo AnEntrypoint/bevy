@@ -1,4 +1,4 @@
-use bevy_jayzee::{engine, engine_check, net, s1, shell};
+use bevy_jayzee::{engine, engine_check, net, osdt_gen, s1, shell};
 #[cfg(test)]
 mod rts;
 #[cfg(test)]
@@ -157,6 +157,12 @@ fn main() {
     };
     match args.first().map(String::as_str) {
         Some("duel-s1") => std::process::exit(s1::run_all()),
+        Some("mapgen") => {
+            if let Err(error) = osdt_gen::cli(&args[1..]) {
+                eprintln!("{error:#}");
+                std::process::exit(1);
+            }
+        }
         Some("engine-check") => std::process::exit(engine_check::run_all()),
         Some("bench") => bench::run(number(1, 2000), number(2, 300)),
         Some("bench-phases") => bench::phases(number(1, 500), number(2, 300)),

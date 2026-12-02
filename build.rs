@@ -19,6 +19,9 @@ fn find_transcoder_headers() -> PathBuf {
 }
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32") {
+        return;
+    }
     let headers = find_transcoder_headers();
     println!("cargo:rerun-if-changed=native/basislz_ktx2.cpp");
     cc::Build::new()
