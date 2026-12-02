@@ -1,5 +1,6 @@
 pub mod camps;
 pub mod clock;
+pub mod early_speed;
 pub mod externals;
 pub mod item_forms;
 pub mod protection;

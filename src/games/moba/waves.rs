@@ -18,7 +18,7 @@ struct Lane {
     ranged: (i64, i64),
 }
 
-fn lanes_of(owner: u8) -> Option<[Lane; 3]> {
+pub(crate) fn lanes_of(owner: u8) -> Option<[Lane; 3]> {
     match owner {
         0 => Some([
             Lane { name: "top", route: 1, melee: (66750, 226500), ranged: (66250, 230250) },
@@ -91,8 +91,23 @@ pub struct State {
     pub barracks: Vec<Barracks>,
 }
 
-fn kind_name(w: &EngineWorld, u: usize) -> String {
+pub(crate) fn kind_name(w: &EngineWorld, u: usize) -> String {
     usize::try_from(w.type_of[u]).ok().and_then(|k| w.cat.units.get(k)).map(|d| w.cat.name(d.name).to_owned()).unwrap_or_default()
+}
+
+pub(crate) fn lane_of_spawn(owner: u8, x: i64, y: i64) -> Option<&'static str> {
+    let lanes = lanes_of(owner)?;
+    let mut best: Option<(&'static str, i64)> = None;
+    for lane in &lanes {
+        for (rx, ry) in [lane.melee, lane.ranged] {
+            let (dx, dy) = (i64::from(milli(rx)) - x, i64::from(milli(ry)) - y);
+            let d = dx * dx + dy * dy;
+            if best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((lane.name, d));
+            }
+        }
+    }
+    best.map(|(name, _)| name)
 }
 
 pub fn register(rules: &mut MobaRules, w: &EngineWorld, unit: usize) {
