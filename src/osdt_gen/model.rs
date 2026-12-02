@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use starlark::any::ProvidesStaticType;
 
-use super::format::{ITEM_COMPONENTS, ITEM_STAT_COUNT, NO_ABILITY};
+use super::format::{ITEM_COMPONENTS, ITEM_STAT_COUNT};
 
 #[derive(Clone, Copy, Debug)]
 pub struct EffectRaw {

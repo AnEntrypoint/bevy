@@ -6,7 +6,7 @@ use crate::engine::replay_commands::Command;
 use crate::engine::world::EngineWorld;
 
 use super::info;
-use super::rules::{alive, dist2, map_size, position, units_of, Rules, PLAYERS};
+use super::rules::{alive, dist2, position, units_of, Rules, PLAYERS};
 
 const GATHER_TICKS: i64 = 32;
 const DEPOSIT_TICKS: i64 = 8;

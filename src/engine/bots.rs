@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::inventory::INV_SLOTS;
-use super::world::{EngineWorld, ABILITY_SLOTS, MAX_PLAYERS};
+use super::world::{EngineWorld, ABILITY_SLOTS};
 
 pub const DECIDE_EVERY: u32 = 2;
 const CAST_EVERY: i64 = 16;

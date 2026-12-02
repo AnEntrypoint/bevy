@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::data::reader::Catalog;
 use super::data::types::{Prereq, Research, Unit, NO_INDEX};
-use super::fixed;
 use super::units::{Owner, Position, ResearchJob, Train};
 
 pub const MAX_PLAYERS: usize = 16;

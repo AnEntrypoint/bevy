@@ -129,7 +129,9 @@ impl EngineWorld {
         let (vx, vy) = self.separation(i);
         self.vel_x[i] = vx;
         self.vel_y[i] = vy;
-        self.integrate(i);
+        if self.integrate(i).is_err() {
+            self.refuse(super::refusal::Refusal::CellFull);
+        }
     }
 
     pub fn steer(&mut self, i: usize, speed: i32, hand_destination: bool, field_dir: Option<(i32, i32)>) {

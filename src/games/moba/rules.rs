@@ -1,0 +1,68 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::engine::replay_commands::Command;
+use crate::engine::world::EngineWorld;
+
+use super::{clock, unit_rules};
+
+pub const TICKS_PER_SECOND: i64 = 16;
+
+pub fn rule(w: &EngineWorld, key: &str) -> i64 {
+    i64::from(w.attributed.rule(key).unwrap_or_else(|| panic!("rule missing from the scenario's rules file: {key}")))
+}
+
+#[derive(Clone, Default)]
+pub struct Record {
+    pub turn: bool,
+    pub armour: Option<i64>,
+    pub magic: Option<i64>,
+    pub damage: Option<i64>,
+    pub response: Option<i64>,
+    pub floor: Option<i64>,
+    pub cap: Option<i64>,
+    pub miss: Option<i64>,
+}
+
+#[derive(Default)]
+pub struct MobaRules {
+    pub issued: Vec<String>,
+    pub applied: BTreeMap<usize, Record>,
+    pub seen: BTreeSet<usize>,
+}
+
+impl MobaRules {
+    pub fn emit(&mut self, w: &mut EngineWorld, cmd: Command) {
+        self.issued.push(cmd.encode());
+        cmd.apply(w);
+    }
+
+    pub fn on_spawned(&mut self, w: &mut EngineWorld, unit: usize) {
+        let mut rec = Record::default();
+        unit_rules::apply_turn_rate(self, w, unit, &mut rec);
+        self.applied.insert(unit, rec);
+    }
+
+    pub fn on_died(&mut self, unit: usize) {
+        self.applied.remove(&unit);
+    }
+
+    pub fn observe(&mut self, w: &mut EngineWorld) {
+        let now: BTreeSet<usize> = (0..w.n).filter(|&u| w.alive[u] != 0).collect();
+        let gone: Vec<usize> = self.seen.difference(&now).copied().collect();
+        for u in gone {
+            self.on_died(u);
+        }
+        let fresh: Vec<usize> = now.difference(&self.seen).copied().collect();
+        for u in fresh {
+            self.on_spawned(w, u);
+        }
+        self.seen = now;
+    }
+
+    pub fn on_tick(&mut self, w: &mut EngineWorld) {
+        self.issued.clear();
+        self.observe(w);
+        clock::on_tick(self, w);
+        unit_rules::on_tick(self, w);
+    }
+}

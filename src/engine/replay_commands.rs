@@ -431,7 +431,7 @@ impl Command {
             Command::Order { unit, x, y } => { w.order(*unit, *x, *y); true }
             Command::Hold { unit } => w.issue_order_kind(*unit, ORDER_HOLD, 0, 0).is_ok(),
             Command::Kind { unit, kind, x, y } => w.issue_order_kind(*unit, *kind, *x, *y).is_ok(),
-            Command::OrderAll { player, x, y } => { w.order_all(*player, *x, *y); true }
+            Command::OrderAll { player, x, y } => w.order_all(*player, *x, *y).is_ok(),
             Command::Attack { unit, target } => w.order_attack_or_approach(*unit, *target).is_ok(),
             Command::Cast { unit, slot, target, x, y } => w.cast_ability(*unit, *slot, *target, *x, *y),
             Command::SkillUp { unit, slot } => w.rank_up(*unit, *slot).is_ok(),

@@ -8,7 +8,7 @@ use super::spell::{K_ATTACK, K_DAMAGE_BY, K_DISPLACE, K_DOT, K_EXECUTE, K_ITEM_F
 use super::status::{self, BLIND, DEATH_PREVENTION, PHYSICAL_IMMUNE};
 use super::world::STATUS_KINDS;
 use super::spell_runtime::{SpellHooks, SLOW_NONE};
-use super::world::{EngineWorld, MAX_PLAYERS};
+use super::world::EngineWorld;
 
 pub const SPELL_ATTACK_SHIFT: i32 = 2;
 pub const AOE_CAP: usize = 2048;
