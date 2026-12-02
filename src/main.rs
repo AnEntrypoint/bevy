@@ -157,6 +157,7 @@ fn main() {
     };
     match args.first().map(String::as_str) {
         Some("duel-s1") => std::process::exit(s1::run_all()),
+        Some("duel-routes") => std::process::exit(bevy_jayzee::games::duel_routes::witness::run_all()),
         Some("mapgen") => {
             if let Err(error) = osdt_gen::cli(&args[1..]) {
                 eprintln!("{error:#}");
