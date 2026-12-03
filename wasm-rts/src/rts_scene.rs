@@ -358,7 +358,7 @@ fn bake_ground(
         let baked = ground_splat::bake(&control.0, four, GROUND_RES, GROUND_UV_PER_CELL, (MAP_WIDTH as f64, MAP_DEPTH as f64));
         (baked, (MAP_WIDTH as u32 * GROUND_RES as u32, MAP_DEPTH as u32 * GROUND_RES as u32))
     };
-    let image = Image::new(Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 }, TextureDimension::D2, baked, TextureFormat::Rgba8Unorm, RenderAssetUsages::default());
+    let image = Image::new(Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 }, TextureDimension::D2, baked, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     let texture = images.add(image);
     if let Some(mut material) = materials.get_mut(&ground.0) { material.base_color_texture = Some(texture); }
     baked_flag.0 = true;
