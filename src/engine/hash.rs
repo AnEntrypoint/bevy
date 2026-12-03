@@ -86,15 +86,10 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
     h.at("log_y_log_len");
     h.i32s(&log.order_y[..log.order_len]);
     let s = &w.spell;
-    for table in [
-        &s.upg, &s.smod, &s.applied, &s.tmod_code, &s.tmod_amt, &s.tmod_left, &s.tmod_key, &s.dot_src, &s.dot_key,
-        &s.dot_amt, &s.dot_period, &s.dot_left, &s.dot_next, &s.dot_type, &s.zone_left, &s.zone_caster, &s.zone_ai,
-        &s.zone_x, &s.zone_y, &s.zone_period, &s.zone_next, &s.zone_delay, &s.zone_rank, &s.zone_follow, &s.charge_n,
-        &s.charge_t, &s.chain_left, &s.chain_caster, &s.chain_cur, &s.chain_prev, &s.chain_dmg, &s.chain_radius,
-        &s.chain_type, &s.chain_wait, &s.chain_delay, &s.ill_out, &s.ill_in, &s.taunter, &s.hex_speed, &s.hits_taken,
-        &s.hits_made, &s.status_flags, &s.stat_bounds, &s.disp_left, &s.disp_vx, &s.disp_vy, &s.blind_pct,
+    for (name, table) in [
+        ("upg", &s.upg), ("smod", &s.smod), ("applied", &s.applied), ("tmod_code", &s.tmod_code), ("tmod_amt", &s.tmod_amt), ("tmod_left", &s.tmod_left), ("tmod_key", &s.tmod_key), ("dot_src", &s.dot_src), ("dot_key", &s.dot_key), ("dot_amt", &s.dot_amt), ("dot_period", &s.dot_period), ("dot_left", &s.dot_left), ("dot_next", &s.dot_next), ("dot_type", &s.dot_type), ("zone_left", &s.zone_left), ("zone_caster", &s.zone_caster), ("zone_ai", &s.zone_ai), ("zone_x", &s.zone_x), ("zone_y", &s.zone_y), ("zone_period", &s.zone_period), ("zone_next", &s.zone_next), ("zone_delay", &s.zone_delay), ("zone_rank", &s.zone_rank), ("zone_follow", &s.zone_follow), ("charge_n", &s.charge_n), ("charge_t", &s.charge_t), ("chain_left", &s.chain_left), ("chain_caster", &s.chain_caster), ("chain_cur", &s.chain_cur), ("chain_prev", &s.chain_prev), ("chain_dmg", &s.chain_dmg), ("chain_radius", &s.chain_radius), ("chain_type", &s.chain_type), ("chain_wait", &s.chain_wait), ("chain_delay", &s.chain_delay), ("ill_out", &s.ill_out), ("ill_in", &s.ill_in), ("taunter", &s.taunter), ("hex_speed", &s.hex_speed), ("hits_taken", &s.hits_taken), ("hits_made", &s.hits_made), ("status_flags", &s.status_flags), ("stat_bounds", &s.stat_bounds), ("disp_left", &s.disp_left), ("disp_vx", &s.disp_vx), ("disp_vy", &s.disp_vy), ("blind_pct", &s.blind_pct),
     ] {
-        h.at("table");
+        h.at(name);
         h.i32s(table);
     }
     h.at("last_hit");
