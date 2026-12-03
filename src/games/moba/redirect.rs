@@ -34,6 +34,7 @@ pub struct State {
     pub seen: BTreeMap<usize, i32>,
     pub holds: BTreeMap<usize, (usize, i64)>,
     pub redirected: BTreeMap<usize, Entry>,
+    pub auto: BTreeMap<usize, i32>,
 }
 
 fn alive(w: &EngineWorld, i: i32) -> bool {
@@ -48,7 +49,7 @@ fn hold_active(rules: &MobaRules, w: &EngineWorld, victim: usize, now: i64) -> b
     rules.redirect.holds.get(&victim).is_some_and(|&(holder, until)| now < until && alive(w, holder as i32))
 }
 
-fn aggro_redirect(rules: &mut MobaRules, w: &mut EngineWorld, attacker: usize, victim: usize) {
+pub(crate) fn aggro_redirect(rules: &mut MobaRules, w: &mut EngineWorld, attacker: usize, victim: usize) {
     if attacker == victim || rule(w, "aggro_priority") != 1 {
         return;
     }
@@ -111,7 +112,7 @@ pub fn note_attack_order(rules: &mut MobaRules, w: &mut EngineWorld, hero: usize
     let ordered = w.attack_order[hero];
     let previous = rules.redirect.seen.get(&hero).copied().unwrap_or(NO_UNIT);
     rules.redirect.seen.insert(hero, ordered);
-    if ordered < 0 || ordered == previous {
+    if ordered < 0 || ordered == previous || rules.redirect.auto.get(&hero) == Some(&ordered) {
         return;
     }
     let j = ordered as usize;

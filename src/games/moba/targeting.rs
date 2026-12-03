@@ -17,6 +17,31 @@ const PLAIN_KIND: u8 = 0;
 const FINISH_PERCENT: i64 = 25;
 const AGGRO_PRIORITY: &str = "aggro_priority";
 
+const ORDER_MOVE: u8 = 0;
+const FIX: i64 = 65536;
+
+pub fn on_hit(rules: &mut MobaRules, w: &mut EngineWorld, attacker: usize, victim: usize) {
+    redirect::aggro_redirect(rules, w, attacker, victim);
+}
+
+pub fn on_attacked(rules: &mut MobaRules, w: &EngineWorld, unit: usize) {
+    let kind = w.order_kind[unit];
+    let (dx, dy) = (i64::from(w.tgt_x[unit]) - i64::from(w.pos_x[unit]), i64::from(w.tgt_y[unit]) - i64::from(w.pos_y[unit]));
+    if kind == ORDER_MOVE && dx * dx + dy * dy > FIX * FIX {
+        return;
+    }
+    let mut best: Option<(usize, i64)> = None;
+    for (j, d2) in reach(w, unit, w.range_q[unit]) {
+        if best.is_none_or(|(_, bd)| d2 < bd) {
+            best = Some((j, d2));
+        }
+    }
+    if let Some((target, _)) = best {
+        rules.redirect.auto.insert(unit, target as i32);
+        rules.queued.push(Command::Attack { unit, target });
+    }
+}
+
 fn alive(w: &EngineWorld, u: i32) -> bool {
     usize::try_from(u).ok().is_some_and(|k| k < w.n && w.alive[k] != 0)
 }
@@ -162,9 +187,6 @@ fn strike_choice(rules: &mut MobaRules, w: &EngineWorld, unit: usize, priority: 
 
 pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
     let priority = rule(w, AGGRO_PRIORITY);
-    if !rules.unported.iter().any(|n| n == UNPORTED_HIT) {
-        rules.unported.push(UNPORTED_HIT.to_owned());
-    }
     redirect::settle_all(rules, w);
     for u in 0..w.n {
         if w.alive[u] == 0 {
@@ -187,4 +209,3 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
 
 const ORDER_ATTACK_MOVE: u8 = 2;
 const ORDER_PATROL: u8 = 3;
-const UNPORTED_HIT: &str = "targeting: on_hit (the hit-path aggro redirect) and on_attacked (the auto-attack order memory) need the engine's hit and attacked events, which the moba plugin does not see yet";

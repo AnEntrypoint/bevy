@@ -38,6 +38,7 @@ pub struct MobaRules {
     pub upgraded: BTreeMap<usize, i64>,
     pub upgraded_level: Option<i64>,
     pub redirect: super::redirect::State,
+    pub prev_hp: BTreeMap<usize, i32>,
     pub died_at: BTreeMap<usize, i64>,
     pub picked_at: BTreeMap<usize, i64>,
 }
@@ -77,9 +78,32 @@ impl MobaRules {
         self.seen = now;
     }
 
+    fn attacked_units(&mut self, w: &EngineWorld) -> Vec<usize> {
+        let mut out = Vec::new();
+        for u in 0..w.n {
+            let hp = w.hp[u];
+            if let Some(&prev) = self.prev_hp.get(&u) {
+                if hp < prev && w.alive[u] != 0 {
+                    out.push(u);
+                }
+            }
+            self.prev_hp.insert(u, hp);
+        }
+        out
+    }
+
     pub fn on_tick(&mut self, w: &mut EngineWorld) {
         self.issued.clear();
+        for hit in w.take_hits() {
+            if hit.attacker >= 0 {
+                targeting::on_hit(self, w, hit.attacker as usize, hit.victim as usize);
+            }
+        }
         self.observe(w);
+        let attacked = self.attacked_units(w);
+        for u in attacked {
+            targeting::on_attacked(self, w, u);
+        }
         for cmd in std::mem::take(&mut self.queued) {
             self.emit(w, cmd);
         }

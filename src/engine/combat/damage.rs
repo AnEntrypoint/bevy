@@ -103,6 +103,7 @@ impl super::super::world::EngineWorld {
         }
         let dealt = dmg.min(self.hp[j]).max(0);
         self.hp[j] = self.hp[j].wrapping_sub(dmg);
+        self.log_hit(attacker, j, dealt);
         let mut died = false;
         if self.hp[j] <= 0 {
             if self.alive[j] != 0 {
