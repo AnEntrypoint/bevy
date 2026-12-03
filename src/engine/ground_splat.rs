@@ -394,4 +394,14 @@ mod tests {
             assert!(sum <= 255 * 4, "channels stay in range");
         }
     }
+
+    #[test]
+    fn duel_variant_cells_in_the_committed_image() {
+        const IMAGE: &[u8] = include_bytes!("../../testdata/duel-routes/duel-routes.osdt");
+        let (cat, grid) = crate::engine::data::reader::parse(IMAGE).expect("the duel image loads");
+        let _ = cat;
+        let map = control_map(&grid);
+        let count = map.variant.iter().filter(|&&v| v > 0).count();
+        eprintln!("DUEL_VARIANT_CELLS {count} of {}", map.variant.len());
+    }
 }
