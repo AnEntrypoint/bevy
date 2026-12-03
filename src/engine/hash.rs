@@ -62,28 +62,28 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
     h.u64s(&[w.cat_digest, w.cap as u64]);
     h.at("abil_on_as_u8_fog_as_u8");
     h.bytes(&[u8::from(w.abil_on), u8::from(w.fog)]);
-    h.at("pool_bytes_paths");
+    h.at("pool");
     h.bytes(&pool_bytes(&w.paths));
     h.at("n_as_u64_head_as_u64_ticks_as_u64");
     h.u64s(&[w.n as u64, w.head as u64, w.ticks as u64]);
-    h.at("u8_from_night");
+    h.at("night_as_u8");
     h.bytes(&[u8::from(w.night)]);
     h.at("day_cycle");
     h.u32s(&w.day_cycle);
     h.at("rng");
     h.u64s(&[w.rng]);
     let log = &w.logs;
-    h.at("log_order_len_as_u64_log_order_dropped");
+    h.at("log_len_as_u64_log_dropped");
     h.u64s(&[log.order_len as u64, log.order_dropped]);
-    h.at("log_order_tick_log_order_len");
+    h.at("log_tick_log_len");
     h.u32s(&log.order_tick[..log.order_len]);
-    h.at("log_order_unit_log_order_len");
+    h.at("log_unit_log_len");
     h.i32s(&log.order_unit[..log.order_len]);
-    h.at("log_order_kind_log_order_len");
+    h.at("log_kind_log_len");
     h.bytes(&log.order_kind[..log.order_len]);
-    h.at("log_order_x_log_order_len");
+    h.at("log_x_log_len");
     h.i32s(&log.order_x[..log.order_len]);
-    h.at("log_order_y_log_order_len");
+    h.at("log_y_log_len");
     h.i32s(&log.order_y[..log.order_len]);
     let s = &w.spell;
     for table in [
@@ -123,13 +123,13 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
     h.u32s(&w.unit_deaths);
     h.at("unit_credits");
     h.u32s(&w.unit_credits);
-    h.at("hitters_id");
+    h.at("hitter_id");
     h.i32s(&w.hitters.id);
-    h.at("hitters_tick");
+    h.at("hitter_tick");
     h.u32s(&w.hitters.tick);
-    h.at("dest_id");
+    h.at("dests_id");
     h.bytes(&w.dest_id);
-    h.at("dest_step");
+    h.at("dests_step");
     h.bytes(&w.dest_step);
     h.at("aggro_target");
     h.i32s(&w.aggro.target);
@@ -370,7 +370,7 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
     h.bytes(&w.trig_death);
     h.at("trig_ready");
     h.bytes(&w.trig_ready);
-    h.at("winner");
+    h.at("std_slice_from_ref_winner");
     h.i32s(&[w.winner]);
     h.at("buff_kind");
     h.i32s(&w.buff_kind);
@@ -433,7 +433,7 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
     h.i32s(&w.seen_x);
     h.at("seen_y");
     h.i32s(&w.seen_y);
-    h.at("has_seer_map_u8_from");
+    h.at("has_seer_map_b_b_as_u8");
     h.bytes(&w.has_seer.map(u8::from));
     h.at("team");
     h.bytes(&w.team);
@@ -506,7 +506,7 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
     h.i32s(&w.attributed.gold);
     h.at("attributed_mana_max");
     h.i32s(&w.attributed.mana_max);
-    h.at("attr_bytes_attributed_rules_attributed_d");
+    h.at("crate_digest_attr_bytes_attributed_rules");
     h.bytes(&attr_bytes(&w.attributed.rules, &w.attributed.defs));
     let st = &w.stats;
     h.at("anon");
@@ -524,7 +524,7 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
         h.at("c_as_u64");
         h.u64s(&[c as u64]);
     }
-    h.at("stats_last_refusal_code");
+    h.at("stats_last_refusal_as_u8");
     h.bytes(&[w.stats.last_refusal.code()]);
     (h.h, h.trace.take().unwrap_or_default())
 }
