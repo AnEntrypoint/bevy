@@ -42,6 +42,10 @@ pub fn on_attacked(rules: &mut MobaRules, w: &EngineWorld, unit: usize) {
     }
 }
 
+pub(crate) fn hostile_pair(w: &EngineWorld, a: u8, b: u8) -> bool {
+    crate::engine::combat::targeting::hostile(w, a, b)
+}
+
 fn alive(w: &EngineWorld, u: i32) -> bool {
     usize::try_from(u).ok().is_some_and(|k| k < w.n && w.alive[k] != 0)
 }
