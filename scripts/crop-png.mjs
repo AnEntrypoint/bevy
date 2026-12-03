@@ -1,0 +1,13 @@
+import fs from 'node:fs';
+import zlib from 'node:zlib';
+import { decodePng } from '/workspace/oscraft/scripts/reference/png.mjs';
+const [src, dst, x0s, y0s, ws, hs] = process.argv.slice(2);
+const x0 = +x0s, y0 = +y0s, W = +ws, H = +hs;
+const im = decodePng(src);
+const crc = (() => { const t = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; }); return (b) => { let c = 0xffffffff; for (const v of b) c = t[(c ^ v) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }; })();
+const chunk = (type, data) => { const len = Buffer.alloc(4); len.writeUInt32BE(data.length); const td = Buffer.concat([Buffer.from(type), data]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]); };
+const raw = Buffer.alloc((W * 3 + 1) * H);
+for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) for (let c = 0; c < 3; c++) raw[y * (W * 3 + 1) + 1 + x * 3 + c] = im.rows[y0 + y][(x0 + x) * im.ch + c];
+const ih = Buffer.alloc(13); ih.writeUInt32BE(W, 0); ih.writeUInt32BE(H, 4); ih[8] = 8; ih[9] = 2;
+fs.writeFileSync(dst, Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), chunk('IHDR', ih), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]));
+console.log('CROP', dst, W, H);
