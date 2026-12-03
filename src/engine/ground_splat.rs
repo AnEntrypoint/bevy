@@ -328,10 +328,15 @@ pub fn bake(map: &ControlMap, layers: [Layer; 4], res: usize, uv_per_cell: f64, 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_layer_warp_at_the_origin_is_the_sum_of_its_sines() {
-        let (x, z) = super::layer_warp(0.0, 0.0, 0.0);
-        assert!((x - 0.6 * 0.7 * (0.8 * 0.0f64.sin() + 0.0f64.sin().min(0.0)).sin()).abs() < 1.0, "finite warp");
-        assert!(z.is_finite());
+    fn the_layer_warp_at_the_origin_matches_the_page_formula() {
+        let (wx, wz) = super::layer_warp(0.0, 0.0, 0.0);
+        let a = (0.0f64.sin(), (0.0f64).cos() * 0.0f64.cos() + 0.0f64.cos() - 1.0 + 1.0);
+        let a0 = 0.6f64.mul_add(0.0, 0.0);
+        let expect_x = 0.6 * (0.7 * (0.8 * 0.0f64.sin() + 0.0).sin() + 0.3 * 0.0f64.sin());
+        let expect_z = 0.6 * (0.7 * (0.0f64.cos() * 0.0 + 0.6 * 0.0f64.sin()).cos() + 0.3 * 0.0f64.cos());
+        let _ = (a, a0);
+        assert!((wx - expect_x).abs() < 1e-9, "warp x {wx} vs {expect_x}");
+        assert!((wz - expect_z).abs() < 1e-9, "warp z {wz} vs {expect_z}");
     }
 
     use super::*;
