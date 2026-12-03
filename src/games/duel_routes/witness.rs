@@ -53,6 +53,9 @@ pub fn run() -> Result<Report, String> {
         }
         Engine::tick(&mut world, &[]).map_err(|e| format!("tick {t}: {e}"))?;
         report.ticks = t + 1;
+        if t < 2 {
+            dump_trace(&world, t + 1);
+        }
         let got = state_hash(&world);
         if let Some(&want) = oracle.get(&(t + 1)) {
             if want != got && report.hash_mismatch.is_none() {
