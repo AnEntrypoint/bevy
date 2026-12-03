@@ -132,11 +132,8 @@ impl EngineWorld {
         self.tick_zones();
         for i in 0..self.n {
             if self.alive[i] == 0 {
-                for k in i * STAT_COUNT..(i + 1) * STAT_COUNT {
-                    self.spell.smod[k] = 0;
-                }
-                for k in i * TMOD_SLOTS..(i + 1) * TMOD_SLOTS {
-                    self.spell.tmod_code[k] = -1;
+                if self.spell.smod[i * STAT_COUNT..(i + 1) * STAT_COUNT].iter().any(|&v| v != 0) {
+                    crate::engine::spawn::clear_timed(self, i);
                 }
                 continue;
             }
