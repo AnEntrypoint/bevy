@@ -215,7 +215,7 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
         }
     }
     if w.ground.next != 0 {
-        h.at("ground_items_len_as_u64_u64_from_ground_");
+        h.at("ground_len_as_u64_ground_next_as_u64");
         h.u64s(&[w.ground.items.len() as u64, u64::from(w.ground.next)]);
         for g in &w.ground.items {
             h.at("g_id_g_kind_g_count_u32_from_g_owner");
@@ -262,7 +262,7 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
             h.i32s(&[o.x0, o.y0, o.w, o.h, o.prop]);
             h.at("o_until");
             h.u32s(&[o.until]);
-            h.at("u8_from_o_alive_u8_from_o_temp");
+            h.at("o_alive_as_u8_o_temp_as_u8");
             h.bytes(&[u8::from(o.alive), u8::from(o.temp)]);
         }
     }
