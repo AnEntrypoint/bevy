@@ -68,7 +68,7 @@ impl EngineWorld {
     }
 
     pub fn issue_order_kind(&mut self, i: usize, kind: u8, x: i32, y: i32) -> Result<(), Refusal> {
-        dispatch::issue_order_kind(self, &mut NativeHooks, i, kind, x, y)
+        dispatch::issue_order_kind(self, &mut NativeHooks, i, kind, x, y).map_err(|r| self.reject(r))
     }
 
     pub fn order_attack_or_approach(&mut self, i: usize, target: usize) -> Result<bool, Refusal> {

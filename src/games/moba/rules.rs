@@ -33,6 +33,7 @@ pub struct MobaRules {
     pub queued: Vec<Command>,
     pub waves: waves::State,
     pub camps_ready: bool,
+    pub economy_open: bool,
     pub protection: protection::State,
     pub early_next: usize,
     pub upgraded: BTreeMap<usize, i64>,
@@ -94,6 +95,10 @@ impl MobaRules {
 
     pub fn on_tick(&mut self, w: &mut EngineWorld) {
         self.issued.clear();
+        if !self.economy_open {
+            self.economy_open = true;
+            w.open_economy();
+        }
         for hit in w.take_hits() {
             if hit.attacker >= 0 {
                 targeting::on_hit(self, w, hit.attacker as usize, hit.victim as usize);

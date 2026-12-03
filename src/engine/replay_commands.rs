@@ -510,7 +510,7 @@ impl Command {
             Command::SpawnFor { player, kind, x, y } => w.spawn_for(*player, *kind, *x, *y).is_some(),
             Command::SetHeading { unit, heading } => w.set_heading(*unit, *heading),
             Command::TakeResource { unit, want } => { w.take_resource(*unit, *want); true }
-            Command::SetRespawnDelay { unit, delay_s } => w.set_respawn(*unit, *delay_s).is_ok(),
+            Command::SetRespawnDelay { unit, delay_s } => crate::engine::spawn_groups::set_respawn(w, *unit, *delay_s).is_ok(),
             Command::RespawnAs { unit, kind, heading } => {
                 let kind_ok = w.set_respawn_kind(*unit, *kind).is_ok();
                 let heading_ok = w.set_respawn_heading(*unit, *heading).is_ok();
