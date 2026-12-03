@@ -129,6 +129,8 @@ impl EngineWorld {
     }
 
     pub fn tick_spells(&mut self, hooks: &mut dyn SpellHooks) {
+        self.tick_chains();
+        self.tick_zones();
         for i in 0..self.n {
             if self.alive[i] == 0 {
                 for k in i * STAT_COUNT..(i + 1) * STAT_COUNT {

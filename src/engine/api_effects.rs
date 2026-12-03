@@ -213,7 +213,7 @@ impl EngineWorld {
         }
     }
 
-    fn ext_of(&self, ai: usize) -> AbilityExt {
+    pub(crate) fn ext_of(&self, ai: usize) -> AbilityExt {
         self.cat.ext.get(ai).copied().unwrap_or_default()
     }
 

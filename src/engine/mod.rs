@@ -2,6 +2,7 @@ pub mod aggro;
 pub mod bots;
 pub mod acquire;
 pub mod hits;
+pub mod zones;
 pub mod astar;
 pub mod chase;
 pub mod attributes;

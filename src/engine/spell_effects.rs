@@ -278,6 +278,16 @@ impl EngineWorld {
     pub fn spell_effect(&mut self, caster: usize, eff: Effect, tx: i32, ty: i32, target: i32) -> Option<Unhandled> {
         let recv = self.valid_unit(target).filter(|&j| self.alive[j] != 0);
         match eff.kind {
+            K_CHAIN => {
+                if let Some(j) = recv.filter(|&j| !self.turned_away(caster, j)) {
+                    self.chain_start(caster, j, eff);
+                }
+                None
+            }
+            K_ZONE => {
+                self.zone_start(caster, tx, ty, eff, target);
+                None
+            }
             K_DOT => {
                 if let Some(j) = recv.filter(|&j| !self.turned_away(caster, j)) {
                     self.dot_effect(caster, j, eff);

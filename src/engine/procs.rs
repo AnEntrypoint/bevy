@@ -104,7 +104,7 @@ pub fn run_procs(w: &mut EngineWorld, owner: usize, other: usize, flag: u16, tar
     unhandled
 }
 
-fn run_effects(w: &mut EngineWorld, caster: usize, ai: usize, x: i32, y: i32, target: i32) -> Vec<Unhandled> {
+pub(crate) fn run_effects(w: &mut EngineWorld, caster: usize, ai: usize, x: i32, y: i32, target: i32) -> Vec<Unhandled> {
     if caster < w.n && w.alive[caster] == 0 {
         w.alive[caster] = 1;
         let out = w.apply_effects(caster, ai, x, y, target);
