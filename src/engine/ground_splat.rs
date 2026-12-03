@@ -10,6 +10,8 @@ const RAMP_SPAN: i64 = 4;
 const DIRT_MIN_GROUP: usize = 10;
 const CRACKED_ROCK_SHARE: f64 = 0.42;
 const WATER_ROCK_WET_LO: f64 = 0.9;
+const SHADE: [f64; 3] = [0.42, 0.68, 1.3];
+const SUN_UP: f64 = 0.8110803;
 const GRASS: usize = 0;
 const ROCK: usize = 3;
 pub const LAYER_TINTS: [[f64; 3]; 4] = [[0.5, 0.5, 0.5], [1.92, 1.36, 1.35], [1.0, 1.0, 1.0], [0.7, 0.7, 0.7]];
@@ -169,6 +171,10 @@ pub fn box_mean(w: usize, h: usize, values: &[f64]) -> Vec<f64> {
     out
 }
 
+pub fn shade_on_flat_ground() -> f64 {
+    SHADE[2] * (SHADE[0] + SHADE[1] * SUN_UP)
+}
+
 fn ease_step(t: f64) -> f64 {
     let c = t.clamp(0.0, 1.0);
     c * c * (3.0 - 2.0 * c)
@@ -294,6 +300,8 @@ pub fn bake(map: &ControlMap, layers: [Layer; 4], res: usize, uv_per_cell: f64, 
             for c in 0..3 {
                 for k in 0..4 { colour[c] += weights[k] * layer_colour(k, c); }
             }
+            let lit = shade_on_flat_ground();
+            for c in 0..3 { colour[c] *= lit; }
             let o = (by * bw + bx) * 4;
             for c in 0..3 { out[o + c] = (colour[c] * 255.0).round().clamp(0.0, 255.0) as u8; }
         }
@@ -308,6 +316,12 @@ mod tests {
 
     fn flat(w: usize, h: usize, tile: u8) -> Grid {
         Grid { w, h, flags: vec![0; w * h], heights: vec![0; w * h], height_step: 1000, tiles: vec![tile; w * h] }
+    }
+
+    #[test]
+    fn the_page_lights_flat_ground_by_its_shade_factor() {
+        let lit = shade_on_flat_ground();
+        assert!((lit - 1.263).abs() < 0.002, "flat ground is lit by 1.3 * (0.42 + 0.68 * sun_up) = {lit}");
     }
 
     #[test]
