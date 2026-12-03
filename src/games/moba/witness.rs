@@ -12,7 +12,7 @@ const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
 const RULES: &str = include_str!("../../../testdata/moba/attr_rules.txt");
 const REPLAY: &str = include_str!("../../../testdata/moba/moba-mod-hosted.replay");
 
-const INPUT_CODES: [&str; 1] = ["ui"];
+const INPUT_CODES: [&str; 4] = ["ui", "ta", "tg", "tm"];
 
 #[derive(Debug, Default)]
 pub struct Report {
