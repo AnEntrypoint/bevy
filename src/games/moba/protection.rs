@@ -18,6 +18,9 @@ pub struct State {
     pub fountains: BTreeSet<usize>,
     pub sent: BTreeMap<usize, i64>,
     pub ticks: i64,
+    pub peak: BTreeMap<usize, i64>,
+    pub last_in: BTreeMap<usize, i64>,
+    pub healing: BTreeMap<usize, i32>,
 }
 
 fn kind_of(w: &EngineWorld, u: usize) -> String {
@@ -107,5 +110,67 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
     for (u, pct) in changes {
         rules.protection.sent.insert(u, pct);
         rules.queued.push(Command::Reduction { unit: u as u32, pct: pct as u8 });
+    }
+    if rules.protection.ticks % FOUNTAIN_EVERY == 0 {
+        fountain_heal(rules, w);
+    }
+}
+
+const FOUNTAIN_EVERY: i64 = 4;
+const FOUNTAIN_PCT: i64 = 4;
+const FOUNTAIN_GRACE: i64 = 40;
+const FIX: i64 = 65536;
+const PLAYERS: u8 = 16;
+const FOUNTAIN_RECT: [[i64; 4]; 2] = [[43500, 260500, 65500, 283000], [254500, 49000, 283500, 77500]];
+
+fn in_fountain(rect: [i64; 4], x: i32, y: i32) -> bool {
+    let to_q16 = |v: i64| v * FIX / 1000;
+    let (x, y) = (i64::from(x), i64::from(y));
+    x >= to_q16(rect[0]) && y >= to_q16(rect[1]) && x <= to_q16(rect[2]) && y <= to_q16(rect[3])
+}
+
+fn fountain_heal(rules: &mut MobaRules, w: &EngineWorld) {
+    let ticks = rules.protection.ticks;
+    let (team0, team1) = (w.team[0], w.team[1]);
+    let mut out: Vec<(usize, i32)> = Vec::new();
+    for p in 0..PLAYERS {
+        let team = w.team[usize::from(p)];
+        let rect = if team == team0 {
+            Some(FOUNTAIN_RECT[0])
+        } else if team == team1 {
+            Some(FOUNTAIN_RECT[1])
+        } else {
+            None
+        };
+        for u in 0..w.n {
+            if w.alive[u] == 0 || w.player[u] != p || crate::engine::combat::strike::is_structure(w, u) {
+                continue;
+            }
+            let hp = i64::from(w.hp[u]);
+            let peak = rules.protection.peak.entry(u).or_insert(0);
+            if hp > *peak {
+                *peak = hp;
+            }
+            let peak = *peak;
+            let mut want = 0;
+            if let Some(rect) = rect {
+                if in_fountain(rect, w.pos_x[u], w.pos_y[u]) {
+                    rules.protection.last_in.insert(u, ticks);
+                }
+                if let Some(&last) = rules.protection.last_in.get(&u) {
+                    if ticks - last <= FOUNTAIN_GRACE {
+                        want = (peak * FOUNTAIN_PCT / (FIX * 100)).max(1) as i32;
+                    }
+                }
+            }
+            let prev = rules.protection.healing.get(&u).copied().unwrap_or(0);
+            if prev != want {
+                rules.protection.healing.insert(u, want);
+                out.push((u, want));
+            }
+        }
+    }
+    for (u, hp_per_s) in out {
+        rules.queued.push(Command::Healing { unit: u as u32, hp_per_s });
     }
 }
