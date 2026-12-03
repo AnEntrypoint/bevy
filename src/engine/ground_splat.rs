@@ -11,6 +11,8 @@ const DIRT_MIN_GROUP: usize = 10;
 const CRACKED_ROCK_SHARE: f64 = 0.42;
 const WATER_ROCK_WET_LO: f64 = 0.9;
 const SHADE: [f64; 3] = [0.42, 0.68, 1.3];
+const VARIANT_UV_SCALE: f64 = 1.68;
+const VARIANT_WARP: f64 = 1.1;
 const SUN_UP: f64 = 0.8110803;
 const GRASS: usize = 0;
 const ROCK: usize = 3;
@@ -306,7 +308,14 @@ pub fn bake(map: &ControlMap, layers: [Layer; 4], res: usize, uv_per_cell: f64, 
         for bx in 0..bw {
             let (wx, wz) = ((bx as f64 + 0.5) / res as f64, (by as f64 + 0.5) / res as f64);
             let weights = control_at(map, wx, wz);
-            let s: Vec<[f64; 3]> = (0..4).map(|k| { let (u, v) = warped_uv(wx, wz, k, uv_per_cell); layer_sample(layers[k], u, v) }).collect();
+            let mut s: Vec<[f64; 3]> = (0..4).map(|k| { let (u, v) = warped_uv(wx, wz, k, uv_per_cell); layer_sample(layers[k], u, v) }).collect();
+            let vv = f64::from(map.variant[(by / res).min(map.h - 1) * map.w + (bx / res).min(map.w - 1)]) / 255.0;
+            if vv > 0.0 {
+                let (wxv, wzv) = layer_warp(wx, wz, 4.0);
+                let (uv, vv_) = (wx * uv_per_cell * VARIANT_UV_SCALE + VARIANT_WARP * wxv, wz * uv_per_cell * VARIANT_UV_SCALE + VARIANT_WARP * wzv);
+                let alt = layer_sample(layers[0], uv, vv_);
+                s[0] = std::array::from_fn(|c| s[0][c] * (1.0 - vv) + alt[c] * vv);
+            }
             let mut colour = [0.0f64; 3];
             let grass_t: [f64; 3] = std::array::from_fn(|c| s[0][c] * LAYER_TINTS[0][c]);
             let lum = 0.2126 * grass_t[0] + 0.7152 * grass_t[1] + 0.0722 * grass_t[2];
