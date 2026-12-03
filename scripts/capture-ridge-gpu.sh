@@ -16,5 +16,6 @@ DISPLAY=:1 VK_ICD_FILENAMES="$icd" /usr/lib/chromium/chromium.real --no-sandbox 
 chrome=$!
 for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:$dbg/json/version && break; sleep 1; done
 echo CHROME_UP $(curl -s http://127.0.0.1:$dbg/json/version | grep -o '"Browser": *"[^"]*"')
+if [ "${PROBE_ONLY:-0}" = 1 ]; then node scripts/capture-ridge-gpu.cjs --probe "http://127.0.0.1:$port/web/wasm/index.html?pose=flight&still=1" "$dbg" "$out"; exit $?; fi
 node scripts/capture-ridge-gpu.cjs "http://127.0.0.1:$port/web/wasm/index.html?pose=flight&still=1" "$dbg" "$out"; crc=$?; echo CAPTURE_RC $crc; exit $crc
 echo RIDGE_DONE
