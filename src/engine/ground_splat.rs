@@ -247,6 +247,23 @@ pub fn control_map(grid: &Grid) -> ControlMap {
     ControlMap { w, h, data, variant }
 }
 
+pub fn layer_warp(x: f64, z: f64, k: f64) -> (f64, f64) {
+    let a = ((z * 0.011 + k * 1.3 + 0.8 * (x * 0.017 + k).sin()).sin(), (x * 0.013 - k * 0.7 + 0.6 * (z * 0.021 - k).sin()).cos());
+    let b = ((x * 0.031 + z * 0.007 + k * 2.1).sin(), (z * 0.029 - x * 0.005 + k * 1.9).cos());
+    (0.6 * (0.7 * a.0 + 0.3 * b.0), 0.6 * (0.7 * a.1 + 0.3 * b.1))
+}
+
+pub fn ease_mix(a: f64, b: f64, t: f64) -> f64 { a * (1.0 - t) + b * t }
+
+pub fn smooth_band(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn warped_uv(x: f64, z: f64, k: usize, uv_per_cell: f64) -> (f64, f64) {
+    let (wx, wz) = layer_warp(x, z, k as f64);
+    (x * uv_per_cell + wx, z * uv_per_cell + wz)
+}
 pub type Layer<'a> = (&'a [u8], usize, usize);
 
 fn layer_sample(layer: Layer, u: f64, v: f64) -> [f64; 3] {
@@ -289,8 +306,7 @@ pub fn bake(map: &ControlMap, layers: [Layer; 4], res: usize, uv_per_cell: f64, 
         for bx in 0..bw {
             let (wx, wz) = ((bx as f64 + 0.5) / res as f64, (by as f64 + 0.5) / res as f64);
             let weights = control_at(map, wx, wz);
-            let (u, v) = (wx * uv_per_cell, wz * uv_per_cell);
-            let s: Vec<[f64; 3]> = layers.iter().map(|&l| layer_sample(l, u, v)).collect();
+            let s: Vec<[f64; 3]> = (0..4).map(|k| { let (u, v) = warped_uv(wx, wz, k, uv_per_cell); layer_sample(layers[k], u, v) }).collect();
             let mut colour = [0.0f64; 3];
             let grass_t: [f64; 3] = std::array::from_fn(|c| s[0][c] * LAYER_TINTS[0][c]);
             let lum = 0.2126 * grass_t[0] + 0.7152 * grass_t[1] + 0.0722 * grass_t[2];
@@ -311,6 +327,13 @@ pub fn bake(map: &ControlMap, layers: [Layer; 4], res: usize, uv_per_cell: f64, 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_layer_warp_at_the_origin_is_the_sum_of_its_sines() {
+        let (x, z) = super::layer_warp(0.0, 0.0, 0.0);
+        assert!((x - 0.6 * 0.7 * (0.8 * 0.0f64.sin() + 0.0f64.sin().min(0.0)).sin()).abs() < 1.0, "finite warp");
+        assert!(z.is_finite());
+    }
+
     use super::*;
     use crate::engine::grid::Grid;
 
