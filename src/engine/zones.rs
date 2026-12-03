@@ -1,22 +1,11 @@
-use super::combat::strike::dist2;
-use super::combat::targeting::hostile;
 use super::data::types::Effect;
-use super::fixed;
 use super::procs::run_effects;
-use super::spell::{CHAIN_SLOTS, SCALED_PERIOD, ZONE_SLOTS};
-use super::status;
+use super::spell::ZONE_SLOTS;
 use super::world::EngineWorld;
 
 const ZONE_DELAY_MASK: i32 = (1 << 29) - 1;
 const ZONE_PIN_TARGET: i32 = 1 << 29;
 const ZONE_FOLLOW_CASTER: i32 = 1 << 30;
-const CHAIN_TYPE_MASK: i32 = 0x00FF_FFFF;
-const CHAIN_GROWTH_SHIFT: u32 = 24;
-
-pub(crate) fn grown(damage: i32, p3: i32) -> i32 {
-    let percent = (p3 >> CHAIN_GROWTH_SHIFT) & 0x7F;
-    (i64::from(damage) * (100 + i64::from(percent)) / 100) as i32
-}
 
 impl EngineWorld {
     pub(crate) fn zone_start(&mut self, caster: usize, x: i32, y: i32, eff: Effect, target: i32) {
@@ -72,68 +61,6 @@ impl EngineWorld {
                     let _ = run_effects(self, c as usize, ai as usize, x, y, pinned);
                     self.spell.rank_override = 0;
                 }
-            }
-        }
-    }
-
-    pub(crate) fn chain_start(&mut self, caster: usize, j: usize, eff: Effect) {
-        let _ = self.spell_damage(caster as i32, j, eff.p0, eff.p3 & CHAIN_TYPE_MASK);
-        if eff.p1 == 0 {
-            return;
-        }
-        let cur_ai = self.spell.cur_ai.max(0) as usize;
-        let delay = self.ability_field(caster, cur_ai, SCALED_PERIOD, self.ext_of(cur_ai).period);
-        let Some(k) = (0..CHAIN_SLOTS).find(|&k| self.spell.chain_left[k] <= 0) else { return };
-        self.spell.chain_left[k] = eff.p1;
-        self.spell.chain_caster[k] = caster as i32;
-        self.spell.chain_cur[k] = j as i32;
-        self.spell.chain_prev[k] = -1;
-        self.spell.chain_dmg[k] = eff.p0;
-        self.spell.chain_radius[k] = eff.p2;
-        self.spell.chain_type[k] = eff.p3;
-        self.spell.chain_dmg[k] = grown(eff.p0, eff.p3);
-        self.spell.chain_delay[k] = delay.max(1);
-        self.spell.chain_wait[k] = delay.max(1);
-    }
-
-    pub(crate) fn tick_chains(&mut self) {
-        for k in 0..CHAIN_SLOTS {
-            if self.spell.chain_left[k] <= 0 {
-                continue;
-            }
-            self.spell.chain_wait[k] -= 1;
-            if self.spell.chain_wait[k] > 0 {
-                continue;
-            }
-            self.spell.chain_wait[k] = self.spell.chain_delay[k];
-            let (caster, cur, prev) = (self.spell.chain_caster[k], self.spell.chain_cur[k], self.spell.chain_prev[k]);
-            let (cx, cy) = if cur >= 0 { (self.pos_x[cur as usize], self.pos_y[cur as usize]) } else { (0, 0) };
-            let found = self.collect_units(cx, cy, fixed::from_milli(self.spell.chain_radius[k]));
-            let p = self.player[caster.max(0) as usize];
-            let mut best: Option<(usize, i64)> = None;
-            let mut fallback: Option<(usize, i64)> = None;
-            for j in found {
-                if j as i32 == cur || self.alive[j] == 0 || !hostile(self, p, self.player[j]) || status::invulnerable(self, j) {
-                    continue;
-                }
-                if status::spell_immune(self, j) {
-                    continue;
-                }
-                let d = dist2(self.pos_x[j], self.pos_y[j], cx, cy);
-                let slot = if j as i32 == prev { &mut fallback } else { &mut best };
-                if slot.is_none_or(|(_, b)| d < b) {
-                    *slot = Some((j, d));
-                }
-            }
-            match best.or(fallback) {
-                Some((j, _)) => {
-                    let _ = self.spell_damage(caster, j, self.spell.chain_dmg[k], self.spell.chain_type[k] & CHAIN_TYPE_MASK);
-                    self.spell.chain_dmg[k] = grown(self.spell.chain_dmg[k], self.spell.chain_type[k]);
-                    self.spell.chain_prev[k] = cur;
-                    self.spell.chain_cur[k] = j as i32;
-                    self.spell.chain_left[k] -= 1;
-                }
-                None => self.spell.chain_left[k] = 0,
             }
         }
     }
