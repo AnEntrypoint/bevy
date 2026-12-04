@@ -16,7 +16,7 @@ wasm-bindgen = "=0.2.129"
 bevy_jayzee = { package = "bevy-jayzee", path = "..", default-features = false }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-web-sys = { version = "=0.3.106", features = ["Document", "Window", "console"] }
+web-sys = { version = "=0.3.106", features = ["Document", "Window", "HtmlElement", "DomStringMap"] }
 getrandom = { version = "0.3", features = ["wasm_js"] }
 
 [profile.iterate]
