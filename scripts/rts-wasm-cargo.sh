@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+bash "$(dirname "$0")/prune-target.sh" > /dev/null 2>&1 || true
 set -uo pipefail
 export CARGO_BUILD_JOBS=${RTS_JOBS:-2}
 cd "$(dirname "$0")/.." || exit 2

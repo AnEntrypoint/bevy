@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+bash "$(dirname "$0")/prune-target.sh" > /dev/null 2>&1 || true
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 profile=${WASM_PROFILE:-release}
