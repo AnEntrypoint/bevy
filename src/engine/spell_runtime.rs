@@ -79,7 +79,7 @@ impl EngineWorld {
             if self.spell.tmod_left[k] <= 0 {
                 let (code, amt) = (self.spell.tmod_code[k] as usize, self.spell.tmod_amt[k]);
                 self.spell.tmod_code[k] = -1;
-                self.spell.smod[i * STAT_COUNT + code] -= amt;
+                crate::engine::inventory::smod_add(self, i, code, -amt);
             }
         }
     }
