@@ -4,7 +4,7 @@ set -uo pipefail
 export CARGO_BUILD_JOBS=${RTS_JOBS:-2}
 cd "$(dirname "$0")/.." || exit 2
 out=${RTS_OUT:-/workspace/tmp/bevy/next/s3/capture}
-profile=${RTS_PROFILE:-release}
+profile=${RTS_PROFILE:-iterate}
 mkdir -p "$out"
 echo TREE $(git rev-parse --short HEAD)
 echo PROFILE $profile

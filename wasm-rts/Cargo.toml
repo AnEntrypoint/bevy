@@ -49,7 +49,7 @@ strip = "symbols"
 
 [profile.iterate]
 inherits = "release"
-lto = "thin"
+lto = false
 codegen-units = 16
 incremental = true
 

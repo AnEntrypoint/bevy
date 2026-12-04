@@ -6,7 +6,7 @@ out=${RTS_OUT:-/workspace/tmp/bevy/next/s3/capture}
 mkdir -p "$out"
 tree=$(git rev-parse --short HEAD)
 rm -f "$out/wasm-ready"
-wasm=target/wasm-rts/wasm32-unknown-unknown/${RTS_PROFILE:-release}/bevy_rts_wasm.wasm
+wasm=target/wasm-rts/wasm32-unknown-unknown/${RTS_PROFILE:-iterate}/bevy_rts_wasm.wasm
 test -f "$wasm" || { echo BINDGEN_REFUSED no wasm built; exit 3; }
 echo TREE $tree
 echo WASM_BYTES $(stat -c %s "$wasm")
