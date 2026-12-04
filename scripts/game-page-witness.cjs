@@ -1,0 +1,25 @@
+const fs = require('fs');
+const [url, dbgPort, outDir] = process.argv.slice(2);
+const { chromium } = require('/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
+(async () => {
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${dbgPort}`);
+  const context = browser.contexts()[0] ?? await browser.newContext();
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push('pageerror ' + e.message));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push('console ' + m.text()); });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(url, { waitUntil: 'load', timeout: 120000 });
+  let ready = true;
+  await page.waitForFunction(() => document.body.dataset.appReady === 'true', null, { timeout: 240000, polling: 500 }).catch(() => { ready = false; });
+  await new Promise((r) => setTimeout(r, 8000));
+  const adapter = await page.evaluate(() => { const c = document.createElement('canvas'); const gl = c.getContext('webgl2'); if (!gl) return 'no webgl2'; const d = gl.getExtension('WEBGL_debug_renderer_info'); return d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER); }).catch((e) => 'eval ' + e.message);
+  const shot = `${outDir}/lobby.png`;
+  await page.screenshot({ path: shot });
+  const ok = ready && !errors.some((e) => e.startsWith('pageerror'));
+  fs.writeFileSync(`${outDir}/witness.json`, JSON.stringify({ url, ready, adapter, ok, errors: errors.slice(0, 30) }, null, 2));
+  console.log('GAME_PAGE ready', ready, 'adapter', adapter, 'errors', errors.length, 'shot', shot, 'ok', ok);
+  await page.close().catch(() => {});
+  await browser.close().catch(() => {});
+  process.exit(ok ? 0 : 2);
+})().catch((e) => { console.error('FAILED ' + e.message); process.exit(1); });

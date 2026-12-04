@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>bevy-jayzee game</title>
+<style>html,body{margin:0;background:#06090f;height:100%}canvas{display:block;width:100vw;height:100vh}</style>
+</head>
+<body>
+<canvas id="bevy-canvas"></canvas>
+<script type="module">
+import init, { start } from './bevy-game-wasm.js';
+await init();
+start();
+document.body.dataset.appReady = 'true';
+</script>
+</body>
+</html>

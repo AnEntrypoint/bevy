@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "bevy-game-wasm"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bevy = { version = "0.20.1", default-features = false, features = ["bevy_log", "bevy_asset", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_window", "bevy_winit", "bevy_ui", "bevy_text", "bevy_color", "std", "async_executor", "web", "webgl2", "default_font"] }
+wasm-bindgen = "=0.2.129"
+bevy_jayzee = { package = "bevy-jayzee", path = "..", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "=0.3.106", features = ["Document", "Window", "console"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+[profile.iterate]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
