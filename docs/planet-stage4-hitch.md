@@ -277,3 +277,22 @@ Not edited here. These rows would go in the "Grass, rocks and frame budget" sect
 - Q7. Frame wall time on lavapipe for a 2100-frame flight and a 4800-frame ground run at 320 x 180 is unmeasured. If one window would pass about 30 minutes (spec, Stages), the run is split per path.
 - Q8. Is the async compute pool's thread count on this host large enough that the vegetation finish (all ready tasks in one frame, bounded by threads x 2) and the patch finish (8) are realistic? AsyncComputeTaskPool::thread_num() was not read at run time.
 - Q9. Should stage 4 fix the unbounded items in 1.12, or only measure them? Examples: share one leaf selection between patches and water; cap retire_patches and collider finishes per frame; make patch and water meshes RENDER_WORLD only so extract moves them instead of cloning; set RenderAssetBytesPerFrame. The witness decides. Any item that breaks the ceiling is fixed with its own budget row.
+
+## Measured hitches, 2026-12-04 (motion at the high pose, NVIDIA RTX 3060, Chromium on :1)
+
+Method: scripts/measure-frame-times.cjs samples requestAnimationFrame intervals for 20 s after the viewer settles, with the viewer's per-frame pending list. Hitch means a frame over 2x the idle p99 (33.54 ms against 16.77 ms idle). Traces: chrome performance trace of one motion run (categories listed in the driver, GPU and Dawn categories in the deep run).
+
+Findings:
+
+- Idle: p50 16.76 ms, p99 16.77 ms. Under motion, hitches recur at about one per 20 s in some runs and none in others; the worst are 50.3 ms (three vsyncs) and 117 ms in one run.
+- The viewer had nothing pending (pending list empty) on every hitch frame in the runs that recorded it.
+- Renderer main thread: no task over 33 ms; longest about 28 ms. Compositor: no task over 33 ms.
+- GPU process main thread: the long tasks are WebGPU command-buffer execution (CommandBufferService:PutChanged, 25 to 34 ms), with Dawn's DawnCommands decode and Queue::Submit inside. Queue::Submit is 0.35 ms at p50 and 10 ms at p99.
+- Vegetation uploads (chunk table and instance writes, counted in bytes per frame): nonzero during settling (about 198 KB), zero on every motion frame in two runs, including the frames with the largest hitches. Uploads are ruled out as the cause for these runs.
+- GPU utilisation (nvidia-smi dmon, 1 s samples) stays at 35 to 45% SM during motion with no other tenant, and dips in the seconds of some hitches. That reads as the GPU waiting, not contending. 1 s sampling cannot resolve a 50 ms frame.
+- The adapter attribute was absent in every run, so the adapter is not confirmed from the page. Every run set VK_ICD_FILENAMES to the NVIDIA ICD (/etc/vulkan/icd.d/nvidia_icd.json), and nvidia-smi confirms the NVIDIA card did the work. The machine also has the AMD Radeon 680M driver (/usr/share/vulkan/icd.d/radeon_icd.json), which is the default device; no run used it, so whether the stall is specific to the NVIDIA driver is unmeasured.
+- Windows were not exclusive: another project ran cargo tests during some runs. The numbers are treated as suspect; the upload zero is a counter inside the app and holds regardless of contention.
+
+Not established: which command batch is the 25 to 34 ms case. Candidates not yet measured: the per-frame material update on every moving frame (update_frame in section 1.4, which re-extracts the terrain material), and the number of draw and write calls per frame in the wider render path.
+
+Decision: stopped chasing the 50 ms hitches. The data does not support a cause beyond the GPU process executing the viewer's command batches, and the non-exclusive windows cannot separate the viewer from contention. Next run of this investigation needs GATE_EXCLUSIVE windows, a logged adapter, an AMD run with VK_ICD_FILENAMES pointing at radeon_icd.json for comparison, and a draw-call counter.
