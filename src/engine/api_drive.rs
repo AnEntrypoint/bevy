@@ -72,7 +72,7 @@ impl EngineWorld {
     }
 
     pub fn order_attack_or_approach(&mut self, i: usize, target: usize) -> Result<bool, Refusal> {
-        dispatch::order_attack_or_approach(self, &mut NativeHooks, i, target)
+        dispatch::order_attack_or_approach(self, &mut NativeHooks, i, target).map_err(|r| self.reject(r))
     }
 
     pub fn spawn_mod_unit(&mut self, player: u8, kind: u32, x: i32, y: i32, route: i32) -> Option<usize> {
