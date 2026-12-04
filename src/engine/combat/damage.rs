@@ -83,7 +83,8 @@ impl super::super::world::EngineWorld {
         }
         if dmg > 0 {
             dmg = percent_of(dmg, self.damage_keep[j]);
-            if attacker >= 0 && attacker as usize != j {
+            if attacker >= 0 && (attacker as usize) < self.n && attacker as usize != j {
+                self.hitters.remember(j, attacker, now);
                 hit_by = Some(attacker as usize);
             }
             interrupt = rules.channel_interrupts;
