@@ -5,6 +5,7 @@ use crate::planet_veg::gpu::draw::VegMaterialGroups;
 use bevy::mesh::{VertexBufferLayout, VertexFormat as MeshVertexFormat};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
+    CachedPipelineState,
     BindGroup, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType, BufferInitDescriptor,
     BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState, DepthStencilState, Extent3d, FilterMode, FragmentState, IndexFormat, LoadOp, MipmapFilterMode,
     MultisampleState, Operations, PipelineCache, PrimitiveState, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType,
@@ -318,6 +319,14 @@ pub fn run_atlas_bake(mut ctx: RenderContext, gpu: Option<ResMut<TreeGpu>>, cach
     let Some(mut gpu) = gpu else { return };
     let ready = gpu.bake.as_ref().is_some_and(|bake| cache.get_render_pipeline(bake.capture).is_some() && cache.get_render_pipeline(bake.mip).is_some());
     if !ready {
+        if let Some(bake) = gpu.bake.as_ref() {
+            let describe = |id| match cache.get_render_pipeline_state(id) {
+                CachedPipelineState::Queued => "queued".to_string(),
+                CachedPipelineState::Ok(_) => "ok".to_string(),
+                CachedPipelineState::Err(error) => format!("err({error})"),
+            };
+            *witness.bake_state.lock().unwrap() = format!("capture={} mip={}", describe(bake.capture), describe(bake.mip));
+        }
         return;
     }
     let Some(bake) = gpu.bake.take() else { return };
@@ -377,5 +386,6 @@ pub fn run_atlas_bake(mut ctx: RenderContext, gpu: Option<ResMut<TreeGpu>>, cach
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
     }
+    *witness.bake_state.lock().unwrap() = "baked".to_string();
     witness.baked.store(true, Ordering::SeqCst);
 }

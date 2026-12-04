@@ -14,7 +14,8 @@ const log = (m) => { fs.appendFileSync(`${outDir}/pair.log`, `${new Date().toISO
     const pending = await page.evaluate(() => document.getElementById('app-status')?.getAttribute('data-unsettled') ?? '').catch(() => 'EVAL');
     if (pending === '') break;
     if (Date.now() - start > 360000) {
-      log(`SETTLE_DEADLINE still pending: ${pending}`);
+      const bake = await page.evaluate(() => document.getElementById('app-status')?.getAttribute('data-tree-bake') ?? 'absent').catch(() => 'eval');
+      log(`SETTLE_DEADLINE still pending: ${pending} tree_bake: ${bake}`);
       if (process.env.ALLOW_UNSETTLED !== '1') { await browser.close().catch(() => {}); process.exit(4); }
       fs.writeFileSync(`${outDir}/unsettled.txt`, pending + '\n');
       break;

@@ -66,6 +66,7 @@ pub struct TreesWitness {
     pub loaded: Arc<AtomicBool>,
     pub baked: Arc<AtomicBool>,
     pub refusal: Arc<Mutex<Option<Refusal>>>,
+    pub bake_state: Arc<Mutex<String>>,
 }
 
 #[derive(Resource, ExtractResource, Clone)]

@@ -213,6 +213,7 @@ fn drive_pose(world: &mut World) {
     }
     let reasons = unsettled(world);
     publish_status_attribute("data-unsettled", &reasons.join(","));
+    publish_status_attribute("data-tree-bake", &world.resource::<TreesWitness>().bake_state.lock().unwrap());
     if let Some(refusal) = world.resource::<TreesWitness>().refusal.lock().unwrap().as_ref() {
         publish_status_attribute("data-tree-refusal", &format!("{}: {}", refusal.name, refusal.message));
     }
