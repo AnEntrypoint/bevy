@@ -64,3 +64,28 @@ One host and two browser clients, one match, local relay, wireweave data channel
 2. Bevy writes `src/games/duel_routes` with the data loaders and the hash, against the existing `src/rts` sim pin until the port is done.
 3. The bridge: `src/net` and `web/wireweave-bridge.js`. Needs wireweave bundled for the browser page; not yet checked that its `DataSession` runs in the wasm page without a bundler change.
 4. The local relay for the witness. Not yet checked which wireweave relay the witness will use.
+'
+
+## Host per-tick order (derived from piccolo_host.rs advance and replay lib.rs step)
+
+Derived once from the host code; bevy'\''s moba scheduling must follow it as a whole.
+
+Per step N:
+1. sim tick: the sim advances to tick N (recorder.tick or sim.tick).
+2. collect(): gathers this tick'\''s events into pending.
+3. dispatch(): destination requests (on_march), casts, hits (on_hit), fired. Commands these push go to sh.cmds and apply in step 6 of the same step.
+4. pending events in order: spawned (on_spawned), attacked (on_attacked, only if alive), died (on_died, then on_unit_died), region enter/leave, player join/leave.
+5. run_systems hooks, module order.
+6. apply_commands(): sh.cmds applied; recorded at tick N (the sim'\''s tick at apply).
+7. fire_timers hooks, module order.
+8. on_tick hooks, module order. Natives that mutate the sim directly (chase_set, issue_order) apply at once; pack commands (attack_move, spawn, and the rest) go to sh.cmds and apply in step 6 of step N+1.
+
+Replay (replay lib.rs step): before each sim tick, every recorded command with tick <= sim.ticks() applies, in recorded order.
+
+Bevy against this order:
+- bevy'\''s on_tick runs flush(queued) first, after the engine tick, before timers and the on_tick modules. That matches step 6 for pack commands queued in on_tick.
+- Gap: the host runs on_march and the hit handlers in step 3, before pending events and step 6, so their commands apply in the same step. Bevy'\''s march::on_tick runs in step 8 and queues, so its attack-move lands one step late. Not yet fixed.
+- Gap: the host runs run_systems before step 6. Bevy has no run_systems equivalent.
+
+Open, unresolved: unit 133 dies in step 427 on both sides, and the replay'\''s am 133 (recorded at 427) applies without refusal, while bevy'\''s flushed am 133 at the same tick is refused. This order alone doesn'\''t explain it: the replayer applies a command at tick T after sim tick T, as the host does, which would refuse the am. Needs a sim-side trace of the AttackMove apply for unit 133 at ticks 426–428.
+'
