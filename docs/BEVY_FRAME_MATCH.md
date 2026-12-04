@@ -7,3 +7,18 @@ Why: the reference frames in /workspace/tmp/oscraft/reference were rendered by o
 What replaces it: a per-tick, per-region report (sky, terrain, units, other) from scripts/rts-regions.py, with the lane compare kept as an informational number. The match claim for Bevy is geometric: unit positions and fit distance agree with the reference state (distance agrees to nine digits at tick 640 and 1280), and the sky colour agrees (MAE 0.06).
 
 Not decided here: the numeric tolerance for the regional metric. It must be set from a measured run before it is used as a gate.
+
+## Measured regional error (lane 4.5, all 21 ticks)
+
+Run: bevy-regions-lane at a9488cd, 21 ticks 0000-1280 (the lane's full range), scripts/rts-regions.py against the oscraft reference frames. Summary: /workspace/tmp/bevy/next/regions-lane45/summary.txt.
+
+| Region | Share (mean) | MAE mean | MAE min | MAE max |
+| --- | --- | --- | --- | --- |
+| sky (top 30%) | 30.0% | 0.06 | 0.06 | 0.06 |
+| terrain | ~14-15% | 7.26 | 7.25 | 7.50 |
+| units | ~2% | 19.42 | 18.65 | 20.38 |
+| other | ~53% | 7.33 | 7.30 | 8.00 |
+
+Overall MAE over the 21 ticks: mean 5.33, min 5.31, max 5.80.
+
+No tolerance is set here. The sky region is effectively exact; terrain and other sit near 7-8 MAE across every tick, and units carry the largest error at about 19. A gate should use these per-region bands, not the overall figure, and the bands need a second lane run on a different build before they are enforced.
