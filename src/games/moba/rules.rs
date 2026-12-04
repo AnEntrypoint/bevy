@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::engine::replay_commands::Command;
 use crate::engine::world::EngineWorld;
 
-use super::{camps, clock, early_speed, item_forms, march, protection, targeting, unit_rules, waves};
+use super::{camps, chase, clock, early_speed, item_forms, march, protection, targeting, unit_rules, waves};
 
 pub const TICKS_PER_SECOND: i64 = 16;
 
@@ -39,6 +39,7 @@ pub struct MobaRules {
     pub upgraded: BTreeMap<usize, i64>,
     pub upgraded_level: Option<i64>,
     pub redirect: super::redirect::State,
+    pub chase: chase::State,
     pub prev_hp: BTreeMap<usize, i32>,
     pub died_at: BTreeMap<usize, i64>,
     pub picked_at: BTreeMap<usize, i64>,
@@ -113,6 +114,7 @@ impl MobaRules {
             self.emit(w, cmd);
         }
         waves::fire_timers(self, w);
+        chase::on_tick(self, w);
         clock::on_tick(self, w);
         camps::on_tick(self, w);
         early_speed::on_tick(self, w);
