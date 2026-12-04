@@ -13,6 +13,7 @@ pub fn load_native(image: &[u8], rules: &str, max_units: usize) -> Result<Engine
     if !w.attributed.load(&lookup, unit_count, rules) {
         return Err("the rules text is refused".to_owned());
     }
+    w.spell.heavy_hit_min = w.attributed.named.get("heavy_hit_min").map_or(i32::MAX, |&v| super::fixed::from_int(v));
     Ok(w)
 }
 
