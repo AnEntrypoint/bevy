@@ -8,9 +8,26 @@ use crate::shell::seam::Engine;
 
 use super::rules::MobaRules;
 
-const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
-const RULES: &str = include_str!("../../../testdata/moba/attr_rules.txt");
-const REPLAY: &str = include_str!("../../../testdata/moba/moba-mod-hosted.replay");
+pub struct Pack {
+    pub name: &'static str,
+    pub image: &'static [u8],
+    pub rules: &'static str,
+    pub replay: &'static str,
+}
+
+pub const MOBA: Pack = Pack {
+    name: "MOBA",
+    image: include_bytes!("../../../testdata/moba/moba.osdt"),
+    rules: include_str!("../../../testdata/moba/attr_rules.txt"),
+    replay: include_str!("../../../testdata/moba/moba-mod-hosted.replay"),
+};
+
+pub const BOTA: Pack = Pack {
+    name: "BOTA",
+    image: include_bytes!("../../../testdata/bota/bota.osdt"),
+    rules: include_str!("../../../testdata/bota/attr_rules.txt"),
+    replay: include_str!("../../../testdata/bota/bota-mod-hosted.replay"),
+};
 
 const INPUT_CODES: [&str; 6] = ["ui", "ta", "tg", "tm", "sg", "sw"];
 
@@ -34,11 +51,11 @@ fn dump_trace(world: &EngineWorld, tick: u32) {
     let _ = std::fs::write(format!("{dir}/moba-trace-{tick}.txt"), out);
 }
 
-pub fn run() -> Result<Report, String> {
-    let recording = Recording::parse(REPLAY).map_err(|e| format!("parse: {e:?}"))?;
+pub fn run(pack: &Pack) -> Result<Report, String> {
+    let recording = Recording::parse(pack.replay).map_err(|e| format!("parse: {e:?}"))?;
     let oracle: BTreeMap<u32, u64> = recording.checks.iter().copied().collect();
     let last = *oracle.keys().last().ok_or("no checkpoints in the recording")?;
-    let mut world: EngineWorld = load_native(IMAGE, RULES, recording.header.max_units)?;
+    let mut world: EngineWorld = load_native(pack.image, pack.rules, recording.header.max_units)?;
     let mut recorded: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     let mut inputs: BTreeMap<u32, Vec<Vec<String>>> = BTreeMap::new();
     for cmd in &recording.commands {
@@ -97,10 +114,18 @@ pub fn run() -> Result<Report, String> {
 }
 
 pub fn run_all() -> i32 {
-    match run() {
+    run_pack(&MOBA)
+}
+
+pub fn run_bota_all() -> i32 {
+    run_pack(&BOTA)
+}
+
+fn run_pack(pack: &Pack) -> i32 {
+    match run(pack) {
         Ok(report) => {
             let pass = report.hash_mismatch.is_none() && report.command_mismatch.is_none();
-            println!("MOBA {} ticks {} checkpoints {}", if pass { "PASS" } else { "FAIL" }, report.ticks, report.checkpoints);
+            println!("{} {} ticks {} checkpoints {}", pack.name, if pass { "PASS" } else { "FAIL" }, report.ticks, report.checkpoints);
             if let Some((t, got, want)) = report.hash_mismatch {
                 println!("  hash tick {t}: {got:016x} vs oracle {want:016x}");
             }
@@ -118,7 +143,7 @@ pub fn run_all() -> i32 {
             i32::from(!pass)
         }
         Err(e) => {
-            println!("MOBA FAIL {e}");
+            println!("{} FAIL {e}", pack.name);
             1
         }
     }
