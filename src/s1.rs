@@ -109,7 +109,6 @@ pub fn load(rec: &Recording16) -> Result<NativeRun, String> {
     let world = load_native(rec.image, rec.rules, recording.header.max_units)?;
     let commands: Vec<(u32, Vec<String>)> = recording.commands.iter().map(|c| (c.tick, c.tokens.clone())).collect();
     let mut run = NativeRun { world, commands, cursor: 0 };
-    apply_due(&mut run, 0)?;
     Ok(run)
 }
 
@@ -117,7 +116,14 @@ pub fn run(rec: &Recording16) -> Result<Witness, String> {
     let run = load(rec)?;
     let oracle = parse_oracle(rec.hashes)?;
     let last = *oracle.keys().last().ok_or("no oracle rows")?;
-    let start_ok = oracle.get(&0).is_some_and(|&h| h == state_hash(&run.world));
+    let init = Recording::parse(rec.replay).map_err(|e| format!("parse: {e:?}"))?.header.init;
+    let start_ok = init == state_hash(&run.world);
+    if rec.name == "production" {
+        if let Ok(path) = std::env::var("S1_START_TRACE") {
+            let out: String = crate::engine::hash::state_hash_trace(&run.world).into_iter().map(|(label, bytes)| format!("{label}\t{}\n", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect();
+            let _ = std::fs::write(path, out);
+        }
+    }
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
         .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / TICK_HZ)))
