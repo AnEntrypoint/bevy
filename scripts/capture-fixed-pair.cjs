@@ -13,7 +13,12 @@ const log = (m) => { fs.appendFileSync(`${outDir}/pair.log`, `${new Date().toISO
   for (;;) {
     const pending = await page.evaluate(() => document.getElementById('app-status')?.getAttribute('data-unsettled') ?? '').catch(() => 'EVAL');
     if (pending === '') break;
-    if (Date.now() - start > 360000) { log(`SETTLE_DEADLINE still pending: ${pending}`); await browser.close().catch(() => {}); process.exit(4); }
+    if (Date.now() - start > 360000) {
+      log(`SETTLE_DEADLINE still pending: ${pending}`);
+      if (process.env.ALLOW_UNSETTLED !== '1') { await browser.close().catch(() => {}); process.exit(4); }
+      fs.writeFileSync(`${outDir}/unsettled.txt`, pending + '\n');
+      break;
+    }
     await new Promise((r) => setTimeout(r, 5000));
   }
   const flight = await page.evaluate(() => document.getElementById('app-status')?.getAttribute('data-flight-done') ?? 'absent').catch(() => 'EVAL');
