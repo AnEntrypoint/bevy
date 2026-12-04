@@ -120,7 +120,7 @@ pub fn walk_waypoint(w: &mut EngineWorld, fx: &mut impl OrderEffects, i: usize) 
         return;
     }
     if let Some((nx, ny, _)) = waypoint_at(&w.cat.routes, player, id, step + 1) {
-        if issue_order_kind(w, fx, i, ORDER_ATTACK_MOVE, nx, ny).is_ok() {
+        if issue_order_kind(w, fx, i, ORDER_ATTACK_MOVE, nx, ny).map_err(|r| w.reject(r)).is_ok() {
             w.dest_step[i] = (step + 1) as u8;
         }
     }
