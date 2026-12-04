@@ -89,3 +89,19 @@ Bevy against this order:
 
 Open, unresolved: unit 133 dies in step 427 on both sides, and the replay'\''s am 133 (recorded at 427) applies without refusal, while bevy'\''s flushed am 133 at the same tick is refused. This order alone doesn'\''t explain it: the replayer applies a command at tick T after sim tick T, as the host does, which would refuse the am. Needs a sim-side trace of the AttackMove apply for unit 133 at ticks 426–428.
 '
+
+## S5 ten-seat fan-out, measured against the S5 baseline
+
+Run: scripts/bridge-fanout.sh with 10 clients and 10 seats, 1280 ticks, the duel scenario, exclusive gate window (s6/full4, tree cbad489, wasm built 2026-12-04 19:39 from oscraft e6272ab4). Headless Chromium with software GL; the check is scripts/bridge-fanout-check.cjs, which reports FANOUT PASS.
+
+| measure | this run (2026-12-04, bridge in headless Chromium) | S5 baseline (2026-12-01, oscraft sim at dac9889, 12-core container) |
+| --- | --- | --- |
+| clients and ticks | 10 clients, 1280 ticks | 10 clients, 1280 ticks (stress recording 1544dbf) |
+| oracle and state agreement | 0 host or client mismatches; host and 10 clients agree on every hash and view; oracle rows 1281 | not recorded in the queue |
+| host tick mean | 3.385 ms | 20.7 ms |
+| host tick p99 | 18 ms (upper bound, 1 ms histogram) | 42 ms |
+| host tick max | 29.0 ms | 57.7 ms |
+| ticks over the 62.5 ms budget | 0 of 1280 | not recorded in the queue |
+| bytes per client per second | 448 to 454 (check budget 1510) | 8,756 to 10,826 (budget 20,480) |
+
+The two rows are not the same measurement. This run's byte figure is the check's bytes per record times 16, and its budget is the check's 1510; the S5 figures use the queue's 20,480 budget. The host tick numbers come from different hosts (this is a wasm sim in a browser, S5 is oscraft's native sim), so the gap in tick time is not a like-for-like speed-up. What this run does establish is the S5 gate on this tree: every client and the host agree on every tick, and the host stays inside the 62.5 ms tick and the bytes budget.
