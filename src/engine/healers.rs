@@ -26,7 +26,7 @@ impl EngineWorld {
                 self.hp[j] = self.hp_max[j];
             }
             self.credit_healing(caster, self.hp[j] - before);
-            self.changed_at[j] = self.ticks;
+            crate::engine::inventory::touch(self, j);
         }
     }
 
@@ -41,7 +41,7 @@ impl EngineWorld {
         let before = self.hp[j];
         self.hp[j] = self.hp[j].wrapping_add(amt).min(self.hp_max[j]);
         self.credit_healing(caster, self.hp[j] - before);
-        self.changed_at[j] = self.ticks;
+        crate::engine::inventory::touch(self, j);
     }
 
     pub fn free_healer(&self) -> Option<usize> {

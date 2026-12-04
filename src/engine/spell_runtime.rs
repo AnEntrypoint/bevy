@@ -28,7 +28,7 @@ impl EngineWorld {
                         if k == SLOW {
                             self.slow_mul[i] = SLOW_NONE;
                         }
-                        self.changed_at[i] = self.ticks;
+                        crate::engine::inventory::touch(self, i);
                     }
                 }
             }
@@ -49,7 +49,7 @@ impl EngineWorld {
                 self.buff_left[slot] -= 1;
                 if self.buff_left[slot] <= 0 {
                     self.buff_kind[slot] = -1;
-                    self.changed_at[i] = self.ticks;
+                    crate::engine::inventory::touch(self, i);
                 }
             }
         }

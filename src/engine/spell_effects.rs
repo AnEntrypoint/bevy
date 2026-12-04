@@ -55,14 +55,14 @@ impl EngineWorld {
         if self.status_flag(kind) & STATUS_ENDS_CHANNEL != 0 {
             self.interrupt_channel(i);
         }
-        self.changed_at[i] = self.ticks;
+        crate::engine::inventory::touch(self, i);
     }
 
     pub fn interrupt_channel(&mut self, i: usize) {
         if self.channel_left[i] > 0 {
             self.channel_left[i] = 0;
             self.channel_ai[i] = -1;
-            self.changed_at[i] = self.ticks;
+            crate::engine::inventory::touch(self, i);
         }
     }
 
@@ -144,7 +144,7 @@ impl EngineWorld {
     pub fn heal_unit(&mut self, i: usize, amount: i32) {
         if amount > 0 && self.alive[i] != 0 {
             self.hp[i] = self.hp[i].wrapping_add(amount).min(self.hp_max[i]);
-            self.changed_at[i] = self.ticks;
+            crate::engine::inventory::touch(self, i);
         }
     }
 
@@ -153,7 +153,7 @@ impl EngineWorld {
             return false;
         }
         self.hp[i] = hp.clamp(fixed::ONE, self.hp_max[i].max(fixed::ONE));
-        self.changed_at[i] = self.ticks;
+        crate::engine::inventory::touch(self, i);
         true
     }
 
@@ -194,7 +194,7 @@ impl EngineWorld {
         self.spell.dot_left[k] = eff.p2;
         self.spell.dot_next[k] = eff.p1;
         self.spell.dot_type[k] = eff.p3;
-        self.changed_at[j] = self.ticks;
+        crate::engine::inventory::touch(self, j);
     }
 
     pub(crate) fn timed_stat_keyed(&mut self, j: usize, eff: Effect, key: i32) {
@@ -215,13 +215,13 @@ impl EngineWorld {
         let Some(k) = slot else { return };
         if self.spell.tmod_code[k] >= 0 {
             let old = self.spell.tmod_code[k] as usize;
-            self.spell.smod[j * STAT_COUNT + old] -= self.spell.tmod_amt[k];
+            crate::engine::inventory::smod_add(self, j, old, -self.spell.tmod_amt[k]);
         }
         self.spell.tmod_code[k] = eff.p0;
         self.spell.tmod_amt[k] = amount;
         self.spell.tmod_left[k] = eff.p2;
         self.spell.tmod_key[k] = key;
-        self.spell.smod[j * STAT_COUNT + code] += amount;
+        crate::engine::inventory::smod_add(self, j, code, amount);
     }
 
     pub fn clear_timed_mods(&mut self, j: usize, buffs: bool) {
@@ -230,18 +230,18 @@ impl EngineWorld {
             if code < 0 || (self.spell.tmod_amt[k] > 0) != buffs {
                 continue;
             }
-            self.spell.smod[j * STAT_COUNT + code as usize] -= self.spell.tmod_amt[k];
+            crate::engine::inventory::smod_add(self, j, code as usize, -self.spell.tmod_amt[k]);
             self.spell.tmod_code[k] = -1;
             self.spell.tmod_left[k] = 0;
         }
-        self.changed_at[j] = self.ticks;
+        crate::engine::inventory::touch(self, j);
     }
 
     pub fn clear_dots(&mut self, j: usize) {
         for k in j * DOT_SLOTS..(j + 1) * DOT_SLOTS {
             self.spell.dot_left[k] = 0;
         }
-        self.changed_at[j] = self.ticks;
+        crate::engine::inventory::touch(self, j);
     }
 
     fn resource_effect(&mut self, caster: usize, j: usize, eff: Effect) {
