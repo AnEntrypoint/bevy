@@ -1,7 +1,7 @@
 use super::bots::Bots;
 use super::data::reader;
 use super::world::EngineWorld;
-use crate::shell::seam::{bot_orders_from, Engine, Order, PlayerId, UnitView};
+use crate::shell::seam::{bot_orders_from, Engine, Order, PlayerId, Terrain, UnitView};
 
 pub fn load_native(image: &[u8], rules: &str, max_units: usize) -> Result<EngineWorld, String> {
     let (cat, grid) = reader::parse(image).map_err(|e| format!("load: {e:?}"))?;
@@ -39,6 +39,14 @@ impl Engine for EngineWorld {
 
     fn owner_of(&self, unit: u32) -> Option<PlayerId> {
         self.player.get(unit as usize).copied()
+    }
+
+    fn is_structure(&self, unit: u32) -> bool {
+        crate::engine::combat::strike::is_structure(self, unit as usize)
+    }
+
+    fn terrain(&self) -> Terrain {
+        Terrain { w: self.grid.w, h: self.grid.h, flags: self.grid.flags.clone(), heights: self.grid.heights.clone() }
     }
 
     fn view(&self, player: PlayerId) -> Vec<UnitView> {

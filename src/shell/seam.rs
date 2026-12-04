@@ -83,7 +83,21 @@ pub struct UnitView {
     pub kind: u8,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Terrain {
+    pub w: usize,
+    pub h: usize,
+    pub flags: Vec<u8>,
+    pub heights: Vec<u8>,
+}
+
 pub trait Engine: Send + Sync + 'static {
+    fn terrain(&self) -> Terrain {
+        Terrain::default()
+    }
+    fn is_structure(&self, _unit: u32) -> bool {
+        false
+    }
     fn tick(&mut self, accepted: &[Order]) -> Result<(), String>;
     fn tick_number(&self) -> u32;
     fn hash(&self) -> u64;

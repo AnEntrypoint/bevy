@@ -20,6 +20,9 @@ pub enum AppState {
 pub struct Outbox(pub Vec<WireOrder>);
 
 #[derive(Resource, Default, Debug)]
+pub struct SimPaused(pub bool);
+
+#[derive(Resource, Default, Debug)]
 pub struct HashCheck {
     pub checked: u32,
     pub mismatches: u32,
@@ -36,6 +39,7 @@ impl Plugin for ShellPlugin {
             .init_resource::<Outbox>()
             .init_resource::<HashCheck>()
             .init_resource::<Selection>()
+            .init_resource::<SimPaused>()
             .init_resource::<crate::engine::bots::Bots>()
             .add_systems(Update, super::bots_link::sync_bots)
             .add_systems(FixedUpdate, match_tick.run_if(in_state(AppState::Match)));
@@ -57,7 +61,11 @@ fn match_tick(
     mut outbox: ResMut<Outbox>,
     mut check: ResMut<HashCheck>,
     mut bots: ResMut<crate::engine::bots::Bots>,
+    paused: Res<SimPaused>,
 ) {
+    if paused.0 {
+        return;
+    }
     let inbox = net.drain_frames();
     if lobby.is_host {
         let mut incoming: Vec<(u32, WireOrder)> = outbox.0.drain(..).map(|w| (LOCAL_PEER, w)).collect();

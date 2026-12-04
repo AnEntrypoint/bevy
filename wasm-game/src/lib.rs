@@ -3,10 +3,11 @@ use bevy::prelude::*;
 use bevy::window::{Window, WindowPlugin, WindowResolution};
 use bevy_jayzee::engine::adapter::load_native;
 use bevy_jayzee::net::transport::{Loopback, Net};
-use bevy_jayzee::shell::hud::{FillButton, HudPlugin, HudText, RemoveBotButton, StartButton};
+use bevy_jayzee::shell::hud::{FILL_RECT, HudPlugin, HudText, START_RECT, remove_rect};
 use bevy_jayzee::shell::lobby::Lobby;
-use bevy_jayzee::shell::plugin::ShellPlugin;
-use bevy_jayzee::shell::seam::EngineHandle;
+use bevy_jayzee::shell::match_view::{LOCAL_PLAYER, MatchViewPlugin, MAP, map_bounds, visible_units};
+use bevy_jayzee::shell::plugin::{AppState, LOCAL_PEER, ShellPlugin, SimPaused};
+use bevy_jayzee::shell::seam::{EngineHandle, MAX_SEATS};
 use wasm_bindgen::prelude::*;
 
 const IMAGE: &[u8] = include_bytes!("../../testdata/duel-routes/duel-routes.osdt");
@@ -17,11 +18,22 @@ fn spawn_camera(mut commands: Commands) {
     commands.spawn(Camera2d);
 }
 
+fn apply_pause(mut paused: ResMut<SimPaused>) {
+    let Some(body) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) else { return };
+    paused.0 = body.dataset().get("pause").as_deref() == Some("1");
+}
+
+fn rect_json(name: &str, r: [f32; 4]) -> String {
+    format!("\"{name}\":[{},{},{},{}]", r[0], r[1], r[2], r[3])
+}
+
 fn publish_status(
-    buttons: Query<(), Or<(With<FillButton>, With<StartButton>, With<RemoveBotButton>)>>,
+    buttons: Query<(), Or<(With<bevy_jayzee::shell::hud::FillButton>, With<bevy_jayzee::shell::hud::StartButton>, With<bevy_jayzee::shell::hud::RemoveBotButton>)>>,
     cameras: Query<(), With<Camera>>,
     texts: Query<&Text, With<HudText>>,
     labels: Query<&Text>,
+    engine: Option<Res<EngineHandle>>,
+    state: Option<Res<State<AppState>>>,
 ) {
     let Some(body) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) else { return };
     let dataset = body.dataset();
@@ -31,11 +43,32 @@ fn publish_status(
     let _ = dataset.set("hudText", &hud.join("|"));
     let all: Vec<String> = labels.iter().map(|t| t.0.clone()).collect();
     let _ = dataset.set("labels", &all.join("|"));
+    let rects = [rect_json("fill", FILL_RECT), rect_json("start", START_RECT), rect_json("map", MAP)];
+    let remove: Vec<String> = (0..MAX_SEATS).map(|s| rect_json(&format!("remove{s}"), remove_rect(s))).collect();
+    let _ = dataset.set("rects", &format!("{{{},{},{},{}}}", rects[0], rects[1], rects[2], remove.join(",")));
+    if let Some(state) = state {
+        let _ = dataset.set("appState", &format!("{:?}", state.get()));
+    }
+    if let Some(engine) = engine {
+        let _ = dataset.set("tick", &engine.0.tick_number().to_string());
+        {
+            let b = map_bounds(engine.0.as_ref());
+            let _ = dataset.set("bounds", &format!("{},{},{},{}", b[0], b[1], b[2], b[3]));
+        }
+        let vis = visible_units(engine.0.as_ref());
+        let local: Vec<String> = vis.iter().filter(|u| u.owner == LOCAL_PLAYER).map(|u| format!("{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u8::from(engine.0.is_structure(u.id)), u.kind)).collect();
+        let _ = dataset.set("localUnits", &local.join(";"));
+        let all: Vec<String> = vis.iter().map(|u| format!("{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u.owner, u8::from(engine.0.is_structure(u.id)))).collect();
+        let _ = dataset.set("allUnits", &all.join(";"));
+    }
 }
 
 #[wasm_bindgen]
 pub fn start() -> Result<(), JsValue> {
     let engine = load_native(IMAGE, RULES, MAX_UNITS).map_err(|e| JsValue::from_str(&e))?;
+    let mut lobby = Lobby::new(true);
+    lobby.claim(LOCAL_PLAYER, LOCAL_PEER).map_err(|e| JsValue::from_str(e))?;
+    lobby.local_seat = Some(LOCAL_PLAYER);
     App::new()
         .add_plugins(
             DefaultPlugins
@@ -53,10 +86,10 @@ pub fn start() -> Result<(), JsValue> {
         )
         .insert_resource(EngineHandle(Box::new(engine)))
         .insert_resource(Net(Box::new(Loopback::default())))
-        .insert_resource(Lobby::new(true))
-        .add_plugins((ShellPlugin, HudPlugin))
+        .insert_resource(lobby)
+        .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin))
         .add_systems(Startup, spawn_camera)
-        .add_systems(Update, publish_status)
+        .add_systems(Update, (apply_pause, publish_status))
         .run();
     Ok(())
 }
