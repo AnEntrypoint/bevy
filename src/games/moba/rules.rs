@@ -114,7 +114,6 @@ impl MobaRules {
             self.emit(w, cmd);
         }
         waves::fire_timers(self, w);
-        chase::on_tick(self, w);
         clock::on_tick(self, w);
         camps::on_tick(self, w);
         early_speed::on_tick(self, w);
@@ -122,6 +121,7 @@ impl MobaRules {
         targeting::on_tick(self, w);
         march::on_tick(self, w);
         item_forms::on_tick(self, w);
+        chase::on_tick(self, w);
         unit_rules::on_tick(self, w);
     }
 }
