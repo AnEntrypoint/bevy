@@ -53,6 +53,7 @@ impl Engine for EngineWorld {
             ty: fixed::to_int(self.tgt_y[i]),
             routed: self.routed[i] != 0,
             attacking: self.attack_order[i] >= 0,
+            blocked: self.blocked[i] != 0,
         })
     }
 

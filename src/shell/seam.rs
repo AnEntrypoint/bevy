@@ -98,6 +98,7 @@ pub struct OrderState {
     pub ty: i32,
     pub routed: bool,
     pub attacking: bool,
+    pub blocked: bool,
 }
 
 pub trait Engine: Send + Sync + 'static {

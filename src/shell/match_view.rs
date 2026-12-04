@@ -17,6 +17,73 @@ const UNIT_SIZE: f32 = 8.0;
 #[derive(Component)]
 pub struct UnitMarker;
 
+#[derive(Resource, Default)]
+pub struct Routes(pub std::collections::BTreeMap<u32, Vec<(i32, i32)>>);
+
+pub fn open_path(t: &Terrain, from: (i32, i32), to: (i32, i32)) -> Option<Vec<(i32, i32)>> {
+    let open = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < t.w && (y as usize) < t.h && t.flags.get(y as usize * t.w + x as usize).copied().unwrap_or(0) & crate::engine::grid::SOLID == 0;
+    if !open(from.0, from.1) || !open(to.0, to.1) {
+        return None;
+    }
+    let mut prev: std::collections::BTreeMap<(i32, i32), (i32, i32)> = std::collections::BTreeMap::new();
+    let mut queue = std::collections::VecDeque::new();
+    prev.insert(from, from);
+    queue.push_back(from);
+    while let Some(c) = queue.pop_front() {
+        if c == to {
+            break;
+        }
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let n = (c.0 + dx, c.1 + dy);
+            if open(n.0, n.1) && !prev.contains_key(&n) {
+                prev.insert(n, c);
+                queue.push_back(n);
+            }
+        }
+    }
+    if !prev.contains_key(&to) {
+        return None;
+    }
+    let mut path = Vec::new();
+    let mut c = to;
+    while c != from {
+        path.push(c);
+        c = prev[&c];
+    }
+    path.reverse();
+    Some(path)
+}
+
+pub fn cell_centre_fixed(cell: (i32, i32)) -> (i32, i32) {
+    (from_int(cell.0) + ONE / 2, from_int(cell.1) + ONE / 2)
+}
+
+fn move_order(unit: u32, cell: (i32, i32)) -> WireOrder {
+    let (x, y) = cell_centre_fixed(cell);
+    WireOrder { player: LOCAL_PLAYER, cmd: controls::MOVE, unit, x, y, aux: 0 }
+}
+
+fn advance_routes(engine: Res<EngineHandle>, mut routes: ResMut<Routes>, mut outbox: ResMut<Outbox>) {
+    let positions: std::collections::BTreeMap<u32, (i32, i32)> = engine.0.view(LOCAL_PLAYER).iter().map(|u| (u.id, (u.x, u.y))).collect();
+    let mut finished = Vec::new();
+    for (&unit, path) in routes.0.iter_mut() {
+        let Some(&pos) = positions.get(&unit) else {
+            finished.push(unit);
+            continue;
+        };
+        while path.first().is_some_and(|&c| c == pos) {
+            path.remove(0);
+        }
+        match path.first() {
+            Some(&next) => outbox.0.push(move_order(unit, next)),
+            None => finished.push(unit),
+        }
+    }
+    for unit in finished {
+        routes.0.remove(&unit);
+    }
+}
+
 #[derive(Component)]
 pub struct MapTerrain;
 
@@ -30,7 +97,8 @@ impl Plugin for MatchViewPlugin {
         app.init_resource::<MapBounds>()
             .add_systems(OnEnter(AppState::Match), (select_local_units, spawn_terrain))
             .add_systems(OnExit(AppState::Match), despawn_map)
-            .add_systems(Update, (map_input, draw_units).chain().run_if(in_state(AppState::Match)));
+            .init_resource::<Routes>()
+            .add_systems(Update, (map_input, advance_routes, draw_units).chain().run_if(in_state(AppState::Match)));
     }
 }
 
@@ -58,10 +126,30 @@ pub fn screen_of(b: [f32; 4], x: f32, y: f32) -> (f32, f32) {
     (sx.clamp(MAP[0] + UNIT_SIZE / 2.0, MAP[0] + MAP[2] - UNIT_SIZE / 2.0), sy.clamp(MAP[1] + UNIT_SIZE / 2.0, MAP[1] + MAP[3] - UNIT_SIZE / 2.0))
 }
 
-pub fn engine_of(b: [f32; 4], sx: f32, sy: f32) -> (i32, i32) {
+pub fn cell_of(b: [f32; 4], sx: f32, sy: f32) -> (i32, i32) {
     let x = b[0] + (sx - MAP[0]) / MAP[2] * (b[2] - b[0]).max(1.0);
     let y = b[1] + (sy - MAP[1]) / MAP[3] * (b[3] - b[1]).max(1.0);
-    (from_int(x.floor() as i32) + ONE / 2, from_int(y.floor() as i32) + ONE / 2)
+    (x.floor() as i32, y.floor() as i32)
+}
+
+pub fn walkable_near(t: &Terrain, cx: i32, cy: i32) -> Option<(i32, i32)> {
+    let open = |x: i32, y: i32| {
+        x >= 0 && y >= 0 && (x as usize) < t.w && (y as usize) < t.h && t.flags.get(y as usize * t.w + x as usize).copied().unwrap_or(0) & crate::engine::grid::SOLID == 0
+    };
+    for r in 0..=6i32 {
+        for dy in -r..=r {
+            for dx in -r..=r {
+                if dx.abs().max(dy.abs()) == r && open(cx + dx, cy + dy) {
+                    return Some((cx + dx, cy + dy));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn order_target(cell: (i32, i32)) -> (i32, i32) {
+    (from_int(cell.0), from_int(cell.1))
 }
 
 pub fn terrain_image(t: &Terrain) -> Image {
@@ -132,6 +220,7 @@ fn map_input(
     bounds: Res<MapBounds>,
     selection: Res<Selection>,
     mut outbox: ResMut<Outbox>,
+    mut routes: ResMut<Routes>,
 ) {
     if !buttons.just_pressed(MouseButton::Left) {
         return;
@@ -142,9 +231,20 @@ fn map_input(
     if !inside {
         return;
     }
-    let (x, y) = engine_of(bounds.0, cursor.x, cursor.y);
+    let (cx, cy) = cell_of(bounds.0, cursor.x, cursor.y);
+    let Some(cell) = walkable_near(&engine.0.terrain(), cx, cy) else { return };
+    let (x, y) = order_target(cell);
+    let terrain = engine.0.terrain();
+    let positions: std::collections::BTreeMap<u32, (i32, i32)> = engine.0.view(LOCAL_PLAYER).iter().map(|u| (u.id, (u.x, u.y))).collect();
     let orders = controls::move_orders(&selection, |u| engine.0.owner_of(u), LOCAL_PLAYER, x, y);
     for order in orders {
-        outbox.0.push(WireOrder { player: order.player, cmd: order.kind, unit: order.unit, x: order.x, y: order.y, aux: order.aux });
+        match positions.get(&order.unit).and_then(|&start| open_path(&terrain, start, cell)) {
+            Some(path) if path.len() > 1 => {
+                routes.0.insert(order.unit, path[..].to_vec());
+                outbox.0.push(move_order(order.unit, path[0]));
+            }
+            Some(_) => {}
+            None => outbox.0.push(WireOrder { player: order.player, cmd: order.kind, unit: order.unit, x: order.x, y: order.y, aux: order.aux }),
+        }
     }
 }
