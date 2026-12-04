@@ -33,6 +33,7 @@ pub struct MobaRules {
     pub queued: Vec<Command>,
     pub waves: waves::State,
     pub camps_ready: bool,
+    pub neutral: super::camps::State,
     pub economy_open: bool,
     pub protection: protection::State,
     pub early_next: usize,
@@ -119,8 +120,8 @@ impl MobaRules {
             self.emit(w, cmd);
         }
         waves::fire_timers(self, w);
-        clock::on_tick(self, w);
         camps::on_tick(self, w);
+        clock::on_tick(self, w);
         early_speed::on_tick(self, w);
         item_forms::on_tick(self, w);
         chase::on_tick(self, w);

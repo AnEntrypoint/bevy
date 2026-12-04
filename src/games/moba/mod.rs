@@ -1,3 +1,4 @@
+pub mod camp_data;
 pub mod camps;
 pub mod chase;
 pub mod clock;
