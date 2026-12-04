@@ -111,6 +111,11 @@ impl MobaRules {
             targeting::on_attacked(self, w, u);
         }
         for cmd in std::mem::take(&mut self.queued) {
+            if let Command::AttackMove { unit, .. } = &cmd {
+                if (*unit as usize) >= w.n || w.alive[*unit as usize] == 0 {
+                    continue;
+                }
+            }
             self.emit(w, cmd);
         }
         waves::fire_timers(self, w);
