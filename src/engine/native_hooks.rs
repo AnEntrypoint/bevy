@@ -174,8 +174,8 @@ impl TickHooks for NativeHooks {
     fn advance_order_queue(&mut self, w: &mut EngineWorld) {
         queue::advance_order_queue(
             w,
-            |w, unit, kind, x, y| dispatch::issue_order_kind(w, &mut NativeHooks, unit, kind, x, y).is_ok(),
-            |w, unit, target| dispatch::order_attack_or_approach(w, &mut NativeHooks, unit, target).is_ok(),
+            |w, unit, kind, x, y| dispatch::issue_order_kind(w, &mut NativeHooks, unit, kind, x, y).map_err(|r| w.reject(r)).is_ok(),
+            |w, unit, target| dispatch::order_attack_or_approach(w, &mut NativeHooks, unit, target).map_err(|r| w.reject(r)).is_ok(),
         );
     }
 
