@@ -1,4 +1,5 @@
 use super::bots::Bots;
+use super::fixed;
 use super::data::reader;
 use super::world::EngineWorld;
 use crate::shell::seam::{bot_orders_from, Engine, Order, PlayerId, Terrain, UnitView};
@@ -39,6 +40,20 @@ impl Engine for EngineWorld {
 
     fn owner_of(&self, unit: u32) -> Option<PlayerId> {
         self.player.get(unit as usize).copied()
+    }
+
+    fn order_of(&self, unit: u32) -> Option<crate::shell::seam::OrderState> {
+        let i = unit as usize;
+        if i >= self.n {
+            return None;
+        }
+        Some(crate::shell::seam::OrderState {
+            kind: self.order_kind[i],
+            tx: fixed::to_int(self.tgt_x[i]),
+            ty: fixed::to_int(self.tgt_y[i]),
+            routed: self.routed[i] != 0,
+            attacking: self.attack_order[i] >= 0,
+        })
     }
 
     fn is_structure(&self, unit: u32) -> bool {

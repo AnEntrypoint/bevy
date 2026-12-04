@@ -2,7 +2,7 @@ const fs = require('fs');
 const [url, dbgPort, outDir] = process.argv.slice(2);
 const { chromium } = require('/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const parseUnits = (s) => (s || '').split(';').filter(Boolean).map((t) => { const [id, x, y, hp, structure, kind] = t.split(':').map(Number); return { id, x, y, hp, structure: structure === 1, kind }; });
+const parseUnits = (s) => (s || '').split(';').filter(Boolean).map((t) => { const [id, x, y, hp, structure, kind, ordKind, tx, ty, routed, attacking] = t.split(':').map(Number); return { id, x, y, hp, structure: structure === 1, kind, order: { kind: ordKind, tx, ty, routed: routed === 1, attacking: attacking === 1 } }; });
 const parseBounds = (s) => (s || '').split(',').map(Number);
 const parseLabels = (s) => (s || '').split('|');
 const { execFileSync } = require('child_process');
@@ -60,6 +60,7 @@ const MAP = [340, 16, 924, 688];
       const tx = Math.min(MAP[0] + MAP[2] - 40, Math.max(MAP[0] + 40, sx + 90));
       const ty = Math.min(MAP[1] + MAP[3] - 40, Math.max(MAP[1] + 40, sy + 60));
       const tEng = [Math.round(b[0] + (tx - MAP[0]) / MAP[2] * (b[2] - b[0])), Math.round(b[1] + (ty - MAP[1]) / MAP[3] * (b[3] - b[1]))];
+      await page.evaluate(() => { window.__trace = []; const f = () => { window.__trace.push([document.body.dataset.tick, document.body.dataset.localUnits]); requestAnimationFrame(f); }; f(); });
       await page.mouse.click(tx, ty);
       const ordered = mine.filter((m) => !m.structure);
       const near = (v) => Math.hypot(v.x - tEng[0], v.y - tEng[1]) <= 2;
@@ -77,6 +78,8 @@ const MAP = [340, 16, 924, 688];
         }
         if (ordered.every((u) => arrived.has(u.id) || !now.find((n) => n.id === u.id))) break;
       }
+      const trace = await page.evaluate(() => window.__trace || []);
+      fs.writeFileSync(`${outDir}/move-trace.json`, JSON.stringify({ target: tEng, ordered: ordered.map((u) => u.id), frames: trace }));
       await page.evaluate(() => { document.body.dataset.pause = '1'; });
       await wait(800);
       s = await read();

@@ -91,7 +91,19 @@ pub struct Terrain {
     pub heights: Vec<u8>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrderState {
+    pub kind: u8,
+    pub tx: i32,
+    pub ty: i32,
+    pub routed: bool,
+    pub attacking: bool,
+}
+
 pub trait Engine: Send + Sync + 'static {
+    fn order_of(&self, _unit: u32) -> Option<OrderState> {
+        None
+    }
     fn terrain(&self) -> Terrain {
         Terrain::default()
     }
