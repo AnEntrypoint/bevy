@@ -92,6 +92,11 @@ impl EngineWorld {
     }
 
     pub fn set_strike_target_now(&mut self, i: usize, target: i32) -> Result<(), &'static str> {
-        issue::set_strike_target(self, i, target)
+        issue::set_strike_target(self, i, target)?;
+        if self.alive[i] != 0 && self.channel_left[i] == 0 && self.cooldown[i] == 0 {
+            let walking = crate::engine::movement_step::walking(self, i);
+            issue::attack(self, &mut NativeHooks, i, walking);
+        }
+        Ok(())
     }
 }
