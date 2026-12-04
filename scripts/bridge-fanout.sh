@@ -12,6 +12,22 @@ chrome_port=${BRIDGE_CHROME_PORT:-9340}
 host_chrome_port=${BRIDGE_HOST_CHROME_PORT:-9341}
 mkdir -p "$out"
 rm -f "$out/witness.out" "$out/fanout-state.json" "$out/last-poll.txt"
+wasm_file=web/wasm-duel/bevy-duel-wasm_bg.wasm
+want_inputs=$(bash scripts/duel-inputs-hash.sh)
+have_inputs=$(cat web/wasm-duel/build-inputs.sha 2>/dev/null || echo none)
+if [ "${BRIDGE_DRY:-0}" = 1 ]; then echo PLAN wasm=$wasm_file exists=$([ -f $wasm_file ] && echo yes || echo no) inputs_now=$want_inputs inputs_built=$have_inputs; fi
+if [ ! -f "$wasm_file" ] || [ "$want_inputs" != "$have_inputs" ]; then
+  if [ "${BRIDGE_REBUILD:-0}" = 1 ] && [ "${BRIDGE_DRY:-0}" != 1 ]; then
+    RTS_OUT="$out/duel-build" bash scripts/rts-wasm-duel-build.sh > "$out/duel-build.out" 2>&1 || { echo "BRIDGE_REFUSED duel wasm rebuild failed, see $out/duel-build.out" > "$out/witness.out"; cat "$out/witness.out"; exit 3; }
+  else
+    echo "BRIDGE_REFUSED $wasm_file does not match the current sources and oracle (inputs built $have_inputs, now $want_inputs); rebuild with BRIDGE_REBUILD=1 or scripts/rts-wasm-duel-build.sh" | tee "$out/witness.out"
+    if [ "${BRIDGE_DRY:-0}" = 1 ]; then echo PLAN_RESULT would_refuse; exit 0; fi
+    exit 3
+  fi
+fi
+if [ "${BRIDGE_DRY:-0}" = 1 ]; then echo PLAN_RESULT would_run; exit 0; fi
+export META_TREE=$(git rev-parse --short HEAD) META_ORACLE=$(md5sum testdata/duel-routes/duel-routes.hashes | cut -d" " -f1) META_ORACLE_ROWS=$(wc -l < testdata/duel-routes/duel-routes.hashes) META_WASM=$(md5sum web/wasm-duel/bevy-duel-wasm_bg.wasm 2>/dev/null | cut -d" " -f1) META_WASM_TIME=$(date -r web/wasm-duel/bevy-duel-wasm_bg.wasm +%FT%T 2>/dev/null)
+echo META tree $META_TREE oracle $META_ORACLE rows $META_ORACLE_ROWS wasm $META_WASM built $META_WASM_TIME > "$out/meta.txt"
 node scripts/nostr-relay.cjs $relay_port > "$out/relay.out" 2>&1 &
 relay=$!
 PORT=$page_port python3 scripts/serve-wasm.py > "$out/serve.out" 2>&1 &
@@ -70,7 +86,7 @@ const parse = (tag) => {
 };
 const clients = [];
 for (let i = 0; i < $n; i++) clients.push(parse('BRIDGE_f' + i));
-fs.writeFileSync('$out/fanout-state.json', JSON.stringify({ host: parse('BRIDGE_host'), clients }, null, 1));
+fs.writeFileSync('$out/fanout-state.json', JSON.stringify({ meta: { tree: process.env.META_TREE, oracleMd5: process.env.META_ORACLE, oracleRows: Number(process.env.META_ORACLE_ROWS), wasmMd5: process.env.META_WASM, wasmBuilt: process.env.META_WASM_TIME }, host: parse('BRIDGE_host'), clients }, null, 1));
 " 2>&1
 if [ "${BRIDGE_LIVE:-}" = 1 ]; then node scripts/bridge-live-check.cjs "$out/fanout-state.json" $ticks $n > "$out/witness.out.summary" 2>&1; node scripts/bridge-live-replay.mjs "$out/fanout-state.json" >> "$out/witness.out.summary" 2>&1; else node scripts/bridge-fanout-check.cjs "$out/fanout-state.json" $ticks $n > "$out/witness.out.summary" 2>&1; fi
 cat "$out/witness.out.summary"

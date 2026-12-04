@@ -25,4 +25,5 @@ wait "$bg"
 brc=$?
 echo DUEL_BINDGEN_RC $brc
 echo DUEL_BINDGEN_PEAK_KB $peak
+if [ "$brc" = 0 ]; then bash scripts/duel-inputs-hash.sh > web/wasm-duel/build-inputs.sha; fi
 echo DUEL_BUILD_DONE $brc

@@ -50,7 +50,7 @@ dependencies = [
 [[package]]
 name = "replay"
 version = "0.1.0"
-source = "git+https://github.com/lanmower/oscraft?rev=62d1729b050b12cc7417ce9631bddbb0e6916bdf#62d1729b050b12cc7417ce9631bddbb0e6916bdf"
+source = "git+https://github.com/lanmower/oscraft?rev=e6272ab4deb11884fae22e2d2509de1eff78909d#e6272ab4deb11884fae22e2d2509de1eff78909d"
 dependencies = [
  "sim",
 ]
@@ -64,7 +64,7 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 [[package]]
 name = "sim"
 version = "0.1.0"
-source = "git+https://github.com/lanmower/oscraft?rev=62d1729b050b12cc7417ce9631bddbb0e6916bdf#62d1729b050b12cc7417ce9631bddbb0e6916bdf"
+source = "git+https://github.com/lanmower/oscraft?rev=e6272ab4deb11884fae22e2d2509de1eff78909d#e6272ab4deb11884fae22e2d2509de1eff78909d"
 
 [[package]]
 name = "syn"

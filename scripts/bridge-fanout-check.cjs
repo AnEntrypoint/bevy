@@ -1,5 +1,6 @@
 const fs = require('fs');
 const s = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+console.log('META', JSON.stringify(s.meta || null));
 const TICKS = Number(process.argv[3] || 1280);
 const N = Number(process.argv[4] || 10);
 const { host, clients } = s;
