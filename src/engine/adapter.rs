@@ -57,6 +57,20 @@ impl Engine for EngineWorld {
         })
     }
 
+    fn draft_heroes(&mut self, seats: &[PlayerId]) {
+        let mut hooks = crate::engine::native_hooks::NativeHooks;
+        let mut taken: Vec<&'static str> = Vec::new();
+        for &seat in seats {
+            let Some(hero) = crate::engine::draft::random_free_hero(self, &taken) else { break };
+            taken.push(hero);
+            crate::engine::draft::seat_pick(self, &mut hooks, seat, hero);
+        }
+    }
+
+    fn hp_max(&self, unit: u32) -> i32 {
+        self.hp_max.get(unit as usize).copied().unwrap_or(0)
+    }
+
     fn is_structure(&self, unit: u32) -> bool {
         crate::engine::combat::strike::is_structure(self, unit as usize)
     }

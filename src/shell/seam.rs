@@ -111,6 +111,14 @@ pub trait Engine: Send + Sync + 'static {
     fn is_structure(&self, _unit: u32) -> bool {
         false
     }
+    fn hp_max(&self, _unit: u32) -> i32 {
+        0
+    }
+    fn draft_heroes(&mut self, _seats: &[PlayerId]) {}
+    fn team_of(&self, player: PlayerId) -> u8 {
+        player
+    }
+    fn retire_other_teams(&mut self, _team: u8) {}
     fn tick(&mut self, accepted: &[Order]) -> Result<(), String>;
     fn tick_number(&self) -> u32;
     fn hash(&self) -> u64;

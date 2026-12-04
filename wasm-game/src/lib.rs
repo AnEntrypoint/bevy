@@ -2,20 +2,49 @@ use bevy::asset::{AssetMetaCheck, AssetPlugin};
 use bevy::prelude::*;
 use bevy::window::{Window, WindowPlugin, WindowResolution};
 use bevy_jayzee::engine::adapter::load_native;
+use bevy_jayzee::games::moba::live::MobaEngine;
+use bevy_jayzee::net::frames::WireOrder;
+use bevy_jayzee::shell::seam::ACT_ATTACK;
+use bevy_jayzee::shell::plugin::Outbox;
 use bevy_jayzee::net::transport::{Loopback, Net};
 use bevy_jayzee::shell::hud::{FILL_RECT, HudPlugin, HudText, START_RECT, remove_rect};
 use bevy_jayzee::shell::lobby::Lobby;
-use bevy_jayzee::shell::match_view::{LOCAL_PLAYER, MatchViewPlugin, MAP, map_bounds, visible_units};
+use bevy_jayzee::shell::controls::Selection;
+use bevy_jayzee::shell::match_view::{LOCAL_PLAYER, MatchViewPlugin, MAP, Outcome, map_bounds, visible_units};
 use bevy_jayzee::shell::plugin::{AppState, LOCAL_PEER, ShellPlugin, SimPaused};
 use bevy_jayzee::shell::seam::{EngineHandle, MAX_SEATS};
 use wasm_bindgen::prelude::*;
 
-const IMAGE: &[u8] = include_bytes!("../../testdata/duel-routes/duel-routes.osdt");
-const RULES: &str = include_str!("../../testdata/duel-routes/attr_rules.txt");
+const IMAGE: &[u8] = include_bytes!("../../testdata/moba/moba.osdt");
+const RULES: &str = include_str!("../../testdata/moba/attr_rules.txt");
 const MAX_UNITS: usize = 1024;
 
 fn spawn_camera(mut commands: Commands) {
     commands.spawn(Camera2d);
+}
+
+fn apply_script(mut engine: ResMut<EngineHandle>, mut outbox: ResMut<Outbox>) {
+    let Some(body) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) else { return };
+    let dataset = body.dataset();
+    if dataset.get("attack").as_deref() == Some("1") && dataset.get("attacked").is_none() {
+        let local = engine.0.team_of(LOCAL_PLAYER);
+        let mine: Vec<_> = engine.0.view(LOCAL_PLAYER);
+        let hero = mine.iter().max_by_key(|u| u.hp).map(|u| (u.id, u.x, u.y));
+        let foes: Vec<_> = (0..bevy_jayzee::shell::seam::MAX_SEATS as u8).filter(|&p| engine.0.team_of(p) != local).flat_map(|p| engine.0.view(p)).collect();
+        if let Some((unit, x, y)) = hero {
+            if let Some(foe) = foes.iter().min_by_key(|f| (f.x - x).pow(2) + (f.y - y).pow(2)) {
+                outbox.0.push(WireOrder { player: LOCAL_PLAYER, cmd: ACT_ATTACK, unit, x: 0, y: 0, aux: foe.id as i32 });
+                let _ = dataset.set("attackedUnit", &unit.to_string());
+                let _ = dataset.set("attackTarget", &foe.id.to_string());
+            }
+        }
+        let _ = dataset.set("attacked", "1");
+    }
+    if dataset.get("retire").as_deref() == Some("1") && dataset.get("retired").is_none() {
+        let local = engine.0.team_of(LOCAL_PLAYER);
+        engine.0.retire_other_teams(local);
+        let _ = dataset.set("retired", "1");
+    }
 }
 
 fn apply_pause(mut paused: ResMut<SimPaused>) {
@@ -34,6 +63,8 @@ fn publish_status(
     labels: Query<&Text>,
     engine: Option<Res<EngineHandle>>,
     state: Option<Res<State<AppState>>>,
+    selection: Option<Res<Selection>>,
+    outcome: Option<Res<Outcome>>,
 ) {
     let Some(body) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) else { return };
     let dataset = body.dataset();
@@ -46,6 +77,11 @@ fn publish_status(
     let rects = [rect_json("fill", FILL_RECT), rect_json("start", START_RECT), rect_json("map", MAP)];
     let remove: Vec<String> = (0..MAX_SEATS).map(|s| rect_json(&format!("remove{s}"), remove_rect(s))).collect();
     let _ = dataset.set("rects", &format!("{{{},{},{},{}}}", rects[0], rects[1], rects[2], remove.join(",")));
+    if let Some(sel) = selection {
+        let _ = dataset.set("selected", &sel.0.len().to_string());
+    }
+    let outcome_word = match outcome.and_then(|o| o.0) { Some(true) => "win", Some(false) => "lose", None => "" };
+    let _ = dataset.set("outcome", outcome_word);
     if let Some(state) = state {
         let _ = dataset.set("appState", &format!("{:?}", state.get()));
     }
@@ -70,7 +106,7 @@ fn publish_status(
 
 #[wasm_bindgen]
 pub fn start() -> Result<(), JsValue> {
-    let engine = load_native(IMAGE, RULES, MAX_UNITS).map_err(|e| JsValue::from_str(&e))?;
+    let engine = MobaEngine::new(load_native(IMAGE, RULES, MAX_UNITS).map_err(|e| JsValue::from_str(&e))?);
     let mut lobby = Lobby::new(true);
     lobby.claim(LOCAL_PLAYER, LOCAL_PEER).map_err(|e| JsValue::from_str(e))?;
     lobby.local_seat = Some(LOCAL_PLAYER);
@@ -94,7 +130,7 @@ pub fn start() -> Result<(), JsValue> {
         .insert_resource(lobby)
         .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin))
         .add_systems(Startup, spawn_camera)
-        .add_systems(Update, (apply_pause, publish_status))
+        .add_systems(Update, (apply_pause, apply_script, publish_status).chain())
         .run();
     Ok(())
 }

@@ -14,6 +14,7 @@ pub enum AppState {
     #[default]
     Lobby,
     Match,
+    Over,
 }
 
 #[derive(Resource, Default)]

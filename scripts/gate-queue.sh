@@ -13,6 +13,9 @@ case "$body" in
   *.sh) bash -n "$body" || refuse "syntax error in $body" ;;
   *.cjs|*.mjs|*.js) node --check "$body" >/dev/null 2>&1 || refuse "syntax error in $body" ;;
 esac
+if grep -q 'game-wasm-build.sh' "$body" || grep -q 'game-wasm-build.sh' "$(grep -o 'scripts/[a-z-]*\.sh' "$body" | head -1)" 2>/dev/null; then
+  CARGO_TARGET_DIR=target/wasm-rts timeout 900 cargo check --manifest-path wasm-game/Cargo.toml --target wasm32-unknown-unknown > /tmp/queue-wasm-check.$$ 2>&1 || refuse "wasm entry does not compile: $(grep -m1 '^error' /tmp/queue-wasm-check.$$)"
+fi
 if grep -q 'bridge-fanout.sh' "$body" && ! grep -q 'BRIDGE_REBUILD=1' "$body"; then
   plan=$(RTS_OUT="${TMPDIR:-/tmp}/queue-plan-$$" BRIDGE_DRY=1 bash scripts/bridge-fanout.sh 2>&1 | tail -1)
   case "$plan" in PLAN_RESULT\ would_run) ;; *) refuse "bridge window would be refused at run time: $plan" ;; esac

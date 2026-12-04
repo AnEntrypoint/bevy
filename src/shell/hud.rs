@@ -36,6 +36,9 @@ pub struct SeatLabel(pub u8);
 #[derive(Component)]
 pub struct LobbyRoot;
 
+#[derive(Component)]
+pub struct SelectionText;
+
 fn absolute(rect: [f32; 4]) -> Node {
     Node {
         position_type: PositionType::Absolute,
@@ -156,11 +159,12 @@ fn refresh_lobby(
 fn spawn_match_hud(mut commands: Commands) {
     commands
         .spawn((
-            Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), width: Val::Px(PANEL_WIDTH), height: Val::Px(720.0), padding: UiRect::all(Val::Px(8.0)), ..default() },
+            Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), width: Val::Px(PANEL_WIDTH), height: Val::Px(720.0), padding: UiRect::all(Val::Px(8.0)), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), ..default() },
             BackgroundColor(Color::srgb(0.08, 0.09, 0.11)),
         ))
         .with_children(|panel| {
             panel.spawn((Text::new(""), TextFont { font_size: FontSize::Px(15.0), ..default() }, Node { width: Val::Px(PANEL_WIDTH - 16.0), ..default() }, HudText));
+            panel.spawn((Text::new(""), TextFont { font_size: FontSize::Px(15.0), ..default() }, Node { width: Val::Px(PANEL_WIDTH - 16.0), ..default() }, SelectionText));
         });
 }
 
