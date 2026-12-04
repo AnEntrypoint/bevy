@@ -72,6 +72,7 @@ pub struct InflictRules {
 
 impl super::super::world::EngineWorld {
     pub fn inflict(&mut self, j: usize, mut dmg: i32, attacker: i32, rules: InflictRules) -> Inflicted {
+        crate::engine::inventory::touch(self, j);
         let now = self.ticks;
         let mut interrupt = false;
         let mut hit_by = None;
@@ -83,6 +84,7 @@ impl super::super::world::EngineWorld {
         }
         if dmg > 0 {
             dmg = percent_of(dmg, self.damage_keep[j]);
+            self.trig_hit[j] = 1;
             if attacker >= 0 && (attacker as usize) < self.n && attacker as usize != j {
                 self.hitters.remember(j, attacker, now);
                 hit_by = Some(attacker as usize);
@@ -113,6 +115,7 @@ impl super::super::world::EngineWorld {
             self.hp[j] = 0;
             self.alive[j] = 0;
             self.trig_death[j] = 1;
+            self.stats.deaths += 1;
         }
         Inflicted { dealt, died, heavy, interrupt, hit_by, death_prevented }
     }
