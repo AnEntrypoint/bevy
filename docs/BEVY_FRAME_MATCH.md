@@ -22,3 +22,11 @@ Run: bevy-regions-lane at a9488cd, 21 ticks 0000-1280 (the lane's full range), s
 Overall MAE over the 21 ticks: mean 5.33, min 5.31, max 5.80.
 
 No tolerance is set here. The sky region is effectively exact; terrain and other sit near 7-8 MAE across every tick, and units carry the largest error at about 19. A gate should use these per-region bands, not the overall figure, and the bands need a second lane run on a different build before they are enforced.
+
+## Repeat and spread (lane 4.5, second run)
+
+A second full lane-4.5 run at the same tree (43d08a7) gave byte-identical frames at every tick checked (0000, 0064, 0640, 1280; the 0064 PNG matches by md5), identical per-tick JSON, and an identical regions.txt. Run-to-run spread is therefore zero: the capture is deterministic at a fixed build.
+
+Per-region spread across the 21 ticks of one run (min to max): sky 0.06 to 0.06; terrain 7.25 to 7.50; units 18.65 to 20.38; other 7.30 to 8.00.
+
+Decision: the bands are not enforced yet. Repeats cannot set a width, because the capture is deterministic, so a band from one build only measures that build's error. The bands need a second, different build (a real change to the ground or units path) to show how far an honest change moves each region. Until then the per-tick range above is the only spread available, and it is set by content, not noise.

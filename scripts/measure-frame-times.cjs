@@ -17,14 +17,16 @@ const pct = (sorted, p) => sorted.length ? sorted[Math.min(sorted.length - 1, Ma
     if (Date.now() - start > 360000) { console.log(`SETTLE_DEADLINE ${pending}`); break; }
     await new Promise((r) => setTimeout(r, 5000));
   }
-  const deltas = await page.evaluate((secs) => new Promise((resolve) => {
+  const samples = await page.evaluate((secs) => new Promise((resolve) => {
     const out = []; let last = null; const t0 = performance.now();
-    const step = (t) => { if (last !== null) out.push(t - last); last = t; if (t - t0 < secs * 1000) requestAnimationFrame(step); else resolve(out); };
+    const pendingNow = () => document.getElementById('app-status')?.getAttribute('data-unsettled') ?? '';
+    const step = (t) => { if (last !== null) out.push({ dt: t - last, pending: pendingNow() }); last = t; if (t - t0 < secs * 1000) requestAnimationFrame(step); else resolve(out); };
     requestAnimationFrame(step);
   }), Number(seconds));
+  const deltas = samples.map((s) => s.dt);
   const sorted = [...deltas].sort((a, b) => a - b);
   const summary = { url, settled, frames: deltas.length, p50: pct(sorted, 50), p99: pct(sorted, 99), max: sorted[sorted.length - 1] ?? NaN, mean: deltas.reduce((s, v) => s + v, 0) / Math.max(1, deltas.length) };
-  fs.writeFileSync(`${outDir}/frames.json`, JSON.stringify({ summary, deltas }));
+  fs.writeFileSync(`${outDir}/frames.json`, JSON.stringify({ summary, deltas, pending: samples.map((s) => s.pending) }));
   fs.writeFileSync(`${outDir}/summary.json`, JSON.stringify(summary, null, 2));
   console.log(`FRAMES ${summary.frames} p50 ${summary.p50.toFixed(2)} p99 ${summary.p99.toFixed(2)} max ${summary.max.toFixed(2)} settled ${settled}`);
   await page.close().catch(() => {});
