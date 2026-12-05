@@ -123,6 +123,31 @@ pub fn walkable_near(t: &Terrain, cx: i32, cy: i32) -> Option<(i32, i32)> {
     None
 }
 
+pub fn nearest_reachable(t: &Terrain, from: (i32, i32), target: (i32, i32)) -> Option<(i32, i32)> {
+    let open = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < t.w && (y as usize) < t.h && t.flags.get(y as usize * t.w + x as usize).copied().unwrap_or(0) & crate::engine::grid::SOLID == 0;
+    if !open(from.0, from.1) {
+        return None;
+    }
+    let mut seen: std::collections::BTreeSet<(i32, i32)> = std::collections::BTreeSet::new();
+    let mut queue = VecDeque::new();
+    seen.insert(from);
+    queue.push_back(from);
+    let mut best = from;
+    let dist2 = |c: (i32, i32)| (c.0 - target.0).pow(2) + (c.1 - target.1).pow(2);
+    while let Some(c) = queue.pop_front() {
+        if dist2(c) < dist2(best) {
+            best = c;
+        }
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let n = (c.0 + dx, c.1 + dy);
+            if open(n.0, n.1) && seen.insert(n) {
+                queue.push_back(n);
+            }
+        }
+    }
+    Some(best)
+}
+
 pub fn order_target(cell: (i32, i32)) -> (i32, i32) {
     (from_int(cell.0), from_int(cell.1))
 }

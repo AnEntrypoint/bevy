@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::engine::replay_commands::Command;
 use crate::engine::world::EngineWorld;
 
-use super::{camps, chase, clock, early_speed, item_forms, march, protection, targeting, unit_rules, waves};
+use super::{camps, chase, clock, early_speed, item_forms, march, protection, targeting, unit_rules, waves, hero_stats, xp_share};
 
 pub const TICKS_PER_SECOND: i64 = 16;
 
@@ -43,6 +43,7 @@ pub struct MobaRules {
     pub chase: chase::State,
     pub prev_hp: BTreeMap<usize, i32>,
     pub died_at: BTreeMap<usize, i64>,
+    pub hero_bonus: BTreeMap<(usize, usize), i32>,
     pub picked_at: BTreeMap<usize, i64>,
 }
 
@@ -72,6 +73,8 @@ impl MobaRules {
         let now_ticks = i64::from(w.ticks);
         for u in gone {
             self.emit(w, Command::RollBounty { unit: u });
+            let killer = w.killer.get(u).copied().unwrap_or(-1);
+            xp_share::on_death(w, u, killer);
             self.on_died(u, now_ticks);
         }
         let fresh: Vec<usize> = now.difference(&self.seen).copied().collect();
@@ -107,6 +110,7 @@ impl MobaRules {
             }
         }
         self.observe(w);
+        hero_stats::apply(w, &mut self.hero_bonus);
         let attacked = self.attacked_units(w);
         for u in attacked {
             targeting::on_attacked(self, w, u);

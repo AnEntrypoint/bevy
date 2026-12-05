@@ -26,17 +26,7 @@ pub enum Lane {
 
 const LANE_OF_SEAT: [Lane; 5] = [Lane::Top, Lane::Mid, Lane::Bot, Lane::Mid, Lane::Top];
 
-fn lane_y(lane: Lane) -> f64 {
-    match lane {
-        Lane::Top => 8500.0,
-        Lane::Mid => 30500.0,
-        Lane::Bot => 52500.0,
-    }
-}
 
-const BASE_X: [f64; 2] = [8000.0, 56000.0];
-const FOUNTAIN: [(f64, f64); 2] = [(7500.0, 34000.0), (56500.0, 26500.0)];
-const PUSH_X: [f64; 2] = [50000.0, 14000.0];
 const SHOPPING: [(usize, i32); 6] = [(2, 200), (6, 350), (0, 150), (1, 150), (7, 300), (10, 600)];
 const HEAL_ITEM: &str = "flask";
 const BLINK_ITEM: &str = "blink";
@@ -56,6 +46,9 @@ pub trait BotWorld {
     fn alive(&self, u: usize) -> bool;
     fn owner(&self, u: usize) -> u8;
     fn is_hero(&self, u: usize) -> bool;
+    fn route_len(&self, player: u8, id: u8) -> usize;
+    fn base_of(&self, player: u8) -> Option<(i32, i32)>;
+    fn route_point(&self, player: u8, id: u8, step: usize) -> (i32, i32);
     fn hp(&self, u: usize) -> i32;
     fn position(&self, u: usize) -> (i32, i32);
     fn team(&self, player: u8) -> u8;
@@ -82,6 +75,18 @@ impl BotWorld for EngineWorld {
 
     fn is_hero(&self, u: usize) -> bool {
         self.is_attributed(u)
+    }
+
+    fn base_of(&self, player: u8) -> Option<(i32, i32)> {
+        (0..self.unit_count()).find(|&u| self.alive(u) && self.owner(u) == player && self.filter_bits(u) & 2048 != 0).map(|u| self.position(u))
+    }
+
+    fn route_len(&self, player: u8, id: u8) -> usize {
+        crate::engine::waypoints::route_len(&self.cat.routes, player, id)
+    }
+
+    fn route_point(&self, player: u8, id: u8, step: usize) -> (i32, i32) {
+        crate::engine::waypoints::route_point(&self.cat.routes, player, id, step)
     }
 
     fn hp(&self, u: usize) -> i32 {
@@ -398,34 +403,59 @@ impl Bots {
         }
     }
 
-    fn shop(&mut self, w: &dyn BotWorld, index: usize, hero: usize, team: u8, player: u8, out: &mut Vec<BotCmd>) -> bool {
+    fn shop(&mut self, w: &dyn BotWorld, index: usize, hero: usize, player: u8, out: &mut Vec<BotCmd>) -> bool {
         let shopped = self.seats[index].shopped;
         let Some(&(item, cost)) = SHOPPING.get(shopped) else { return false };
         if w.gold(player) < cost {
             return false;
         }
-        let (hx, hy) = w.position(hero);
-        let (sx, sy) = (BASE_X[usize::from(team) % 2] * 65.536, lane_y(Lane::Mid) * 65.536);
-        if Self::distance((hx, hy), (sx.floor() as i32, sy.floor() as i32)) > SHOP_REACH {
-            out.push(BotCmd::Order { unit: hero, x: sx.floor() as i32, y: sy.floor() as i32 });
-            return true;
+        if let Some((sx, sy)) = w.base_of(player) {
+            if Self::distance(w.position(hero), (sx, sy)) > SHOP_REACH {
+                out.push(BotCmd::Order { unit: hero, x: sx, y: sy });
+                return true;
+            }
         }
         out.push(BotCmd::Buy { unit: hero, item });
         self.seats[index].shopped += 1;
         true
     }
 
-    fn retreat(&mut self, hero: usize, team: u8, out: &mut Vec<BotCmd>) {
-        let (fx, fy) = FOUNTAIN[usize::from(team) % 2];
+    fn retreat(&mut self, w: &dyn BotWorld, hero: usize, player: u8, out: &mut Vec<BotCmd>) {
+        let Some((fx, fy)) = w.base_of(player) else { return };
         self.stats.retreats += 1;
-        out.push(BotCmd::Order { unit: hero, x: (fx * 65.536).floor() as i32, y: (fy * 65.536).floor() as i32 });
+        out.push(BotCmd::Order { unit: hero, x: fx, y: fy });
     }
 
-    fn walk_lane(&mut self, index: usize, hero: usize, team: u8, out: &mut Vec<BotCmd>) {
-        let x = PUSH_X[usize::from(team) % 2] * 65.536;
-        let y = lane_y(self.seats[index].lane) * 65.536;
-        self.stats.walks += 1;
-        out.push(BotCmd::Order { unit: hero, x: x.floor() as i32, y: y.floor() as i32 });
+    fn walk_lane(&mut self, w: &dyn BotWorld, index: usize, hero: usize, team: u8, out: &mut Vec<BotCmd>) {
+        let id: u8 = match self.seats[index].lane {
+            Lane::Top => 1,
+            Lane::Mid => 2,
+            Lane::Bot => 3,
+        };
+        let n = w.route_len(team, id);
+        if n == 0 {
+            return;
+        }
+        let here = w.position(hero);
+        let (mut near, mut near_d) = (0usize, f64::MAX);
+        for step in 0..n {
+            let d = Self::distance(here, w.route_point(team, id, step));
+            if d < near_d {
+                near = step;
+                near_d = d;
+            }
+        }
+        if near + 1 < n {
+            let (x, y) = w.route_point(team, id, near + 1);
+            self.stats.walks += 1;
+            out.push(BotCmd::Order { unit: hero, x, y });
+            return;
+        }
+        let player = self.seats[index].seat;
+        if let Some((x, y)) = (0..16u8).filter(|&q| q != player && w.team(q) != w.team(player)).find_map(|q| w.base_of(q)) {
+            self.stats.walks += 1;
+            out.push(BotCmd::Order { unit: hero, x, y });
+        }
     }
 
     fn think(&mut self, w: &dyn BotWorld, index: usize, units: &[usize], ticks: u32, out: &mut Vec<BotCmd>) {
@@ -451,10 +481,10 @@ impl Bots {
         }
         if self.seats[index].retreating {
             self.seats[index].target = None;
-            self.retreat(hero, team, out);
+            self.retreat(w, hero, player, out);
             return;
         }
-        if self.shop(w, index, hero, team, player, out) {
+        if self.shop(w, index, hero, player, out) {
             return;
         }
 
@@ -468,7 +498,7 @@ impl Bots {
         if let Some(t) = target {
             if self.disengage(w, hero, t) {
                 self.seats[index].target = None;
-                self.retreat(hero, team, out);
+                self.retreat(w, hero, player, out);
                 return;
             }
             target = Some(self.retarget(w, hero, t, &enemies));
@@ -485,7 +515,7 @@ impl Bots {
         }
         let Some(target) = target else {
             self.seats[index].target = None;
-            self.walk_lane(index, hero, team, out);
+            self.walk_lane(w, index, hero, team, out);
             return;
         };
 

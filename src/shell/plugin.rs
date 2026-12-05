@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use super::controls::Selection;
 use super::lobby::Lobby;
 use super::rules;
-use super::seam::{EngineHandle, Order};
+use super::seam::{EngineHandle, Order, PlayerId};
 use crate::net::frames::{Frame, WireOrder};
 use crate::net::transport::Net;
 
@@ -23,6 +23,71 @@ pub struct Outbox(pub Vec<WireOrder>);
 #[derive(Resource, Default, Debug)]
 pub struct SimPaused(pub bool);
 
+#[derive(Resource, Default)]
+pub struct BotRoutes {
+    pub paths: std::collections::BTreeMap<u32, Vec<(i32, i32)>>,
+    pub targets: std::collections::BTreeMap<u32, (i32, i32)>,
+}
+
+pub fn route_bot_orders(engine: &dyn super::seam::Engine, bots: &[PlayerId], orders: &mut Vec<Order>, routes: &mut BotRoutes) {
+    use super::match_view::{cell_centre_fixed, open_path};
+    use super::seam::{Order as SeamOrder, ORDER_MOVE, MAX_SEATS};
+    let terrain = engine.terrain();
+    let mut at: std::collections::BTreeMap<u32, (i32, i32, PlayerId)> = std::collections::BTreeMap::new();
+    for p in 0..MAX_SEATS as u8 {
+        for u in engine.view(p) {
+            at.insert(u.id, (u.x, u.y, u.owner));
+        }
+    }
+    for order in orders.iter_mut() {
+        if order.kind != ORDER_MOVE || !bots.contains(&order.player) {
+            continue;
+        }
+        let Some(&(x, y, _)) = at.get(&order.unit) else { continue };
+        let target = (order.x >> 16, order.y >> 16);
+        if routes.targets.get(&order.unit) == Some(&target) {
+            if let Some(next) = routes.paths.get(&order.unit).and_then(|p| p.first().copied()) {
+                let (fx, fy) = cell_centre_fixed(next);
+                order.x = fx;
+                order.y = fy;
+            }
+            continue;
+        }
+        routes.targets.insert(order.unit, target);
+        let goal = super::match_view::walkable_near(&terrain, target.0, target.1).or_else(|| super::match_view::nearest_reachable(&terrain, (x, y), target));
+        match goal.and_then(|g| open_path(&terrain, (x, y), g)) {
+            Some(path) if path.len() > 1 => {
+                let (fx, fy) = cell_centre_fixed(path[0]);
+                order.x = fx;
+                order.y = fy;
+                routes.paths.insert(order.unit, path);
+            }
+            _ => {
+                routes.paths.remove(&order.unit);
+            }
+        }
+    }
+    let ordered: std::collections::BTreeSet<u32> = orders.iter().map(|o| o.unit).collect();
+    let mut steps: Vec<SeamOrder> = Vec::new();
+    routes.paths.retain(|unit, path| {
+        let Some(&(x, y, owner)) = at.get(unit) else { return false };
+        while path.first().is_some_and(|&c| c == (x, y)) {
+            path.remove(0);
+        }
+        match path.first() {
+            Some(&next) => {
+                if !ordered.contains(unit) {
+                    let (fx, fy) = cell_centre_fixed(next);
+                    steps.push(SeamOrder::new(owner, *unit, ORDER_MOVE, fx, fy));
+                }
+                true
+            }
+            None => false,
+        }
+    });
+    orders.extend(steps);
+}
+
 #[derive(Resource, Default, Debug)]
 pub struct HashCheck {
     pub checked: u32,
@@ -41,6 +106,7 @@ impl Plugin for ShellPlugin {
             .init_resource::<HashCheck>()
             .init_resource::<Selection>()
             .init_resource::<SimPaused>()
+            .init_resource::<BotRoutes>()
             .init_resource::<crate::engine::bots::Bots>()
             .add_systems(Update, super::bots_link::sync_bots)
             .add_systems(FixedUpdate, match_tick.run_if(in_state(AppState::Match)));
@@ -62,6 +128,7 @@ fn match_tick(
     mut outbox: ResMut<Outbox>,
     mut check: ResMut<HashCheck>,
     mut bots: ResMut<crate::engine::bots::Bots>,
+    mut bot_routes: ResMut<BotRoutes>,
     paused: Res<SimPaused>,
 ) {
     if paused.0 {
@@ -81,6 +148,8 @@ fn match_tick(
         check.refused += refused.len() as u32;
         let tick = engine.0.tick_number();
         accepted.extend(rules::host_bot_orders(&lobby, engine.0.as_mut(), &mut bots, tick));
+        let bot_seats = lobby.bot_seats();
+        route_bot_orders(engine.0.as_ref(), &bot_seats, &mut accepted, &mut bot_routes);
         if let Err(e) = engine.0.tick(&accepted) {
             check.last_error = Some(e);
             return;
