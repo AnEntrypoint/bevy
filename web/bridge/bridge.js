@@ -18,6 +18,7 @@ const pace = Number(params.get('pace') || 0);
 const expect = Number(params.get('expect') || 0);
 const SEATS = Number(params.get('seats') || 2);
 const SCENARIO = params.get('scenario') || 'duel';
+const KEYFRAME_TICKS = 20;
 const ORACLE_PATH = SCENARIO === 'stress' ? '/testdata/stress-routes/stress-routes.hashes' : '/testdata/duel-routes/duel-routes.hashes';
 const live = params.get('live') === '1';
 const ORDER_EVERY = 40;
@@ -139,7 +140,13 @@ const run = async () => {
       duel.step();
       const stepSpent = performance.now() - started;
       const hs = performance.now();
+      const hashCall = performance.now();
       const hash = duel.hash();
+      const hashCallSpent = performance.now() - hashCall;
+      if (hashCallSpent > (log.hashCallMaxMs || 0)) {
+        log.hashCallMaxMs = +hashCallSpent.toFixed(3);
+        log.hashCallMaxTick = t;
+      }
       log.tick = duel.tick();
       log.lastHash = hash;
       hostDigest = fnvString(hostDigest, hash + ';');
@@ -166,7 +173,7 @@ const run = async () => {
         if (peer.player === undefined) continue;
         peer.digest = fnvString(peer.digest, hashes[peer.player] + ';');
         peer.count += 1;
-        const full = peer.needFull;
+        const full = peer.needFull || t - (peer.lastFull ?? 0) >= KEYFRAME_TICKS;
         const te = performance.now();
         if (full && !fulls.has(peer.player)) fulls.set(peer.player, duel.seat_full(peer.player));
         const frameBytes = encodeFrame(full ? KIND.SNAPSHOT : KIND.DELTA, t, full ? fulls.get(peer.player) : deltas[peer.player]);
@@ -175,7 +182,7 @@ const run = async () => {
         session.send(peer.key, frameBytes);
         sendSpent += performance.now() - ts;
         peer.bytes += frameBytes.byteLength;
-        if (full) { peer.needFull = false; peer.fulls += 1; anyFull = true; } else peer.deltas += 1;
+        if (full) { peer.needFull = false; peer.lastFull = t; peer.fulls += 1; anyFull = true; } else peer.deltas += 1;
       }
       const peerSpent = performance.now() - tp;
       const hashBytes = hashFrame(t, BigInt('0x' + hash));
