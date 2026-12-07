@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::engine::bots::BotWorld;
+use crate::engine::combat::strike::is_structure;
 use crate::engine::combat::targeting::hostile;
 use crate::engine::inventory::{item_def, INV_SLOTS};
 use crate::engine::replay_commands::Command;
@@ -25,6 +26,9 @@ const HEART_MELEE_TICKS: u32 = 5 * TICKS_PER_SECOND as u32;
 const TRANQUIL_BREAK_TICKS: u32 = 13 * TICKS_PER_SECOND as u32;
 const TRANQUIL: &str = "tranquil_boots";
 const TRANQUIL_BROKEN: &str = "tranquil_boots_broken";
+const RADIANCE: &str = "radiance";
+const RADIANCE_REACH_Q16: i32 = 11328 * 65536 / 1000;
+const BLIND_EXTRA_TICKS: i64 = 4;
 const HEART: &str = "heart";
 const HEART_DISABLED: &str = "heart_disabled";
 
@@ -166,6 +170,16 @@ fn tick_tranquil(rules: &mut MobaRules, w: &mut EngineWorld, u: usize, now: i64)
     }
 }
 
+fn blind_enemies(rules: &mut MobaRules, w: &mut EngineWorld, u: usize, now: i64) {
+    let until = now + TICKS_PER_SECOND + BLIND_EXTRA_TICKS;
+    let (x, y) = (w.pos_x[u], w.pos_y[u]);
+    for other in w.collect_units(x, y, RADIANCE_REACH_Q16) {
+        if other != u && w.alive[other] != 0 && hostile(w, w.player[u], w.player[other]) && !is_structure(w, other) {
+            rules.emit(w, Command::SetCounter { unit: other, name: "blind_until".to_owned(), value: until });
+        }
+    }
+}
+
 fn drain_armlet(w: &mut EngineWorld, u: usize) {
     if w.alive[u] == 0 {
         return;
@@ -188,11 +202,8 @@ fn watch(rules: &mut MobaRules, w: &mut EngineWorld, u: usize, now: i64) {
     if flags.tranquil {
         tick_tranquil(rules, w, u, now);
     }
-    if flags.radiance {
-        let note = "item_forms watch: radiance effects are not ported";
-        if !rules.unported.iter().any(|n| n == note) {
-            rules.unported.push(note.to_owned());
-        }
+    if flags.radiance && now % TICKS_PER_SECOND == 0 {
+        blind_enemies(rules, w, u, now);
     }
     restore_sphere(rules, w, u, now);
 }
@@ -295,6 +306,40 @@ mod tests {
         w.ticks = hit_lapsed as u32;
         watch(&mut rules, &mut w, victim, hit_lapsed);
         assert!(item_rows(&w, victim).contains(&TRANQUIL.to_owned()), "and restored after the window");
+    }
+
+    #[test]
+    fn radiance_blinds_hostile_units_in_reach_on_each_whole_second() {
+        use super::super::externals::blind_miss;
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        Engine::draft_heroes(&mut w, &[0, 1]);
+        let carrier = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0).expect("a hero of player 0");
+        let enemy = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 1).expect("a hero of player 1");
+        let radiance = item_index(&w, RADIANCE).expect("the moba catalog has radiance");
+        assert!(w.grant_item(carrier, radiance, 1));
+        w.pos_x[enemy] = w.pos_x[carrier];
+        w.pos_y[enemy] = w.pos_y[carrier];
+
+        let mut rules = MobaRules::default();
+        let whole_second = (i64::from(w.ticks) / TICKS_PER_SECOND + 1) * TICKS_PER_SECOND;
+        w.ticks = whole_second as u32;
+        watch(&mut rules, &mut w, carrier, whole_second);
+        assert_eq!(w.counter(enemy, "blind_until"), whole_second + TICKS_PER_SECOND + BLIND_EXTRA_TICKS);
+        assert_eq!(w.counter(carrier, "blind_until"), 0, "the carrier is not blinded");
+        assert_eq!(blind_miss(&w, enemy), 11141, "a blinded enemy misses");
+
+        w.set_counter(enemy, "blind_until", 0);
+        let off_second = whole_second + 1;
+        w.ticks = off_second as u32;
+        watch(&mut rules, &mut w, carrier, off_second);
+        assert_eq!(w.counter(enemy, "blind_until"), 0, "nothing is applied off a whole second");
+
+        w.set_counter(enemy, "blind_until", whole_second + TICKS_PER_SECOND + BLIND_EXTRA_TICKS);
+        w.ticks = (whole_second + TICKS_PER_SECOND + BLIND_EXTRA_TICKS) as u32;
+        assert_eq!(blind_miss(&w, enemy), 0, "the blind ends when its counter is no longer ahead of the tick");
     }
 
     #[test]

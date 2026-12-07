@@ -8,9 +8,15 @@ pub fn speed_lock(_w: &EngineWorld, _u: usize) -> Option<i64> {
     None
 }
 
-pub fn blind_miss(_w: &EngineWorld, _u: usize) -> i64 {
-    0
+pub fn blind_miss(w: &EngineWorld, u: usize) -> i64 {
+    if w.counter(u, "blind_until") > i64::from(w.ticks) {
+        BLIND_MISS_Q16
+    } else {
+        0
+    }
 }
+
+const BLIND_MISS_Q16: i64 = 11141;
 
 pub fn blinded_miss(_w: &EngineWorld, _u: usize) -> i64 {
     0
