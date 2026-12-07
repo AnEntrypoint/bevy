@@ -114,12 +114,27 @@ fn ranged_form_wanted(w: &EngineWorld, u: usize, melee_name: &str) -> bool {
     is_ranged(w, u)
 }
 
+const COURIER_TWIN: [(&str, &str); 3] = [("gem", "gem_courier"), ("armlet", "armlet_courier"), ("armlet_on", "armlet_courier")];
+const HERO_OF_COURIER: [(&str, &str); 2] = [("gem_courier", "gem"), ("armlet_courier", "armlet")];
+
+fn courier_form(w: &EngineWorld, u: usize, name: &str) -> Option<&'static str> {
+    if w.is_hero(u) {
+        HERO_OF_COURIER.iter().find(|(courier, _)| *courier == name).map(|(_, base)| *base)
+    } else {
+        COURIER_TWIN.iter().find(|(base, _)| *base == name).map(|(_, courier)| *courier)
+    }
+}
+
 fn corrected_form(w: &EngineWorld, u: usize, name: &str) -> Option<&'static str> {
     if let Some(melee) = melee_of(name) {
         return if ranged_form_wanted(w, u, melee) { None } else { Some(melee) };
     }
-    let ranged = ranged_twin(name)?;
-    ranged_form_wanted(w, u, name).then_some(ranged)
+    if let Some(ranged) = ranged_twin(name) {
+        if ranged_form_wanted(w, u, name) {
+            return Some(ranged);
+        }
+    }
+    courier_form(w, u, name)
 }
 
 fn item_rows_slots(w: &EngineWorld, u: usize) -> Vec<(usize, u32, String)> {
@@ -139,7 +154,7 @@ fn rescan(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) {
     let mut flags = Flags::default();
     let rows = item_rows_slots(w, u);
     if !rows.is_empty() && !rules.unported.iter().any(|n| n.starts_with("item_forms corrected_form")) {
-        rules.unported.push("item_forms corrected_form: courier twins, black king bar, power treads and rapier forms are not ported".to_owned());
+        rules.unported.push("item_forms corrected_form: black king bar, power treads and rapier forms are not ported".to_owned());
     }
     for (slot, count, name) in rows {
         if let Some(target) = corrected_form(w, u, &name) {
@@ -426,12 +441,38 @@ mod tests {
     }
 
     #[test]
+    fn courier_twins_swap_to_the_hero_form_for_a_hero_and_to_the_courier_form_otherwise() {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        Engine::draft_heroes(&mut w, &[0]);
+        let hero = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0).expect("a hero of player 0");
+        let creep = (0..w.n).find(|&u| w.alive[u] != 0 && !w.is_hero(u) && w.owner(u) == 0).expect("a non-hero unit of player 0");
+        let courier_gem = item_index(&w, "gem_courier").expect("the moba catalog has gem_courier");
+        let gem = item_index(&w, "gem").expect("the moba catalog has gem");
+        assert!(w.grant_item(hero, courier_gem, 1));
+        assert!(w.grant_item(creep, gem, 1));
+
+        let mut rules = MobaRules::default();
+        let now = i64::from(w.ticks);
+        watch(&mut rules, &mut w, hero, now);
+        assert!(item_rows(&w, hero).contains(&"gem".to_owned()), "a hero's courier gem becomes the hero gem");
+        assert!(!item_rows(&w, hero).contains(&"gem_courier".to_owned()));
+
+        rescan(&mut rules, &mut w, creep);
+        assert!(item_rows(&w, creep).contains(&"gem_courier".to_owned()), "a courier's gem becomes the courier gem");
+        assert!(!item_rows(&w, creep).contains(&"gem".to_owned()));
+    }
+
+    #[test]
     fn an_armlet_drains_a_fixed_amount_of_hit_points_on_each_watch() {
         let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
         for _ in 0..200 {
             Engine::tick(&mut w, &[]).expect("tick");
         }
-        let unit = (0..w.n).find(|&u| w.alive[u] != 0).expect("a live unit");
+        Engine::draft_heroes(&mut w, &[0]);
+        let unit = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0).expect("a hero of player 0");
         let armlet = item_index(&w, "armlet_on").expect("the moba catalog has an active armlet");
         assert!(w.grant_item(unit, armlet, 1));
         w.hp[unit] = w.hp_max[unit];
