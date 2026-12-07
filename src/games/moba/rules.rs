@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::engine::bots::BotWorld;
 use crate::engine::replay_commands::Command;
 use crate::engine::world::EngineWorld;
 
@@ -73,6 +74,9 @@ impl MobaRules {
         let now_ticks = i64::from(w.ticks);
         for u in gone {
             self.emit(w, Command::RollBounty { unit: u });
+            if w.is_hero(u) {
+                item_forms::drop_death_items(w, u);
+            }
             let killer = w.killer.get(u).copied().unwrap_or(-1);
             xp_share::on_death(w, u, killer);
             self.on_died(u, now_ticks);

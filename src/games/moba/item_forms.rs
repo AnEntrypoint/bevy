@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::engine::bots::BotWorld;
 use crate::engine::combat::strike::is_structure;
+use crate::engine::ground::push_ground;
 use crate::engine::combat::targeting::hostile;
 use crate::engine::inventory::{item_def, INV_SLOTS};
 use crate::engine::replay_commands::Command;
@@ -176,6 +177,24 @@ fn treads_form(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) -> Option<&
     TREADS_STATE_FORM.iter().find(|(at, _)| *at == state).map(|(_, form)| *form)
 }
 
+const DEATH_DROPS: [(&str, &str); 4] = [("rapier", "rapier"), ("rapier_undroppable", "rapier"), ("gem", "gem"), ("gem_courier", "gem")];
+
+pub fn drop_death_items(w: &mut EngineWorld, unit: usize) {
+    let (x, y) = (w.pos_x[unit], w.pos_y[unit]);
+    let dropper = w.player[unit] + 1;
+    for (slot, count, name) in item_rows_slots(w, unit) {
+        let Some(ground_name) = DEATH_DROPS.iter().find(|(held, _)| *held == name).map(|(_, dropped)| *dropped) else { continue };
+        let amount = count.max(1);
+        let recorded = w.inv_owner[unit * INV_SLOTS + slot];
+        let owner = if recorded == 0 { dropper } else { recorded };
+        for _ in 0..amount {
+            w.consume_item_charge(unit, slot);
+        }
+        let Some(kind) = item_index(w, ground_name) else { continue };
+        let _ = push_ground(w, kind as u32 + 1, amount, x, y, owner);
+    }
+}
+
 fn rapier_form(w: &EngineWorld, u: usize, slot: usize) -> Option<&'static str> {
     let recorded = w.inv_owner[u * INV_SLOTS + slot];
     if recorded == 0 {
@@ -188,9 +207,6 @@ fn rapier_form(w: &EngineWorld, u: usize, slot: usize) -> Option<&'static str> {
 fn rescan(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) {
     let mut flags = Flags::default();
     let rows = item_rows_slots(w, u);
-    if !rows.is_empty() && !rules.unported.iter().any(|n| n.starts_with("item_forms corrected_form")) {
-        rules.unported.push("item_forms corrected_form: the rapier death drop with its owner fallback is not ported".to_owned());
-    }
     for (slot, count, name) in rows {
         let form = match name.as_str() {
             "power_treads" => treads_form(rules, w, u),
@@ -592,6 +608,33 @@ mod tests {
         rescan(&mut rules, &mut w, hero);
         assert!(item_rows(&w, hero).contains(&"rapier_undroppable".to_owned()), "a picked-up rapier keeps the enemy owner from the ground");
         assert!(!item_rows(&w, hero).contains(&"rapier".to_owned()));
+    }
+
+    #[test]
+    fn a_dead_heros_enemy_owned_rapier_drops_with_its_owner_and_stays_undroppable_when_picked_up() {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        Engine::draft_heroes(&mut w, &[0, 1]);
+        let hero = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0).expect("a hero of player 0");
+        let rapier = item_index(&w, "rapier").expect("the moba catalog has a rapier");
+        assert!(w.grant_item(hero, rapier, 1));
+        let slot = item_slots(&w, hero, "rapier")[0].0;
+        w.set_item_owner(hero, slot, 1).expect("an enemy owns the rapier");
+
+        w.alive[hero] = 0;
+        drop_death_items(&mut w, hero);
+        let kind = item_index(&w, "rapier").expect("rapier") as u32 + 1;
+        let dropped = w.ground.items.iter().find(|g| g.kind == kind).copied().expect("the death drop lands on the ground");
+        assert_eq!(dropped.owner, 2, "the drop keeps the enemy owner the rapier had");
+        assert_eq!((dropped.x, dropped.y), (w.pos_x[hero], w.pos_y[hero]), "the drop is at the death position");
+
+        w.alive[hero] = 1;
+        w.pickup_ground_item(hero, dropped.id).expect("the hero picks the rapier up");
+        let mut rules = MobaRules::default();
+        rescan(&mut rules, &mut w, hero);
+        assert!(item_rows(&w, hero).contains(&"rapier_undroppable".to_owned()), "a picked-up enemy rapier is undroppable");
     }
 
     #[test]
