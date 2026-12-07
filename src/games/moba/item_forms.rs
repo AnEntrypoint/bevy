@@ -125,6 +125,18 @@ fn courier_form(w: &EngineWorld, u: usize, name: &str) -> Option<&'static str> {
     }
 }
 
+const BKB_FORM_AT_STORE: [(i64, &str); 6] = [(0, "black_king_bar"), (9, "black_king_bar_9"), (8, "black_king_bar_8"), (7, "black_king_bar_7"), (6, "black_king_bar_6"), (5, "black_king_bar_5")];
+const BKB_ITEMS: [&str; 6] = ["black_king_bar", "black_king_bar_9", "black_king_bar_8", "black_king_bar_7", "black_king_bar_6", "black_king_bar_5"];
+
+fn black_king_bar_form(w: &EngineWorld, u: usize, name: &str) -> Option<&'static str> {
+    if !w.is_hero(u) || !BKB_ITEMS.contains(&name) {
+        return None;
+    }
+    let store = w.counter(u, "bkb_store");
+    let expected = BKB_FORM_AT_STORE.iter().find(|(at, _)| *at == store).map(|(_, form)| *form)?;
+    (expected != name).then_some(expected)
+}
+
 fn corrected_form(w: &EngineWorld, u: usize, name: &str) -> Option<&'static str> {
     if let Some(melee) = melee_of(name) {
         return if ranged_form_wanted(w, u, melee) { None } else { Some(melee) };
@@ -134,7 +146,10 @@ fn corrected_form(w: &EngineWorld, u: usize, name: &str) -> Option<&'static str>
             return Some(ranged);
         }
     }
-    courier_form(w, u, name)
+    if let Some(form) = courier_form(w, u, name) {
+        return Some(form);
+    }
+    black_king_bar_form(w, u, name)
 }
 
 fn item_rows_slots(w: &EngineWorld, u: usize) -> Vec<(usize, u32, String)> {
@@ -154,7 +169,7 @@ fn rescan(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) {
     let mut flags = Flags::default();
     let rows = item_rows_slots(w, u);
     if !rows.is_empty() && !rules.unported.iter().any(|n| n.starts_with("item_forms corrected_form")) {
-        rules.unported.push("item_forms corrected_form: black king bar, power treads and rapier forms are not ported".to_owned());
+        rules.unported.push("item_forms corrected_form: power treads and rapier forms are not ported".to_owned());
     }
     for (slot, count, name) in rows {
         if let Some(target) = corrected_form(w, u, &name) {
@@ -463,6 +478,29 @@ mod tests {
         rescan(&mut rules, &mut w, creep);
         assert!(item_rows(&w, creep).contains(&"gem_courier".to_owned()), "a courier's gem becomes the courier gem");
         assert!(!item_rows(&w, creep).contains(&"gem".to_owned()));
+    }
+
+    #[test]
+    fn black_king_bar_takes_the_form_for_its_store_counter() {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        Engine::draft_heroes(&mut w, &[0]);
+        let hero = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0).expect("a hero of player 0");
+        let bkb = item_index(&w, "black_king_bar").expect("the moba catalog has black_king_bar");
+        assert!(w.grant_item(hero, bkb, 1));
+
+        let mut rules = MobaRules::default();
+        w.set_counter(hero, "bkb_store", 9);
+        rescan(&mut rules, &mut w, hero);
+        assert!(item_rows(&w, hero).contains(&"black_king_bar_9".to_owned()), "a store of 9 takes the 9 form");
+        assert!(!item_rows(&w, hero).contains(&"black_king_bar".to_owned()));
+
+        w.set_counter(hero, "bkb_store", 0);
+        rescan(&mut rules, &mut w, hero);
+        assert!(item_rows(&w, hero).contains(&"black_king_bar".to_owned()), "a store of 0 takes the base form again");
+        assert!(!item_rows(&w, hero).contains(&"black_king_bar_9".to_owned()));
     }
 
     #[test]
