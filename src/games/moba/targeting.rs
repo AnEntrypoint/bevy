@@ -61,7 +61,7 @@ fn can_target_pair(w: &EngineWorld, i: usize, j: usize) -> bool {
     can_target(w, i, j, visible_to(w, player, j), unit_detected(w, player, j))
 }
 
-fn can_strike_pair(w: &EngineWorld, i: usize, j: usize) -> bool {
+pub(crate) fn can_strike_pair(w: &EngineWorld, i: usize, j: usize) -> bool {
     let player = w.player[i];
     !stunned(w, i) && !disarmed(w, i) && strike_ready(w, i, j, visible_to(w, player, j), unit_detected(w, player, j))
 }

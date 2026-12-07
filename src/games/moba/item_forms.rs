@@ -7,6 +7,7 @@ use crate::engine::replay_commands::Command;
 use crate::engine::world::EngineWorld;
 
 use super::rules::{MobaRules, TICKS_PER_SECOND};
+use super::targeting::can_strike_pair;
 
 const COURIER_KINDS: [&str; 22] = [
     "courier", "courier_penguin", "courier_raccoon", "courier_crab", "courier_seal", "courier_skink", "courier_dog",
@@ -21,6 +22,9 @@ const LINKEN_RECHARGE_TICKS: i64 = 16 * TICKS_PER_SECOND;
 const ARMLET_DRAIN_Q16: i32 = 163840;
 const HEART_RANGED_TICKS: u32 = 7 * TICKS_PER_SECOND as u32;
 const HEART_MELEE_TICKS: u32 = 5 * TICKS_PER_SECOND as u32;
+const TRANQUIL_BREAK_TICKS: u32 = 13 * TICKS_PER_SECOND as u32;
+const TRANQUIL: &str = "tranquil_boots";
+const TRANQUIL_BROKEN: &str = "tranquil_boots_broken";
 const HEART: &str = "heart";
 const HEART_DISABLED: &str = "heart_disabled";
 
@@ -147,6 +151,21 @@ fn tick_heart(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) {
     }
 }
 
+fn tick_tranquil(rules: &mut MobaRules, w: &mut EngineWorld, u: usize, now: i64) {
+    if let Ok(target) = usize::try_from(w.strike_target[u]) {
+        if target < w.n && can_strike_pair(w, u, target) {
+            rules.emit(w, Command::SetCounter { unit: u, name: "tranquil_until".to_owned(), value: now + i64::from(TRANQUIL_BREAK_TICKS) });
+        }
+    }
+    let tick = w.ticks;
+    let broken = w.counter(u, "tranquil_until") > now || hit_recently(w, u, TRANQUIL_BREAK_TICKS, tick, |_, _| true);
+    let (from, to) = if broken { (TRANQUIL, TRANQUIL_BROKEN) } else { (TRANQUIL_BROKEN, TRANQUIL) };
+    let Some(target) = item_index(w, to) else { return };
+    for (slot, count) in item_slots(w, u, from) {
+        rules.emit(w, Command::ReplaceItem { unit: u, slot, item: target, count });
+    }
+}
+
 fn drain_armlet(w: &mut EngineWorld, u: usize) {
     if w.alive[u] == 0 {
         return;
@@ -166,8 +185,11 @@ fn watch(rules: &mut MobaRules, w: &mut EngineWorld, u: usize, now: i64) {
     if flags.heart {
         tick_heart(rules, w, u);
     }
-    if flags.tranquil || flags.radiance {
-        let note = "item_forms watch: tranquil boots or radiance effects are not ported";
+    if flags.tranquil {
+        tick_tranquil(rules, w, u, now);
+    }
+    if flags.radiance {
+        let note = "item_forms watch: radiance effects are not ported";
         if !rules.unported.iter().any(|n| n == note) {
             rules.unported.push(note.to_owned());
         }
@@ -232,6 +254,47 @@ mod tests {
         watch(&mut rules, &mut w, victim, lapsed_at);
         assert!(item_rows(&w, victim).contains(&HEART.to_owned()), "it is restored once the window has passed");
         assert!(!item_rows(&w, victim).contains(&HEART_DISABLED.to_owned()));
+    }
+
+    #[test]
+    fn tranquil_boots_break_on_a_strike_or_a_hit_and_restore_after_the_break() {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        Engine::draft_heroes(&mut w, &[0, 1]);
+        let victim = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0).expect("a hero of player 0");
+        let attacker = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 1).expect("a hero of player 1");
+        let boots = item_index(&w, TRANQUIL).expect("the moba catalog has tranquil boots");
+        assert!(w.grant_item(victim, boots, 1));
+
+        let mut rules = MobaRules::default();
+        let start = i64::from(w.ticks);
+        watch(&mut rules, &mut w, victim, start);
+        assert!(item_rows(&w, victim).contains(&TRANQUIL.to_owned()), "unhit tranquil boots stay active");
+
+        w.pos_x[attacker] = w.pos_x[victim];
+        w.pos_y[attacker] = w.pos_y[victim];
+        w.strike_target[victim] = attacker as i32;
+        let struck_at = i64::from(w.ticks);
+        watch(&mut rules, &mut w, victim, struck_at);
+        w.strike_target[victim] = -1;
+        assert!(item_rows(&w, victim).contains(&TRANQUIL_BROKEN.to_owned()), "a strike breaks the boots");
+
+        let lapsed = struck_at + i64::from(TRANQUIL_BREAK_TICKS);
+        w.ticks = lapsed as u32;
+        watch(&mut rules, &mut w, victim, lapsed);
+        assert!(item_rows(&w, victim).contains(&TRANQUIL.to_owned()), "they are restored once the break has passed");
+
+        w.hitters.remember(victim, attacker as i32, w.ticks);
+        let hit_at = i64::from(w.ticks);
+        watch(&mut rules, &mut w, victim, hit_at);
+        assert!(item_rows(&w, victim).contains(&TRANQUIL_BROKEN.to_owned()), "a hostile hit breaks the boots");
+
+        let hit_lapsed = hit_at + i64::from(TRANQUIL_BREAK_TICKS) + 1;
+        w.ticks = hit_lapsed as u32;
+        watch(&mut rules, &mut w, victim, hit_lapsed);
+        assert!(item_rows(&w, victim).contains(&TRANQUIL.to_owned()), "and restored after the window");
     }
 
     #[test]
