@@ -165,14 +165,26 @@ fn item_rows_slots(w: &EngineWorld, u: usize) -> Vec<(usize, u32, String)> {
         .collect()
 }
 
+const TREADS_STATE_FORM: [(i64, &str); 2] = [(1, "power_treads_strength"), (2, "power_treads_intelligence")];
+
+fn treads_form(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) -> Option<&'static str> {
+    let state = w.counter(u, "treads_state");
+    if state == 0 {
+        return None;
+    }
+    rules.emit(w, Command::SetCounter { unit: u, name: "treads_state".to_owned(), value: 0 });
+    TREADS_STATE_FORM.iter().find(|(at, _)| *at == state).map(|(_, form)| *form)
+}
+
 fn rescan(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) {
     let mut flags = Flags::default();
     let rows = item_rows_slots(w, u);
     if !rows.is_empty() && !rules.unported.iter().any(|n| n.starts_with("item_forms corrected_form")) {
-        rules.unported.push("item_forms corrected_form: power treads and rapier forms are not ported".to_owned());
+        rules.unported.push("item_forms corrected_form: rapier forms are not ported".to_owned());
     }
     for (slot, count, name) in rows {
-        if let Some(target) = corrected_form(w, u, &name) {
+        let form = if name == "power_treads" { treads_form(rules, w, u) } else { corrected_form(w, u, &name) };
+        if let Some(target) = form {
             if let Some(item) = item_index(w, target) {
                 rules.emit(w, Command::ReplaceItem { unit: u, slot, item, count });
             }
@@ -501,6 +513,25 @@ mod tests {
         rescan(&mut rules, &mut w, hero);
         assert!(item_rows(&w, hero).contains(&"black_king_bar".to_owned()), "a store of 0 takes the base form again");
         assert!(!item_rows(&w, hero).contains(&"black_king_bar_9".to_owned()));
+    }
+
+    #[test]
+    fn power_treads_take_the_form_for_their_state_and_reset_it() {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        Engine::draft_heroes(&mut w, &[0]);
+        let hero = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0).expect("a hero of player 0");
+        let treads = item_index(&w, "power_treads").expect("the moba catalog has power_treads");
+        assert!(w.grant_item(hero, treads, 1));
+
+        let mut rules = MobaRules::default();
+        w.set_counter(hero, "treads_state", 2);
+        rescan(&mut rules, &mut w, hero);
+        assert!(item_rows(&w, hero).contains(&"power_treads_intelligence".to_owned()), "state 2 takes the intelligence form");
+        assert!(!item_rows(&w, hero).contains(&"power_treads".to_owned()));
+        assert_eq!(w.counter(hero, "treads_state"), 0, "the state is reset once it is used");
     }
 
     #[test]
