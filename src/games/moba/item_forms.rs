@@ -16,6 +16,7 @@ const TECHIES_COURIER: &str = "courier_mini_techies";
 const SPHERE_READY: &str = "sphere";
 const SPHERE_RECHARGING: &str = "sphere_recharging";
 const LINKEN_RECHARGE_TICKS: i64 = 16 * TICKS_PER_SECOND;
+const ARMLET_DRAIN_Q16: i32 = 163840;
 
 #[derive(Clone, Copy, Default)]
 pub struct Flags {
@@ -114,13 +115,24 @@ fn restore_sphere(rules: &mut MobaRules, w: &mut EngineWorld, u: usize, now: i64
     }
 }
 
+fn drain_armlet(w: &mut EngineWorld, u: usize) {
+    if w.alive[u] == 0 {
+        return;
+    }
+    let hp = w.hp[u];
+    w.set_hp_within(u, hp - ARMLET_DRAIN_Q16);
+}
+
 fn watch(rules: &mut MobaRules, w: &mut EngineWorld, u: usize, now: i64) {
     if rules.forms.seen.get(&u) != Some(&w.item_gen[u]) {
         rescan(rules, w, u);
     }
     let Some(flags) = rules.forms.info.get(&u).copied() else { return };
-    if flags.armlet || flags.heart || flags.tranquil || flags.radiance {
-        let note = "item_forms watch: armlet, heart, tranquil boots or radiance effects are not ported";
+    if flags.armlet {
+        drain_armlet(w, u);
+    }
+    if flags.heart || flags.tranquil || flags.radiance {
+        let note = "item_forms watch: heart, tranquil boots or radiance effects are not ported";
         if !rules.unported.iter().any(|n| n == note) {
             rules.unported.push(note.to_owned());
         }
@@ -155,6 +167,26 @@ mod tests {
 
     const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
     const RULES: &str = include_str!("../../../testdata/moba/attr_rules.txt");
+
+    #[test]
+    fn an_armlet_drains_a_fixed_amount_of_hit_points_on_each_watch() {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        let unit = (0..w.n).find(|&u| w.alive[u] != 0).expect("a live unit");
+        let armlet = item_index(&w, "armlet_on").expect("the moba catalog has an active armlet");
+        assert!(w.grant_item(unit, armlet, 1));
+        w.hp[unit] = w.hp_max[unit];
+        let before = w.hp[unit];
+
+        let mut rules = MobaRules::default();
+        let now = i64::from(w.ticks);
+        watch(&mut rules, &mut w, unit, now);
+        assert_eq!(w.hp[unit], before - ARMLET_DRAIN_Q16);
+        watch(&mut rules, &mut w, unit, now);
+        assert_eq!(w.hp[unit], before - 2 * ARMLET_DRAIN_Q16);
+    }
 
     #[test]
     fn a_block_on_a_sphere_swaps_it_for_the_recharging_form_and_restores_it_when_due() {
