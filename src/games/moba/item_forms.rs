@@ -86,13 +86,68 @@ pub fn track(rules: &mut MobaRules, w: &EngineWorld, u: usize) {
     }
 }
 
-fn rescan(rules: &mut MobaRules, w: &EngineWorld, u: usize) {
-    let mut flags = Flags::default();
-    let rows = item_rows(w, u);
-    if !rows.is_empty() && !rules.unported.iter().any(|n| n.starts_with("item_forms corrected_form")) {
-        rules.unported.push("item_forms corrected_form: the form correction tables and the form swap are not ported".to_owned());
+const RANGED_TWIN: [(&str, &str); 7] = [
+    ("stout_shield", "stout_shield_ranged"),
+    ("poor_mans_shield", "poor_mans_shield_ranged"),
+    ("vanguard", "vanguard_ranged"),
+    ("orb_of_venom", "orb_of_venom_ranged"),
+    ("skadi", "skadi_ranged"),
+    ("quelling_blade", "quelling_blade_ranged"),
+    ("manta", "manta_ranged"),
+];
+
+fn ranged_twin(name: &str) -> Option<&'static str> {
+    RANGED_TWIN.iter().find(|(melee, _)| *melee == name).map(|(_, ranged)| *ranged)
+}
+
+fn melee_of(name: &str) -> Option<&'static str> {
+    RANGED_TWIN.iter().find(|(_, ranged)| *ranged == name).map(|(melee, _)| *melee)
+}
+
+fn ranged_form_wanted(w: &EngineWorld, u: usize, melee_name: &str) -> bool {
+    if !w.is_hero(u) {
+        return false;
     }
-    for name in &rows {
+    if melee_name == "manta" && kind_name(w, u) == "terrorblade" {
+        return true;
+    }
+    is_ranged(w, u)
+}
+
+fn corrected_form(w: &EngineWorld, u: usize, name: &str) -> Option<&'static str> {
+    if let Some(melee) = melee_of(name) {
+        return if ranged_form_wanted(w, u, melee) { None } else { Some(melee) };
+    }
+    let ranged = ranged_twin(name)?;
+    ranged_form_wanted(w, u, name).then_some(ranged)
+}
+
+fn item_rows_slots(w: &EngineWorld, u: usize) -> Vec<(usize, u32, String)> {
+    (0..INV_SLOTS)
+        .filter_map(|slot| {
+            let key = u * INV_SLOTS + slot;
+            let count = w.inv_count[key];
+            if count == 0 {
+                return None;
+            }
+            item_def(w, w.inv_kind[key]).map(|d| (slot, count, w.cat.name(d.name).to_owned()))
+        })
+        .collect()
+}
+
+fn rescan(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) {
+    let mut flags = Flags::default();
+    let rows = item_rows_slots(w, u);
+    if !rows.is_empty() && !rules.unported.iter().any(|n| n.starts_with("item_forms corrected_form")) {
+        rules.unported.push("item_forms corrected_form: courier twins, black king bar, power treads and rapier forms are not ported".to_owned());
+    }
+    for (slot, count, name) in rows {
+        if let Some(target) = corrected_form(w, u, &name) {
+            if let Some(item) = item_index(w, target) {
+                rules.emit(w, Command::ReplaceItem { unit: u, slot, item, count });
+            }
+            continue;
+        }
         match name.as_str() {
             "armlet_on" => flags.armlet = true,
             "heart" | "heart_disabled" => flags.heart = true,
@@ -340,6 +395,34 @@ mod tests {
         w.set_counter(enemy, "blind_until", whole_second + TICKS_PER_SECOND + BLIND_EXTRA_TICKS);
         w.ticks = (whole_second + TICKS_PER_SECOND + BLIND_EXTRA_TICKS) as u32;
         assert_eq!(blind_miss(&w, enemy), 0, "the blind ends when its counter is no longer ahead of the tick");
+    }
+
+    #[test]
+    fn a_melee_hero_gets_melee_forms_and_a_ranged_hero_gets_ranged_forms() {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        Engine::draft_heroes(&mut w, &[0]);
+        let hero = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0).expect("a hero of player 0");
+        let shield = item_index(&w, "stout_shield").expect("the moba catalog has stout_shield");
+        let ranged_bulwark = item_index(&w, "poor_mans_shield_ranged").expect("the moba catalog has poor_mans_shield_ranged");
+        assert!(w.grant_item(hero, shield, 1));
+        assert!(w.grant_item(hero, ranged_bulwark, 1));
+
+        let mut rules = MobaRules::default();
+        let now = i64::from(w.ticks);
+        watch(&mut rules, &mut w, hero, now);
+        let names = item_rows(&w, hero);
+        if is_ranged(&w, hero) {
+            assert!(names.contains(&"stout_shield_ranged".to_owned()), "a ranged hero's melee shield becomes its ranged form");
+            assert!(names.contains(&"poor_mans_shield_ranged".to_owned()), "a ranged hero keeps the ranged form");
+            assert!(!names.contains(&"stout_shield".to_owned()));
+        } else {
+            assert!(names.contains(&"stout_shield".to_owned()), "a melee hero keeps the melee shield");
+            assert!(names.contains(&"poor_mans_shield".to_owned()), "a melee hero's ranged form becomes its melee form");
+            assert!(!names.contains(&"poor_mans_shield_ranged".to_owned()));
+        }
     }
 
     #[test]
