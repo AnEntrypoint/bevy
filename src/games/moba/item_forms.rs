@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use crate::engine::bots::BotWorld;
+use crate::engine::combat::targeting::hostile;
 use crate::engine::inventory::{item_def, INV_SLOTS};
 use crate::engine::replay_commands::Command;
 use crate::engine::world::EngineWorld;
@@ -17,6 +19,10 @@ const SPHERE_READY: &str = "sphere";
 const SPHERE_RECHARGING: &str = "sphere_recharging";
 const LINKEN_RECHARGE_TICKS: i64 = 16 * TICKS_PER_SECOND;
 const ARMLET_DRAIN_Q16: i32 = 163840;
+const HEART_RANGED_TICKS: u32 = 7 * TICKS_PER_SECOND as u32;
+const HEART_MELEE_TICKS: u32 = 5 * TICKS_PER_SECOND as u32;
+const HEART: &str = "heart";
+const HEART_DISABLED: &str = "heart_disabled";
 
 #[derive(Clone, Copy, Default)]
 pub struct Flags {
@@ -115,6 +121,32 @@ fn restore_sphere(rules: &mut MobaRules, w: &mut EngineWorld, u: usize, now: i64
     }
 }
 
+fn is_ranged(w: &EngineWorld, u: usize) -> bool {
+    usize::try_from(w.type_of[u]).ok().and_then(|k| w.cat.unit_ext.get(k)).is_some_and(|e| !e.melee)
+}
+
+fn from_heroes_side(w: &EngineWorld, hitter: usize) -> bool {
+    kind_name(w, hitter) == "roshan" || (0..w.n).any(|h| w.is_hero(h) && w.owner(h) == w.player[hitter])
+}
+
+fn hit_recently(w: &EngineWorld, unit: usize, window: u32, now: u32, qualifies: impl Fn(&EngineWorld, usize) -> bool) -> bool {
+    w.hitters.recent(unit, window, now, w.n).into_iter().any(|h| {
+        let h = h as usize;
+        hostile(w, w.player[h], w.player[unit]) && qualifies(w, h)
+    })
+}
+
+fn tick_heart(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) {
+    let window = if is_ranged(w, u) { HEART_RANGED_TICKS } else { HEART_MELEE_TICKS };
+    let now = w.ticks;
+    let disabled = hit_recently(w, u, window, now, from_heroes_side);
+    let (from, to) = if disabled { (HEART, HEART_DISABLED) } else { (HEART_DISABLED, HEART) };
+    let Some(target) = item_index(w, to) else { return };
+    for (slot, count) in item_slots(w, u, from) {
+        rules.emit(w, Command::ReplaceItem { unit: u, slot, item: target, count });
+    }
+}
+
 fn drain_armlet(w: &mut EngineWorld, u: usize) {
     if w.alive[u] == 0 {
         return;
@@ -131,8 +163,11 @@ fn watch(rules: &mut MobaRules, w: &mut EngineWorld, u: usize, now: i64) {
     if flags.armlet {
         drain_armlet(w, u);
     }
-    if flags.heart || flags.tranquil || flags.radiance {
-        let note = "item_forms watch: heart, tranquil boots or radiance effects are not ported";
+    if flags.heart {
+        tick_heart(rules, w, u);
+    }
+    if flags.tranquil || flags.radiance {
+        let note = "item_forms watch: tranquil boots or radiance effects are not ported";
         if !rules.unported.iter().any(|n| n == note) {
             rules.unported.push(note.to_owned());
         }
@@ -167,6 +202,37 @@ mod tests {
 
     const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
     const RULES: &str = include_str!("../../../testdata/moba/attr_rules.txt");
+
+    #[test]
+    fn a_heart_is_disabled_by_a_hero_hit_inside_its_window_and_restored_after() {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        Engine::draft_heroes(&mut w, &[0, 1]);
+        let victim = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0).expect("a hero of player 0");
+        let attacker = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 1).expect("a hero of player 1");
+        let heart = item_index(&w, HEART).expect("the moba catalog has a heart");
+        assert!(w.grant_item(victim, heart, 1));
+        let window = if is_ranged(&w, victim) { HEART_RANGED_TICKS } else { HEART_MELEE_TICKS };
+
+        let mut rules = MobaRules::default();
+        let start = w.ticks;
+        watch(&mut rules, &mut w, victim, i64::from(start));
+        assert!(item_rows(&w, victim).contains(&HEART.to_owned()), "an unhit heart stays active");
+
+        w.hitters.remember(victim, attacker as i32, w.ticks);
+        let hit_at = i64::from(w.ticks);
+        watch(&mut rules, &mut w, victim, hit_at);
+        assert!(item_rows(&w, victim).contains(&HEART_DISABLED.to_owned()), "a hero hit inside the window disables it");
+        assert!(!item_rows(&w, victim).contains(&HEART.to_owned()));
+
+        w.ticks = start + window + 1;
+        let lapsed_at = i64::from(w.ticks);
+        watch(&mut rules, &mut w, victim, lapsed_at);
+        assert!(item_rows(&w, victim).contains(&HEART.to_owned()), "it is restored once the window has passed");
+        assert!(!item_rows(&w, victim).contains(&HEART_DISABLED.to_owned()));
+    }
 
     #[test]
     fn an_armlet_drains_a_fixed_amount_of_hit_points_on_each_watch() {
