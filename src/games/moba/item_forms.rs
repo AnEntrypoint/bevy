@@ -176,14 +176,27 @@ fn treads_form(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) -> Option<&
     TREADS_STATE_FORM.iter().find(|(at, _)| *at == state).map(|(_, form)| *form)
 }
 
+fn rapier_form(w: &EngineWorld, u: usize, slot: usize) -> Option<&'static str> {
+    let recorded = w.inv_owner[u * INV_SLOTS + slot];
+    if recorded == 0 {
+        return None;
+    }
+    let owner = u8::try_from(recorded - 1).ok()?;
+    hostile(w, owner, w.player[u]).then_some("rapier_undroppable")
+}
+
 fn rescan(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) {
     let mut flags = Flags::default();
     let rows = item_rows_slots(w, u);
     if !rows.is_empty() && !rules.unported.iter().any(|n| n.starts_with("item_forms corrected_form")) {
-        rules.unported.push("item_forms corrected_form: rapier forms are not ported".to_owned());
+        rules.unported.push("item_forms corrected_form: rapier pickup ownership (ground drop and pickup) is not ported".to_owned());
     }
     for (slot, count, name) in rows {
-        let form = if name == "power_treads" { treads_form(rules, w, u) } else { corrected_form(w, u, &name) };
+        let form = match name.as_str() {
+            "power_treads" => treads_form(rules, w, u),
+            "rapier" => rapier_form(w, u, slot),
+            _ => corrected_form(w, u, &name),
+        };
         if let Some(target) = form {
             if let Some(item) = item_index(w, target) {
                 rules.emit(w, Command::ReplaceItem { unit: u, slot, item, count });
@@ -532,6 +545,30 @@ mod tests {
         assert!(item_rows(&w, hero).contains(&"power_treads_intelligence".to_owned()), "state 2 takes the intelligence form");
         assert!(!item_rows(&w, hero).contains(&"power_treads".to_owned()));
         assert_eq!(w.counter(hero, "treads_state"), 0, "the state is reset once it is used");
+    }
+
+    #[test]
+    fn a_rapier_owned_by_an_enemy_becomes_undroppable_and_an_own_one_stays() {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        Engine::draft_heroes(&mut w, &[0, 1]);
+        let hero = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0).expect("a hero of player 0");
+        let rapier = item_index(&w, "rapier").expect("the moba catalog has a rapier");
+        assert!(item_index(&w, "rapier_undroppable").is_some(), "the moba catalog has rapier_undroppable");
+        assert!(w.grant_item(hero, rapier, 1));
+        let slot = item_slots(&w, hero, "rapier")[0].0;
+
+        let mut rules = MobaRules::default();
+        w.set_item_owner(hero, slot, 0).expect("own the rapier");
+        rescan(&mut rules, &mut w, hero);
+        assert!(item_rows(&w, hero).contains(&"rapier".to_owned()), "a rapier its owner is allied to stays droppable");
+
+        w.set_item_owner(hero, slot, 1).expect("an enemy owns the rapier");
+        rescan(&mut rules, &mut w, hero);
+        assert!(item_rows(&w, hero).contains(&"rapier_undroppable".to_owned()), "a rapier an enemy owns is undroppable");
+        assert!(!item_rows(&w, hero).contains(&"rapier".to_owned()));
     }
 
     #[test]
