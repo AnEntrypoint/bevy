@@ -189,7 +189,7 @@ fn rescan(rules: &mut MobaRules, w: &mut EngineWorld, u: usize) {
     let mut flags = Flags::default();
     let rows = item_rows_slots(w, u);
     if !rows.is_empty() && !rules.unported.iter().any(|n| n.starts_with("item_forms corrected_form")) {
-        rules.unported.push("item_forms corrected_form: rapier pickup ownership (ground drop and pickup) is not ported".to_owned());
+        rules.unported.push("item_forms corrected_form: the rapier death drop with its owner fallback is not ported".to_owned());
     }
     for (slot, count, name) in rows {
         let form = match name.as_str() {
@@ -568,6 +568,29 @@ mod tests {
         w.set_item_owner(hero, slot, 1).expect("an enemy owns the rapier");
         rescan(&mut rules, &mut w, hero);
         assert!(item_rows(&w, hero).contains(&"rapier_undroppable".to_owned()), "a rapier an enemy owns is undroppable");
+        assert!(!item_rows(&w, hero).contains(&"rapier".to_owned()));
+    }
+
+    #[test]
+    fn a_rapier_an_enemy_owns_stays_undroppable_after_a_drop_and_pickup() {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        Engine::draft_heroes(&mut w, &[0, 1]);
+        let hero = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0).expect("a hero of player 0");
+        let rapier = item_index(&w, "rapier").expect("the moba catalog has a rapier");
+        assert!(w.grant_item(hero, rapier, 1));
+        let slot = item_slots(&w, hero, "rapier")[0].0;
+        w.set_item_owner(hero, slot, 1).expect("an enemy owns the rapier");
+
+        let (x, y) = (w.pos_x[hero], w.pos_y[hero]);
+        let ground = w.drop_item_to_ground(hero, slot, x, y).expect("the rapier drops to the ground");
+        w.pickup_ground_item(hero, ground).expect("the hero picks it up again");
+
+        let mut rules = MobaRules::default();
+        rescan(&mut rules, &mut w, hero);
+        assert!(item_rows(&w, hero).contains(&"rapier_undroppable".to_owned()), "a picked-up rapier keeps the enemy owner from the ground");
         assert!(!item_rows(&w, hero).contains(&"rapier".to_owned()));
     }
 
