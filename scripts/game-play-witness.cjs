@@ -47,7 +47,11 @@ const toScreen = (b, x, y) => { const r = board(b); return [r[0] + (x - b[0]) / 
     if (s.selected !== '1') failures.push('click did not select exactly one unit: ' + s.selected);
   }
   if (mine.length) {
-    const xs = mine.map((u) => toScreen(b, u.x, u.y));
+    await page.evaluate(() => { document.body.dataset.pause = '1'; });
+    await wait(400);
+    s = await read();
+    const fresh = parseUnits(s.localUnits).filter((u) => !u.structure);
+    const xs = fresh.map((u) => toScreen(b, u.x, u.y));
     const x0 = Math.min(...xs.map((p) => p[0])) - 14, x1 = Math.max(...xs.map((p) => p[0])) + 14;
     const y0 = Math.min(...xs.map((p) => p[1])) - 14, y1 = Math.max(...xs.map((p) => p[1])) + 14;
     const r = board(b);
@@ -57,8 +61,10 @@ const toScreen = (b, x, y) => { const r = board(b); return [r[0] + (x - b[0]) / 
     await wait(300);
     await page.mouse.up(); await wait(800);
     s = await read();
-    steps.push({ name: 'drag-select', shot: await shot('12-drag-select'), selected: s.selected, expected: mine.length });
-    if (Number(s.selected) !== mine.length) failures.push(`drag selected ${s.selected}, expected ${mine.length}`);
+    await page.evaluate(() => { document.body.dataset.pause = '0'; });
+    const inside = fresh.filter((u, k) => xs[k][0] >= x0 && xs[k][0] <= x1 && xs[k][1] >= y0 && xs[k][1] <= y1);
+    steps.push({ name: 'drag-select', shot: await shot('12-drag-select'), selected: s.selected, selectedIds: s.selectedIds, expected: inside.length, box: { x0, y0, x1, y1, board: board(b) }, units: fresh.map((u, k) => ({ id: u.id, x: u.x, y: u.y, sx: xs[k][0], sy: xs[k][1], inBox: xs[k][0] >= x0 && xs[k][0] <= x1 && xs[k][1] >= y0 && xs[k][1] <= y1 })) });
+    if (Number(s.selected) !== inside.length) failures.push(`drag selected ${s.selected}, expected ${inside.length}`);
   }
   const hpAt = (list, id) => (list.find((u) => u.id === id) || {}).hp;
   const baseline = parseUnits(s.localUnits);

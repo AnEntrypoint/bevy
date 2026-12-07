@@ -79,6 +79,7 @@ fn publish_status(
     let _ = dataset.set("rects", &format!("{{{},{},{},{}}}", rects[0], rects[1], rects[2], remove.join(",")));
     if let Some(sel) = selection {
         let _ = dataset.set("selected", &sel.0.len().to_string());
+        let _ = dataset.set("selectedIds", &sel.0.iter().map(|id| id.to_string()).collect::<Vec<_>>().join(","));
     }
     let outcome_word = match outcome.and_then(|o| o.0) { Some(true) => "win", Some(false) => "lose", None => "" };
     let _ = dataset.set("outcome", outcome_word);
