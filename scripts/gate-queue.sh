@@ -24,9 +24,24 @@ locks=/workspace/tmp/bevy/queue-locks
 mkdir -p "$locks" || refuse "cannot create $locks"
 lock="$locks/$label.pid"
 if [ -f "$lock" ] && kill -0 "$(cat "$lock")" 2>/dev/null; then refuse "label $label is already queued or running (pid $(cat "$lock"))"; fi
-if [ "${QUEUE_DRY:-0}" = 1 ]; then echo QUEUE_DRY_OK $label; exit 0; fi
+timed=0
+case "$body" in *bridge-fanout*|*measure-frame*|*frametime*|*fixed-pair*|*bench*|*measure*) timed=1 ;; esac
+grep -q 'performance.now\|BRIDGE_TICKS\|frametime' "$body" && timed=1
+adapter() {
+  cpu=$(lscpu 2>/dev/null | sed -n 's/^Model name: *//p' | head -1)
+  gpu=none-reachable
+  if nvidia-smi -L >/dev/null 2>&1; then gpu=$(nvidia-smi --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null | head -1); fi
+  echo "ADAPTER cpu=${cpu:-unknown} nproc=$(nproc) gpu=$gpu label=$label"
+}
+if [ "$timed" = 1 ]; then export GATE_EXCLUSIVE=1; fi
+if [ "${QUEUE_DRY:-0}" = 1 ]; then
+  echo QUEUE_DRY_OK $label timed=$timed exclusive=${GATE_EXCLUSIVE:-0}
+  [ "$timed" = 1 ] && adapter
+  exit 0
+fi
 mkdir -p "$(dirname "$out")" || refuse "cannot create $(dirname "$out")"
-setsid nohup node /workspace/hyperagent/scripts/gate-ticket.cjs run "$label" -- bash "$body" > "$out" 2>&1 < /dev/null &
+{ [ "$timed" = 1 ] && adapter; } > "$out" 2>&1
+setsid nohup node /workspace/hyperagent/scripts/gate-ticket.cjs run "$label" -- bash "$body" >> "$out" 2>&1 < /dev/null &
 echo $! > "$lock"
 sleep 4
 echo QUEUED $label pid $(cat "$lock") alive $(kill -0 "$(cat "$lock")" 2>/dev/null && echo yes || echo no)
