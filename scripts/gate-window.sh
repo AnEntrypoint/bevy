@@ -1,6 +1,20 @@
 #!/bin/bash
 label=$1
 shift
+refuse() {
+  echo "${label}_REFUSED $1"
+  exit 2
+}
+for step in "$@"; do
+  cmd=${step#*=}
+  [ -n "$cmd" ] || refuse "empty command in ${step%%=*}"
+  for token in $cmd; do
+    case "$token" in
+      scripts/*.cjs|scripts/*.mjs|scripts/*.js|scripts/*.sh|scripts/*.py)
+        [ -f "$token" ] || refuse "missing script $token" ;;
+    esac
+  done
+done
 failed=0
 for step in "$@"; do
   name=${step%%=*}

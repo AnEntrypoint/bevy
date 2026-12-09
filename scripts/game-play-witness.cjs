@@ -11,6 +11,7 @@ const toScreen = (b, x, y) => { const r = board(b); return [r[0] + (x - b[0]) / 
 (async () => {
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${dbgPort}`);
   const context = browser.contexts()[0] ?? await browser.newContext();
+  for (const stale of context.pages()) { if (stale.url() === 'about:blank') await stale.close(); }
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push('pageerror ' + e.message));
