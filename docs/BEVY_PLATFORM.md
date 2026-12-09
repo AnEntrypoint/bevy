@@ -138,3 +138,21 @@ Scope notes:
 ## Summary
 
 One row is open: haptics on a device. It needs a phone with a vibration motor, which this host does not have; the witness that closes it is listed above. Every other row is implemented, with the witness named in its row. The browser rows run in headless chromium through playwright-core, the same runner as the existing witnesses.
+
+## Queue items that cannot be closed on this host
+
+Each item below is open. The reason says why it cannot run here; the witness is what would close it.
+
+| Item | Reason | Witness that closes it |
+|---|---|---|
+| Bevy web build as the playable game, replacing wasm-rts and wasm-duel and the oscraft Pages site; wireweave networking replacing oscraft's relay | Multi-stage port; the wireweave two-client run needs a second client on the wireweave transport | the play witness (scripts/game-play-witness.cjs) green on the Pages build, plus the two-client S2' witness over wireweave |
+| Lobby and HUD click witness (scripts/game-click-witness.cjs) | Red: ordered units stall or pile up and drawn positions drift (runs 1 to 3 on 2026-12-09) | scripts/game-click-witness.cjs green on the gate |
+| Remove Lightyear at the S6 cutover | Depends on the wireweave build above | the two-client S2' witness over wireweave with no Lightyear dependency in Cargo.lock |
+| S3 ground difference and regional tolerances (docs/BEVY_FRAME_MATCH.md) | Needs a measured run of scripts/rts-regions.py against the reference frames on the GPU host | scripts/rts-regions.py tolerances recorded in the spec from a gate run |
+| Host tick p99 (S5 ten-seat witness) | Measurement needs a browser fan-out run; the browser path is fixed (CHROMIUM, default /data/cache/bin/chromium), the run is not yet done | scripts/bridge-fanout.sh on the gate, p99 recorded in docs/BEVY_HOST_TICK_P99.md |
+| Planet parity frame-time steps (specs/bevy-planet-parity.md) | Needs frame-time measurement on the GPU host, p50, p99, max and frames over twice the idle p99 | the frame-time capture on the gate with the distribution recorded in the spec |
+| Relay hash spike (tick t=188, 436.8 ms in web/bridge/bridge.js) | Needs a timed bridge replay to confirm the hash step is fixed | the oscraft step 7 replay with the hash step under the 62.5 ms budget |
+| Hero-bearing recording | Blocked on oscraft: the probe fails at the base lookup and purchase (oscraft docs/KNOWN_GAPS.md) | a hero-bearing replay handed over by oscraft, then the moba witness on it |
+| Draft lobby wiring (cm, cd, rd, sd, rv) | The lobby does not call the draft models yet; the models run only in tests | the lobby fill test with a drafted hero drawn in the bevy lobby |
+| Captains draft extended mode (draft.lua "x" flag) | Only the standard mode is ported (10 turns, 4 bans, pool 28); extended uses CD_TURNS_X, CD_BANS_X, CD_POOL_X and reserve 180 | a native test for the extended turn list and pool once the flag is read |
+| Haptics on a device | No phone or vibration motor on this host | scripts/check-haptics-device.cjs run on a phone with navigator.vibrate reporting true |

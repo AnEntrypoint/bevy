@@ -16,6 +16,8 @@ for step in "$@"; do
           *.sh) bash -n "$token" || refuse "syntax error in $token" ;;
           *) node --check "$token" || refuse "syntax error in $token" ;;
         esac ;;
+      *.wasm)
+        if [ -f "$token" ] && [ -n "$(find src wasm-game/src -newer "$token" -print -quit 2>/dev/null)" ]; then refuse "stale wasm $token: a source is newer"; fi ;;
     esac
   done
 done

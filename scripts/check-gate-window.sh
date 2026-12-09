@@ -11,5 +11,13 @@ printf "#!/bin/bash\nif then\n" > scripts/.gate-window-broken.sh
 out=$(bash scripts/gate-window.sh T "A=bash scripts/.gate-window-broken.sh" 2>&1); rc=$?
 rm -f scripts/.gate-window-broken.sh
 if [ "$rc" -eq 2 ] && echo "$out" | grep -q "T_REFUSED"; then echo "PASS refuses a script with a syntax error before anything runs"; else echo "FAIL syntax refusal: rc=$rc $out"; fail=1; fi
-[ "$fail" -eq 0 ] && echo "GATE_WINDOW_CHECK_PASS 4" || echo "GATE_WINDOW_CHECK_FAIL"
+touch -d 2000-01-01 scripts/.gate-stale.wasm
+out=$(bash scripts/gate-window.sh T "A=test -f scripts/.gate-stale.wasm" 2>&1); rc=$?
+rm -f scripts/.gate-stale.wasm
+if [ "$rc" -eq 2 ] && echo "$out" | grep -q "T_REFUSED stale wasm"; then echo "PASS refuses a wasm older than its sources"; else echo "FAIL stale wasm: rc=$rc $out"; fail=1; fi
+touch scripts/.gate-fresh.wasm
+out=$(bash scripts/gate-window.sh T "A=test -f scripts/.gate-fresh.wasm" 2>&1); rc=$?
+rm -f scripts/.gate-fresh.wasm
+if [ "$rc" -eq 0 ] && echo "$out" | grep -q "T_DONE"; then echo "PASS accepts a wasm newer than its sources"; else echo "FAIL fresh wasm: rc=$rc $out"; fail=1; fi
+[ "$fail" -eq 0 ] && echo "GATE_WINDOW_CHECK_PASS 6" || echo "GATE_WINDOW_CHECK_FAIL"
 exit $fail
