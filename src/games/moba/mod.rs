@@ -17,5 +17,7 @@ pub mod waves;
 pub mod witness;
 pub mod draft_random;
 pub mod draft_single;
+pub mod draft_captains;
+pub mod draft_vote;
 pub mod xp_share;
 pub mod live;
