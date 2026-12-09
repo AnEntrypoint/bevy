@@ -1,0 +1,34 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>platform boxes</title>
+<style>
+  body { margin: 0; background: #223; font-family: sans-serif; color: #eee; }
+  #root { position: relative; width: 800px; height: 600px; }
+  .box { box-sizing: border-box; padding: 8px; margin: 8px; background: #345; }
+  .list { padding: 0; margin: 0; width: 300px; }
+  .card.wide { width: 320px; }
+  .text-input { width: 100%; }
+  .pressed { outline: 2px solid #fc0; }
+  .first-act { position: absolute; left: 10px; bottom: 10px; background: #520; padding: 6px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="boxes.js"></script>
+<script>
+  PlatformBoxes.mount(document.getElementById('root'), {
+    classes: ['panel'],
+    firstAct: 'Click to start',
+    children: [
+      { classes: ['card', 'wide'], text: 'Welcome', style: { backdropFilter: 'blur(4px)', cursor: 'pointer' } },
+      { classes: ['list'], viewport: 100, content: 300, children: [{ text: 'one' }, { text: 'two' }, { text: 'three' }] },
+      { classes: ['name-field'], editing: true, maxLength: 5, text: '' },
+      { classes: ['sign'], text: 'world sign', style: { transform: 'perspective(400px) rotateX(20deg)' } },
+      { classes: ['hud'], text: 'HUD', style: { position: 'fixed', top: '8px', right: '8px' } }
+    ]
+  });
+</script>
+</body>
+</html>
