@@ -25,6 +25,7 @@ function createPlatform(clock) {
   const parties = new Map();
   const guilds = new Map();
   const waiting = new Map();
+  const assets = new Map();
   const trophyFiles = new Map();
   let seq = 0;
   const ok = (body, status) => ({ status: status || 200, body });
@@ -289,6 +290,16 @@ function createPlatform(clock) {
       return ok({ queued: list.length }, 201);
     }],
     ['GET', /^\/worlds\/([^/]+)\/history$/, (m) => (worlds.has(m[1]) ? ok({ history: worlds.get(m[1]).history }) : fail(404, 'no world'))],
+    ['POST', /^\/cdn$/, (_, b) => {
+      const m = /^([0-9a-f]{16})\.(png|glb|wgsl|obj|ktx2)$/.exec(String(b.name || ''));
+      if (!m) return fail(400, 'asset name must be its content hash and an allowed extension');
+      const data = Buffer.from(String(b.data || ''), 'base64');
+      if (data.length > 64 * 1024 * 1024) return fail(413, 'asset is larger than 64 MiB');
+      if (fnv1a64(data) !== m[1]) return fail(422, 'content does not match its name');
+      assets.set(b.name, data);
+      return ok({ name: b.name, bytes: data.length }, 201);
+    }],
+    ['GET', /^\/cdn\/([^/]+)$/, (m) => (assets.has(m[1]) ? ok({ name: m[1], data: assets.get(m[1]).toString('base64') }) : fail(404, 'no asset'))],
     ['GET', /^\/mods$/, () => ok({ mods: [...worlds.entries()].filter(([, w]) => w.status === 'published').map(([n, w]) => worldView(n, w)) })],
   ];
 
@@ -326,7 +337,16 @@ function serve(port, clock) {
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve({ server, port: server.address().port })));
 }
 
-module.exports = { createPlatform, serve };
+function fnv1a64(buf) {
+  let h = 0xcbf29ce484222325n;
+  for (const b of buf) {
+    h ^= BigInt(b);
+    h = (h * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return h.toString(16).padStart(16, '0');
+}
+
+module.exports = { createPlatform, serve, fnv1a64 };
 
 if (require.main === module) {
   serve(Number(process.env.PORT || 8193)).then(({ port }) => {

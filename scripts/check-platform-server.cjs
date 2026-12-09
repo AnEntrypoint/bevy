@@ -1,5 +1,5 @@
 'use strict';
-const { serve } = require('./platform-server.cjs');
+const { serve, fnv1a64 } = require('./platform-server.cjs');
 
 let clockAt = 1000000;
 const clock = () => clockAt;
@@ -104,6 +104,14 @@ const check = (name, cond) => { results.push([name, !!cond]); };
     check('a voxel trophy file is stored', vox.status === 201);
     check('a voxel trophy with ragged rows is refused', (await call('POST', '/trophies', { player: 'ana', id: 'bad', voxels: ['##', '#'] })).status === 400);
     check('a voxel trophy file reads back its rows', (await call('GET', '/trophies/ana/crown')).body.voxels.length === 3);
+    const cdnBytes = Buffer.from('tree-model-bytes');
+    const cdnName = fnv1a64(cdnBytes) + '.glb';
+    const up = await call('POST', '/cdn', { name: cdnName, data: cdnBytes.toString('base64') });
+    check('an asset is uploaded under its content hash', up.status === 201 && up.body.bytes === cdnBytes.length);
+    const down = await call('GET', '/cdn/' + cdnName);
+    check('the CDN returns the uploaded bytes', Buffer.from(down.body.data, 'base64').equals(cdnBytes));
+    check('an asset whose bytes do not match its name is refused', (await call('POST', '/cdn', { name: cdnName, data: Buffer.from('other').toString('base64') })).status === 422);
+    check('an asset with a disallowed extension is refused', (await call('POST', '/cdn', { name: cdnName.replace('.glb', '.exe'), data: cdnBytes.toString('base64') })).status === 400);
   } finally {
     server.close();
   }

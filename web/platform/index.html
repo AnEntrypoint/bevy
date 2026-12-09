@@ -11,11 +11,13 @@
   .card.wide { width: 320px; }
   .text-input { width: 100%; }
   .pressed { outline: 2px solid #fc0; }
+  .haptic-box { position: relative; z-index: 3; }
   .first-act { position: absolute; left: 10px; bottom: 10px; background: #520; padding: 6px; }
 </style>
 </head>
 <body>
 <div id="root"></div>
+<script src="haptics.js"></script>
 <script src="boxes.js"></script>
 <script>
   PlatformBoxes.mount(document.getElementById('root'), {
@@ -27,7 +29,8 @@
       { classes: ['name-field'], editing: true, maxLength: 5, text: '' },
       { classes: ['sign'], text: 'world sign', style: { transform: 'perspective(400px) rotateX(20deg)' } },
       { classes: ['hud'], text: 'HUD', style: { position: 'fixed', top: '8px', right: '8px' } },
-      { classes: ['lock-box'], text: 'Lock pointer', lock: true }
+      { classes: ['lock-box'], text: 'Lock pointer', lock: true },
+      { classes: ['haptic-box'], text: 'Pulse', haptic: { strength: 40, ms: 30 } }
     ]
   });
 </script>

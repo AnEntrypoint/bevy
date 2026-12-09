@@ -42,6 +42,9 @@ const { chromium } = require(process.env.PLAYWRIGHT || '/data/cache/npm-global/l
     await page.locator('.lock-box').click();
     const locked = await page.waitForFunction(() => document.pointerLockElement !== null, null, { timeout: 3000 }).then(() => true, () => false);
     check('a click on a lock box takes the pointer', locked);
+    await page.locator('.haptic-box').dispatchEvent('click');
+    check('a haptic box records its pulse request', (await page.evaluate(() => (window.__haptics || []).length)) === 1 && (await page.evaluate(() => window.__haptics[0].strength)) === 40);
+    check('the platform renderer shows no splash', (await page.locator('.splash').count()) === 0);
     check('no page errors', errors.length === 0);
   } finally {
     await browser.close();

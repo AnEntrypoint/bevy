@@ -9,6 +9,7 @@ pub mod held;
 pub mod input;
 pub mod layout;
 pub mod matter;
+pub mod passes;
 pub mod shaders;
 pub mod terrain;
 pub mod worldrun;

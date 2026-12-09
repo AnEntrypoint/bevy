@@ -37,6 +37,11 @@
     el.addEventListener('pointerdown', function () { el.classList.add('pressed'); });
     el.addEventListener('pointerup', function () { el.classList.remove('pressed'); });
     el.addEventListener('pointercancel', function () { el.classList.remove('pressed'); });
+    if (node.haptic) {
+      el.addEventListener('click', function () {
+        window.PlatformHaptics.pulse(node.haptic.strength, node.haptic.ms);
+      });
+    }
     if (node.lock) {
       el.addEventListener('click', function () {
         el.requestPointerLock();

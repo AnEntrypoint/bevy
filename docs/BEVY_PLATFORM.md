@@ -38,7 +38,8 @@ Scope notes:
 | Pointer lock | web/platform/boxes.js lock | implemented | check-platform-dom: a click on a lock box takes the pointer |
 | Phone stick ring and button layout | src/platform/layout.rs touch_layout | implemented (model) | the_phone_ring_and_buttons_fit_the_screen_without_overlap |
 | Goggles mark | src/platform/layout.rs goggles_mark | implemented (model) | the_goggles_mark_sits_at_the_centre_of_the_view |
-| Haptics on a device | — | open | the model records requests; delivery needs a device |
+| Haptics on a device | web/platform/haptics.js calls navigator.vibrate | open | the request path is closed (see Haptic request path); delivery needs a phone with a vibration motor, which this host does not have |
+| Haptic request path | web/platform/haptics.js pulse; boxes.js haptic | implemented | check-platform-dom: a haptic box records its pulse request |
 
 ## Stage 3: boxes and UI
 
@@ -82,8 +83,8 @@ Scope notes:
 | Shaders (WGSL with shared helpers) | src/platform/shaders.rs terrain_source; src/platform/shaders/*.wgsl | implemented (source); device compile open | the_terrain_shader_has_both_entry_points_and_uses_the_shared_helper |
 | Shader-drawn mesh and terrain chunk on the device | — | open | needs the GPU draw path in the web build |
 | Mesh export, vertex buffers, instances, LODs, detail | src/platform/assets.rs mesh_to_obj, pack_interleaved, group_instances, lod_for | implemented | a_chunk_exports_to_obj_and_packs_into_a_vertex_buffer; instances_group_by_mesh; lod_steps_down_with_distance_and_detail_moves_the_steps |
-| Render passes | — | open | needs the device draw path; no pass graph is built |
-| CDN upload | — | open | needs a network CDN; the local store is named and checked |
+| Render passes | src/platform/passes.rs order | implemented (model) | passes_run_in_dependency_order; a_cycle_a_double_writer_and_a_missing_read_are_refused |
+| CDN upload | scripts/platform-server.cjs /cdn routes | implemented | check-platform-server: an asset is uploaded under its content hash; the CDN returns the bytes; a mismatched name is refused |
 | Textures and surfaces | src/platform/assets.rs Surface | implemented (model) | a_surface_samples_its_texels |
 | CDN and local asset store with naming rules | src/platform/assets.rs asset_name, normalize_path (local store) | implemented (local store); CDN upload open | an_asset_is_named_by_its_content_and_extension |
 
@@ -130,9 +131,10 @@ Scope notes:
 |---|---|---|---|
 | Engine core read from config; cores 2 and 6 load on the legacy reader; unknown cores refused | src/platform/engine_rules.rs core_of, load_core | implemented | a_world_with_engine_core_two_loads_on_the_legacy_reader |
 | Code only from own files | src/platform/engine_rules.rs own_script_only | implemented | code_comes_only_from_the_worlds_own_files |
-| Loading without a splash | — | open | depends on the web build's loader |
+| Loading without a splash | — | open | the platform renderer has none (see the platform renderer row); the game loader (web/game) is a separate page with its own splash and is not in this run |
+| Loading without a splash (platform renderer) | web/platform/index.html | implemented | check-platform-dom: the platform renderer shows no splash |
 | Picture detail setting | src/platform/input.rs Detail; src/platform/assets.rs lod_for | implemented | settings_are_range_checked_and_haptics_are_recorded; lod_steps_down_with_distance_and_detail_moves_the_steps |
 
 ## Summary
 
-Open rows are listed above with reasons. The rows still open need a device or a service this repo does not have: haptics on a device, the device draw path for shaders and meshes, render passes, CDN upload, and loading without a splash.
+The rows still open need hardware or a service this repo does not have: haptics delivered on a phone, the device draw path for shaders and meshes (a GPU witness in the web build), and the game loader's splash (web/game is outside the platform renderer).
