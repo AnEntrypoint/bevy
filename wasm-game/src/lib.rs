@@ -11,6 +11,7 @@ use bevy_jayzee::shell::hud::{FILL_RECT, HudPlugin, HudText, START_RECT, remove_
 use bevy_jayzee::shell::lobby::Lobby;
 use bevy_jayzee::shell::controls::Selection;
 use bevy_jayzee::shell::match_view::{LOCAL_PLAYER, MatchViewPlugin, MAP, Outcome, map_bounds, visible_units};
+use bevy_jayzee::shell::lobby::Action;
 use bevy_jayzee::shell::plugin::{AppState, LOCAL_PEER, ShellPlugin, SimPaused};
 use bevy_jayzee::shell::seam::{EngineHandle, MAX_SEATS};
 use wasm_bindgen::prelude::*;
@@ -108,8 +109,8 @@ fn publish_status(
 #[wasm_bindgen]
 pub fn start() -> Result<(), JsValue> {
     let engine = MobaEngine::new(load_native(IMAGE, RULES, MAX_UNITS).map_err(|e| JsValue::from_str(&e))?);
-    let mut lobby = Lobby::new(LOCAL_PEER);
-    lobby.claim(LOCAL_PLAYER, LOCAL_PEER).map_err(|e| JsValue::from_str(e))?;
+    let mut lobby = Lobby::server();
+    lobby.act(LOCAL_PEER, Action::Claim(LOCAL_PLAYER)).map_err(|e| JsValue::from_str(e))?;
     lobby.local_seat = Some(LOCAL_PLAYER);
     lobby.mark_world_ready();
     App::new()

@@ -5,7 +5,7 @@ use crate::engine::replay_commands::decode_command_line;
 use crate::engine::bots::Bots;
 use crate::engine::replay::Recording;
 use crate::engine::world::EngineWorld;
-use crate::shell::lobby::Lobby;
+use crate::shell::lobby::{Action, Lobby};
 use crate::shell::rules::host_bot_orders;
 use crate::shell::seam::Engine;
 
@@ -127,11 +127,11 @@ pub struct BotMatch {
 
 pub fn run_bot_match(ticks: u32) -> Result<BotMatch, String> {
     let mut world = load_native(MOBA_IMAGE, MOBA_RULES, BOT_MATCH_UNITS)?;
-    let mut lobby = Lobby::new(1);
-    lobby.claim(0, 1).map_err(|e| e.to_owned())?;
+    let mut lobby = Lobby::server();
+    lobby.act(1, Action::Claim(0)).map_err(|e| e.to_owned())?;
     lobby.mark_world_ready();
-    lobby.fill_with_bots().map_err(|e| e.to_owned())?;
-    lobby.start().map_err(|e| e.to_owned())?;
+    lobby.act(1, Action::FillBots).map_err(|e| e.to_owned())?;
+    lobby.act(1, Action::Start).map_err(|e| e.to_owned())?;
     let bot_seats = lobby.bot_seats();
     let mut hooks = crate::engine::native_hooks::NativeHooks;
     let mut taken: Vec<&'static str> = Vec::new();

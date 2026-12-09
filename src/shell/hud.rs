@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
-use super::lobby::Lobby;
+use super::lobby::{Action, Lobby};
+use super::plugin::LOCAL_PEER;
 use super::plugin::{AppState, HashCheck};
 use super::seam::{EngineHandle, MAX_SEATS, SeatKind};
 
@@ -112,16 +113,16 @@ fn lobby_buttons(
 ) {
     for i in &fill {
         if *i == Interaction::Pressed {
-            let _ = lobby.fill_with_bots();
+            let _ = lobby.act(LOCAL_PEER, Action::FillBots);
         }
     }
     for (i, seat) in &remove {
         if *i == Interaction::Pressed {
-            let _ = lobby.remove_seat(seat.0);
+            let _ = lobby.act(LOCAL_PEER, Action::Remove(seat.0));
         }
     }
     for i in &start {
-        if *i == Interaction::Pressed && lobby.start().is_ok() {
+        if *i == Interaction::Pressed && lobby.act(LOCAL_PEER, Action::Start).is_ok() {
             next.set(AppState::Match);
         }
     }
