@@ -108,9 +108,10 @@ fn publish_status(
 #[wasm_bindgen]
 pub fn start() -> Result<(), JsValue> {
     let engine = MobaEngine::new(load_native(IMAGE, RULES, MAX_UNITS).map_err(|e| JsValue::from_str(&e))?);
-    let mut lobby = Lobby::new(true);
+    let mut lobby = Lobby::new(LOCAL_PEER);
     lobby.claim(LOCAL_PLAYER, LOCAL_PEER).map_err(|e| JsValue::from_str(e))?;
     lobby.local_seat = Some(LOCAL_PLAYER);
+    lobby.mark_world_ready();
     App::new()
         .add_plugins(
             DefaultPlugins

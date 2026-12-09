@@ -117,7 +117,7 @@ fn lobby_buttons(
     }
     for (i, seat) in &remove {
         if *i == Interaction::Pressed {
-            let _ = lobby.remove_bot(seat.0);
+            let _ = lobby.remove_seat(seat.0);
         }
     }
     for i in &start {

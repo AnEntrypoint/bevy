@@ -135,7 +135,7 @@ fn match_tick(
         return;
     }
     let inbox = net.drain_frames();
-    if lobby.is_host {
+    if lobby.is_host() {
         let mut incoming: Vec<(u32, WireOrder)> = outbox.0.drain(..).map(|w| (LOCAL_PEER, w)).collect();
         for (peer, frame) in inbox {
             match frame {

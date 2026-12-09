@@ -127,8 +127,9 @@ pub struct BotMatch {
 
 pub fn run_bot_match(ticks: u32) -> Result<BotMatch, String> {
     let mut world = load_native(MOBA_IMAGE, MOBA_RULES, BOT_MATCH_UNITS)?;
-    let mut lobby = Lobby::new(true);
+    let mut lobby = Lobby::new(1);
     lobby.claim(0, 1).map_err(|e| e.to_owned())?;
+    lobby.mark_world_ready();
     lobby.fill_with_bots().map_err(|e| e.to_owned())?;
     lobby.start().map_err(|e| e.to_owned())?;
     let bot_seats = lobby.bot_seats();

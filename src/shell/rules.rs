@@ -61,7 +61,7 @@ mod tests {
 
     #[test]
     fn the_host_refuses_units_the_sender_does_not_own() {
-        let mut lobby = Lobby::new(true);
+        let mut lobby = Lobby::new(7);
         lobby.claim(0, 7).unwrap();
         let engine = Fake { owners: vec![(1, 0), (2, 1)] };
         let (accepted, refused) = host_accept(&[(7, order(1, 0)), (7, order(2, 0))], &lobby, &engine);
@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn a_peer_without_a_seat_is_refused() {
-        let lobby = Lobby::new(true);
+        let lobby = Lobby::new(7);
         let engine = Fake { owners: vec![(1, 0)] };
         let (accepted, refused) = host_accept(&[(9, order(1, 0))], &lobby, &engine);
         assert!(accepted.is_empty());
@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn bot_orders_pass_only_for_bot_seats_and_owned_units() {
-        let mut lobby = Lobby::new(true);
+        let mut lobby = Lobby::new(7);
         lobby.claim(0, 7).unwrap();
         lobby.fill_with_bots().unwrap();
         let mut engine = Fake { owners: vec![(5, 2), (1, 0)] };

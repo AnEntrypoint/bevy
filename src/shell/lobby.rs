@@ -3,14 +3,32 @@ use super::seam::{PlayerId, Seat, SeatKind, MAX_SEATS};
 #[derive(bevy::prelude::Resource, Clone, Debug)]
 pub struct Lobby {
     pub seats: [Seat; MAX_SEATS],
-    pub is_host: bool,
+    pub local: u32,
     pub local_seat: Option<PlayerId>,
     pub started: bool,
+    pub world_ready: bool,
+    pub mode: u8,
 }
 
 impl Lobby {
-    pub fn new(is_host: bool) -> Self {
-        Self { seats: [Seat::EMPTY; MAX_SEATS], is_host, local_seat: None, started: false }
+    pub fn new(local: u32) -> Self {
+        Self { seats: [Seat::EMPTY; MAX_SEATS], local, local_seat: None, started: false, world_ready: false, mode: 0 }
+    }
+
+    pub fn owner(&self) -> Option<u32> {
+        self.seats.iter().find(|s| s.kind == SeatKind::Human).map(|s| s.peer)
+    }
+
+    pub fn is_host(&self) -> bool {
+        self.owner() == Some(self.local)
+    }
+
+    pub fn seated(&self) -> bool {
+        self.human_seat_of(self.local).is_some()
+    }
+
+    pub fn mark_world_ready(&mut self) {
+        self.world_ready = true;
     }
 
     pub fn claim(&mut self, seat: PlayerId, peer: u32) -> Result<(), &'static str> {
@@ -22,8 +40,14 @@ impl Lobby {
         Ok(())
     }
 
+    pub fn set_mode(&mut self, mode: u8) -> Result<(), &'static str> {
+        self.require_seated()?;
+        self.mode = mode;
+        Ok(())
+    }
+
     pub fn fill_with_bots(&mut self) -> Result<usize, &'static str> {
-        self.require_host()?;
+        self.require_seated()?;
         let mut filled = 0;
         for slot in self.seats.iter_mut().filter(|s| s.kind == SeatKind::Empty) {
             *slot = Seat { kind: SeatKind::Bot, peer: 0 };
@@ -32,18 +56,21 @@ impl Lobby {
         Ok(filled)
     }
 
-    pub fn remove_bot(&mut self, seat: PlayerId) -> Result<(), &'static str> {
-        self.require_host()?;
+    pub fn remove_seat(&mut self, seat: PlayerId) -> Result<(), &'static str> {
+        self.require_seated()?;
         let slot = self.seats.get_mut(usize::from(seat)).ok_or("no such seat")?;
-        if slot.kind != SeatKind::Bot {
-            return Err("only a bot seat can be removed");
+        if slot.kind == SeatKind::Empty {
+            return Err("seat is already empty");
         }
         *slot = Seat::EMPTY;
         Ok(())
     }
 
     pub fn start(&mut self) -> Result<(), &'static str> {
-        self.require_host()?;
+        self.require_seated()?;
+        if !self.world_ready {
+            return Err("the world is not ready");
+        }
         if self.seats.iter().all(|s| s.kind == SeatKind::Empty) {
             return Err("no seat is taken");
         }
@@ -82,8 +109,9 @@ impl Lobby {
         Ok(())
     }
 
-    fn require_host(&self) -> Result<(), &'static str> {
-        if self.is_host { Ok(()) } else { Err("only the host can change the lobby") }
+
+    fn require_seated(&self) -> Result<(), &'static str> {
+        if self.seated() { Ok(()) } else { Err("claim a seat first") }
     }
 }
 
@@ -93,41 +121,66 @@ mod tests {
 
     #[test]
     fn fill_turns_empty_seats_into_bots_and_keeps_humans() {
-        let mut lobby = Lobby::new(true);
+        let mut lobby = Lobby::new(7);
         lobby.claim(0, 7).unwrap();
-        assert_eq!(lobby.fill_with_bots().unwrap(), MAX_SEATS - 1);
+        lobby.fill_with_bots().unwrap();
         assert_eq!(lobby.seats[0].kind, SeatKind::Human);
         assert_eq!(lobby.bot_seats().len(), MAX_SEATS - 1);
     }
 
     #[test]
-    fn only_the_host_fills_or_removes_and_only_bots_are_removed() {
-        let mut client = Lobby::new(false);
-        assert!(client.fill_with_bots().is_err());
-        let mut host = Lobby::new(true);
-        host.claim(0, 7).unwrap();
-        host.fill_with_bots().unwrap();
-        assert!(host.remove_bot(0).is_err());
-        host.remove_bot(1).unwrap();
-        assert_eq!(host.seats[1].kind, SeatKind::Empty);
+    fn any_seated_player_fills_changes_the_mode_and_removes_a_seat() {
+        let mut lobby = Lobby::new(7);
+        lobby.claim(2, 7).unwrap();
+        lobby.fill_with_bots().unwrap();
+        lobby.set_mode(2).unwrap();
+        assert_eq!(lobby.mode, 2);
+        lobby.remove_seat(3).unwrap();
+        assert_eq!(lobby.seats[3].kind, SeatKind::Empty);
+        assert!(lobby.remove_seat(3).is_err());
+        lobby.remove_seat(2).unwrap();
+        assert_eq!(lobby.seats[2].kind, SeatKind::Empty);
+    }
+
+    #[test]
+    fn an_unseated_player_cannot_change_the_lobby() {
+        let mut lobby = Lobby::new(9);
+        lobby.claim(0, 7).unwrap();
+        assert!(lobby.fill_with_bots().is_err());
+        assert!(lobby.set_mode(1).is_err());
+        assert!(lobby.remove_seat(0).is_err());
+        assert!(lobby.start().is_err());
+    }
+
+    #[test]
+    fn the_first_seated_player_is_the_host_and_no_refusal_mentions_a_host() {
+        let mut lobby = Lobby::new(7);
+        lobby.claim(2, 7).unwrap();
+        assert!(lobby.is_host());
+        lobby.claim(0, 9).unwrap();
+        assert_eq!(lobby.owner(), Some(9));
+        assert!(!lobby.is_host());
+        let refusal = Lobby::new(3).fill_with_bots().unwrap_err();
+        assert!(!refusal.contains("host"));
+    }
+
+    #[test]
+    fn start_needs_a_ready_world_and_a_seat() {
+        let mut lobby = Lobby::new(7);
+        lobby.claim(0, 7).unwrap();
+        assert!(lobby.start().is_err());
+        lobby.mark_world_ready();
+        lobby.start().unwrap();
+        assert!(lobby.started);
     }
 
     #[test]
     fn the_lobby_frame_round_trips() {
-        let mut host = Lobby::new(true);
+        let mut host = Lobby::new(42);
         host.claim(3, 42).unwrap();
         host.fill_with_bots().unwrap();
-        let mut client = Lobby::new(false);
+        let mut client = Lobby::new(5);
         client.adopt(&host.encode()).unwrap();
         assert_eq!(client.seats, host.seats);
-    }
-
-    #[test]
-    fn start_needs_a_seat() {
-        let mut host = Lobby::new(true);
-        assert!(host.start().is_err());
-        host.fill_with_bots().unwrap();
-        host.start().unwrap();
-        assert!(host.started);
     }
 }
