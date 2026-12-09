@@ -1,16 +1,18 @@
 'use strict';
 const path = require('path');
+const { serve } = require('./static-serve.cjs');
 const { chromium } = require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
 
 (async () => {
   const exe = process.env.CHROMIUM || '/data/cache/bin/chromium';
-  const browser = await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
+  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch({ executablePath: exe, headless: true, args: ['--no-sandbox'] });
   const results = [];
   const errors = [];
   try {
     const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.goto('file://' + path.join(__dirname, '..', 'web', 'platform', 'index.html'));
+    const srv = await serve(path.join(__dirname, '..'));
+    await page.goto(srv.url + '/web/platform/index.html');
     const check = (name, cond) => results.push([name, !!cond]);
 
     check('a styled box renders with its classes', (await page.locator('.box.card.wide').count()) === 1);
@@ -47,7 +49,7 @@ const { chromium } = require(process.env.PLAYWRIGHT || '/data/cache/npm-global/l
     check('the platform renderer shows no splash', (await page.locator('.splash').count()) === 0);
     check('no page errors', errors.length === 0);
   } finally {
-    await browser.close();
+    if (!process.env.CDP_URL) { await browser.close(); } else { for (const c of browser.contexts()) for (const p of c.pages()) if (p.url().startsWith('http://127.0.0.1')) await p.close(); }
   }
   const failed = results.filter(([, ok]) => !ok);
   for (const [name, ok] of results) process.stdout.write((ok ? 'PASS ' : 'FAIL ') + name + '\n');

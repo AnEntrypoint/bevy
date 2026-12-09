@@ -1,10 +1,11 @@
 'use strict';
 const path = require('path');
+const { serve } = require('./static-serve.cjs');
 const { chromium } = require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
 const { closeBlankPages } = require('./blank-pages.cjs');
 
 (async () => {
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium', headless: true, args: ['--no-sandbox'] });
+  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch({ executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium', headless: true, args: ['--no-sandbox'] });
   const results = [];
   const check = (name, cond) => results.push([name, !!cond]);
   try {
@@ -12,15 +13,16 @@ const { closeBlankPages } = require('./blank-pages.cjs');
     await context.newPage();
     await context.newPage();
     const keep = await context.newPage();
-    await keep.goto('file://' + path.join(__dirname, '..', 'web', 'platform', 'index.html'));
+    const srv = await serve(path.join(__dirname, '..'));
+    await keep.goto(srv.url + '/web/platform/index.html');
     const blankBefore = context.pages().filter((p) => p.url() === 'about:blank').length;
     const closed = await closeBlankPages(context);
     const left = context.pages().map((p) => p.url());
     check('the stale blank pages are closed', blankBefore >= 2 && closed === blankBefore);
     check('no blank page is left behind', left.every((u) => u !== 'about:blank'));
-    check('the page with content is kept', left.some((u) => u.startsWith('file://')));
+    check('the page with content is kept', left.some((u) => u.startsWith('http://127.0.0.1')));
   } finally {
-    await browser.close();
+    if (!process.env.CDP_URL) { await browser.close(); } else { for (const c of browser.contexts()) for (const p of c.pages()) if (p.url().startsWith('http://127.0.0.1')) await p.close(); }
   }
   const failed = results.filter(([, ok]) => !ok);
   for (const [name, ok] of results) process.stdout.write((ok ? 'PASS ' : 'FAIL ') + name + '\n');

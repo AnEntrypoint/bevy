@@ -45,7 +45,8 @@
     const data = new Uint8Array(readBuf.getMappedRange().slice(0));
     readBuf.unmap();
     const i = 32 * 256 + 32 * 4;
-    return { pixel: [data[i], data[i + 1], data[i + 2], data[i + 3]] };
+    const adapterInfo = adapter.info || {};
+    return { pixel: [data[i], data[i + 1], data[i + 2], data[i + 3]], adapter: { vendor: adapterInfo.vendor, architecture: adapterInfo.architecture, device: adapterInfo.device, description: adapterInfo.description } };
   }
   window.PlatformGpu = { drawTerrainQuad: drawTerrainQuad };
 })();
