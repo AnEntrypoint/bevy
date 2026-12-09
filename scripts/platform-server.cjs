@@ -3,6 +3,13 @@ const http = require('http');
 
 const ONLINE_MS = 60000;
 const NAME = /^[A-Za-z0-9_]{2,16}$/;
+function voxelsOk(v) {
+  if (v === undefined) return true;
+  if (!Array.isArray(v) || v.length < 1 || v.length > 16) return false;
+  const w = typeof v[0] === 'string' ? v[0].length : 0;
+  return w >= 1 && w <= 16 && v.every((r) => typeof r === 'string' && r.length === w && /^[.#]+$/.test(r)) && v.some((r) => r.includes('#'));
+}
+
 const STORE = { hat: { price: 30, once: true }, potion: { price: 5, once: false } };
 
 function createPlatform(clock) {
@@ -17,6 +24,8 @@ function createPlatform(clock) {
   const moments = [];
   const parties = new Map();
   const guilds = new Map();
+  const waiting = new Map();
+  const trophyFiles = new Map();
   let seq = 0;
   const ok = (body, status) => ({ status: status || 200, body });
   const fail = (status, error) => ({ status, body: { error } });
@@ -54,6 +63,12 @@ function createPlatform(clock) {
     if (presence.has(from)) {
       presence.set(to, presence.get(from));
       presence.delete(from);
+    }
+    for (const store of [waiting, notes]) {
+      if (store.has(from)) {
+        store.set(to, store.get(from));
+        store.delete(from);
+      }
     }
     return ok(view(a));
   }
@@ -155,7 +170,9 @@ function createPlatform(clock) {
     ['POST', /^\/presence$/, (_, b) => {
       if (!accounts.has(b.name)) return fail(404, 'no account');
       presence.set(b.name, now());
-      return ok({ online: true });
+      const delivered = waiting.get(b.name) || [];
+      waiting.delete(b.name);
+      return ok({ online: true, waiting: delivered });
     }],
     ['GET', /^\/online$/, () => ok({ online: [...accounts.keys()].filter(online).sort() })],
     ['POST', /^\/friends\/invite$/, (_, b) => {
@@ -258,8 +275,18 @@ function createPlatform(clock) {
     ['POST', /^\/trophies$/, (_, b) => {
       const a = accounts.get(b.player);
       if (!a) return fail(404, 'no account');
+      if (!voxelsOk(b.voxels)) return fail(400, 'voxels must be 1-16 equal rows of . and #, with a #');
       a.trophies.set(String(b.id), String(b.tier || 'bronze'));
+      if (b.voxels !== undefined) trophyFiles.set(b.player + '/' + b.id, b.voxels);
       return ok(view(a), 201);
+    }],
+    ['GET', /^\/trophies\/([^/]+)\/([^/]+)$/, (m) => (trophyFiles.has(m[1] + '/' + m[2]) ? ok({ voxels: trophyFiles.get(m[1] + '/' + m[2]) }) : fail(404, 'no trophy file'))],
+    ['POST', /^\/waiting$/, (_, b) => {
+      if (!accounts.has(b.from) || !accounts.has(b.to)) return fail(404, 'no account');
+      const list = waiting.get(b.to) || [];
+      list.push({ from: b.from, text: String(b.text || '') });
+      waiting.set(b.to, list);
+      return ok({ queued: list.length }, 201);
     }],
     ['GET', /^\/worlds\/([^/]+)\/history$/, (m) => (worlds.has(m[1]) ? ok({ history: worlds.get(m[1]).history }) : fail(404, 'no world'))],
     ['GET', /^\/mods$/, () => ok({ mods: [...worlds.entries()].filter(([, w]) => w.status === 'published').map(([n, w]) => worldView(n, w)) })],

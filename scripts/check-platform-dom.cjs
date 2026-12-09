@@ -39,6 +39,9 @@ const { chromium } = require(process.env.PLAYWRIGHT || '/data/cache/npm-global/l
     check('the cursor style is applied', (await card.evaluate((el) => getComputedStyle(el).cursor)) === 'pointer');
     check('a world box is placed on a plane with a transform', (await page.locator('.sign').evaluate((el) => getComputedStyle(el).transform)) !== 'none');
     check('the HUD is fixed to the viewport', (await page.locator('.hud').evaluate((el) => getComputedStyle(el).position)) === 'fixed');
+    await page.locator('.lock-box').click();
+    const locked = await page.waitForFunction(() => document.pointerLockElement !== null, null, { timeout: 3000 }).then(() => true, () => false);
+    check('a click on a lock box takes the pointer', locked);
     check('no page errors', errors.length === 0);
   } finally {
     await browser.close();

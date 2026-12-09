@@ -18,14 +18,14 @@ Scope notes:
 | Second player sees shared state | src/worldfolder.rs Room::save | implemented | a_second_player_sees_the_shared_state_a_first_player_saved |
 | Live save without restart; moved and refused errors | src/worldfolder.rs Room::save | implemented | a_live_save_does_not_restart_the_room_and_a_moved_or_unknown_block_is_refused |
 | Rooms: join, solo, reset, maxPlayers | src/worldfolder.rs Room | implemented | a_room_limits_its_players_and_solo_is_one_player |
-| world.yml tool list | — | open | the step loop that runs the list is not built |
-| Schema types | — | open | the owner has not specified the schema format |
-| Starts | — | open | depends on schema types |
-| Step loop (tools in list order) | — | open | the tool runner is not built |
-| Places (space and at) | — | open | depends on the step loop |
-| Built-in properties as typed fields | — | open | properties are stored as text; typing needs the schema |
-| Per-player and private blocks | — | open | rooms hold one shared text; per-player storage is not built |
-| Build room | — | open | needs room templates and the stage 4 surface, not yet joined |
+| world.yml tool list | src/platform/worldrun.rs tool_list, run_step | implemented | the_tool_list_is_read_in_order_and_the_step_runs_it_in_that_order |
+| Schema types | src/platform/worldrun.rs builtin_schema, typed, parse_value | implemented | typed_props_follow_the_builtin_schema |
+| Starts | src/platform/worldrun.rs apply_starts | implemented | starts_fill_only_the_missing_properties |
+| Step loop (tools in list order) | src/platform/worldrun.rs run_step | implemented | the_tool_list_is_read_in_order_and_the_step_runs_it_in_that_order |
+| Places (space and at) | src/platform/worldrun.rs Place, things_in | implemented | places_hold_the_things_whose_at_is_inside_their_space |
+| Built-in properties as typed fields | src/platform/worldrun.rs typed | implemented | typed_props_follow_the_builtin_schema |
+| Per-player and private blocks | src/platform/worldrun.rs scope_of, visible_to, view_for | implemented | per_player_and_private_blocks_are_seen_only_by_their_owner |
+| Build room | src/platform/worldrun.rs build_room | implemented | a_build_room_is_made_from_a_valid_template_and_keeps_its_limit |
 
 ## Stage 2: input and screen
 
@@ -35,9 +35,9 @@ Scope notes:
 | Pad stick and touch stick set the stick field | src/platform/input.rs Input::apply | implemented | a_pad_stick_and_a_touch_stick_set_the_stick_field |
 | Mouse and headset aim follow the settings (sensitivity, invertY) | src/platform/input.rs Input::apply | implemented | mouse_and_headset_aim_follow_the_settings |
 | Settings range-checked; reduceMotion, reduceFlashing; haptics recorded | src/platform/input.rs Settings::set, Input::haptic | implemented | settings_are_range_checked_and_haptics_are_recorded |
-| Pointer lock | — | open | needs a pointer-lock witness in the browser; not written yet |
-| Phone stick ring and button layout | — | open | needs the touch layout in the DOM renderer; not written yet |
-| Goggles mark | — | open | needs headset hardware to witness |
+| Pointer lock | web/platform/boxes.js lock | implemented | check-platform-dom: a click on a lock box takes the pointer |
+| Phone stick ring and button layout | src/platform/layout.rs touch_layout | implemented (model) | the_phone_ring_and_buttons_fit_the_screen_without_overlap |
+| Goggles mark | src/platform/layout.rs goggles_mark | implemented (model) | the_goggles_mark_sits_at_the_centre_of_the_view |
 | Haptics on a device | — | open | the model records requests; delivery needs a device |
 
 ## Stage 3: boxes and UI
@@ -71,8 +71,8 @@ Scope notes:
 | Eye: fly and walk | src/platform/god.rs Eye | implemented | fly_moves_in_all_three_axes_and_walk_stays_on_the_ground |
 | Sliders for range fields | src/platform/god.rs Slider | implemented | a_slider_clamps_to_its_range |
 | Brush for land | src/platform/terrain.rs Chunk::brush | implemented | a_brush_raises_the_centre_and_tilts_the_normals_around_it |
-| Tool list (god/part.yml, god/tool) | — | open | needs the tool-list file format from stage 1 (schema) |
-| Held thing: grips, handles, frame of the held thing, letters | — | open | take sets a held flag; grips, handles and letters need the 3D scene |
+| Tool list (god/part.yml, god/tool) | src/platform/worldrun.rs tool_list | implemented | the_tool_list_is_read_in_order_and_the_step_runs_it_in_that_order |
+| Held thing: grips, handles, frame of the held thing, letters | src/platform/held.rs frame_of, handle_world, letters | implemented | a_grip_stays_in_the_hand_and_turns_with_it; letters_place_each_character_and_refuse_other_characters |
 
 ## Stage 5: drawing
 
@@ -81,9 +81,11 @@ Scope notes:
 | Chunk terrain meshes | src/platform/terrain.rs Chunk::mesh | implemented (mesh data) | a_chunk_meshes_every_cell_into_two_triangles |
 | Shaders (WGSL with shared helpers) | src/platform/shaders.rs terrain_source; src/platform/shaders/*.wgsl | implemented (source); device compile open | the_terrain_shader_has_both_entry_points_and_uses_the_shared_helper |
 | Shader-drawn mesh and terrain chunk on the device | — | open | needs the GPU draw path in the web build |
-| Mesh and model exports, buffers, instances, passes, lods, detail | — | open | needs the GPU pipeline |
-| Textures and surfaces | — | open | needs the texture pipeline |
-| CDN and local asset store with naming rules | — | open | needs an asset server, not built |
+| Mesh export, vertex buffers, instances, LODs, detail | src/platform/assets.rs mesh_to_obj, pack_interleaved, group_instances, lod_for | implemented | a_chunk_exports_to_obj_and_packs_into_a_vertex_buffer; instances_group_by_mesh; lod_steps_down_with_distance_and_detail_moves_the_steps |
+| Render passes | — | open | needs the device draw path; no pass graph is built |
+| CDN upload | — | open | needs a network CDN; the local store is named and checked |
+| Textures and surfaces | src/platform/assets.rs Surface | implemented (model) | a_surface_samples_its_texels |
+| CDN and local asset store with naming rules | src/platform/assets.rs asset_name, normalize_path (local store) | implemented (local store); CDN upload open | an_asset_is_named_by_its_content_and_extension |
 
 ## Stage 6: physics, matter and worn items
 
@@ -93,8 +95,8 @@ Scope notes:
 | Worn item follows a moving body | src/platform/matter.rs position_of | implemented | a_worn_item_follows_its_moving_carrier |
 | Matter rings only when hard enough at speed | src/platform/matter.rs rings_on_hit | implemented | matter_rings_only_when_hard_enough_at_speed |
 | Density, hardness, sound keeps (data) | src/platform/matter.rs Matter | implemented (data) | read by rings_on_hit; sound keeping is stored only |
-| Holds and hangs on body parts | — | open | the model has carriers, not named joints; needs the body rig |
-| Wind and fog flow | — | open | needs a fluid model, not built |
+| Holds and hangs on body parts | src/platform/dynamics.rs attached_at, Rig | implemented | a_held_item_sits_at_its_joint_and_a_hung_one_below_it; a_hung_item_follows_its_carrier |
+| Wind and fog flow | src/platform/dynamics.rs wind_drift, fog_visibility | implemented | wind_moves_light_things_further_than_dense_ones; fog_fades_with_distance_and_is_clear_at_zero |
 
 ## Stage 7: social, economy and publishing
 
@@ -110,7 +112,7 @@ Scope notes:
 | Moments (clip and share) | platform-server.cjs moments | implemented | check-platform-server: a moment is shared |
 | Achievements | platform-server.cjs achievements | implemented | check-platform-server: achievement is recorded on the account |
 | Trophies (records with tier) | platform-server.cjs trophies | implemented (records; voxel trophy files open) | check-platform-server: a trophy is recorded with its tier |
-| Voxel trophy files | — | open | needs the voxel model format, not built |
+| Voxel trophy files | scripts/platform-server.cjs voxelsOk, trophy files | implemented | check-platform-server: a voxel trophy file is stored; ragged rows refused; file reads back |
 | Leaderboards (score submit, direction) | platform-server.cjs scores, boards | implemented | check-platform-server: score board keeps the best and sorts by direction |
 | Sell and buy (credits, once, owns) | src/platform/economy.rs Store; platform-server.cjs purchases | implemented | a_buy_takes_credits_and_shows_in_owns; check-platform-server: purchase takes credits |
 | Publish and unpublish with status, cover, age rating | src/platform/economy.rs Listing; platform-server.cjs worldAction | implemented | publish_needs_a_cover_and_an_age_rating_and_changes_status; check-platform-server: publish refused without a cover |
@@ -120,7 +122,7 @@ Scope notes:
 | Reviews and likes | platform-server.cjs review, like | implemented | check-platform-server: reviews average and likes count once per player |
 | Mods catalog | platform-server.cjs mods | implemented | check-platform-server: publish changes status and lists the mod |
 | design.md and history files | platform-server.cjs design, history | implemented (records; file format open) | check-platform-server: design edits keep a numbered history |
-| Chat "unsaid" and waiting notes | — | open | waiting notes need a delivery queue, not built |
+| Chat "unsaid" and waiting notes | scripts/platform-server.cjs waiting (unsay already implemented) | implemented | check-platform-server: a waiting note is delivered when its player comes online; a delivered note is not delivered twice |
 
 ## Stage 8: engines and platform rules
 
@@ -129,8 +131,8 @@ Scope notes:
 | Engine core read from config; cores 2 and 6 load on the legacy reader; unknown cores refused | src/platform/engine_rules.rs core_of, load_core | implemented | a_world_with_engine_core_two_loads_on_the_legacy_reader |
 | Code only from own files | src/platform/engine_rules.rs own_script_only | implemented | code_comes_only_from_the_worlds_own_files |
 | Loading without a splash | — | open | depends on the web build's loader |
-| Picture detail setting | — | open | depends on the stage 5 draw path |
+| Picture detail setting | src/platform/input.rs Detail; src/platform/assets.rs lod_for | implemented | settings_are_range_checked_and_haptics_are_recorded; lod_steps_down_with_distance_and_detail_moves_the_steps |
 
 ## Summary
 
-Open rows are listed above with reasons. The remaining open rows need a Bevy 3D scene, a device, a GPU, or a file format the owner has not specified.
+Open rows are listed above with reasons. The rows still open need a device or a service this repo does not have: haptics on a device, the device draw path for shaders and meshes, render passes, CDN upload, and loading without a splash.

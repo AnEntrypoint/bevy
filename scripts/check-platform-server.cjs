@@ -47,6 +47,7 @@ const check = (name, cond) => { results.push([name, !!cond]); };
     check('author unsays their message', (await call('POST', '/chat/lobby/unsay', { from: 'ana', id: m1.body.id })).status === 200);
     check('an empty message is refused', (await call('POST', '/chat', { channel: 'lobby', from: 'ana', text: '' })).status === 400);
 
+    await call('POST', '/waiting', { from: 'ana', to: 'ben', text: 'see you at the gate' });
     await call('POST', '/notifications', { to: 'ben', text: 'ana invited you' });
     check('a server notification reaches the player', (await call('GET', '/notifications/ben')).body.notifications[0] === 'ana invited you');
 
@@ -96,6 +97,13 @@ const check = (name, cond) => { results.push([name, !!cond]); };
     await call('POST', '/worlds/castle2/design', { text: 'gate and moat' });
     const hist = await call('GET', '/worlds/castle2/history');
     check('design edits keep a numbered history', hist.body.history.length === 2 && hist.body.history[1].text === 'gate and moat');
+    const back = await call('POST', '/presence', { name: 'benny' });
+    check('a waiting note is delivered when its player comes online', back.body.waiting.length === 1 && back.body.waiting[0].text === 'see you at the gate');
+    check('a delivered note is not delivered twice', (await call('POST', '/presence', { name: 'benny' })).body.waiting.length === 0);
+    const vox = await call('POST', '/trophies', { player: 'ana', id: 'crown', tier: 'gold', voxels: ['.##.', '####', '.##.'] });
+    check('a voxel trophy file is stored', vox.status === 201);
+    check('a voxel trophy with ragged rows is refused', (await call('POST', '/trophies', { player: 'ana', id: 'bad', voxels: ['##', '#'] })).status === 400);
+    check('a voxel trophy file reads back its rows', (await call('GET', '/trophies/ana/crown')).body.voxels.length === 3);
   } finally {
     server.close();
   }

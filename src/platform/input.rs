@@ -24,6 +24,7 @@ pub struct Settings {
     pub fov: f32,
     pub reduce_motion: bool,
     pub reduce_flashing: bool,
+    pub detail: Detail,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,7 +34,7 @@ pub enum SettingsError {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { look_sensitivity: 1.0, invert_y: false, fov: 70.0, reduce_motion: false, reduce_flashing: false }
+        Settings { look_sensitivity: 1.0, invert_y: false, fov: 70.0, reduce_motion: false, reduce_flashing: false, detail: Detail::Medium }
     }
 }
 
@@ -57,9 +58,28 @@ impl Settings {
             }
             "me.reduceMotion" => self.reduce_motion = value == "true",
             "me.reduceFlashing" => self.reduce_flashing = value == "true",
+            "me.detail" => self.detail = Detail::parse(value).ok_or(SettingsError::OutOfRange("me.detail"))?,
             _ => return Err(SettingsError::OutOfRange("unknown setting")),
         }
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Detail {
+    Low,
+    Medium,
+    High,
+}
+
+impl Detail {
+    pub fn parse(s: &str) -> Option<Detail> {
+        match s {
+            "low" => Some(Detail::Low),
+            "medium" => Some(Detail::Medium),
+            "high" => Some(Detail::High),
+            _ => None,
+        }
     }
 }
 
@@ -193,5 +213,9 @@ mod tests {
         let mut input = Input::with_defaults();
         input.haptic(40);
         assert_eq!(input.haptics, vec![40]);
+        let mut detail = Settings::default();
+        detail.set("me.detail", "high").unwrap();
+        assert_eq!(detail.detail, Detail::High);
+        assert!(detail.set("me.detail", "ultra").is_err());
     }
 }
