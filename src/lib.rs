@@ -5,5 +5,6 @@ pub mod games;
 pub mod engine_check;
 pub mod net;
 pub mod s1;
+pub mod platform;
 pub mod worldfolder;
 pub mod shell;
