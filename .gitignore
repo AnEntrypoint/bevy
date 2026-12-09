@@ -3,6 +3,9 @@
 /sources/
 /web/wasm/
 /web/status.json
+/web/lobby/lobby.wasm
+/wasm-lobby/target/
+/wasm-lobby/Cargo.lock
 /web/status-test.json
 .playwriter/
 /web/status-*.json

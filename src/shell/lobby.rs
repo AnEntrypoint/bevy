@@ -140,17 +140,19 @@ impl Lobby {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(1 + MAX_SEATS * 5);
+        let mut out = Vec::with_capacity(1 + MAX_SEATS * 5 + 2);
         out.push(MAX_SEATS as u8);
         for s in &self.seats {
             out.push(match s.kind { SeatKind::Empty => 0, SeatKind::Human => 1, SeatKind::Bot => 2 });
             out.extend_from_slice(&s.peer.to_le_bytes());
         }
+        out.push(self.mode);
+        out.push(u8::from(self.started));
         out
     }
 
     pub fn adopt(&mut self, body: &[u8]) -> Result<(), &'static str> {
-        if body.len() != 1 + MAX_SEATS * 5 || usize::from(body[0]) != MAX_SEATS {
+        if body.len() != 1 + MAX_SEATS * 5 + 2 || usize::from(body[0]) != MAX_SEATS {
             return Err("lobby frame has the wrong shape");
         }
         for (i, slot) in self.seats.iter_mut().enumerate() {
@@ -159,6 +161,8 @@ impl Lobby {
             let peer = u32::from_le_bytes([body[at + 1], body[at + 2], body[at + 3], body[at + 4]]);
             *slot = Seat { kind, peer };
         }
+        self.mode = body[1 + MAX_SEATS * 5];
+        self.started = body[2 + MAX_SEATS * 5] != 0;
         Ok(())
     }
 
@@ -245,5 +249,11 @@ mod tests {
         let mut client = Lobby::joiner();
         client.adopt(&host.encode()).unwrap();
         assert_eq!(client.seats, host.seats);
+        host.act(42, Action::Mode(2)).unwrap();
+        host.mark_world_ready();
+        host.act(42, Action::Start).unwrap();
+        client.adopt(&host.encode()).unwrap();
+        assert_eq!(client.mode, 2);
+        assert!(client.started);
     }
 }
