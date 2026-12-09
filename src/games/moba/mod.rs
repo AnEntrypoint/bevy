@@ -15,5 +15,6 @@ pub mod turn_rates;
 pub mod unit_rules;
 pub mod waves;
 pub mod witness;
+pub mod draft_random;
 pub mod xp_share;
 pub mod live;
