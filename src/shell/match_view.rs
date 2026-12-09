@@ -243,7 +243,7 @@ pub fn terrain_image(t: &Terrain) -> Image {
 fn owned_mobile_on_screen(engine: &dyn Engine, b: [f32; 4]) -> Vec<(u32, Vec2)> {
     visible_units(engine)
         .into_iter()
-        .filter(|u| u.owner == LOCAL_PLAYER && !engine.is_structure(u.id))
+        .filter(|u| u.owner == LOCAL_PLAYER && engine.is_mobile(u.id))
         .map(|u| {
             let (sx, sy) = screen_of(b, u.x as f32, u.y as f32);
             (u.id, Vec2::new(sx, sy))

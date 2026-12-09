@@ -47,6 +47,9 @@ impl Engine for MobaEngine {
     fn is_structure(&self, unit: u32) -> bool {
         Engine::is_structure(&self.world, unit)
     }
+    fn is_mobile(&self, unit: u32) -> bool {
+        Engine::is_mobile(&self.world, unit)
+    }
     fn hp_max(&self, unit: u32) -> i32 {
         Engine::hp_max(&self.world, unit)
     }

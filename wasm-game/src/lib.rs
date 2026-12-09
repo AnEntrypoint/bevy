@@ -98,7 +98,7 @@ fn publish_status(
             let _ = dataset.set("flags", &format!("{};{};{}", t.w, t.h, cells));
         }
         let vis = visible_units(engine.0.as_ref());
-        let local: Vec<String> = vis.iter().filter(|u| u.owner == LOCAL_PLAYER).map(|u| { let o = engine.0.order_of(u.id); format!("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u8::from(engine.0.is_structure(u.id)), u.kind, o.map_or(255, |o| o.kind), o.map_or(0, |o| o.tx), o.map_or(0, |o| o.ty), o.map_or(0, |o| u8::from(o.routed)), o.map_or(0, |o| u8::from(o.attacking)), o.map_or(0, |o| u8::from(o.blocked))) }).collect();
+        let local: Vec<String> = vis.iter().filter(|u| u.owner == LOCAL_PLAYER).map(|u| { let o = engine.0.order_of(u.id); format!("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u8::from(!engine.0.is_mobile(u.id)), u.kind, o.map_or(255, |o| o.kind), o.map_or(0, |o| o.tx), o.map_or(0, |o| o.ty), o.map_or(0, |o| u8::from(o.routed)), o.map_or(0, |o| u8::from(o.attacking)), o.map_or(0, |o| u8::from(o.blocked))) }).collect();
         let _ = dataset.set("localUnits", &local.join(";"));
         let all: Vec<String> = vis.iter().map(|u| format!("{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u.owner, u8::from(engine.0.is_structure(u.id)))).collect();
         let _ = dataset.set("allUnits", &all.join(";"));

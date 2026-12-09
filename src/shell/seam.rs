@@ -111,6 +111,9 @@ pub trait Engine: Send + Sync + 'static {
     fn is_structure(&self, _unit: u32) -> bool {
         false
     }
+    fn is_mobile(&self, unit: u32) -> bool {
+        !self.is_structure(unit)
+    }
     fn hp_max(&self, _unit: u32) -> i32 {
         0
     }

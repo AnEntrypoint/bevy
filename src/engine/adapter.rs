@@ -75,6 +75,11 @@ impl Engine for EngineWorld {
         crate::engine::combat::strike::is_structure(self, unit as usize)
     }
 
+    fn is_mobile(&self, unit: u32) -> bool {
+        let i = unit as usize;
+        i < self.n && self.speed[i] > 0 && !crate::engine::combat::strike::is_structure(self, i)
+    }
+
     fn terrain(&self) -> Terrain {
         Terrain { w: self.grid.w, h: self.grid.h, flags: self.grid.flags.clone(), heights: self.grid.heights.clone() }
     }
