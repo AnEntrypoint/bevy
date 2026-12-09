@@ -11,7 +11,11 @@ for step in "$@"; do
   for token in $cmd; do
     case "$token" in
       scripts/*.cjs|scripts/*.mjs|scripts/*.js|scripts/*.sh|scripts/*.py)
-        [ -f "$token" ] || refuse "missing script $token" ;;
+        [ -f "$token" ] || refuse "missing script $token"
+        case "$token" in
+          *.sh) bash -n "$token" || refuse "syntax error in $token" ;;
+          *) node --check "$token" || refuse "syntax error in $token" ;;
+        esac ;;
     esac
   done
 done
