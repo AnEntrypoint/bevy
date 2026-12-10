@@ -34,7 +34,7 @@ const waitPort = (port) => new Promise((resolve, reject) => {
   let browser;
   try {
     await waitPort(relayPort);
-    browser = await chromium.launch({
+    browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch({
       executablePath: process.env.CHROMIUM || (process.env.LOBBY_HEADFUL === '1' ? '/opt/google/chrome/chrome.real' : '/opt/google/chrome/chrome'),
       headless: process.env.LOBBY_HEADFUL !== '1',
       env: { ...process.env },
@@ -74,7 +74,7 @@ const waitPort = (port) => new Promise((resolve, reject) => {
     const adapterOk = vendor && hostState.adapter && vendor.test(JSON.stringify(hostState.adapter)) && joinerState.adapter && vendor.test(JSON.stringify(joinerState.adapter));
     check('both pages ran on the expected GPU (' + (expect || 'unset') + ')', adapterOk);
   } finally {
-    if (browser) await browser.close();
+    if (browser && !process.env.CDP_URL) await browser.close();
     await srv.close();
     relay.kill();
   }
