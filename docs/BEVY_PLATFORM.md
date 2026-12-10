@@ -141,6 +141,7 @@ Scope notes:
 - Failing line: "FAIL the joiner page connected to the host over wireweave and the match started" (scripts/check-lobby-wireweave.cjs, gate bevy-nvfix2 001796864203222). The GPU line passes: both pages ran on nvidia (ampere).
 - Cause: this process was in net namespace net:[4026533308] with only lo (wlp4s0 absent from /proc/net/dev; no 10.70.222.186 in /proc/net/fib_trie). Both peers reported gathering complete with only candidate end, so no data channel opened.
 - Earlier NVIDIA causes, fixed: the gpu-chrome launcher overwrote VK_ICD_FILENAMES (run chrome.real); headless requests VK_EXT_headless_surface, which the NVIDIA ICD does not provide (run headful on DISPLAY :1.0).
+- Rerun 2026-12-10 01:09: still fails on the same line. Net namespace net:[4026533308] has no wlp4s0 (sysfs has it, the namespace does not), so no address can be passed.
 - Status: the headful change is commit 6a7ba0d, not pushed until the AMD witness is re-verified headful. Witness that closes this row: check-lobby-wireweave.cjs with the NVIDIA ICD passing on a process that has wlp4s0.
 
 ## Summary
