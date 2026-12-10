@@ -136,6 +136,13 @@ Scope notes:
 | Loading without a splash (platform renderer) | web/platform/index.html | implemented | check-platform-dom: the platform renderer shows no splash |
 | Picture detail setting | src/platform/input.rs Detail; src/platform/assets.rs lod_for | implemented | settings_are_range_checked_and_haptics_are_recorded; lod_steps_down_with_distance_and_detail_moves_the_steps |
 
+## Two-page wireweave witness on NVIDIA (record)
+
+- Failing line: "FAIL the joiner page connected to the host over wireweave and the match started" (scripts/check-lobby-wireweave.cjs, gate bevy-nvfix2 001796864203222). The GPU line passes: both pages ran on nvidia (ampere).
+- Cause: this process was in net namespace net:[4026533308] with only lo (wlp4s0 absent from /proc/net/dev; no 10.70.222.186 in /proc/net/fib_trie). Both peers reported gathering complete with only candidate end, so no data channel opened.
+- Earlier NVIDIA causes, fixed: the gpu-chrome launcher overwrote VK_ICD_FILENAMES (run chrome.real); headless requests VK_EXT_headless_surface, which the NVIDIA ICD does not provide (run headful on DISPLAY :1.0).
+- Status: the headful change is commit 6a7ba0d, not pushed until the AMD witness is re-verified headful. Witness that closes this row: check-lobby-wireweave.cjs with the NVIDIA ICD passing on a process that has wlp4s0.
+
 ## Summary
 
-Open rows: the NVIDIA draw path (the adapter selection above), and haptics on a device (no phone on this host). Every other row is implemented with the witness named in its row. Browser rows run in the playwriter project browser over http (scripts/platform-browser.sh).
+The NVIDIA two-page witness is open on the network-namespace cause above. Every other row is implemented with the witness named in its row.
