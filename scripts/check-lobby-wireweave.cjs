@@ -35,10 +35,10 @@ const waitPort = (port) => new Promise((resolve, reject) => {
   try {
     await waitPort(relayPort);
     browser = await chromium.launch({
-      executablePath: process.env.CHROMIUM || '/opt/google/chrome/chrome',
-      headless: true,
+      executablePath: process.env.CHROMIUM || '/opt/google/chrome/chrome.real',
+      headless: false,
       env: { ...process.env },
-      args: ['--no-proxy-server', '--no-sandbox', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=native', '--use-angle=vulkan', '--disable-features=WebRtcHideLocalIpsWithMdns', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection'],
+      args: ['--no-proxy-server', '--no-sandbox', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=native', '--use-angle=vulkan', '--ozone-platform=x11', '--disable-features=WebRtcHideLocalIpsWithMdns', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection'],
     });
     const context = await browser.newContext();
     const relayUrl = 'ws://127.0.0.1:' + relayPort;
