@@ -147,3 +147,5 @@ Scope notes:
 ## Summary
 
 The NVIDIA two-page witness is open on the network-namespace cause above. Every other row is implemented with the witness named in its row.
+
+- Passed 2026-12-11 (gate bevy-nvpw7 001796984776411, head 121658a): the NVIDIA two-page wireweave witness passes 11 of 11 with both pages on nvidia. It runs the playwriter project browser with VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json and the NVIDIA offload variables (__NV_PRIME_RENDER_OFFLOAD=1, __GLX_VENDOR_LIBRARY_NAME=nvidia, __VK_LAYER_NV_optimus=NVIDIA_only) on DISPLAY :1.0 with the desk1 cookie.
