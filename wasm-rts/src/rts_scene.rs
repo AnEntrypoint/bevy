@@ -30,6 +30,10 @@ const MOBA_IMAGE: &[u8] = include_bytes!("../../testdata/moba/moba.osdt");
 const MOBA_RULES: &str = include_str!("../../testdata/moba/attr_rules.txt");
 const MOBA_REPLAY: &str = include_str!("../../testdata/moba/moba-mod-hosted.replay");
 const MOBA_PROP_SIZES: &str = include_str!("../../testdata/moba/prop_sizes.json");
+const BOTA_IMAGE: &[u8] = include_bytes!("../../testdata/bota/bota.osdt");
+const BOTA_RULES: &str = include_str!("../../testdata/bota/attr_rules.txt");
+const BOTA_REPLAY: &str = include_str!("../../testdata/bota/bota-mod-hosted.replay");
+const BOTA_PROP_SIZES: &str = include_str!("../../testdata/bota/prop_sizes.json");
 const INPUT_CODES: [&str; 6] = ["ui", "ta", "tg", "tm", "sg", "sw"];
 const MAX_UNITS: usize = 1024;
 const MODEL_FALLBACK_SIZE: f32 = 1.8;
@@ -54,6 +58,7 @@ pub struct Request {
     pub tick: u32,
     pub pack: Pack,
     pub band: Option<Band>,
+    pub auto_band: bool,
     pub lane: Option<f64>,
     pub fog_player: Option<u8>,
     pub ground_tile: f32,
@@ -67,6 +72,7 @@ pub struct Request {
 pub enum Pack {
     Duel,
     Moba,
+    Bota,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,6 +97,13 @@ fn parse_band(text: &str) -> Option<Band> {
     }
 }
 
+const BAND_HALF_WIDTH: f64 = 8.0;
+
+fn densest_band(units: &[capture::Unit]) -> Option<Band> {
+    let centre = units.iter().copied().max_by_key(|c| units.iter().filter(|o| (o.z - c.z).abs() <= BAND_HALF_WIDTH && (o.x - c.x).abs() <= BAND_HALF_WIDTH).count())?;
+    Some(Band { z: centre.z, half_width: BAND_HALF_WIDTH, x_min: centre.x - BAND_HALF_WIDTH, x_max: centre.x + BAND_HALF_WIDTH })
+}
+
 fn band_units(units: &[capture::Unit], band: Band) -> Vec<capture::Unit> {
     units.iter().copied().filter(|unit| (unit.z - band.z).abs() <= band.half_width && unit.x >= band.x_min && unit.x <= band.x_max).collect()
 }
@@ -98,7 +111,11 @@ fn band_units(units: &[capture::Unit], band: Band) -> Vec<capture::Unit> {
 pub fn request() -> Option<Request> {
     let tick = query_value("tick")?.parse().ok()?;
     let lane = query_value("lane").and_then(|lane| if lane == "all" { None } else { lane.parse().ok() });
-    let pack = if query_value("pack").as_deref() == Some("moba") { Pack::Moba } else { Pack::Duel };
+    let pack = match query_value("pack").as_deref() {
+        Some("moba") => Pack::Moba,
+        Some("bota") => Pack::Bota,
+        _ => Pack::Duel,
+    };
     let band = query_value("band").and_then(|text| parse_band(&text));
     let fog_player = (query_value("fog").as_deref() == Some("1")).then_some(1);
     let ground_tile = query_value("gtile").and_then(|v| v.parse().ok()).unwrap_or(GROUND_TILE);
@@ -106,19 +123,21 @@ pub fn request() -> Option<Request> {
     let ground_nearest = query_value("gfilter").as_deref() == Some("nearest");
     let ambient_scale = query_value("gamb").and_then(|v| v.parse().ok()).unwrap_or(1.0);
     let sun_scale = query_value("gsun").and_then(|v| v.parse().ok()).unwrap_or(1.0);
-    Some(Request { tick, pack, band, lane, fog_player, ground_tile, ground_tint, ground_nearest, ambient_scale, sun_scale })
+    let auto_band = query_value("band").as_deref() == Some("auto");
+    Some(Request { tick, pack, band, auto_band, lane, fog_player, ground_tile, ground_tint, ground_nearest, ambient_scale, sun_scale })
 }
 
 fn replay_at(pack: Pack, tick: u32) -> EngineWorld {
     match pack {
         Pack::Duel => duel_replay_at(tick),
-        Pack::Moba => moba_replay_at(tick),
+        Pack::Moba => replay_with_rules(MOBA_IMAGE, MOBA_RULES, MOBA_REPLAY, tick),
+        Pack::Bota => replay_with_rules(BOTA_IMAGE, BOTA_RULES, BOTA_REPLAY, tick),
     }
 }
 
-fn moba_replay_at(tick: u32) -> EngineWorld {
-    let recording = Recording::parse(MOBA_REPLAY).expect("moba replay parses");
-    let mut world = load_native(MOBA_IMAGE, MOBA_RULES, recording.header.max_units).expect("moba image");
+fn replay_with_rules(image: &[u8], rules: &str, replay: &str, tick: u32) -> EngineWorld {
+    let recording = Recording::parse(replay).expect("replay parses");
+    let mut world = load_native(image, rules, recording.header.max_units).expect("image loads");
     let mut inputs: BTreeMap<u32, Vec<Vec<String>>> = BTreeMap::new();
     for command in &recording.commands {
         let code = command.tokens.first().map(String::as_str).unwrap_or("");
@@ -177,7 +196,7 @@ fn units_of(pack: Pack, world: &EngineWorld, fog_player: Option<u8>) -> Vec<(cap
             let unit = capture::Unit { id: i, x: f64::from(world.pos_x[i]) / f64::from(fixed::ONE), z: f64::from(world.pos_y[i]) / f64::from(fixed::ONE) };
             let model = match pack {
                 Pack::Duel => model_name(&kind_name(world, i)).to_string(),
-                Pack::Moba => catalog_model(world, i),
+                Pack::Moba | Pack::Bota => catalog_model(world, i),
             };
             (unit, model)
         })
@@ -217,6 +236,7 @@ fn sizes(pack: Pack) -> HashMap<String, f32> {
     let source = match pack {
         Pack::Duel => PROP_SIZES,
         Pack::Moba => MOBA_PROP_SIZES,
+        Pack::Bota => BOTA_PROP_SIZES,
     };
     let value: serde_json::Value = serde_json::from_str(source).expect("prop sizes");
     value.as_object().expect("prop sizes object").iter().map(|(name, size)| (name.clone(), size.as_f64().unwrap_or(0.0) as f32)).collect()
@@ -452,18 +472,19 @@ pub fn add(app: &mut App, request: Request) {
     app.insert_resource(GlobalAmbientLight { color: Color::srgb(AMBIENT_TINT.0, AMBIENT_TINT.1, AMBIENT_TINT.2), brightness: AMBIENT_BRIGHTNESS * request.ambient_scale, ..default() });
     let world = replay_at(request.pack, request.tick);
     let units: Vec<capture::Unit> = units_of(request.pack, &world, None).into_iter().map(|(unit, _)| unit).collect();
-    let fit_units = match request.band {
+    let band = if request.auto_band { densest_band(&units) } else { request.band };
+    let fit_units = match band {
         Some(band) => band_units(&units, band),
         None => capture::lane_units(&units, request.lane),
     };
     let fit = capture::capture_fit(&fit_units).expect("capture fit");
     let map = match request.pack {
         Pack::Duel => [MAP_WIDTH, MAP_DEPTH],
-        Pack::Moba => [world.grid.w as f32, world.grid.h as f32],
+        Pack::Moba | Pack::Bota => [world.grid.w as f32, world.grid.h as f32],
     };
     let names: Vec<String> = match request.pack {
         Pack::Duel => MODEL_FOR_KIND.iter().map(|(_, model)| model.to_string()).collect(),
-        Pack::Moba => {
+        Pack::Moba | Pack::Bota => {
             let mut names: Vec<String> = units_of(request.pack, &world, None).into_iter().map(|(_, model)| model).collect();
             names.sort();
             names.dedup();
