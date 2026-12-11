@@ -35,7 +35,7 @@ const waitPort = (port) => new Promise((resolve, reject) => {
   try {
     await waitPort(relayPort);
     browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch({
-      executablePath: process.env.CHROMIUM || (process.env.LOBBY_HEADFUL === '1' ? '/opt/google/chrome/chrome.real' : '/opt/google/chrome/chrome'),
+      executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium',
       headless: process.env.LOBBY_HEADFUL !== '1',
       env: { ...process.env },
       args: ['--no-proxy-server', '--no-sandbox', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=native', '--use-angle=vulkan', ...(process.env.LOBBY_HEADFUL === '1' ? ['--ozone-platform=x11'] : []), '--disable-features=WebRtcHideLocalIpsWithMdns', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection'],
