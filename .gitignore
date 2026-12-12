@@ -16,3 +16,5 @@ wasm-viewer/target/
 /web/vendor/
 /web/wasm-duel/
 target/wasm-duel/
+/web/wasm-avian/
+wasm-avian/target/
