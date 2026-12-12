@@ -59,6 +59,7 @@ pub struct Request {
     pub pack: Pack,
     pub band: Option<Band>,
     pub auto_band: bool,
+    pub rock_tint: Option<f64>,
     pub lane: Option<f64>,
     pub fog_player: Option<u8>,
     pub ground_tile: f32,
@@ -124,7 +125,8 @@ pub fn request() -> Option<Request> {
     let ambient_scale = query_value("gamb").and_then(|v| v.parse().ok()).unwrap_or(1.0);
     let sun_scale = query_value("gsun").and_then(|v| v.parse().ok()).unwrap_or(1.0);
     let auto_band = query_value("band").as_deref() == Some("auto");
-    Some(Request { tick, pack, band, auto_band, lane, fog_player, ground_tile, ground_tint, ground_nearest, ambient_scale, sun_scale })
+    let rock_tint = query_value("rock").and_then(|v| v.parse().ok());
+    Some(Request { tick, pack, band, auto_band, rock_tint, lane, fog_player, ground_tile, ground_tint, ground_nearest, ambient_scale, sun_scale })
 }
 
 fn replay_at(pack: Pack, tick: u32) -> EngineWorld {
@@ -360,17 +362,18 @@ fn report_ready(mut frame: ResMut<Frame>, units: Query<(Entity, &RtsUnit)>, came
         frame.reported = true;
         let window = web_sys::window().expect("window");
         let _ = js_sys::Reflect::set(&window, &"__rtsReady".into(), &true.into());
-        let boxes = unit_boxes(&units, &cameras, &meshes);
-        let state = format!("{{\"tick\":{},\"sim_ticks\":{},\"hash\":\"{:016x}\",\"control\":\"{:016x}\",\"alive\":{},\"all_units\":{},\"in_lane\":{},\"distance\":{},\"units\":{},\"boxes\":[{}]}}", frame.request.tick, frame.sim_ticks, frame.hash, frame.control, frame.alive, frame.all_units, expected, frame.fit.distance, expected, boxes);
+        let (boxes, missing) = unit_boxes(&units, &cameras, &meshes);
+        let state = format!("{{\"tick\":{},\"sim_ticks\":{},\"hash\":\"{:016x}\",\"control\":\"{:016x}\",\"alive\":{},\"all_units\":{},\"in_lane\":{},\"distance\":{},\"units\":{},\"boxes\":[{}],\"missing\":[{}]}}", frame.request.tick, frame.sim_ticks, frame.hash, frame.control, frame.alive, frame.all_units, expected, frame.fit.distance, expected, boxes, missing);
         let _ = js_sys::Reflect::set(&window, &"__rtsState".into(), &state.into());
     }
 }
 
-fn unit_boxes(units: &Query<(Entity, &RtsUnit)>, cameras: &Query<(&Camera, &GlobalTransform), With<Camera3d>>, meshes: &Query<(&Aabb, &GlobalTransform, &ChildOf), With<Mesh3d>>) -> String {
+fn unit_boxes(units: &Query<(Entity, &RtsUnit)>, cameras: &Query<(&Camera, &GlobalTransform), With<Camera3d>>, meshes: &Query<(&Aabb, &GlobalTransform, &ChildOf), With<Mesh3d>>) -> (String, String) {
     let Some((camera, camera_transform)) = cameras.iter().next() else {
-        return String::new();
+        return (String::new(), String::new());
     };
     let mut parts = Vec::new();
+    let mut missing = Vec::new();
     for (entity, unit) in units.iter() {
         let mut corners = Vec::new();
         for (aabb, global, parent) in meshes.iter() {
@@ -390,12 +393,14 @@ fn unit_boxes(units: &Query<(Entity, &RtsUnit)>, cameras: &Query<(&Camera, &Glob
             }
         }
         if corners.is_empty() {
+            let view = camera_transform.affine().inverse().transform_point3(unit.base);
+            missing.push(format!("{{\"model\":\"{}\",\"x\":{},\"z\":{},\"behind_camera\":{}}}", unit.model, unit.base.x, unit.base.z, view.z > 0.0));
             continue;
         }
         let (lo, hi) = corners.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
         parts.push(format!("{{\"model\":\"{}\",\"box\":[{},{},{},{}]}}", unit.model, lo.x, lo.y, hi.x, hi.y));
     }
-    parts.join(",")
+    (parts.join(","), missing.join(","))
 }
 
 fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: Res<Models>, asset_server: Res<AssetServer>, mut materials: ResMut<Assets<StandardMaterial>>, mut units: Query<(Entity, &mut RtsUnit)>) {
@@ -436,6 +441,7 @@ struct GroundBaked(bool);
 
 const GROUND_RES: usize = 16;
 const GROUND_UV_PER_CELL: f64 = 0.25;
+const MOBA_LAYER_TINTS: [[f64; 3]; 4] = [[0.5, 0.5, 0.5], [1.92, 1.36, 1.35], [1.0, 1.0, 1.0], [0.7, 0.7, 0.7]];
 
 fn bake_ground(
     mut baked_flag: ResMut<GroundBaked>,
@@ -458,7 +464,14 @@ fn bake_ground(
             sources.push((bytes, w, h));
         }
         let four: [ground_splat::Layer; 4] = std::array::from_fn(|k| sources[k]);
-        let baked = ground_splat::bake(&control.0, four, GROUND_RES, GROUND_UV_PER_CELL, (frame.map[0] as f64, frame.map[1] as f64));
+        let mut tints = match frame.request.pack {
+            Pack::Duel => ground_splat::LAYER_TINTS,
+            Pack::Moba | Pack::Bota => MOBA_LAYER_TINTS,
+        };
+        if let Some(rock) = frame.request.rock_tint {
+            tints[3] = [rock; 3];
+        }
+        let baked = ground_splat::bake(&control.0, four, tints, GROUND_RES, GROUND_UV_PER_CELL, (frame.map[0] as f64, frame.map[1] as f64));
         (baked, (frame.map[0] as u32 * GROUND_RES as u32, frame.map[1] as u32 * GROUND_RES as u32))
     };
     let image = Image::new(Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 }, TextureDimension::D2, baked, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());

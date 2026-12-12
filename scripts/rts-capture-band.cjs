@@ -25,11 +25,13 @@ const pack = process.env.RTS_PACK || 'moba';
   let captured = 0;
   for (const tick of ticks) {
     const page = await context.newPage();
+    await page.bringToFront();
     const cdp = await context.newCDPSession(page);
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 2560, height: 1440, deviceScaleFactor: 1, mobile: false });
-    const url = srv.url + '/web/wasm-rts/index.html?backend=webgl2&tick=' + tick + '&pack=' + pack + '&band=' + encodeURIComponent(band) + '&still=1';
+    const url = srv.url + '/web/wasm-rts/index.html?backend=webgl2&tick=' + tick + '&pack=' + pack + '&band=' + encodeURIComponent(band) + '&still=1' + (process.env.RTS_EXTRA || '');
     await page.goto(url, { waitUntil: 'commit', timeout: 120000 });
     await page.waitForFunction(() => window.__rtsReady === true, null, { timeout: 280000, polling: 500 });
+    await page.waitForTimeout(Number(process.env.RTS_SETTLE_MS || 3000));
     const state = await page.evaluate(() => window.__rtsState);
     const shot = await cdp.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 2560, height: 1440, scale: 1 } });
     const name = 'tick-' + String(tick).padStart(4, '0');

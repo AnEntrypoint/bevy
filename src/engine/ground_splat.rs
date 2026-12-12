@@ -301,7 +301,7 @@ fn control_at(map: &ControlMap, wx: f64, wz: f64) -> [f64; 4] {
     out
 }
 
-pub fn bake(map: &ControlMap, layers: [Layer; 4], res: usize, uv_per_cell: f64, plane: (f64, f64)) -> Vec<u8> {
+pub fn bake(map: &ControlMap, layers: [Layer; 4], tints: [[f64; 3]; 4], res: usize, uv_per_cell: f64, plane: (f64, f64)) -> Vec<u8> {
     let (bw, bh) = (res * plane.0 as usize, res * plane.1 as usize);
     let mut out = vec![255u8; bw * bh * 4];
     for by in 0..bh {
@@ -317,10 +317,10 @@ pub fn bake(map: &ControlMap, layers: [Layer; 4], res: usize, uv_per_cell: f64, 
                 s[0] = std::array::from_fn(|c| s[0][c] * (1.0 - vv) + alt[c] * vv);
             }
             let mut colour = [0.0f64; 3];
-            let grass_t: [f64; 3] = std::array::from_fn(|c| s[0][c] * LAYER_TINTS[0][c]);
+            let grass_t: [f64; 3] = std::array::from_fn(|c| s[0][c] * tints[0][c]);
             let lum = 0.2126 * grass_t[0] + 0.7152 * grass_t[1] + 0.0722 * grass_t[2];
             let layer_colour = |k: usize, c: usize| -> f64 {
-                if k == 0 { lum + (grass_t[c] - lum) * 1.3 } else { s[k][c] * LAYER_TINTS[k][c] }
+                if k == 0 { lum + (grass_t[c] - lum) * 1.3 } else { s[k][c] * tints[k][c] }
             };
             for c in 0..3 {
                 for k in 0..4 { colour[c] += weights[k] * layer_colour(k, c); }

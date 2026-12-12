@@ -24,9 +24,15 @@ boxes = []
 if state_path:
     state = json.load(open(state_path))
     boxes = state.get('boxes', [])
+def clamp(value, low, high):
+    return min(max(value, low), high)
+
 for entry in boxes:
     x0, y0, x1, y1 = entry['box']
-    units[max(0, int(y0)):min(H, int(np.ceil(y1))), max(0, int(x0)):min(W, int(np.ceil(x1)))] = True
+    left, right = clamp(int(x0), 0, W), clamp(int(np.ceil(x1)), 0, W)
+    top, bottom = clamp(int(y0), 0, H), clamp(int(np.ceil(y1)), 0, H)
+    if right > left and bottom > top:
+        units[top:bottom, left:right] = True
 terrain = ref_terrain & ~sky & ~units
 other = ~(sky | terrain | units)
 source = 'projected boxes' if boxes else 'no boxes (state missing)'
