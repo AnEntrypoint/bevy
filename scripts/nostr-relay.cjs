@@ -23,6 +23,7 @@ const matches = (event, filter) => {
 
 const wss = new WebSocket.Server({ host, port });
 wss.on('connection', (socket, request) => {
+  process.stdout.write('relay connect ' + (request.socket.remoteAddress || '') + ' ' + (request.url || '') + '\n');
   console.log('CONNECT ' + request.socket.remoteAddress);
   const subs = new Map();
   const send = (message) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(message));
