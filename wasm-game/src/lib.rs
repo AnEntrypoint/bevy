@@ -6,35 +6,104 @@ use bevy_jayzee::games::moba::live::MobaEngine;
 use bevy_jayzee::net::frames::WireOrder;
 use bevy_jayzee::shell::seam::ACT_ATTACK;
 use bevy_jayzee::shell::plugin::Outbox;
-use bevy_jayzee::net::transport::{Loopback, Net};
+use bevy_jayzee::net::transport::{Loopback, Net, Transport};
+use std::sync::Mutex;
 use bevy_jayzee::shell::hud::{FILL_RECT, HudPlugin, HudText, START_RECT, remove_rect};
 use bevy_jayzee::shell::lobby::Lobby;
 use bevy_jayzee::shell::controls::Selection;
-use bevy_jayzee::shell::match_view::{LOCAL_PLAYER, MatchViewPlugin, MAP, Outcome, map_bounds, visible_units};
+use bevy_jayzee::shell::match_view::{LOCAL_PLAYER, LocalSeat, MatchViewPlugin, MAP, Outcome, map_bounds, visible_units};
 use bevy_jayzee::shell::lobby::Action;
-use bevy_jayzee::shell::plugin::{AppState, LOCAL_PEER, ShellPlugin, SimPaused};
+use bevy_jayzee::shell::plugin::{AppState, HashCheck, LOCAL_PEER, LobbyNet, ShellPlugin, SimPaused};
 use bevy_jayzee::shell::seam::{EngineHandle, MAX_SEATS};
 use wasm_bindgen::prelude::*;
 
 const IMAGE: &[u8] = include_bytes!("../../testdata/moba/moba.osdt");
 const RULES: &str = include_str!("../../testdata/moba/attr_rules.txt");
 const MAX_UNITS: usize = 1024;
+const BROADCAST: u32 = u32::MAX;
+
+static OUTGOING: Mutex<Vec<(u32, Vec<u8>)>> = Mutex::new(Vec::new());
+static INCOMING: Mutex<Vec<(u32, Vec<u8>)>> = Mutex::new(Vec::new());
+static PAGE_ACTIONS: Mutex<Vec<Action>> = Mutex::new(Vec::new());
+
+struct PageTransport;
+
+impl Transport for PageTransport {
+    fn send_all(&mut self, bytes: &[u8]) {
+        OUTGOING.lock().expect("outgoing queue").push((BROADCAST, bytes.to_vec()));
+    }
+
+    fn send_to(&mut self, peer: u32, bytes: &[u8]) {
+        OUTGOING.lock().expect("outgoing queue").push((peer, bytes.to_vec()));
+    }
+
+    fn drain(&mut self) -> Vec<(u32, Vec<u8>)> {
+        std::mem::take(&mut *INCOMING.lock().expect("incoming queue"))
+    }
+}
+
+#[wasm_bindgen]
+pub fn net_take() -> Vec<u8> {
+    let mut packed = Vec::new();
+    for (peer, bytes) in std::mem::take(&mut *OUTGOING.lock().expect("outgoing queue")) {
+        packed.extend_from_slice(&peer.to_le_bytes());
+        packed.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        packed.extend_from_slice(&bytes);
+    }
+    packed
+}
+
+#[wasm_bindgen]
+pub fn net_put(peer: u32, bytes: &[u8]) {
+    INCOMING.lock().expect("incoming queue").push((peer, bytes.to_vec()));
+}
+
+#[wasm_bindgen]
+pub fn lobby_action(kind: u8, arg: u8) -> Result<(), JsValue> {
+    let bytes = if matches!(kind, 2 | 4) { vec![kind] } else { vec![kind, arg] };
+    let action = Action::decode(&bytes).map_err(JsValue::from_str)?;
+    PAGE_ACTIONS.lock().expect("page actions").push(action);
+    Ok(())
+}
+
+fn apply_page_actions(mut lobby: ResMut<Lobby>) {
+    for action in std::mem::take(&mut *PAGE_ACTIONS.lock().expect("page actions")) {
+        if let Action::Claim(seat) = action {
+            if !lobby.is_server() {
+                lobby.local_seat = Some(seat);
+            }
+        }
+        let _ = lobby.act(LOCAL_PEER, action);
+    }
+}
+
+fn seat_kinds(lobby: &Lobby) -> String {
+    lobby
+        .seats
+        .iter()
+        .map(|seat| match seat.kind {
+            bevy_jayzee::shell::seam::SeatKind::Empty => '0',
+            bevy_jayzee::shell::seam::SeatKind::Human => 'H',
+            bevy_jayzee::shell::seam::SeatKind::Bot => 'B',
+        })
+        .collect()
+}
 
 fn spawn_camera(mut commands: Commands) {
     commands.spawn(Camera2d);
 }
 
-fn apply_script(mut engine: ResMut<EngineHandle>, mut outbox: ResMut<Outbox>) {
+fn apply_script(mut engine: ResMut<EngineHandle>, mut outbox: ResMut<Outbox>, seat: Res<LocalSeat>) {
     let Some(body) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) else { return };
     let dataset = body.dataset();
     if dataset.get("attack").as_deref() == Some("1") && dataset.get("attacked").is_none() {
-        let local = engine.0.team_of(LOCAL_PLAYER);
-        let mine: Vec<_> = engine.0.view(LOCAL_PLAYER);
+        let local = engine.0.team_of(seat.0);
+        let mine: Vec<_> = engine.0.view(seat.0);
         let hero = mine.iter().max_by_key(|u| u.hp).map(|u| (u.id, u.x, u.y));
         let foes: Vec<_> = (0..bevy_jayzee::shell::seam::MAX_SEATS as u8).filter(|&p| engine.0.team_of(p) != local).flat_map(|p| engine.0.view(p)).collect();
         if let Some((unit, x, y)) = hero {
             if let Some(foe) = foes.iter().min_by_key(|f| (f.x - x).pow(2) + (f.y - y).pow(2)) {
-                outbox.0.push(WireOrder { player: LOCAL_PLAYER, cmd: ACT_ATTACK, unit, x: 0, y: 0, aux: foe.id as i32 });
+                outbox.0.push(WireOrder { player: seat.0, cmd: ACT_ATTACK, unit, x: 0, y: 0, aux: foe.id as i32 });
                 let _ = dataset.set("attackedUnit", &unit.to_string());
                 let _ = dataset.set("attackTarget", &foe.id.to_string());
             }
@@ -42,7 +111,7 @@ fn apply_script(mut engine: ResMut<EngineHandle>, mut outbox: ResMut<Outbox>) {
         let _ = dataset.set("attacked", "1");
     }
     if dataset.get("retire").as_deref() == Some("1") && dataset.get("retired").is_none() {
-        let local = engine.0.team_of(LOCAL_PLAYER);
+        let local = engine.0.team_of(seat.0);
         engine.0.retire_other_teams(local);
         let _ = dataset.set("retired", "1");
     }
@@ -66,6 +135,8 @@ fn publish_status(
     state: Option<Res<State<AppState>>>,
     selection: Option<Res<Selection>>,
     outcome: Option<Res<Outcome>>,
+    network: (Option<Res<HashCheck>>, Option<Res<Lobby>>, Option<Res<LobbyNet>>),
+    seat: Res<LocalSeat>,
 ) {
     let Some(body) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) else { return };
     let dataset = body.dataset();
@@ -84,6 +155,23 @@ fn publish_status(
     }
     let outcome_word = match outcome.and_then(|o| o.0) { Some(true) => "win", Some(false) => "lose", None => "" };
     let _ = dataset.set("outcome", outcome_word);
+    let _ = dataset.set("localSeat", &seat.0.to_string());
+    let (check, lobby, lobby_net) = network;
+    if let Some(check) = check {
+        let _ = dataset.set("hashChecked", &check.checked.to_string());
+        let _ = dataset.set("hashMismatches", &check.mismatches.to_string());
+        let _ = dataset.set("ordersRefused", &check.refused.to_string());
+        let _ = dataset.set("netError", check.last_error.as_deref().unwrap_or(""));
+    }
+    if let Some(lobby) = lobby {
+        let _ = dataset.set("lobbySeats", &seat_kinds(&lobby));
+        let _ = dataset.set("lobbyStarted", if lobby.started { "1" } else { "0" });
+        let _ = dataset.set("lobbyServer", if lobby.is_server() { "1" } else { "0" });
+    }
+    if let Some(lobby_net) = lobby_net {
+        let _ = dataset.set("lobbyRefused", &lobby_net.refused.to_string());
+        let _ = dataset.set("lobbyError", lobby_net.last_error.as_deref().unwrap_or(""));
+    }
     if let Some(state) = state {
         let _ = dataset.set("appState", &format!("{:?}", state.get()));
     }
@@ -99,20 +187,34 @@ fn publish_status(
             let _ = dataset.set("flags", &format!("{};{};{}", t.w, t.h, cells));
         }
         let vis = visible_units(engine.0.as_ref());
-        let local: Vec<String> = vis.iter().filter(|u| u.owner == LOCAL_PLAYER).map(|u| { let o = engine.0.order_of(u.id); format!("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u8::from(!engine.0.is_mobile(u.id)), u.kind, o.map_or(255, |o| o.kind), o.map_or(0, |o| o.tx), o.map_or(0, |o| o.ty), o.map_or(0, |o| u8::from(o.routed)), o.map_or(0, |o| u8::from(o.attacking)), o.map_or(0, |o| u8::from(o.blocked))) }).collect();
+        let local: Vec<String> = vis.iter().filter(|u| u.owner == seat.0).map(|u| { let o = engine.0.order_of(u.id); format!("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u8::from(!engine.0.is_mobile(u.id)), u.kind, o.map_or(255, |o| o.kind), o.map_or(0, |o| o.tx), o.map_or(0, |o| o.ty), o.map_or(0, |o| u8::from(o.routed)), o.map_or(0, |o| u8::from(o.attacking)), o.map_or(0, |o| u8::from(o.blocked))) }).collect();
         let _ = dataset.set("localUnits", &local.join(";"));
         let all: Vec<String> = vis.iter().map(|u| format!("{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u.owner, u8::from(engine.0.is_structure(u.id)))).collect();
         let _ = dataset.set("allUnits", &all.join(";"));
     }
 }
 
-#[wasm_bindgen]
-pub fn start() -> Result<(), JsValue> {
-    let engine = MobaEngine::new(load_native(IMAGE, RULES, MAX_UNITS).map_err(|e| JsValue::from_str(&e))?);
+fn server_lobby() -> Result<Lobby, JsValue> {
     let mut lobby = Lobby::server();
-    lobby.act(LOCAL_PEER, Action::Claim(LOCAL_PLAYER)).map_err(|e| JsValue::from_str(e))?;
+    lobby.act(LOCAL_PEER, Action::Claim(LOCAL_PLAYER)).map_err(JsValue::from_str)?;
     lobby.local_seat = Some(LOCAL_PLAYER);
     lobby.mark_world_ready();
+    Ok(lobby)
+}
+
+#[wasm_bindgen]
+pub fn start() -> Result<(), JsValue> {
+    run(server_lobby()?, Net(Box::new(Loopback::default())))
+}
+
+#[wasm_bindgen]
+pub fn start_networked(role: &str) -> Result<(), JsValue> {
+    let lobby = if role == "host" { server_lobby()? } else { Lobby::joiner() };
+    run(lobby, Net(Box::new(PageTransport)))
+}
+
+fn run(lobby: Lobby, net: Net) -> Result<(), JsValue> {
+    let engine = MobaEngine::new(load_native(IMAGE, RULES, MAX_UNITS).map_err(|e| JsValue::from_str(&e))?);
     App::new()
         .add_plugins(
             DefaultPlugins
@@ -129,11 +231,11 @@ pub fn start() -> Result<(), JsValue> {
                 }),
         )
         .insert_resource(EngineHandle(Box::new(engine)))
-        .insert_resource(Net(Box::new(Loopback::default())))
+        .insert_resource(net)
         .insert_resource(lobby)
         .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin))
         .add_systems(Startup, spawn_camera)
-        .add_systems(Update, (apply_pause, apply_script, publish_status).chain())
+        .add_systems(Update, (apply_page_actions, apply_pause, apply_script, publish_status).chain())
         .run();
     Ok(())
 }

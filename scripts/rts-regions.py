@@ -36,8 +36,15 @@ for entry in boxes:
 terrain = ref_terrain & ~sky & ~units
 other = ~(sky | terrain | units)
 source = 'projected boxes' if boxes else 'no boxes (state missing)'
-for name, m in [('sky top 30%', sky), ('terrain', terrain), ('units (%s, %d)' % (source, len(boxes)), units), ('other', other)]:
+BANDS = {'sky': 0.1, 'terrain': 8.0, 'units': 21.0, 'other': 8.5}
+failures = []
+for key, name, m in [('sky', 'sky top 30%', sky), ('terrain', 'terrain', terrain), ('units', 'units (%s, %d)' % (source, len(boxes)), units), ('other', 'other', other)]:
     if m.sum():
-        print(f'{name:40s} share {m.mean()*100:5.1f}%  MAE {d[m].mean():7.2f}  channel MAE {d[m].reshape(-1,3).mean(0).round(1)}')
+        mae = float(d[m].mean())
+        print(f'{name:40s} share {m.mean()*100:5.1f}%  MAE {mae:7.2f}  channel MAE {d[m].reshape(-1,3).mean(0).round(1)}  band {BANDS[key]}')
+        if mae > BANDS[key]:
+            failures.append(f'{key} {mae:.2f} > {BANDS[key]}')
 print('mean RGB ref other', ref[other].mean(0).round(1), 'ours other', o[other].mean(0).round(1))
 Image.fromarray(np.clip(d * 3, 0, 255).astype(np.uint8)).save(diff_out)
+print('REGION_GATE', 'PASS' if not failures else 'FAIL', '; '.join(failures) if failures else 'all regions within band')
+sys.exit(0 if not failures else 1)

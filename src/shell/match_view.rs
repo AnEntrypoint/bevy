@@ -44,6 +44,21 @@ pub struct Press(pub Option<Vec2>);
 #[derive(Resource, Default, Clone, Copy)]
 pub struct Outcome(pub Option<bool>);
 
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct LocalSeat(pub u8);
+
+impl Default for LocalSeat {
+    fn default() -> Self {
+        LocalSeat(LOCAL_PLAYER)
+    }
+}
+
+fn sync_local_seat(lobby: Res<super::lobby::Lobby>, mut seat: ResMut<LocalSeat>) {
+    if let Some(local) = lobby.local_seat {
+        seat.0 = local;
+    }
+}
+
 pub struct MatchViewPlugin;
 
 impl Plugin for MatchViewPlugin {
@@ -52,12 +67,13 @@ impl Plugin for MatchViewPlugin {
             .init_resource::<Routes>()
             .init_resource::<Press>()
             .init_resource::<Outcome>()
+            .init_resource::<LocalSeat>()
             .add_systems(OnEnter(AppState::Match), (draft_on_start, spawn_terrain).chain())
             .add_systems(OnExit(AppState::Match), despawn_map)
             .add_systems(OnEnter(AppState::Over), spawn_banner)
             .add_systems(
                 Update,
-                (mouse_input, advance_routes, check_outcome, draw_units, draw_drag, refresh_selection_text)
+                (sync_local_seat, mouse_input, advance_routes, check_outcome, draw_units, draw_drag, refresh_selection_text)
                     .chain()
                     .run_if(in_state(AppState::Match)),
             );
@@ -190,13 +206,13 @@ pub fn open_path(t: &Terrain, from: (i32, i32), to: (i32, i32)) -> Option<Vec<(i
     Some(path)
 }
 
-fn move_order(unit: u32, cell: (i32, i32)) -> WireOrder {
+fn move_order(seat: u8, unit: u32, cell: (i32, i32)) -> WireOrder {
     let (x, y) = cell_centre_fixed(cell);
-    WireOrder { player: LOCAL_PLAYER, cmd: controls::MOVE, unit, x, y, aux: 0 }
+    WireOrder { player: seat, cmd: controls::MOVE, unit, x, y, aux: 0 }
 }
 
-fn player_color(player: u8) -> Color {
-    if player == LOCAL_PLAYER { Color::srgb(0.3, 0.95, 0.45) } else { Color::srgb(0.95, 0.35, 0.3) }
+fn player_color(seat: u8, player: u8) -> Color {
+    if player == seat { Color::srgb(0.3, 0.95, 0.45) } else { Color::srgb(0.95, 0.35, 0.3) }
 }
 
 fn draft_on_start(mut engine: ResMut<EngineHandle>, lobby: Res<super::lobby::Lobby>) {
@@ -240,10 +256,10 @@ pub fn terrain_image(t: &Terrain) -> Image {
     image
 }
 
-fn owned_mobile_on_screen(engine: &dyn Engine, b: [f32; 4]) -> Vec<(u32, Vec2)> {
+fn owned_mobile_on_screen(engine: &dyn Engine, b: [f32; 4], seat: u8) -> Vec<(u32, Vec2)> {
     visible_units(engine)
         .into_iter()
-        .filter(|u| u.owner == LOCAL_PLAYER && engine.is_mobile(u.id))
+        .filter(|u| u.owner == seat && engine.is_mobile(u.id))
         .map(|u| {
             let (sx, sy) = screen_of(b, u.x as f32, u.y as f32);
             (u.id, Vec2::new(sx, sy))
@@ -256,6 +272,7 @@ fn mouse_input(
     windows: Query<&Window, With<PrimaryWindow>>,
     engine: Res<EngineHandle>,
     bounds: Res<MapBounds>,
+    seat: Res<LocalSeat>,
     mut selection: ResMut<Selection>,
     mut outbox: ResMut<Outbox>,
     mut routes: ResMut<Routes>,
@@ -270,7 +287,7 @@ fn mouse_input(
         return;
     }
     let Some(start) = press.0.take() else { return };
-    let owned = owned_mobile_on_screen(engine.0.as_ref(), bounds.0);
+    let owned = owned_mobile_on_screen(engine.0.as_ref(), bounds.0, seat.0);
     if cursor.distance(start) >= DRAG_THRESHOLD {
         let (x0, x1) = (start.x.min(cursor.x), start.x.max(cursor.x));
         let (y0, y1) = (start.y.min(cursor.y), start.y.max(cursor.y));
@@ -286,16 +303,16 @@ fn mouse_input(
         return;
     }
     let terrain = engine.0.terrain();
-    let positions: BTreeMap<u32, (i32, i32)> = engine.0.view(LOCAL_PLAYER).iter().map(|u| (u.id, (u.x, u.y))).collect();
+    let positions: BTreeMap<u32, (i32, i32)> = engine.0.view(seat.0).iter().map(|u| (u.id, (u.x, u.y))).collect();
     let (cx, cy) = cell_of(bounds.0, cursor.x, cursor.y);
     let Some(cell) = walkable_near(&terrain, cx, cy) else { return };
     let (x, y) = order_target(cell);
-    let orders = controls::move_orders(&selection, |u| engine.0.owner_of(u), LOCAL_PLAYER, x, y);
+    let orders = controls::move_orders(&selection, |u| engine.0.owner_of(u), seat.0, x, y);
     for order in orders {
         match positions.get(&order.unit).and_then(|&start| open_path(&terrain, start, cell)) {
             Some(path) if path.len() > 1 => {
                 routes.0.insert(order.unit, path.clone());
-                outbox.0.push(move_order(order.unit, path[0]));
+                outbox.0.push(move_order(seat.0, order.unit, path[0]));
             }
             Some(_) => {}
             None => outbox.0.push(WireOrder { player: order.player, cmd: order.kind, unit: order.unit, x: order.x, y: order.y, aux: order.aux }),
@@ -303,8 +320,8 @@ fn mouse_input(
     }
 }
 
-fn advance_routes(engine: Res<EngineHandle>, mut routes: ResMut<Routes>, mut outbox: ResMut<Outbox>) {
-    let positions: BTreeMap<u32, (i32, i32)> = engine.0.view(LOCAL_PLAYER).iter().map(|u| (u.id, (u.x, u.y))).collect();
+fn advance_routes(engine: Res<EngineHandle>, seat: Res<LocalSeat>, mut routes: ResMut<Routes>, mut outbox: ResMut<Outbox>) {
+    let positions: BTreeMap<u32, (i32, i32)> = engine.0.view(seat.0).iter().map(|u| (u.id, (u.x, u.y))).collect();
     let mut finished = Vec::new();
     for (&unit, path) in routes.0.iter_mut() {
         let Some(&pos) = positions.get(&unit) else {
@@ -315,7 +332,7 @@ fn advance_routes(engine: Res<EngineHandle>, mut routes: ResMut<Routes>, mut out
             path.remove(0);
         }
         match path.first() {
-            Some(&next) => outbox.0.push(move_order(unit, next)),
+            Some(&next) => outbox.0.push(move_order(seat.0, unit, next)),
             None => finished.push(unit),
         }
     }
@@ -324,7 +341,7 @@ fn advance_routes(engine: Res<EngineHandle>, mut routes: ResMut<Routes>, mut out
     }
 }
 
-fn draw_units(mut commands: Commands, engine: Res<EngineHandle>, bounds: Res<MapBounds>, selection: Res<Selection>, old: Query<Entity, With<UnitMarker>>) {
+fn draw_units(mut commands: Commands, engine: Res<EngineHandle>, bounds: Res<MapBounds>, seat: Res<LocalSeat>, selection: Res<Selection>, old: Query<Entity, With<UnitMarker>>) {
     for entity in &old {
         commands.entity(entity).despawn();
     }
@@ -333,7 +350,7 @@ fn draw_units(mut commands: Commands, engine: Res<EngineHandle>, bounds: Res<Map
         let (sx, sy) = screen_of(b, u.x as f32, u.y as f32);
         let picked = selection.0.contains(&u.id);
         let size = if picked { SELECTED_SIZE } else { UNIT_SIZE };
-        let colour = if picked { Color::srgb(1.0, 1.0, 0.5) } else { player_color(u.owner) };
+        let colour = if picked { Color::srgb(1.0, 1.0, 0.5) } else { player_color(seat.0, u.owner) };
         commands.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(sx - size / 2.0), top: Val::Px(sy - size / 2.0), width: Val::Px(size), height: Val::Px(size), ..default() }, BackgroundColor(colour), UnitMarker));
     }
 }
@@ -355,8 +372,8 @@ fn draw_drag(mut commands: Commands, buttons: Res<ButtonInput<MouseButton>>, win
     commands.spawn((DragRect, Node { position_type: PositionType::Absolute, left: Val::Px(x0), top: Val::Px(y0), width: Val::Px(w), height: Val::Px(h), border: UiRect::all(Val::Px(1.0)), ..default() }, BorderColor::all(Color::srgb(1.0, 1.0, 0.5)), BackgroundColor(Color::srgba(1.0, 1.0, 0.5, 0.08))));
 }
 
-fn refresh_selection_text(engine: Res<EngineHandle>, selection: Res<Selection>, mut text: Query<&mut Text, With<SelectionText>>) {
-    let mine: BTreeMap<u32, UnitView> = engine.0.view(LOCAL_PLAYER).into_iter().map(|u| (u.id, u)).collect();
+fn refresh_selection_text(engine: Res<EngineHandle>, seat: Res<LocalSeat>, selection: Res<Selection>, mut text: Query<&mut Text, With<SelectionText>>) {
+    let mine: BTreeMap<u32, UnitView> = engine.0.view(seat.0).into_iter().map(|u| (u.id, u)).collect();
     let mut line = format!("Selected: {}", selection.0.len());
     for id in selection.0.iter().take(10) {
         if let Some(u) = mine.get(id) {
@@ -380,8 +397,8 @@ pub fn outcome_for(mine_alive: usize, theirs_alive: usize) -> Option<bool> {
     }
 }
 
-fn check_outcome(engine: Res<EngineHandle>, mut outcome: ResMut<Outcome>, mut next: ResMut<NextState<AppState>>) {
-    let local_team = engine.0.team_of(LOCAL_PLAYER);
+fn check_outcome(engine: Res<EngineHandle>, seat: Res<LocalSeat>, mut outcome: ResMut<Outcome>, mut next: ResMut<NextState<AppState>>) {
+    let local_team = engine.0.team_of(seat.0);
     let mine: usize = (0..MAX_SEATS as u8).filter(|&p| engine.0.team_of(p) == local_team).map(|p| engine.0.units_of(p).len()).sum();
     let theirs: usize = (0..MAX_SEATS as u8).filter(|&p| engine.0.team_of(p) != local_team).map(|p| engine.0.units_of(p).len()).sum();
     if let Some(won) = outcome_for(mine, theirs) {

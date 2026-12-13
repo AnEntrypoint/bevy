@@ -109,7 +109,6 @@ fn lobby_buttons(
     fill: Query<&Interaction, (Changed<Interaction>, With<FillButton>)>,
     remove: Query<(&Interaction, &RemoveBotButton), Changed<Interaction>>,
     start: Query<&Interaction, (Changed<Interaction>, With<StartButton>)>,
-    mut next: ResMut<NextState<AppState>>,
 ) {
     for i in &fill {
         if *i == Interaction::Pressed {
@@ -122,8 +121,8 @@ fn lobby_buttons(
         }
     }
     for i in &start {
-        if *i == Interaction::Pressed && lobby.act(LOCAL_PEER, Action::Start).is_ok() {
-            next.set(AppState::Match);
+        if *i == Interaction::Pressed {
+            let _ = lobby.act(LOCAL_PEER, Action::Start);
         }
     }
 }

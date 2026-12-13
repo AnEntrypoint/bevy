@@ -23,6 +23,20 @@ pub struct Outbox(pub Vec<WireOrder>);
 #[derive(Resource, Default, Debug)]
 pub struct SimPaused(pub bool);
 
+pub const LOBBY_ACTION_TAG: u8 = 0xA0;
+pub const LOBBY_STATE_TAG: u8 = 0xF0;
+const LOBBY_STATE_EVERY: u32 = 10;
+
+#[derive(Resource, Default)]
+pub struct HeldFrames(pub Vec<(u32, Result<Frame, String>)>);
+
+#[derive(Resource, Default, Debug)]
+pub struct LobbyNet {
+    pub frames: u32,
+    pub refused: u32,
+    pub last_error: Option<String>,
+}
+
 #[derive(Resource, Default)]
 pub struct BotRoutes {
     pub paths: std::collections::BTreeMap<u32, Vec<(i32, i32)>>,
@@ -108,8 +122,46 @@ impl Plugin for ShellPlugin {
             .init_resource::<SimPaused>()
             .init_resource::<BotRoutes>()
             .init_resource::<crate::engine::bots::Bots>()
+            .init_resource::<HeldFrames>()
+            .init_resource::<LobbyNet>()
+            .add_systems(Update, lobby_net.run_if(in_state(AppState::Lobby)))
             .add_systems(Update, super::bots_link::sync_bots)
             .add_systems(FixedUpdate, match_tick.run_if(in_state(AppState::Match)));
+    }
+}
+
+fn lobby_net(mut lobby: ResMut<Lobby>, mut net: ResMut<Net>, mut held: ResMut<HeldFrames>, mut stats: ResMut<LobbyNet>, mut next: ResMut<NextState<AppState>>) {
+    for (peer, frame) in net.drain_frames() {
+        match frame {
+            Ok(Frame::Lobby { body }) if body.first() == Some(&LOBBY_ACTION_TAG) && lobby.is_server() => {
+                if let Err(e) = lobby.receive(peer, &body[1..]) {
+                    stats.refused += 1;
+                    stats.last_error = Some(e.to_owned());
+                }
+            }
+            Ok(Frame::Lobby { body }) if body.first() == Some(&LOBBY_STATE_TAG) && !lobby.is_server() => {
+                if let Err(e) = lobby.adopt(&body[1..]) {
+                    stats.last_error = Some(e.to_owned());
+                }
+            }
+            other => held.0.push((peer, other)),
+        }
+    }
+    for action in lobby.take_outbox() {
+        let mut body = vec![LOBBY_ACTION_TAG];
+        body.extend(action.encode());
+        net.send_frame_all(&Frame::Lobby { body });
+    }
+    if lobby.is_server() {
+        stats.frames += 1;
+        if lobby.started || stats.frames % LOBBY_STATE_EVERY == 0 {
+            let mut body = vec![LOBBY_STATE_TAG];
+            body.extend(lobby.encode());
+            net.send_frame_all(&Frame::Lobby { body });
+        }
+    }
+    if lobby.started {
+        next.set(AppState::Match);
     }
 }
 
@@ -130,11 +182,13 @@ fn match_tick(
     mut bots: ResMut<crate::engine::bots::Bots>,
     mut bot_routes: ResMut<BotRoutes>,
     paused: Res<SimPaused>,
+    mut held: ResMut<HeldFrames>,
 ) {
     if paused.0 {
         return;
     }
-    let inbox = net.drain_frames();
+    let mut inbox = std::mem::take(&mut held.0);
+    inbox.extend(net.drain_frames());
     if lobby.is_server() {
         let mut incoming: Vec<(u32, WireOrder)> = outbox.0.drain(..).map(|w| (LOCAL_PEER, w)).collect();
         for (peer, frame) in inbox {
