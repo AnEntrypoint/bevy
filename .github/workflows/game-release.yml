@@ -49,15 +49,18 @@ jobs:
       - name: Bundle the game
         run: |
           node scripts/make-game-bundle.mjs bundle PASS "${GITHUB_SHA::12}"
-          tar -czf game-release.tar.gz -C bundle .
-          ls -l game-release.tar.gz web/game/bevy-game-wasm_bg.wasm
+          tar -czf game-bundle.tar.gz -C bundle .
+          tar -czf game-release.tar.gz web/game web/shell/net.mjs web/vendor
+          ls -l game-release.tar.gz game-bundle.tar.gz web/game/bevy-game-wasm_bg.wasm
       - uses: actions/upload-artifact@v4
         with:
           name: game-release
-          path: game-release.tar.gz
+          path: |
+            game-release.tar.gz
+            game-bundle.tar.gz
       - name: Publish the preview bundle
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete game-preview --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
-          gh release create game-preview game-release.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Bevy game preview" --notes "Release game built from $GITHUB_SHA; the game witness passed on this commit."
+          gh release create game-preview game-release.tar.gz game-bundle.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Bevy game preview" --notes "Release game built from $GITHUB_SHA; the game witness passed on this commit."
