@@ -48,7 +48,8 @@ jobs:
         run: bash scripts/game-wire.sh
       - name: Bundle the game
         run: |
-          tar -czf game-release.tar.gz web/game web/shell/net.mjs web/vendor/wireweave web/vendor/nostr-tools web/vendor/xstate
+          node scripts/make-game-bundle.mjs bundle PASS "${GITHUB_SHA::12}"
+          tar -czf game-release.tar.gz -C bundle .
           ls -l game-release.tar.gz web/game/bevy-game-wasm_bg.wasm
       - uses: actions/upload-artifact@v4
         with:
