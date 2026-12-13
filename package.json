@@ -1,0 +1,9 @@
+{
+  "name": "bevy-witness",
+  "private": true,
+  "description": "Browser witnesses for the bevy game.",
+  "devDependencies": {
+    "playwright-core": "1.65.1",
+    "ws": "8.22.2"
+  }
+}

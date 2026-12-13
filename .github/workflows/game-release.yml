@@ -1,0 +1,62 @@
+name: game-release
+
+on:
+  push:
+    branches: [ci/game-release]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      WASM_BINDGEN_VERSION: 0.2.129
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: System libraries for Bevy
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Install wasm-bindgen CLI
+        run: |
+          mkdir -p target/tools-wasm/bin
+          curl -fsSL "https://github.com/rustwasm/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl/wasm-bindgen" target/tools-wasm/bin/
+          target/tools-wasm/bin/wasm-bindgen --version
+      - name: Native heightfield tests
+        env:
+          RUSTFLAGS: ""
+        run: cargo test --lib engine::heightfield
+      - name: Check the moba wasm
+        run: cargo check --manifest-path wasm-rts/Cargo.toml --target wasm32-unknown-unknown
+      - name: Build the release game
+        env:
+          GAME_PROFILE: release
+          RTS_OUT: ${{ runner.temp }}/game-release
+        run: bash scripts/game-wasm-build.sh
+      - name: Install witness dependencies
+        run: npm ci
+      - name: Game witness
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+          HEARTBEAT_LIMIT_S: "1500"
+        run: bash scripts/game-wire.sh
+      - name: Bundle the game
+        run: |
+          tar -czf game-release.tar.gz web/game web/shell/net.mjs web/vendor/wireweave web/vendor/nostr-tools web/vendor/xstate
+          ls -l game-release.tar.gz web/game/bevy-game-wasm_bg.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-release
+          path: game-release.tar.gz
+      - name: Publish the preview bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete game-preview --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create game-preview game-release.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Bevy game preview" --notes "Release game built from $GITHUB_SHA; the game witness passed on this commit."

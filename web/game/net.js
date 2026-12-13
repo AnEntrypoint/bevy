@@ -1,5 +1,5 @@
 import init, { start_networked as startNetworked, net_take as netTake, net_put as netPut, lobby_action as lobbyAction } from './bevy-game-wasm.js';
-import { WireweaveTransport } from '/web/shell/net.mjs';
+import { WireweaveTransport } from '../shell/net.mjs';
 
 const params = new URLSearchParams(location.search);
 const role = params.get('role') || 'joiner';

@@ -2,19 +2,28 @@
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { spawn, execFile } = require('child_process');
-const { promisify } = require('util');
-const execFileAsync = promisify(execFile);
+const { spawn } = require('child_process');
+const { chromium } = require('playwright-core');
 const { serve } = require('./static-serve.cjs');
 
 const root = path.join(__dirname, '..');
-const pw = process.env.PW || '/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project';
 const relayPort = Number(process.env.RELAY_PORT || 8137);
 const hashFrames = Number(process.env.GAME_HASH_FRAMES || 300);
 const room = 'game-' + Date.now();
 const results = [];
 const check = (name, cond) => results.push([name, !!cond]);
-if (!process.env.CDP_URL) throw new Error('CDP_URL is required: the playwriter project browser');
+const browserArgs = [
+  '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces',
+  '--allow-loopback-in-peer-connection',
+  '--disable-features=WebRtcHideLocalIpsWithMdns',
+  '--no-proxy-server',
+  '--use-angle=swiftshader',
+  '--enable-unsafe-swiftshader',
+  '--enable-unsafe-webgpu',
+  '--enable-features=Vulkan,WebGPU',
+  '--ignore-gpu-blocklist',
+];
+const log = (label, text) => process.stdout.write('[' + label + '] ' + String(text).trimEnd() + '\n');
 
 const waitPort = (port) => new Promise((resolve, reject) => {
   const started = Date.now();
@@ -25,61 +34,83 @@ const waitPort = (port) => new Promise((resolve, reject) => {
   tryOnce();
 });
 
-const pageCode = (urls) => [
-  "let step = 'open host';",
-  "let host; let joiner;",
-  "const read = (p) => p.evaluate(() => { const d = document.body.dataset; const g = window.__game || {}; return { appState: d.appState, tick: d.tick, hashChecked: d.hashChecked, hashMismatches: d.hashMismatches, ordersRefused: d.ordersRefused, netError: d.netError, lobbySeats: d.lobbySeats, lobbyStarted: d.lobbyStarted, lobbyRefused: d.lobbyRefused, lobbyError: d.lobbyError, attacked: d.attacked, peers: g.peers, sent: g.sent, received: g.received, errors: (g.errors || []).slice(0, 3), events: (g.events || []).slice(-4) }; }).catch((e) => ({ readError: String(e).slice(0, 120) }));",
-  "try {",
-  "  host = await context.newPage();",
-  "  await host.goto(" + JSON.stringify(urls.host) + ", { waitUntil: 'commit', timeout: 60000 });",
-  "  step = 'host reaches the lobby';",
-  "  await host.waitForFunction(() => document.body && document.body.dataset.appState === 'Lobby', null, { timeout: 180000, polling: 500 });",
-  "  step = 'open joiner';",
-  "  const owner = context.browser();",
-  "  const joinerContext = owner ? await owner.newContext() : context;",
-  "  joiner = await joinerContext.newPage();",
-  "  await joiner.goto(" + JSON.stringify(urls.joiner) + ", { waitUntil: 'commit', timeout: 60000 });",
-  "  step = 'joiner reaches the lobby and the pages connect';",
-  "  await joiner.waitForFunction(() => document.body && document.body.dataset.appState === 'Lobby' && window.__game && window.__game.peers > 0, null, { timeout: 180000, polling: 500 });",
-  "  await host.waitForFunction(() => window.__game && window.__game.peers > 0, null, { timeout: 120000, polling: 500 });",
-  "  step = 'joiner claims seat 1';",
-  "  await joiner.evaluate(() => window.__game.lobbyAction(0, 1));",
-  "  await host.waitForFunction(() => (document.body.dataset.lobbySeats || '')[1] === 'H', null, { timeout: 60000, polling: 250 });",
-  "  await joiner.waitForFunction(() => (document.body.dataset.lobbySeats || '')[1] === 'H', null, { timeout: 60000, polling: 250 });",
-  "  step = 'joiner fills the empty seats with bots';",
-  "  await joiner.evaluate(() => window.__game.lobbyAction(2, 0));",
-  "  await host.waitForFunction(() => (document.body.dataset.lobbySeats || '0').indexOf('0') === -1, null, { timeout: 60000, polling: 250 });",
-  "  step = 'host starts the match and both pages enter it';",
-  "  await host.evaluate(() => window.__game.lobbyAction(4, 0));",
-  "  await Promise.all([host, joiner].map((p) => p.waitForFunction(() => document.body.dataset.appState === 'Match', null, { timeout: 60000, polling: 250 })));",
-  "  step = 'host orders an attack and the joiner verifies " + hashFrames + " host hash frames';",
-  "  await host.evaluate(() => { document.body.dataset.attack = '1'; });",
-  "  await joiner.waitForFunction((n) => Number(document.body.dataset.hashChecked || 0) >= n, " + hashFrames + ", { timeout: 300000, polling: 1000 });",
-  "  step = 'done';",
-  "} catch (error) {",
-  "  console.log('GAME_STEP_FAILED ' + step + ': ' + String(error).slice(0, 200));",
-  "}",
-  "console.log('GAME_RESULT ' + JSON.stringify({ step, host: host ? await read(host) : null, joiner: joiner ? await read(joiner) : null }));",
-].join('\n');
+const readPage = (p) => p.evaluate(() => {
+  const d = document.body.dataset;
+  const g = window.__game || {};
+  return { appState: d.appState, tick: d.tick, hashChecked: d.hashChecked, hashMismatches: d.hashMismatches, ordersRefused: d.ordersRefused, netError: d.netError, lobbySeats: d.lobbySeats, lobbyStarted: d.lobbyStarted, lobbyRefused: d.lobbyRefused, lobbyError: d.lobbyError, attacked: d.attacked, peers: g.peers, sent: g.sent, received: g.received, errors: (g.errors || []).slice(0, 3), events: (g.events || []).slice(-4) };
+}).catch((e) => ({ readError: String(e).slice(0, 120) }));
+
+const attachLogs = (page, label) => {
+  page.on('console', (m) => log(label + ' console ' + m.type(), m.text().slice(0, 400)));
+  page.on('pageerror', (e) => log(label + ' pageerror', String(e).slice(0, 400)));
+  page.on('requestfailed', (r) => log(label + ' requestfailed', r.url() + ' ' + (r.failure() || {}).errorText));
+  page.on('response', (r) => { if (r.status() >= 400) log(label + ' http ' + r.status(), r.url()); });
+};
+
+async function probe(page, label) {
+  const info = await page.evaluate(() => {
+    const c = document.createElement('canvas');
+    return { webgpu: !!navigator.gpu, webgl2: !!c.getContext('webgl2'), appState: document.body && document.body.dataset.appState, netError: document.body && document.body.dataset.netError, peers: window.__game && window.__game.peers, title: document.title };
+  }).catch((e) => ({ probeError: String(e).slice(0, 200) }));
+  log(label + ' probe', JSON.stringify(info));
+}
+
+async function runPages(browser, urls) {
+  let step = 'open host';
+  let host;
+  let joiner;
+  try {
+    const hostContext = await browser.newContext();
+    host = await hostContext.newPage();
+    attachLogs(host, 'host');
+    const hostProbe = setInterval(() => host.isClosed() || probe(host, 'host'), 20000);
+    process.once('exit', () => clearInterval(hostProbe));
+    await host.goto(urls.host, { waitUntil: 'commit', timeout: 60000 });
+    step = 'host reaches the lobby';
+    await host.waitForFunction(() => document.body && document.body.dataset.appState === 'Lobby', null, { timeout: 180000, polling: 500 });
+    step = 'open joiner';
+    const joinerContext = await browser.newContext();
+    joiner = await joinerContext.newPage();
+    attachLogs(joiner, 'joiner');
+    await joiner.goto(urls.joiner, { waitUntil: 'commit', timeout: 60000 });
+    step = 'joiner reaches the lobby and the pages connect';
+    await joiner.waitForFunction(() => document.body && document.body.dataset.appState === 'Lobby' && window.__game && window.__game.peers > 0, null, { timeout: 180000, polling: 500 });
+    await host.waitForFunction(() => window.__game && window.__game.peers > 0, null, { timeout: 120000, polling: 500 });
+    step = 'joiner claims seat 1';
+    await joiner.evaluate(() => window.__game.lobbyAction(0, 1));
+    await host.waitForFunction(() => (document.body.dataset.lobbySeats || '')[1] === 'H', null, { timeout: 60000, polling: 250 });
+    await joiner.waitForFunction(() => (document.body.dataset.lobbySeats || '')[1] === 'H', null, { timeout: 60000, polling: 250 });
+    step = 'joiner fills the empty seats with bots';
+    await joiner.evaluate(() => window.__game.lobbyAction(2, 0));
+    await host.waitForFunction(() => (document.body.dataset.lobbySeats || '0').indexOf('0') === -1, null, { timeout: 60000, polling: 250 });
+    step = 'host starts the match and both pages enter it';
+    await host.evaluate(() => window.__game.lobbyAction(4, 0));
+    await Promise.all([host, joiner].map((p) => p.waitForFunction(() => document.body.dataset.appState === 'Match', null, { timeout: 60000, polling: 250 })));
+    step = 'host orders an attack and the joiner verifies ' + hashFrames + ' host hash frames';
+    await host.evaluate(() => { document.body.dataset.attack = '1'; });
+    await joiner.waitForFunction((n) => Number(document.body.dataset.hashChecked || 0) >= n, hashFrames, { timeout: 300000, polling: 1000 });
+    step = 'done';
+  } catch (error) {
+    process.stdout.write('GAME_STEP_FAILED ' + step + ': ' + String(error).slice(0, 200) + '\n');
+    if (host) await probe(host, 'host at failure');
+    if (joiner) await probe(joiner, 'joiner at failure');
+  }
+  return { step, host: host ? await readPage(host) : null, joiner: joiner ? await readPage(joiner) : null };
+}
 
 (async () => {
   if (!fs.existsSync(path.join(root, 'web', 'game', 'bevy-game-wasm_bg.wasm'))) throw new Error('web/game is missing; run scripts/game-wasm-build.sh');
   const relay = spawn(process.execPath, [path.join(root, 'scripts', 'nostr-relay.cjs'), String(relayPort)], { stdio: ['ignore', 'pipe', 'pipe'] });
+  relay.stdout.on('data', (d) => log('relay', d));
+  relay.stderr.on('data', (d) => log('relay err', d));
   const srv = await serve(root);
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: browserArgs });
   try {
     await waitPort(relayPort);
     const relayUrl = 'ws://127.0.0.1:' + relayPort;
     const urls = {};
     for (const role of ['host', 'joiner']) urls[role] = srv.url + '/web/game/net.html?role=' + role + '&relay=' + encodeURIComponent(relayUrl) + '&room=' + room;
-    const { stdout: sessionOut } = await execFileAsync(pw, ['session'], { encoding: 'utf8', timeout: 120000 });
-    const session = (sessionOut.match(/Session (\d+) created/) || [])[1];
-    if (!session) throw new Error('no playwriter session: ' + sessionOut.slice(0, 200));
-    const { stdout } = await execFileAsync(pw, ['-s', session, '--timeout', '900000', '-e', pageCode(urls)], { encoding: 'utf8', timeout: 960000, maxBuffer: 16 * 1024 * 1024 });
-    const failed = stdout.split('\n').find((l) => l.includes('GAME_STEP_FAILED'));
-    if (failed) process.stdout.write(failed.slice(failed.indexOf('GAME_STEP_FAILED')) + '\n');
-    const line = stdout.split('\n').find((l) => l.includes('GAME_RESULT '));
-    if (!line) throw new Error('no GAME_RESULT: ' + stdout.slice(0, 400));
-    const result = JSON.parse(line.slice(line.indexOf('GAME_RESULT ') + 'GAME_RESULT '.length));
+    const result = await runPages(browser, urls);
     const host = result.host || {};
     const joiner = result.joiner || {};
     process.stdout.write('host ' + JSON.stringify(host) + '\njoiner ' + JSON.stringify(joiner) + '\n');
@@ -92,6 +123,7 @@ const pageCode = (urls) => [
     check('no hash mismatch on the joiner', joiner.hashMismatches === '0');
     check('no lobby, network or page error on either page', !host.netError && !joiner.netError && !host.lobbyError && !joiner.lobbyError && (host.errors || []).length === 0 && (joiner.errors || []).length === 0);
   } finally {
+    await browser.close();
     await srv.close();
     relay.kill();
   }
