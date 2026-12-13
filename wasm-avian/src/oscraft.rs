@@ -16,8 +16,9 @@ const INPUT_CODES: [&str; 6] = ["ui", "ta", "tg", "tm", "sg", "sw"];
 struct Match {
     world: EngineWorld,
     rules: MobaRules,
-    inputs: BTreeMap<u32, Vec<Vec<String>>>,
+    orders: BTreeMap<u32, Vec<String>>,
     mirror: AvianMirror,
+    applied: u32,
 }
 
 thread_local! {
@@ -25,26 +26,39 @@ thread_local! {
 }
 
 #[wasm_bindgen]
-pub fn oscraft_start() {
+pub fn oscraft_start(with_recorded_orders: bool) {
     let recording = Recording::parse(MOBA.replay).expect("moba replay parses");
     let world = load_native(MOBA.image, MOBA.rules, recording.header.max_units).expect("moba image loads");
-    let mut inputs: BTreeMap<u32, Vec<Vec<String>>> = BTreeMap::new();
-    for command in &recording.commands {
-        if INPUT_CODES.contains(&command.tokens.first().map(String::as_str).unwrap_or("")) {
-            inputs.entry(command.tick).or_default().push(command.tokens.clone());
+    let mut orders: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    if with_recorded_orders {
+        for command in &recording.commands {
+            if INPUT_CODES.contains(&command.tokens.first().map(String::as_str).unwrap_or("")) {
+                orders.entry(command.tick).or_default().push(command.tokens.join(" "));
+            }
         }
     }
-    MATCH.with(|cell| *cell.borrow_mut() = Some(Match { world, rules: MobaRules::default(), inputs, mirror: AvianMirror::new() }));
+    MATCH.with(|cell| *cell.borrow_mut() = Some(Match { world, rules: MobaRules::default(), orders, mirror: AvianMirror::new(), applied: 0 }));
 }
 
 #[wasm_bindgen]
-pub fn oscraft_step() -> Vec<u32> {
+pub fn oscraft_tick() -> u32 {
+    MATCH.with(|cell| cell.borrow().as_ref().expect("oscraft_start() first").world.tick_number())
+}
+
+#[wasm_bindgen]
+pub fn oscraft_orders(tick: u32) -> String {
+    MATCH.with(|cell| cell.borrow().as_ref().expect("oscraft_start() first").orders.get(&tick).map(|lines| lines.join("\n")).unwrap_or_default())
+}
+
+#[wasm_bindgen]
+pub fn oscraft_step(orders: &str) -> Vec<u32> {
     MATCH.with(|cell| {
         let mut slot = cell.borrow_mut();
         let game = slot.as_mut().expect("oscraft_start() first");
-        let now = game.world.tick_number();
-        for tokens in game.inputs.get(&now).into_iter().flatten() {
-            apply_replay_command(&mut game.world, tokens).expect("replay command applies");
+        for line in orders.lines().filter(|line| !line.trim().is_empty()) {
+            let tokens: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+            apply_replay_command(&mut game.world, &tokens).expect("order applies");
+            game.applied += 1;
         }
         Engine::tick(&mut game.world, &[]).expect("engine tick");
         game.rules.on_tick(&mut game.world);
@@ -61,6 +75,7 @@ pub fn oscraft_step() -> Vec<u32> {
             agreement.queries,
             agreement.disagreements,
             alive,
+            game.applied,
         ]
     })
 }

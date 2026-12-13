@@ -1,4 +1,4 @@
-import init, { oscraft_start as oscraftStart, oscraft_step as oscraftStep } from '/web/wasm-avian/bevy-avian-wasm.js';
+import init, { oscraft_start as oscraftStart, oscraft_step as oscraftStep, oscraft_orders as oscraftOrders, oscraft_tick as oscraftTick } from '/web/wasm-avian/bevy-avian-wasm.js';
 import { WireweaveTransport } from '/web/shell/net.mjs';
 
 const params = new URLSearchParams(location.search);
@@ -6,7 +6,7 @@ const role = params.get('role') || 'peer';
 const relay = params.get('relay');
 const room = params.get('room');
 const TOTAL = Number(params.get('ticks') || 1280);
-const WORDS = 8;
+const WORDS = 9;
 const COMPARED = [0, 1, 2, 3, 4];
 
 const state = (window.__avian = { role, phase: 'boot', ticks: 0, mismatches: [], hashes: [], stats: null, errors: [], events: [] });
@@ -37,7 +37,7 @@ const pump = () => {
 };
 
 const stepOnce = () => {
-  const words = Array.from(oscraftStep());
+  const words = Array.from(oscraftStep(oscraftOrders(oscraftTick())));
   records.push(words);
   transport.sendAll(new Uint8Array(Uint32Array.from(words).buffer));
   state.ticks = words[2];
@@ -79,7 +79,7 @@ const timer = () => {
 
 (async () => {
   await wasmReady;
-  oscraftStart();
+  oscraftStart(true);
   state.phase = 'wasm-ready';
   startedAt = Date.now();
   transport.connect().catch((error) => state.errors.push(String(error && error.stack ? error.stack : error)));
