@@ -1,3 +1,5 @@
+mod oscraft;
+
 use std::cell::RefCell;
 use std::time::Duration;
 

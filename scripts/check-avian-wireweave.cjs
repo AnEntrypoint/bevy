@@ -13,7 +13,9 @@ const pw = process.env.PW || '/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-
 const relayPort = Number(process.env.RELAY_PORT || 8133);
 const ticks = Number(process.env.AVIAN_TICKS || 1280);
 const bodies = Number(process.env.AVIAN_BODIES || 48);
-const room = 'avian-' + Date.now();
+const mode = process.env.AVIAN_MODE || 'scene';
+const page = mode === 'oscraft' ? '/web/avian/oscraft.html' : '/web/avian/index.html';
+const room = 'avian-' + mode + '-' + Date.now();
 const waitMs = Number(process.env.AVIAN_WAIT_MS || 900000);
 const results = [];
 const check = (name, cond) => results.push([name, !!cond]);
@@ -47,7 +49,7 @@ const newSession = async () => {
   try {
     await waitPort(relayPort);
     const relayUrl = 'ws://127.0.0.1:' + relayPort;
-    const url = (role) => srv.url + '/web/avian/index.html?role=' + role + '&relay=' + encodeURIComponent(relayUrl) + '&room=' + room + '&bodies=' + bodies + '&ticks=' + ticks;
+    const url = (role) => srv.url + page + '?role=' + role + '&relay=' + encodeURIComponent(relayUrl) + '&room=' + room + '&bodies=' + bodies + '&ticks=' + ticks;
     const session = await newSession();
     const code = [
       "const hostPage = await context.newPage();",
@@ -85,12 +87,18 @@ const newSession = async () => {
     check('the joiner page ran ' + ticks + ' ticks', joiner.ticks === ticks && joiner.hashCount === ticks);
     check('the two pages report identical Avian hashes every tick', hashesEqual);
     check('no tick mismatch was recorded on either page', (host.mismatches || []).length === 0 && (joiner.mismatches || []).length === 0);
-    check('the joint chain (4 revolute joints) was built', host.stats && host.stats.joints === 4 && joiner.stats && joiner.stats.joints === 4);
-    check('bodies landed on the ground and touched it (contact pairs, resting bodies, none fell through)', host.stats && host.stats.maxPairs > 0 && host.stats.maxResting > 0 && host.stats.fallen === 0 && joiner.stats.fallen === 0);
-    const expectedInputs = 2 * Math.floor(ticks / 32);
-    check('both players\' inputs crossed wireweave and were applied on both pages (' + expectedInputs + ' each)', host.stats && joiner.stats && host.stats.inputsApplied === expectedInputs && joiner.stats.inputsApplied === expectedInputs);
-    check('the joint chain swung under gravity (its links left their start height)', host.stats && host.stats.minTip < 11.5);
-    check('the revolute joints held the chain to its anchor on both pages (reach under 6)', host.stats && joiner.stats && host.stats.maxReach < 6 && joiner.stats.maxReach < 6);
+    if (mode === 'oscraft') {
+      check('the mirror answered Avian queries every tick on both pages', host.stats && joiner.stats && host.stats.queries > 0 && host.stats.queries === joiner.stats.queries);
+      check('Avian query answers agreed with the engine on both pages (0 disagreements)', host.stats && joiner.stats && host.stats.disagreements === 0 && joiner.stats.disagreements === 0);
+      check('both pages end on the same engine hash and query hash', host.stats && joiner.stats && host.stats.engineHash === joiner.stats.engineHash && host.stats.queryHash === joiner.stats.queryHash);
+    } else {
+      check('the joint chain (4 revolute joints) was built', host.stats && host.stats.joints === 4 && joiner.stats && joiner.stats.joints === 4);
+      check('bodies landed on the ground and touched it (contact pairs, resting bodies, none fell through)', host.stats && host.stats.maxPairs > 0 && host.stats.maxResting > 0 && host.stats.fallen === 0 && joiner.stats.fallen === 0);
+      const expectedInputs = 2 * Math.floor(ticks / 32);
+      check('both players\' inputs crossed wireweave and were applied on both pages (' + expectedInputs + ' each)', host.stats && joiner.stats && host.stats.inputsApplied === expectedInputs && joiner.stats.inputsApplied === expectedInputs);
+      check('the joint chain swung under gravity (its links left their start height)', host.stats && host.stats.minTip < 11.5);
+      check('the revolute joints held the chain to its anchor on both pages (reach under 6)', host.stats && joiner.stats && host.stats.maxReach < 6 && joiner.stats.maxReach < 6);
+    }
     check('no page error or wasm error', (host.errors || []).length === 0 && (joiner.errors || []).length === 0);
   } finally {
     await srv.close();
