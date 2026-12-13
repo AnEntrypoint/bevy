@@ -13,8 +13,9 @@ start_browser() {
   $PW status --json 2>/dev/null | sed -n '/^{/,$p' | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).debugPort))'
 }
 port=$(start_browser) || { echo BAND_REFUSED playwriter start; exit 3; }
-( while sleep 20; do $PW status > /dev/null 2>&1; done ) &
+timeout "${HEARTBEAT_LIMIT_S:-1800}" bash -c 'while sleep 20; do "$1" status > /dev/null 2>&1; done' heartbeat "$PW" &
 hb=$!
+trap 'kill $hb 2>/dev/null' EXIT
 failed=0
 IFS=',' read -ra list <<< "$ticks"
 for tick in "${list[@]}"; do
@@ -28,7 +29,6 @@ for tick in "${list[@]}"; do
   done
   [ "$ok" = 1 ] || { failed=1; break; }
 done
-kill $hb 2>/dev/null
 [ "$failed" = 0 ] && rc=0 || rc=5
 echo BAND_RC $rc
 exit $rc

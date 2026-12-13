@@ -7,12 +7,12 @@ export PLAYWRITER_CHROMIUM_ARGS='["--force-webrtc-ip-handling-policy=default_pub
 $PW stop > /dev/null 2>&1
 $PW start > "${RTS_OUT:-/tmp}/avian-pw-start.log" 2>&1 || { echo AVIAN_WIRE_REFUSED playwriter start; exit 3; }
 port=$($PW status --json 2>/dev/null | sed -n '/^{/,$p' | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).debugPort))')
-( while sleep 20; do $PW status > /dev/null 2>&1; done ) &
+timeout "${HEARTBEAT_LIMIT_S:-1800}" bash -c 'while sleep 20; do "$1" status > /dev/null 2>&1; done' heartbeat "$PW" &
 hb=$!
+trap 'kill $hb 2>/dev/null' EXIT
 echo ENV $(env | grep -i -E 'PLAYWRITER|proxy|SANDBOX' | sed 's/=.*/=<set>/' | tr '\n' ' ')
 ps -eo args | grep -m1 'remote-debugging-port' | tr ' ' '\n' | grep -E '^--(no-sandbox|force-webrtc|allow-loopback|disable-features|no-proxy)' | tr '\n' ' '; echo
 CDP_URL=http://127.0.0.1:$port node scripts/check-avian-wireweave.cjs
 rc=$?
-kill $hb 2>/dev/null
 echo AVIAN_WIRE_RC $rc
 exit $rc
