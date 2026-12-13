@@ -34,6 +34,7 @@ pub mod movement;
 pub mod orders;
 pub mod movement_avian;
 pub mod avian_mirror;
+pub mod heightfield;
 pub mod economy;
 pub mod spell_runtime;
 pub mod procs;

@@ -18,3 +18,4 @@ wasm-viewer/target/
 target/wasm-duel/
 /web/wasm-avian/
 wasm-avian/target/
+node_modules

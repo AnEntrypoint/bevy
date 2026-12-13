@@ -9,6 +9,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_jayzee::engine::ground_splat;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use crate::glb::GlbScene;
+use crate::terrain;
 use std::collections::HashMap;
 use bevy_jayzee::engine::adapter::{apply_replay_command, load_native};
 use bevy_jayzee::games::moba::rules::MobaRules;
@@ -244,7 +245,7 @@ fn sizes(pack: Pack) -> HashMap<String, f32> {
     value.as_object().expect("prop sizes object").iter().map(|(name, size)| (name.clone(), size.as_f64().unwrap_or(0.0) as f32)).collect()
 }
 
-fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, asset_server: Res<AssetServer>, frame: Res<Frame>, names: Res<ModelNames>) {
+fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, asset_server: Res<AssetServer>, frame: Res<Frame>, names: Res<ModelNames>, field: Option<Res<terrain::GroundField>>) {
     let layers: [Handle<Image>; 4] = ["rts/textures/grass.jpg", "rts/textures/grass_b_256.jpg", "rts/textures/lane_earth_256.jpg", "rts/textures/rock024_color.jpg"].map(|path| asset_server.load(path));
     commands.insert_resource(GroundLayers(layers));
     let target = Vec3::new(frame.fit.target[0] as f32, frame.fit.target[1] as f32, frame.fit.target[2] as f32);
@@ -266,11 +267,20 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.spawn((DirectionalLight { illuminance: SUN_ILLUMINANCE * frame.request.sun_scale, shadow_maps_enabled: false, ..default() }, Transform::from_translation(sun).looking_at(Vec3::ZERO, Vec3::Y)));
     let ground_material = materials.add(StandardMaterial { base_color: Color::WHITE, unlit: true, perceptual_roughness: 1.0, reflectance: 0.0, ..default() });
     commands.insert_resource(GroundMaterial(ground_material.clone()));
-    commands.spawn((
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(frame.map[0], frame.map[1]))),
-        MeshMaterial3d(ground_material),
-        Transform::from_xyz(frame.map[0] * 0.5, 0.0, frame.map[1] * 0.5),
-    ));
+    let (ground_mesh, ground_transform) = match field.as_deref() {
+        Some(field) => (meshes.add(terrain::mesh(&field.0)), Transform::default()),
+        None => (meshes.add(Plane3d::default().mesh().size(frame.map[0], frame.map[1])), Transform::from_xyz(frame.map[0] * 0.5, 0.0, frame.map[1] * 0.5)),
+    };
+    commands.spawn((Mesh3d(ground_mesh), MeshMaterial3d(ground_material), ground_transform));
+    if frame.request.pack != Pack::Duel {
+        let skirt_material = materials.add(StandardMaterial { base_color: Color::WHITE, unlit: true, perceptual_roughness: 1.0, reflectance: 0.0, ..default() });
+        commands.insert_resource(SkirtMaterial(skirt_material.clone()));
+        commands.spawn((
+            Mesh3d(meshes.add(Plane3d::default().mesh().size(frame.map[0] * SKIRT_SCALE, frame.map[1] * SKIRT_SCALE))),
+            MeshMaterial3d(skirt_material),
+            Transform::from_xyz(frame.map[0] * 0.5, -0.02, frame.map[1] * 0.5),
+        ));
+    }
     let mut handles = HashMap::new();
     for model in &names.0 {
         handles.insert(model.clone(), asset_server.load::<GlbScene>(format!("rts/models/{model}.glb")));
@@ -278,7 +288,7 @@ fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.insert_resource(Models(handles));
 }
 
-fn spawn_units(mut commands: Commands, frame: Res<Frame>, mut done: Local<bool>) {
+fn spawn_units(mut commands: Commands, frame: Res<Frame>, field: Option<Res<terrain::GroundField>>, mut done: Local<bool>) {
     if *done {
         return;
     }
@@ -288,10 +298,11 @@ fn spawn_units(mut commands: Commands, frame: Res<Frame>, mut done: Local<bool>)
         if frame.request.lane.is_some_and(|lane| (unit.z - lane).abs() > capture::LANE_REACH) {
             continue;
         }
+        let height = field.as_deref().map_or(0.0, |f| f.0.at(unit.x as f32, unit.z as f32));
         commands.spawn((
-            Transform::from_xyz(unit.x as f32, 0.0, unit.z as f32),
+            Transform::from_xyz(unit.x as f32, height, unit.z as f32),
             Visibility::default(),
-            RtsUnit { model, base: Vec3::new(unit.x as f32, 0.0, unit.z as f32), fitted: false, attached: false },
+            RtsUnit { model, base: Vec3::new(unit.x as f32, height, unit.z as f32), fitted: false, attached: false },
         ));
     }
 }
@@ -434,6 +445,11 @@ struct GroundLayers([Handle<Image>; 4]);
 struct GroundMaterial(Handle<StandardMaterial>);
 
 #[derive(Resource)]
+struct SkirtMaterial(Handle<StandardMaterial>);
+
+const SKIRT_SCALE: f32 = 5.0;
+
+#[derive(Resource)]
 struct GroundControl(ground_splat::ControlMap);
 
 #[derive(Resource, Default)]
@@ -443,12 +459,24 @@ const GROUND_RES: usize = 16;
 const GROUND_UV_PER_CELL: f64 = 0.25;
 const MOBA_LAYER_TINTS: [[f64; 3]; 4] = [[0.5, 0.5, 0.5], [1.92, 1.36, 1.35], [1.0, 1.0, 1.0], [0.7, 0.7, 0.7]];
 
+fn mean_rgb(rgba: &[u8]) -> [f32; 3] {
+    let texels = (rgba.len() / 4).max(1) as f64;
+    let mut sum = [0f64; 3];
+    for pixel in rgba.chunks_exact(4) {
+        for (c, total) in sum.iter_mut().enumerate() {
+            *total += f64::from(pixel[c]);
+        }
+    }
+    std::array::from_fn(|c| (sum[c] / texels / 255.0) as f32)
+}
+
 fn bake_ground(
     mut baked_flag: ResMut<GroundBaked>,
     layers: Res<GroundLayers>,
     control: Res<GroundControl>,
     frame: Res<Frame>,
     ground: Res<GroundMaterial>,
+    skirt: Option<Res<SkirtMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -474,9 +502,13 @@ fn bake_ground(
         let baked = ground_splat::bake(&control.0, four, tints, GROUND_RES, GROUND_UV_PER_CELL, (frame.map[0] as f64, frame.map[1] as f64));
         (baked, (frame.map[0] as u32 * GROUND_RES as u32, frame.map[1] as u32 * GROUND_RES as u32))
     };
+    let skirt_mean = mean_rgb(&baked);
     let image = Image::new(Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 }, TextureDimension::D2, baked, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
     let texture = images.add(image);
     if let Some(mut material) = materials.get_mut(&ground.0) { material.base_color_texture = Some(texture); }
+    if let Some(skirt) = skirt {
+        if let Some(mut material) = materials.get_mut(&skirt.0) { material.base_color = Color::srgb(skirt_mean[0], skirt_mean[1], skirt_mean[2]); }
+    }
     baked_flag.0 = true;
 }
 
@@ -484,6 +516,9 @@ pub fn add(app: &mut App, request: Request) {
     app.insert_resource(ClearColor(Color::srgb(SKY.0, SKY.1, SKY.2)));
     app.insert_resource(GlobalAmbientLight { color: Color::srgb(AMBIENT_TINT.0, AMBIENT_TINT.1, AMBIENT_TINT.2), brightness: AMBIENT_BRIGHTNESS * request.ambient_scale, ..default() });
     let world = replay_at(request.pack, request.tick);
+    if request.pack != Pack::Duel {
+        app.insert_resource(terrain::GroundField::from_grid(&world.grid));
+    }
     let units: Vec<capture::Unit> = units_of(request.pack, &world, None).into_iter().map(|(unit, _)| unit).collect();
     let band = if request.auto_band { densest_band(&units) } else { request.band };
     let fit_units = match band {

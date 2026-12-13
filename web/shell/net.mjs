@@ -1,8 +1,8 @@
-import * as xstate from '/web/vendor/xstate/dist/xstate.esm.js';
-import { createFSM } from '/web/vendor/wireweave/src/fsm.js';
-import { createDataSession } from '/web/vendor/wireweave/src/data.js';
-import { NostrAuth } from '/web/vendor/wireweave/src/auth.js';
-import { RelayPool } from '/web/vendor/wireweave/src/relay-pool.js';
+import * as xstate from '../vendor/xstate/dist/xstate.esm.js';
+import { createFSM } from '../vendor/wireweave/src/fsm.js';
+import { createDataSession } from '../vendor/wireweave/src/data.js';
+import { NostrAuth } from '../vendor/wireweave/src/auth.js';
+import { RelayPool } from '../vendor/wireweave/src/relay-pool.js';
 
 export class WireweaveTransport {
   constructor({ relay, room, namespace = 'bevy-shell', displayName = 'player' }) {

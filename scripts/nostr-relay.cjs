@@ -1,5 +1,4 @@
-const path = require('path');
-const WebSocket = require(path.join(process.env.WIREWEAVE_DIR || '/workspace/wireweave', 'node_modules/ws'));
+const WebSocket = require('ws');
 
 const port = Number(process.argv[2] || 8120);
 const host = process.env.RELAY_HOST || '127.0.0.1';

@@ -1,5 +1,6 @@
 mod glb;
 mod rts_scene;
+mod terrain;
 
 use bevy::asset::{AssetMetaCheck, AssetPlugin};
 use bevy::prelude::*;
