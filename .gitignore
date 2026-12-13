@@ -13,7 +13,6 @@ wasm-viewer/target/
 /web/wasm-rts/bevy-rts-wasm*
 /web/wasm-rts/assets/
 /web/wasm-rts-base/
-/web/vendor/
 /web/wasm-duel/
 target/wasm-duel/
 /web/wasm-avian/
