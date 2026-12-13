@@ -12,7 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 bevy = { version = "0.20.1", default-features = false, features = ["bevy_log", "std", "async_executor"] }
-avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-f32", "enhanced-determinism", "parallel", "bevy_diagnostic"] }
+avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-f32", "enhanced-determinism", "parallel", "xpbd_joints", "bevy_diagnostic"] }
 wasm-bindgen = "=0.2.129"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

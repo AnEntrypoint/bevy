@@ -1,4 +1,4 @@
-import init, { start, step } from '/web/wasm-avian/bevy-avian-wasm.js';
+import init, { start, step, push_input as pushInput } from '/web/wasm-avian/bevy-avian-wasm.js';
 import { WireweaveTransport } from '/web/shell/net.mjs';
 
 const NativePeer = window.RTCPeerConnection;
@@ -28,7 +28,31 @@ const relay = params.get('relay');
 const room = params.get('room');
 const bodies = Number(params.get('bodies') || 48);
 const TOTAL = Number(params.get('ticks') || 1280);
-const WORDS = 7;
+const BASE_WORDS = 11;
+const INPUT_WORDS = 4;
+const INPUT_PERIOD = 32;
+const floatBits = (value) => new Uint32Array(new Float32Array([value]).buffer)[0];
+const bitsFloat = (bits) => new Float32Array(new Uint32Array([bits]).buffer)[0];
+
+const scheduledInputs = (who, tick) => {
+  if (tick % INPUT_PERIOD !== 0) return [];
+  const k = tick / INPUT_PERIOD;
+  return who === 'host' ? [[(k * 7) % bodies, 0.6, 7.0, 0.2]] : [[(k * 5 + 3) % bodies, -0.5, 6.0, -0.3]];
+};
+
+const inputsOf = (words) => {
+  const out = [];
+  for (let i = 0; i < words[BASE_WORDS]; i++) {
+    const at = BASE_WORDS + 1 + i * INPUT_WORDS;
+    out.push([words[at], bitsFloat(words[at + 1]), bitsFloat(words[at + 2]), bitsFloat(words[at + 3])]);
+  }
+  return out;
+};
+
+const encode = (words, inputs) => {
+  const flat = inputs.flatMap(([body, x, y, z]) => [body, floatBits(x), floatBits(y), floatBits(z)]);
+  return new Uint8Array(Uint32Array.from([...words, inputs.length, ...flat]).buffer);
+};
 
 const state = (window.__avian = { role, phase: 'boot', ticks: 0, mismatches: [], hashes: [], stats: null, errors: [], events: [] });
 
@@ -49,20 +73,28 @@ let startedAt = 0;
 const pump = () => {
   for (const [, bytes] of transport.drain()) {
     const words = new Uint32Array(bytes.slice().buffer);
-    if (words.length === WORDS) peerRecords.set(words[2], Array.from(words));
+    if (words.length > BASE_WORDS) peerRecords.set(words[2], Array.from(words));
   }
 };
 
 const hashOf = (words) => (BigInt(words[1]) << 32n | BigInt(words[0])).toString(16).padStart(16, '0');
 
 const stepOnce = () => {
+  const next = records.length + 1;
+  const peer = peerRecords.has(next - 1) ? inputsOf(peerRecords.get(next - 1)) : [];
+  const own = scheduledInputs(role, next);
+  for (const input of role === 'host' ? [...own, ...peer] : [...peer, ...own]) pushInput(...input);
   const words = Array.from(step());
   records.push(words);
-  transport.sendAll(new Uint8Array(Uint32Array.from(words).buffer));
+  transport.sendAll(encode(words, scheduledInputs(role, next + 1)));
   state.ticks = words[2];
   state.hashes.push(hashOf(words));
-  const tip = new Float32Array(Uint32Array.from([words[6]]).buffer)[0];
-  const stats = (state.stats ||= { maxResting: 0, maxContacts: 0, joints: words[4], minTip: Infinity, lastTip: tip });
+  const tip = bitsFloat(words[6]);
+  const stats = (state.stats ||= { maxResting: 0, maxContacts: 0, maxPairs: 0, inputsApplied: 0, fallen: 0, maxReach: 0, joints: words[4], minTip: Infinity, lastTip: tip });
+  stats.maxPairs = Math.max(stats.maxPairs, words[7]);
+  stats.inputsApplied = words[8];
+  stats.fallen = words[9];
+  stats.maxReach = Math.max(stats.maxReach, bitsFloat(words[10]));
   stats.maxResting = Math.max(stats.maxResting, words[3]);
   stats.maxContacts = Math.max(stats.maxContacts, words[5]);
   stats.minTip = Math.min(stats.minTip, tip);
