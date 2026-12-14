@@ -245,3 +245,32 @@ jobs:
           name: moba-band-${{ matrix.variant.name }}
           path: rts-out/${{ matrix.variant.name }}
           retention-days: 7
+
+  lobby-witness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CHROMIUM: /usr/bin/google-chrome
+      LOBBY_GPU: swiftshader
+      EXPECT_GPU: swiftshader
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: lobby-witness
+          workspaces: wasm-lobby
+      - name: Build the lobby wasm
+        run: |
+          cargo build --manifest-path wasm-lobby/Cargo.toml --target wasm32-unknown-unknown --release
+          cp wasm-lobby/target/wasm32-unknown-unknown/release/lobby.wasm web/lobby/lobby.wasm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install witness dependencies
+        run: npm ci
+      - name: Lobby witness (two pages, SwiftShader)
+        run: timeout 900 node scripts/check-lobby-wireweave.cjs

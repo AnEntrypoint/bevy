@@ -3,13 +3,16 @@ const fs = require('fs');
 const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
-const { chromium } = require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
+const { chromium } = (() => { try { return require('playwright-core'); } catch { return require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core'); } })();
 const { serve } = require('./static-serve.cjs');
 
 const root = path.join(__dirname, '..');
 if (process.env.LOBBY_WASM_DIR) fs.copyFileSync(path.join(process.env.LOBBY_WASM_DIR, 'lobby.wasm'), path.join(root, 'web', 'lobby', 'lobby.wasm'));
 const expect = (process.env.EXPECT_GPU || '').toLowerCase();
-const vendor = { amd: /amd|radeon/i, nvidia: /nvidia/i }[expect];
+const vendor = { amd: /amd|radeon/i, nvidia: /nvidia/i, swiftshader: /swiftshader|llvmpipe/i }[expect];
+const gpuArgs = process.env.LOBBY_GPU === 'swiftshader'
+  ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--ignore-gpu-blocklist']
+  : ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=native', '--use-angle=vulkan'];
 const relayPort = Number(process.env.RELAY_PORT || 8131);
 const room = 'lobby-' + Date.now();
 const results = [];
@@ -38,7 +41,7 @@ const waitPort = (port) => new Promise((resolve, reject) => {
       executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium',
       headless: process.env.LOBBY_HEADFUL !== '1',
       env: { ...process.env },
-      args: ['--no-proxy-server', '--no-sandbox', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=native', '--use-angle=vulkan', ...(process.env.LOBBY_HEADFUL === '1' ? ['--ozone-platform=x11'] : []), '--disable-features=WebRtcHideLocalIpsWithMdns', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection'],
+      args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, ...(process.env.LOBBY_HEADFUL === '1' ? ['--ozone-platform=x11'] : []), '--disable-features=WebRtcHideLocalIpsWithMdns', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection'],
     });
     const context = await browser.newContext();
     const relayUrl = 'ws://127.0.0.1:' + relayPort;
