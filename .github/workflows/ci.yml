@@ -45,7 +45,13 @@ jobs:
       - name: Library tests
         env:
           RUSTFLAGS: ""
-        run: cargo test --lib
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo test --lib \
+            --config 'profile.dev.opt-level=0' \
+            --config 'profile.dev.debug=0' \
+            --config 'profile.dev.package."*".opt-level=0' \
+            --config 'profile.dev.package."*".debug=0'
 
   wasm-check:
     runs-on: ubuntu-latest
