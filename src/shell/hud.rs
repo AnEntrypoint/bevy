@@ -214,11 +214,11 @@ fn lobby_buttons(
 
 fn refresh_lobby(
     lobby: Res<Lobby>,
-    mut labels: Query<(&SeatLabel, &mut Text)>,
+    mut labels: Query<(&SeatLabel, &mut Text), Without<ChatLabel>>,
     mut removers: Query<(&RemoveBotButton, &mut Node), Without<PickButton>>,
     mut picks: Query<(&PickButton, &mut Node), Without<RemoveBotButton>>,
-    mut pick_labels: Query<(&PickLabel, &mut Text), (Without<SeatLabel>, Without<HudText>, Without<ModeLabel>)>,
-    mut status: Query<&mut Text, (With<HudText>, Without<SeatLabel>)>,
+    mut pick_labels: Query<(&PickLabel, &mut Text), (Without<SeatLabel>, Without<HudText>, Without<ModeLabel>, Without<ChatLabel>)>,
+    mut status: Query<&mut Text, (With<HudText>, Without<SeatLabel>, Without<ChatLabel>)>,
     mut mode_label: Query<&mut Text, (With<ModeLabel>, Without<SeatLabel>, Without<HudText>, Without<ChatLabel>)>,
     mut chat_label: Query<&mut Text, (With<ChatLabel>, Without<SeatLabel>, Without<HudText>, Without<ModeLabel>)>,
 ) {
