@@ -57,6 +57,11 @@ impl Engine for EngineWorld {
         })
     }
 
+    fn seat_hero(&mut self, seat: PlayerId, hero: &str) -> bool {
+        let mut hooks = crate::engine::native_hooks::NativeHooks;
+        crate::engine::draft::seat_pick(self, &mut hooks, seat, hero).is_some()
+    }
+
     fn draft_heroes(&mut self, seats: &[PlayerId]) {
         let mut hooks = crate::engine::native_hooks::NativeHooks;
         let mut taken: Vec<&'static str> = Vec::new();

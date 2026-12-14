@@ -56,6 +56,9 @@ impl Engine for MobaEngine {
     fn draft_heroes(&mut self, seats: &[PlayerId]) {
         Engine::draft_heroes(&mut self.world, seats)
     }
+    fn seat_hero(&mut self, seat: PlayerId, hero: &str) -> bool {
+        Engine::seat_hero(&mut self.world, seat, hero)
+    }
     fn team_of(&self, player: PlayerId) -> u8 {
         self.world.team(player)
     }

@@ -219,7 +219,15 @@ fn player_color(seat: u8, player: u8) -> Color {
 
 fn draft_on_start(mut engine: ResMut<EngineHandle>, lobby: Res<super::lobby::Lobby>) {
     let seats: Vec<u8> = lobby.seats.iter().enumerate().filter(|(_, s)| s.kind != super::seam::SeatKind::Empty).map(|(i, _)| i as u8).collect();
-    engine.0.draft_heroes(&seats);
+    let mode = super::draft::Mode::from_code(lobby.mode);
+    match super::draft::auto_draft(mode, &seats, super::draft::DRAFT_SEED) {
+        Some(picks) => {
+            for (seat, hero) in picks {
+                engine.0.seat_hero(seat, hero);
+            }
+        }
+        None => engine.0.draft_heroes(&seats),
+    }
 }
 
 fn spawn_terrain(mut commands: Commands, engine: Res<EngineHandle>, mut images: ResMut<Assets<Image>>, mut bounds: ResMut<MapBounds>) {

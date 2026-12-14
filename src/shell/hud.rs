@@ -7,7 +7,8 @@ use super::seam::{EngineHandle, MAX_SEATS, SeatKind};
 
 pub const FILL_RECT: [f32; 4] = [16.0, 90.0, 200.0, 34.0];
 pub const START_RECT: [f32; 4] = [16.0, 132.0, 200.0, 34.0];
-pub const SEAT_TOP: f32 = 184.0;
+pub const MODE_RECT: [f32; 4] = [16.0, 174.0, 200.0, 34.0];
+pub const SEAT_TOP: f32 = 220.0;
 pub const SEAT_STEP: f32 = 32.0;
 pub const PANEL_WIDTH: f32 = 330.0;
 
@@ -27,6 +28,12 @@ pub struct RemoveBotButton(pub u8);
 
 #[derive(Component)]
 pub struct StartButton;
+
+#[derive(Component)]
+pub struct ModeButton;
+
+#[derive(Component)]
+pub struct ModeLabel;
 
 #[derive(Component)]
 pub struct HudText;
@@ -85,6 +92,11 @@ fn spawn_lobby(mut commands: Commands) {
                 .with_children(|b| {
                     b.spawn(Text::new("Start match"));
                 });
+            panel
+                .spawn((Interaction::default(), ModeButton, absolute(MODE_RECT), BackgroundColor(Color::srgb(0.3, 0.25, 0.4))))
+                .with_children(|b| {
+                    b.spawn((Text::new(format!("Draft: {}", super::draft::Mode::Default.label())), ModeLabel));
+                });
             for seat in 0..MAX_SEATS {
                 let r = seat_label_rect(seat);
                 panel.spawn((SeatLabel(seat as u8), Text::new(format!("seat {seat}: open")), TextFont { font_size: FontSize::Px(18.0), ..default() }, Node { position_type: PositionType::Absolute, left: Val::Px(r[0]), top: Val::Px(r[1]), ..default() }));
@@ -109,7 +121,14 @@ fn lobby_buttons(
     fill: Query<&Interaction, (Changed<Interaction>, With<FillButton>)>,
     remove: Query<(&Interaction, &RemoveBotButton), Changed<Interaction>>,
     start: Query<&Interaction, (Changed<Interaction>, With<StartButton>)>,
+    mode: Query<&Interaction, (Changed<Interaction>, With<ModeButton>)>,
 ) {
+    for i in &mode {
+        if *i == Interaction::Pressed {
+            let next = (lobby.mode + 1) % 6;
+            let _ = lobby.act(LOCAL_PEER, Action::Mode(next));
+        }
+    }
     for i in &fill {
         if *i == Interaction::Pressed {
             let _ = lobby.act(LOCAL_PEER, Action::FillBots);
@@ -132,9 +151,13 @@ fn refresh_lobby(
     mut labels: Query<(&SeatLabel, &mut Text)>,
     mut removers: Query<(&RemoveBotButton, &mut Node)>,
     mut status: Query<&mut Text, (With<HudText>, Without<SeatLabel>)>,
+    mut mode_label: Query<&mut Text, (With<ModeLabel>, Without<SeatLabel>, Without<HudText>)>,
 ) {
     if !lobby.is_changed() {
         return;
+    }
+    for mut text in &mut mode_label {
+        **text = format!("Draft: {}", super::draft::Mode::from_code(lobby.mode).label());
     }
     for (label, mut text) in &mut labels {
         let seat = lobby.seats[usize::from(label.0)];

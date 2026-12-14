@@ -120,6 +120,9 @@ pub trait Engine: Send + Sync + 'static {
         0
     }
     fn draft_heroes(&mut self, _seats: &[PlayerId]) {}
+    fn seat_hero(&mut self, _seat: PlayerId, _hero: &str) -> bool {
+        false
+    }
     fn team_of(&self, player: PlayerId) -> u8 {
         player
     }
