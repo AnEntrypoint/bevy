@@ -155,7 +155,7 @@ pub fn editor_input(
     }
     if dirty {
         if let (Some(paint), Some(handle)) = (editor.paint.as_ref(), editor.image.as_ref()) {
-            if let Some(image) = images.get_mut(handle) {
+            if let Some(mut image) = images.get_mut(handle) {
                 *image = grid_image(paint, paint.width(), paint.height());
             }
         }
