@@ -13,7 +13,7 @@ if [ $build_rc -eq 0 ]; then
   DUEL_TRACE_DIR=$D timeout 900 ./target/debug/bevy-jayzee duel-routes > "$D/witness.txt" 2>&1
   echo WITNESS_RC $?
   cat "$D/witness.txt"
-  cargo test --lib duel_routes_server_tick_time -- --nocapture > "$D/tick-time.txt" 2>&1
+  cargo test --bin bevy-jayzee duel_routes_server_tick_time -- --nocapture > "$D/tick-time.txt" 2>&1
   echo TICK_TIME_RC $?
   grep S5_TICK_MS "$D/tick-time.txt"
   cd "$OSCRAFT/rust" || exit 1
