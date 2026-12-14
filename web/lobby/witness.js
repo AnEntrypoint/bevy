@@ -121,6 +121,14 @@ const pump = () => {
   }
 };
 
+window.__act = (from, kind, arg) => {
+  const code = ex.lobby_act(lobby, from, kind, arg);
+  if (code !== 0) state.errors.push(lastError());
+  publish();
+  if (role === 'host') broadcastState();
+  return code;
+};
+
 (async () => {
   state.adapter = await adapterInfo();
   if (role === 'host') ex.lobby_mark_ready(lobby);
