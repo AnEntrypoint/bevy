@@ -245,3 +245,18 @@ jobs:
           name: moba-band-${{ matrix.variant.name }}
           path: rts-out/${{ matrix.variant.name }}
           retention-days: 7
+
+  wasm-viewer-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm-viewer-check
+          workspaces: wasm-viewer
+      - name: Check the wasm viewer (planet poses and the pose driver)
+        run: cargo check --manifest-path wasm-viewer/Cargo.toml --target wasm32-unknown-unknown --locked
