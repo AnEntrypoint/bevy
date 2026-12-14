@@ -1,6 +1,6 @@
 --- a/rust/crates/web/tests/moba_probe.rs
 +++ b/rust/crates/web/tests/moba_probe.rs
-@@ -726,20 +726,29 @@
+@@ -726,20 +726,31 @@
      }
      let base = local
          .iter()
@@ -30,8 +30,10 @@
      let gold_before = game.gold(LOCAL as u8);
 -    let buy_lines = ui(&mut game, "buy", json!({ "item": branches }));
 +    ui(&mut game, "build_toggle", json!({ "item": branches }));
++    println!("HEROSHOP gold {} refusal {}", game.gold(LOCAL as u8), game.last_refusal());
 +    let buy_lines = ui(&mut game, "quick_buy", json!({}));
 +    advance(&mut game, 2);
++    println!("HEROBUYREFUSAL {}", game.last_refusal());
      println!("HEROBUY feedback={:?}", buy_lines.iter().map(|line| line.to_string().chars().take(240).collect::<String>()).collect::<Vec<_>>());
      let bought = inventory_items(&game, hero) > items_before;
      assert!(bought, "the hero buys branches (gold {gold_before} -> {})", game.gold(LOCAL as u8));
