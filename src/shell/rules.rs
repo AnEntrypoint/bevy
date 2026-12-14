@@ -1,6 +1,6 @@
 use super::lobby::{Action, Lobby};
 use super::seam::{Engine, Order};
-use crate::engine::bots::Bots;
+use jayzee_engine::bots::Bots;
 use crate::net::frames::WireOrder;
 
 pub struct Refused {

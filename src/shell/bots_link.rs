@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use crate::engine::bots::Bots;
+use jayzee_engine::bots::Bots;
 use super::lobby::Lobby;
 
 pub fn sync_bots(lobby: Res<Lobby>, mut bots: ResMut<Bots>) {

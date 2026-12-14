@@ -1,8 +1,8 @@
-use crate::engine::fixed::{from_int, ONE};
-use crate::engine::replay_commands::Command;
-use crate::engine::spell::{S_ARMOR, S_ARMOR_X100};
-use crate::engine::status::stat;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::fixed::{from_int, ONE};
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::spell::{S_ARMOR, S_ARMOR_X100};
+use jayzee_engine::status::stat;
+use jayzee_engine::world::EngineWorld;
 
 use super::rules::{rule, Rules};
 
@@ -31,7 +31,7 @@ fn armour_scale(armour: i64, k: i64) -> i64 {
     one - tdiv(ka * one, one + ka.abs())
 }
 
-fn type_def(w: &EngineWorld, u: usize) -> Option<&crate::engine::data::types::Unit> {
+fn type_def(w: &EngineWorld, u: usize) -> Option<&jayzee_engine::data::types::Unit> {
     usize::try_from(w.type_of[u]).ok().and_then(|k| w.cat.units.get(k))
 }
 

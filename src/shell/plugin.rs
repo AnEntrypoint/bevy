@@ -122,7 +122,7 @@ impl Plugin for ShellPlugin {
             .init_resource::<Selection>()
             .init_resource::<SimPaused>()
             .init_resource::<BotRoutes>()
-            .init_resource::<crate::engine::bots::Bots>()
+            .init_resource::<jayzee_engine::bots::Bots>()
             .init_resource::<HeldFrames>()
             .init_resource::<LobbyNet>()
             .add_systems(Update, lobby_net.run_if(in_state(AppState::Lobby)))
@@ -182,7 +182,7 @@ fn match_tick(
     mut net: ResMut<Net>,
     mut outbox: ResMut<Outbox>,
     mut check: ResMut<HashCheck>,
-    mut bots: ResMut<crate::engine::bots::Bots>,
+    mut bots: ResMut<jayzee_engine::bots::Bots>,
     mut bot_routes: ResMut<BotRoutes>,
     paused: Res<SimPaused>,
     mut held: ResMut<HeldFrames>,

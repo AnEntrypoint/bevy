@@ -1,4 +1,4 @@
-use crate::engine::world::EngineWorld;
+use jayzee_engine::world::EngineWorld;
 
 pub fn haste_speed(_w: &EngineWorld, _u: usize) -> Option<i64> {
     None

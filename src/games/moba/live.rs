@@ -1,6 +1,6 @@
 use super::rules::MobaRules;
-use crate::engine::bots::{Bots, BotWorld};
-use crate::engine::world::EngineWorld;
+use jayzee_engine::bots::{Bots, BotWorld};
+use jayzee_engine::world::EngineWorld;
 use crate::shell::seam::{Engine, Order, OrderState, PlayerId, Terrain, UnitView, MAX_SEATS};
 
 pub struct MobaEngine {
@@ -73,7 +73,7 @@ impl Engine for MobaEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::adapter::load_native;
+    use jayzee_engine::adapter::load_native;
     use crate::shell::match_view::outcome_for;
 
     const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");

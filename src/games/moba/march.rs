@@ -1,6 +1,6 @@
-use crate::engine::replay_commands::Command;
-use crate::engine::waypoints::take_destination_requests;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::waypoints::take_destination_requests;
+use jayzee_engine::world::EngineWorld;
 
 use super::rules::MobaRules;
 

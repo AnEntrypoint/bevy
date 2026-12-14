@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use crate::engine::data::types::Unit;
-use crate::engine::economy::{KIND_GEYSER, KIND_MINERAL};
-use crate::engine::replay_commands::Command;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::data::types::Unit;
+use jayzee_engine::economy::{KIND_GEYSER, KIND_MINERAL};
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::world::EngineWorld;
 
 use super::info;
 use super::rules::{alive, dist2, position, units_of, Rules, PLAYERS};

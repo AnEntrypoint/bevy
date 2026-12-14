@@ -1,6 +1,6 @@
-use crate::engine::replay_commands::Command;
-use crate::engine::spell::S_SPEED_PCT;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::spell::S_SPEED_PCT;
+use jayzee_engine::world::EngineWorld;
 
 use super::rules::MobaRules;
 use super::waves;

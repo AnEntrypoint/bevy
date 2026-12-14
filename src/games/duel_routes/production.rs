@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::engine::replay_commands::Command;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::world::EngineWorld;
 
 use super::info;
 use super::rules::{alive, map_size, position, units_of, Action, Rules};
@@ -48,7 +48,7 @@ fn research_done(w: &EngineWorld, p: u8, name: &str) -> bool {
     research_index(w, name).is_some_and(|r| w.research_bit(p, r))
 }
 
-fn research_row(w: &EngineWorld, name: &str) -> Option<crate::engine::data::types::Research> {
+fn research_row(w: &EngineWorld, name: &str) -> Option<jayzee_engine::data::types::Research> {
     research_index(w, name).and_then(|r| w.cat.research.get(r).copied())
 }
 
@@ -322,4 +322,3 @@ pub fn on_action(rules: &mut Rules, w: &mut EngineWorld, action: &Action) {
     }
     rules.production = state;
 }
-

@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
-use crate::engine::acquire::acquire_of;
-use crate::engine::aggro::aggro_target;
-use crate::engine::combat::targeting::hostile;
-use crate::engine::native_hooks::visible_to;
-use crate::engine::replay_commands::Command;
-use crate::engine::status::is_illusion;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::acquire::acquire_of;
+use jayzee_engine::aggro::aggro_target;
+use jayzee_engine::combat::targeting::hostile;
+use jayzee_engine::native_hooks::visible_to;
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::status::is_illusion;
+use jayzee_engine::world::EngineWorld;
 
 use super::rules::{rule, MobaRules};
 use super::targeting::within;

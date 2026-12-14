@@ -61,7 +61,7 @@ fn grid_image(paint: &Paint, w: usize, h: usize) -> Image {
 }
 
 fn open_map() -> Result<Paint, String> {
-    let world = crate::engine::adapter::load_native(MOBA.image, MOBA.rules, MAX_UNITS)?;
+    let world = jayzee_engine::adapter::load_native(MOBA.image, MOBA.rules, MAX_UNITS)?;
     let terrain = world.terrain();
     Paint::new(terrain.w, terrain.h, terrain.tiles).map_err(str::to_owned)
 }

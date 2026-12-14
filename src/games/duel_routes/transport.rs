@@ -1,5 +1,5 @@
-use crate::engine::replay_commands::Command;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::world::EngineWorld;
 
 use super::info;
 use super::rules::{alive, map_size, position, Action, Rules};

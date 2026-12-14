@@ -1,7 +1,7 @@
-use crate::engine::fixed::ONE;
-use crate::engine::replay_commands::Command;
-use crate::engine::status::stat;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::fixed::ONE;
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::status::stat;
+use jayzee_engine::world::EngineWorld;
 
 use super::externals;
 use super::rules::{rule, MobaRules, Record};
@@ -38,8 +38,8 @@ fn armour_scale(armour: i64, k: i64) -> i64 {
 
 fn eff_armour(w: &EngineWorld, u: usize) -> i64 {
     let one = i64::from(ONE);
-    let hundredths = i64::from(stat(w, u, crate::engine::spell::S_ARMOR_X100)) * one / 100;
-    i64::from(w.armor[u]).wrapping_add(i64::from(crate::engine::fixed::from_int(stat(w, u, crate::engine::spell::S_ARMOR)))).wrapping_add(hundredths)
+    let hundredths = i64::from(stat(w, u, jayzee_engine::spell::S_ARMOR_X100)) * one / 100;
+    i64::from(w.armor[u]).wrapping_add(i64::from(jayzee_engine::fixed::from_int(stat(w, u, jayzee_engine::spell::S_ARMOR)))).wrapping_add(hundredths)
 }
 
 fn magic_base(w: &EngineWorld, u: usize) -> i64 {

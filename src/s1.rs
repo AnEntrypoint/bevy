@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
-use crate::engine::adapter::load_native;
-use crate::engine::replay_commands::decode_command_line;
-use crate::engine::hash::state_hash;
-use crate::engine::replay::Recording;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::adapter::load_native;
+use jayzee_engine::replay_commands::decode_command_line;
+use jayzee_engine::hash::state_hash;
+use jayzee_engine::replay::Recording;
+use jayzee_engine::world::EngineWorld;
 use crate::engine_check::parse_oracle;
 use crate::shell::seam::Engine;
 
@@ -120,7 +120,7 @@ pub fn run(rec: &Recording16) -> Result<Witness, String> {
     let start_ok = init == state_hash(&run.world);
     if rec.name == "production" {
         if let Ok(path) = std::env::var("S1_START_TRACE") {
-            let out: String = crate::engine::hash::state_hash_trace(&run.world).into_iter().map(|(label, bytes)| format!("{label}\t{}\n", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect();
+            let out: String = jayzee_engine::hash::state_hash_trace(&run.world).into_iter().map(|(label, bytes)| format!("{label}\t{}\n", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())).collect();
             let _ = std::fs::write(path, out);
         }
     }

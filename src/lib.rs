@@ -1,6 +1,5 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod osdt_gen;
-pub use jayzee_engine as engine;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod osdt_data;
 pub mod games;

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::engine::combat::credit::rand_below;
-use crate::engine::draft_data::HEROES;
+use jayzee_engine::combat::credit::rand_below;
+use jayzee_engine::draft_data::HEROES;
 
 pub const RD_POOL: usize = 24;
 pub const RD_STAGE_TICKS: i64 = 20 * 16;

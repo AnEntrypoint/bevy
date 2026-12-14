@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use crate::engine::adapter::{apply_replay_command, load_native};
-use crate::engine::hash::state_hash;
-use crate::engine::replay::Recording;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::adapter::{apply_replay_command, load_native};
+use jayzee_engine::hash::state_hash;
+use jayzee_engine::replay::Recording;
+use jayzee_engine::world::EngineWorld;
 use crate::engine_check::parse_oracle;
 use crate::shell::seam::Engine;
 
@@ -91,7 +91,7 @@ fn dump_trace(world: &EngineWorld, tick: u32) {
     let Ok(dir) = std::env::var("DUEL_TRACE_DIR") else { return };
     let path = format!("{dir}/bevy-trace-{tick}.txt");
     let mut out = String::new();
-    for (label, bytes) in crate::engine::hash::state_hash_trace(world) {
+    for (label, bytes) in jayzee_engine::hash::state_hash_trace(world) {
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         out.push_str(&format!("{label}\t{hex}\n"));
     }

@@ -1,6 +1,6 @@
 use super::draft::{Mode, Session, DRAFT_SEED};
 use super::seam::{PlayerId, Seat, SeatKind, MAX_SEATS};
-use crate::engine::draft_data::HEROES;
+use jayzee_engine::draft_data::HEROES;
 
 pub const OFFERS: usize = 3;
 pub const CHAT_PHRASES: [&str; 4] = ["gg", "hi", "wait", "nice"];

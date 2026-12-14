@@ -1,11 +1,11 @@
-use crate::engine::aggro::{aggro_target, class_override_of};
-use crate::engine::combat::issue::strikes_on_move;
-use crate::engine::combat::strike::{is_structure, strike_ready};
-use crate::engine::combat::targeting::can_target;
-use crate::engine::native_hooks::{unit_detected, visible_to};
-use crate::engine::replay_commands::Command;
-use crate::engine::status::{self, disarmed, invulnerable, stunned, PHYSICAL_IMMUNE, TAUNT};
-use crate::engine::world::EngineWorld;
+use jayzee_engine::aggro::{aggro_target, class_override_of};
+use jayzee_engine::combat::issue::strikes_on_move;
+use jayzee_engine::combat::strike::{is_structure, strike_ready};
+use jayzee_engine::combat::targeting::can_target;
+use jayzee_engine::native_hooks::{unit_detected, visible_to};
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::status::{self, disarmed, invulnerable, stunned, PHYSICAL_IMMUNE, TAUNT};
+use jayzee_engine::world::EngineWorld;
 
 use super::redirect;
 use super::rules::{rule, MobaRules};
@@ -43,7 +43,7 @@ pub fn on_attacked(rules: &mut MobaRules, w: &EngineWorld, unit: usize) {
 }
 
 pub(crate) fn hostile_pair(w: &EngineWorld, a: u8, b: u8) -> bool {
-    crate::engine::combat::targeting::hostile(w, a, b)
+    jayzee_engine::combat::targeting::hostile(w, a, b)
 }
 
 fn alive(w: &EngineWorld, u: i32) -> bool {

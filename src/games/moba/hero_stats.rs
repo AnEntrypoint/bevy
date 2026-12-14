@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use crate::engine::bots::BotWorld;
-use crate::engine::inventory::item_bonus;
-use crate::engine::spell::{S_ARMOR_X100, S_ATTACK_SPEED, S_DAMAGE, S_HEALTH, S_HEALTH_REGEN, STAT_COUNT};
-use crate::engine::status::stat;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::bots::BotWorld;
+use jayzee_engine::inventory::item_bonus;
+use jayzee_engine::spell::{S_ARMOR_X100, S_ATTACK_SPEED, S_DAMAGE, S_HEALTH, S_HEALTH_REGEN, STAT_COUNT};
+use jayzee_engine::status::stat;
+use jayzee_engine::world::EngineWorld;
 
 use super::rules::rule;
 

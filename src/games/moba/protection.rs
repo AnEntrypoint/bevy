@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::engine::replay_commands::Command;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::world::EngineWorld;
 
 use super::rules::MobaRules;
 
@@ -143,7 +143,7 @@ fn fountain_heal(rules: &mut MobaRules, w: &EngineWorld) {
             None
         };
         for u in 0..w.n {
-            if w.alive[u] == 0 || w.player[u] != p || crate::engine::combat::strike::is_structure(w, u) {
+            if w.alive[u] == 0 || w.player[u] != p || jayzee_engine::combat::strike::is_structure(w, u) {
                 continue;
             }
             let hp = i64::from(w.hp[u]);

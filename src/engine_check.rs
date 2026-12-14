@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use crate::engine::adapter::load_native;
-use crate::engine::replay_commands::decode_command_line;
-use crate::engine::bots::Bots;
-use crate::engine::replay::Recording;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::adapter::load_native;
+use jayzee_engine::replay_commands::decode_command_line;
+use jayzee_engine::bots::Bots;
+use jayzee_engine::replay::Recording;
+use jayzee_engine::world::EngineWorld;
 use crate::shell::lobby::{Action, Lobby};
 use crate::shell::rules::host_bot_orders;
 use crate::shell::seam::Engine;
@@ -67,7 +67,7 @@ pub fn parse_oracle(text: &str) -> Result<BTreeMap<u32, u64>, String> {
     Ok(rows)
 }
 
-fn apply_due(world: &mut EngineWorld, now: u32, commands: &mut std::iter::Peekable<std::slice::Iter<'_, crate::engine::replay::Command>>) -> Result<(), String> {
+fn apply_due(world: &mut EngineWorld, now: u32, commands: &mut std::iter::Peekable<std::slice::Iter<'_, jayzee_engine::replay::Command>>) -> Result<(), String> {
     while let Some(cmd) = commands.peek() {
         if cmd.tick < now {
             return Err(format!("command at tick {} arrived after tick {now}", cmd.tick));
@@ -133,12 +133,12 @@ pub fn run_bot_match(ticks: u32) -> Result<BotMatch, String> {
     lobby.act(1, Action::FillBots).map_err(|e| e.to_owned())?;
     lobby.act(1, Action::Start).map_err(|e| e.to_owned())?;
     let bot_seats = lobby.bot_seats();
-    let mut hooks = crate::engine::native_hooks::NativeHooks;
+    let mut hooks = jayzee_engine::native_hooks::NativeHooks;
     let mut taken: Vec<&'static str> = Vec::new();
     for &seat in &bot_seats {
-        let Some(hero) = crate::engine::draft::random_free_hero(&mut world, &taken) else { break };
+        let Some(hero) = jayzee_engine::draft::random_free_hero(&mut world, &taken) else { break };
         taken.push(hero);
-        crate::engine::draft::seat_pick(&mut world, &mut hooks, seat, hero);
+        jayzee_engine::draft::seat_pick(&mut world, &mut hooks, seat, hero);
     }
     let mut bots = Bots::default();
     bots.sync(&bot_seats);

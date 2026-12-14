@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use crate::engine::adapter::{apply_replay_command, load_native};
-use crate::engine::hash::state_hash;
-use crate::engine::replay::Recording;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::adapter::{apply_replay_command, load_native};
+use jayzee_engine::hash::state_hash;
+use jayzee_engine::replay::Recording;
+use jayzee_engine::world::EngineWorld;
 use crate::shell::seam::Engine;
 
 use super::rules::MobaRules;
@@ -44,7 +44,7 @@ pub struct Report {
 fn dump_trace(world: &EngineWorld, tick: u32) {
     let Ok(dir) = std::env::var("MOBA_TRACE_DIR") else { return };
     let mut out = String::new();
-    for (label, bytes) in crate::engine::hash::state_hash_trace(world) {
+    for (label, bytes) in jayzee_engine::hash::state_hash_trace(world) {
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         out.push_str(&format!("{label}\t{hex}\n"));
     }
@@ -99,7 +99,7 @@ pub fn run(pack: &Pack) -> Result<Report, String> {
                     if unit < world.n && report.armour_notes.len() < 12 {
                         let name = usize::try_from(world.type_of[unit]).ok().and_then(|k| world.cat.units.get(k)).map(|d| world.cat.name(d.name).to_owned()).unwrap_or_default();
                         let attr = world.attributed.kind_def(world.type_of[unit]).map_or(0, |d| d.armor);
-                        report.armour_notes.push(format!("unit {unit} {name} player {} base armor {} S_ARMOR {} S_ARMOR_X100 {} attr armor {} issued {text}", world.player[unit], world.armor[unit], crate::engine::status::stat(&world, unit, crate::engine::spell::S_ARMOR), crate::engine::status::stat(&world, unit, crate::engine::spell::S_ARMOR_X100), attr));
+                        report.armour_notes.push(format!("unit {unit} {name} player {} base armor {} S_ARMOR {} S_ARMOR_X100 {} attr armor {} issued {text}", world.player[unit], world.armor[unit], jayzee_engine::status::stat(&world, unit, jayzee_engine::spell::S_ARMOR), jayzee_engine::status::stat(&world, unit, jayzee_engine::spell::S_ARMOR_X100), attr));
                     }
                 }
             }
@@ -167,9 +167,9 @@ mod mirror_tests {
     use std::collections::BTreeMap;
 
     use super::{MOBA, MobaRules};
-    use crate::engine::adapter::{apply_replay_command, load_native};
-    use crate::engine::avian_mirror::{Agreement, AvianMirror};
-    use crate::engine::replay::Recording;
+    use jayzee_engine::adapter::{apply_replay_command, load_native};
+    use jayzee_engine::avian_mirror::{Agreement, AvianMirror};
+    use jayzee_engine::replay::Recording;
     use crate::shell::seam::Engine;
 
     const INPUT_CODES: [&str; 6] = ["ui", "ta", "tg", "tm", "sg", "sw"];

@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 
 use super::lobby::{Action, Lobby, CHAT_PHRASES, OFFERS};
-use crate::engine::draft_data::HEROES;
+use jayzee_engine::draft_data::HEROES;
 use super::plugin::LOCAL_PEER;
 use super::plugin::{AppState, HashCheck};
 use super::seam::{EngineHandle, MAX_SEATS, SeatKind};

@@ -4,9 +4,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 use super::seam::{EngineHandle, Terrain};
-use crate::engine::ground_splat::{self, ControlMap, Layer};
-use crate::engine::grid::Grid;
-use crate::engine::heightfield::Heightfield;
+use jayzee_engine::ground_splat::{self, ControlMap, Layer};
+use jayzee_engine::grid::Grid;
+use jayzee_engine::heightfield::Heightfield;
 
 pub const GROUND_RES: usize = 16;
 pub const GROUND_UV_PER_CELL: f64 = 0.25;

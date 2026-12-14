@@ -10,7 +10,7 @@ use super::controls::{self, Selection};
 use super::hud::SelectionText;
 use super::plugin::{AppState, Outbox};
 use super::seam::{Engine, EngineHandle, MAX_SEATS, Terrain, UnitView};
-use crate::engine::fixed::{from_int, ONE};
+use jayzee_engine::fixed::{from_int, ONE};
 use crate::net::frames::WireOrder;
 
 pub const MAP: [f32; 4] = [340.0, 16.0, 924.0, 688.0];
@@ -127,7 +127,7 @@ pub fn inside_map(b: [f32; 4], p: Vec2) -> bool {
 
 pub fn walkable_near(t: &Terrain, cx: i32, cy: i32) -> Option<(i32, i32)> {
     let open = |x: i32, y: i32| {
-        x >= 0 && y >= 0 && (x as usize) < t.w && (y as usize) < t.h && t.flags.get(y as usize * t.w + x as usize).copied().unwrap_or(0) & crate::engine::grid::SOLID == 0
+        x >= 0 && y >= 0 && (x as usize) < t.w && (y as usize) < t.h && t.flags.get(y as usize * t.w + x as usize).copied().unwrap_or(0) & jayzee_engine::grid::SOLID == 0
     };
     for r in 0..=6i32 {
         for dy in -r..=r {
@@ -142,7 +142,7 @@ pub fn walkable_near(t: &Terrain, cx: i32, cy: i32) -> Option<(i32, i32)> {
 }
 
 pub fn nearest_reachable(t: &Terrain, from: (i32, i32), target: (i32, i32)) -> Option<(i32, i32)> {
-    let open = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < t.w && (y as usize) < t.h && t.flags.get(y as usize * t.w + x as usize).copied().unwrap_or(0) & crate::engine::grid::SOLID == 0;
+    let open = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < t.w && (y as usize) < t.h && t.flags.get(y as usize * t.w + x as usize).copied().unwrap_or(0) & jayzee_engine::grid::SOLID == 0;
     if !open(from.0, from.1) {
         return None;
     }
@@ -175,7 +175,7 @@ pub fn cell_centre_fixed(cell: (i32, i32)) -> (i32, i32) {
 }
 
 pub fn open_path(t: &Terrain, from: (i32, i32), to: (i32, i32)) -> Option<Vec<(i32, i32)>> {
-    let open = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < t.w && (y as usize) < t.h && t.flags.get(y as usize * t.w + x as usize).copied().unwrap_or(0) & crate::engine::grid::SOLID == 0;
+    let open = |x: i32, y: i32| x >= 0 && y >= 0 && (x as usize) < t.w && (y as usize) < t.h && t.flags.get(y as usize * t.w + x as usize).copied().unwrap_or(0) & jayzee_engine::grid::SOLID == 0;
     if !open(from.0, from.1) || !open(to.0, to.1) {
         return None;
     }
@@ -220,7 +220,7 @@ fn player_color(seat: u8, player: u8) -> Color {
 fn draft_on_start(mut engine: ResMut<EngineHandle>, lobby: Res<super::lobby::Lobby>) {
     if lobby.assigned.iter().any(|&code| code != 0) {
         for (seat, &code) in lobby.assigned.iter().enumerate() {
-            if let Some(hero) = code.checked_sub(1).and_then(|index| crate::engine::draft_data::HEROES.get(usize::from(index))) {
+            if let Some(hero) = code.checked_sub(1).and_then(|index| jayzee_engine::draft_data::HEROES.get(usize::from(index))) {
                 engine.0.seat_hero(seat as u8, hero);
             }
         }
@@ -253,7 +253,7 @@ pub fn terrain_image(t: &Terrain) -> Image {
         let flag = t.flags.get(i).copied().unwrap_or(0);
         let height = t.heights.get(i).copied().unwrap_or(0);
         let shade = 70 + (u16::from(height) * 110 / 255) as u8;
-        let rgb = if flag & crate::engine::grid::SOLID != 0 { [36, 38, 46] } else { [shade / 2, shade, shade / 3] };
+        let rgb = if flag & jayzee_engine::grid::SOLID != 0 { [36, 38, 46] } else { [shade / 2, shade, shade / 3] };
         data.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
     }
     let mut image = Image::new(

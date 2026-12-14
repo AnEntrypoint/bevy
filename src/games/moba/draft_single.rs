@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use crate::engine::combat::credit::rand_below;
-use crate::engine::draft_data::HEROES;
+use jayzee_engine::combat::credit::rand_below;
+use jayzee_engine::draft_data::HEROES;
 
 pub const SD_WINDOW_TICKS: i64 = 120 * 16;
 pub const HALF: usize = 5;

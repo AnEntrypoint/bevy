@@ -6,8 +6,8 @@ pub mod script;
 #[cfg(test)]
 mod witness;
 
-use crate::engine::adapter::load_native;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::adapter::load_native;
+use jayzee_engine::world::EngineWorld;
 use crate::shell::seam::Engine;
 use bevy::prelude::*;
 use std::path::{Path, PathBuf};

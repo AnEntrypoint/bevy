@@ -1,4 +1,4 @@
-use crate::engine::combat::credit::rand_below;
+use jayzee_engine::combat::credit::rand_below;
 use crate::games::moba::draft_captains::captain_seat;
 
 pub const STANDARD_TURNS: [usize; 10] = [1, 1, 1, 1, 1, 2, 2, 2, 2, 1];

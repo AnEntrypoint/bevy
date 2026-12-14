@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::engine::bots::BotWorld;
-use crate::engine::replay_commands::Command;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::bots::BotWorld;
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::world::EngineWorld;
 
 use super::{camps, chase, clock, early_speed, item_forms, march, protection, targeting, unit_rules, waves, hero_stats, xp_share};
 

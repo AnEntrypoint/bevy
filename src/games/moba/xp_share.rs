@@ -1,8 +1,8 @@
-use crate::engine::attributes::{deny_xp_pct, xp_bounty};
-use crate::engine::bots::BotWorld;
-use crate::engine::combat::targeting::hostile;
-use crate::engine::timed_life::is_summoned;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::attributes::{deny_xp_pct, xp_bounty};
+use jayzee_engine::bots::BotWorld;
+use jayzee_engine::combat::targeting::hostile;
+use jayzee_engine::timed_life::is_summoned;
+use jayzee_engine::world::EngineWorld;
 
 const NEUTRAL: u8 = 255;
 const XP_RADIUS_MILLI: i64 = 20703;

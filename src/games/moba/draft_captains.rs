@@ -1,4 +1,4 @@
-use crate::engine::combat::credit::rand_below;
+use jayzee_engine::combat::credit::rand_below;
 
 pub const HALF: usize = 5;
 const STEPS: [(Kind, char); 20] = [

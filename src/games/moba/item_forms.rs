@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 
-use crate::engine::bots::BotWorld;
-use crate::engine::combat::strike::is_structure;
-use crate::engine::ground::push_ground;
-use crate::engine::combat::targeting::hostile;
-use crate::engine::inventory::{item_def, INV_SLOTS};
-use crate::engine::replay_commands::Command;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::bots::BotWorld;
+use jayzee_engine::combat::strike::is_structure;
+use jayzee_engine::ground::push_ground;
+use jayzee_engine::combat::targeting::hostile;
+use jayzee_engine::inventory::{item_def, INV_SLOTS};
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::world::EngineWorld;
 
 use super::rules::{MobaRules, TICKS_PER_SECOND};
 use super::targeting::can_strike_pair;
@@ -356,7 +356,7 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::adapter::load_native;
+    use jayzee_engine::adapter::load_native;
     use crate::shell::seam::Engine;
 
     const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");

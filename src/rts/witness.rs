@@ -1,5 +1,5 @@
 use super::{advance, load_image, native_hashes, script, unit_alive, unit_position, unit_visible_to, Order, RtsHashes, RtsOrders, RtsSimPlugin};
-use crate::engine::fixed::{from_int, ONE};
+use jayzee_engine::fixed::{from_int, ONE};
 use crate::shell::seam::Engine;
 use bevy::prelude::*;
 use std::path::{Path, PathBuf};

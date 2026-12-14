@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 
-use crate::engine::acquire::acquire_of;
-use crate::engine::aggro::aggro_target;
-use crate::engine::chase::chase_get;
-use crate::engine::combat::strike::{dist2, is_structure};
-use crate::engine::combat::targeting::{can_target, hostile};
-use crate::engine::fixed::from_milli;
-use crate::engine::native_hooks::{unit_detected, visible_to};
-use crate::engine::orders::{ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_MOVE, ORDER_STOP};
-use crate::engine::replay_commands::Command;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::acquire::acquire_of;
+use jayzee_engine::aggro::aggro_target;
+use jayzee_engine::chase::chase_get;
+use jayzee_engine::combat::strike::{dist2, is_structure};
+use jayzee_engine::combat::targeting::{can_target, hostile};
+use jayzee_engine::fixed::from_milli;
+use jayzee_engine::native_hooks::{unit_detected, visible_to};
+use jayzee_engine::orders::{ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_MOVE, ORDER_STOP};
+use jayzee_engine::replay_commands::Command;
+use jayzee_engine::world::EngineWorld;
 
 use super::rules::MobaRules;
 

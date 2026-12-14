@@ -1,5 +1,5 @@
-use crate::engine::data::types::Unit;
-use crate::engine::world::EngineWorld;
+use jayzee_engine::data::types::Unit;
+use jayzee_engine::world::EngineWorld;
 
 pub struct Info {
     pub index: usize,

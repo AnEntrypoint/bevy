@@ -1,5 +1,5 @@
 use super::{advance, unit_alive, unit_position, unit_visible_to, Order};
-use crate::engine::world::EngineWorld;
+use jayzee_engine::world::EngineWorld;
 use crate::shell::seam::Engine;
 use serde::{Deserialize, Serialize};
 
@@ -128,7 +128,7 @@ impl Mirror {
 mod tests {
     use super::*;
     use crate::rts::load_image;
-    use crate::engine::fixed::from_int;
+    use jayzee_engine::fixed::from_int;
     use std::path::Path;
 
     const IMAGE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/rts/duel-routes.osdt");
