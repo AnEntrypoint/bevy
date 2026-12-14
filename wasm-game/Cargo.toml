@@ -11,7 +11,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-bevy = { version = "0.20.1", default-features = false, features = ["bevy_log", "bevy_asset", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_window", "bevy_winit", "bevy_ui", "bevy_text", "bevy_color", "std", "async_executor", "web", "webgl2", "default_font"] }
+bevy = { version = "0.20.1", default-features = false, features = ["bevy_log", "bevy_asset", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_window", "bevy_winit", "bevy_ui", "bevy_text", "bevy_color", "std", "async_executor", "web", "webgl2", "jpeg", "default_font"] }
 wasm-bindgen = "=0.2.129"
 bevy_jayzee = { package = "bevy-jayzee", path = "..", default-features = false }
 

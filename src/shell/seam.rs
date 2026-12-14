@@ -89,6 +89,8 @@ pub struct Terrain {
     pub h: usize,
     pub flags: Vec<u8>,
     pub heights: Vec<u8>,
+    pub tiles: Vec<u8>,
+    pub height_step: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -68,7 +68,9 @@ impl Plugin for MatchViewPlugin {
             .init_resource::<Press>()
             .init_resource::<Outcome>()
             .init_resource::<LocalSeat>()
+            .add_systems(Startup, super::ground::load_textures)
             .add_systems(OnEnter(AppState::Match), (draft_on_start, spawn_terrain).chain())
+            .add_systems(Update, super::ground::bake_terrain.run_if(resource_exists::<super::ground::TerrainImage>).run_if(in_state(AppState::Match)))
             .add_systems(OnExit(AppState::Match), despawn_map)
             .add_systems(OnEnter(AppState::Over), spawn_banner)
             .add_systems(
@@ -227,6 +229,7 @@ fn spawn_terrain(mut commands: Commands, engine: Res<EngineHandle>, mut images: 
         return;
     }
     let handle = images.add(terrain_image(&terrain));
+    commands.insert_resource(super::ground::TerrainImage { handle: handle.clone(), baked: false });
     let r = board(bounds.0);
     commands.spawn((
         MapTerrain,

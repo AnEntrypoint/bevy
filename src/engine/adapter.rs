@@ -81,7 +81,7 @@ impl Engine for EngineWorld {
     }
 
     fn terrain(&self) -> Terrain {
-        Terrain { w: self.grid.w, h: self.grid.h, flags: self.grid.flags.clone(), heights: self.grid.heights.clone() }
+        Terrain { w: self.grid.w, h: self.grid.h, flags: self.grid.flags.clone(), heights: self.grid.heights.clone(), tiles: self.grid.tiles.clone(), height_step: self.grid.height_step }
     }
 
     fn view(&self, player: PlayerId) -> Vec<UnitView> {

@@ -325,6 +325,16 @@ pub fn blend_weights(g: [f64; 3], d: [f64; 3]) -> [f64; 3] {
     }
 }
 
+pub fn sun_diffuse(normal: [f64; 3]) -> f64 {
+    let light = [0.4, 1.0, 0.6];
+    let length = light.iter().map(|v| v * v).sum::<f64>().sqrt();
+    ((normal[0] * light[0] + normal[1] * light[1] + normal[2] * light[2]) / length).max(0.0)
+}
+
+pub fn slope_factor(diffuse: f64) -> f64 {
+    (SHADE[0] + SHADE[1] * diffuse) / (SHADE[0] + SHADE[1] * SUN_UP)
+}
+
 pub fn rock_share(cliff: f64, d_rock: f64) -> f64 {
     smooth_step(ROCK_LO, ROCK_HI, cliff + (d_rock - 0.5) * ROCK_DISP_SCALE)
 }
@@ -460,6 +470,13 @@ mod blend_tests {
         let blend = blend_weights([0.5, 0.5, 0.0], [0.2, 0.8, 0.5]);
         assert!(blend[1] > blend[0], "dirt raised by displacement wins: {blend:?}");
         assert!((blend.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_flat_ground_has_no_slope_factor_and_the_sun_side_is_brighter() {
+        assert!((slope_factor(sun_diffuse([0.0, 1.0, 0.0])) - 1.0).abs() < 1e-4);
+        assert!(slope_factor(0.0) < 1.0);
+        assert_eq!(sun_diffuse([-1.0, 0.0, 0.0]), 0.0);
     }
 
     #[test]
