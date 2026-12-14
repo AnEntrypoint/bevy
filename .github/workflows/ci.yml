@@ -60,9 +60,10 @@ jobs:
           SCENARIO: production-routes
           TRACE_OUT: ${{ github.workspace }}/production-start-trace.tsv
         run: |
-          cargo test --lib write_the_bevy_start_trace -- --ignored \
+          cargo test --lib write_the_bevy_start_trace \
             --config 'profile.dev.opt-level=0' --config 'profile.dev.debug=0' \
-            --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package."*".debug=0'
+            --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package."*".debug=0' \
+            -- --ignored
       - uses: actions/upload-artifact@v4
         with:
           name: production-start-trace
