@@ -260,3 +260,34 @@ jobs:
           workspaces: wasm-viewer
       - name: Check the wasm viewer (planet poses and the pose driver)
         run: cargo check --manifest-path wasm-viewer/Cargo.toml --target wasm32-unknown-unknown --locked
+
+  duel-witness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      OSCRAFT_DIR: ${{ github.workspace }}/oscraft
+      RUSTFLAGS: "-C target-cpu=x86-64-v2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: lanmower/oscraft
+          ref: 51d2baec366f6fce2b18636acf68c04d48918874
+          path: oscraft
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: duel-witness-portable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: System libraries for Bevy
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Duel witness, tick time, and oscraft trace comparison
+        run: bash scripts/duel-witness.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: duel-witness
+          path: target/duel
+          retention-days: 7

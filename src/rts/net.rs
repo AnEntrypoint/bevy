@@ -67,11 +67,17 @@ pub fn next_message(world: &EngineWorld, previous: &mut Vec<UnitState>, viewer: 
     message
 }
 
-pub fn server_stream(mut world: EngineWorld, orders: &[(u32, OrderWire)], ticks: u32, viewer: Option<u8>) -> Vec<RtsMessage> {
+pub fn server_stream(world: EngineWorld, orders: &[(u32, OrderWire)], ticks: u32, viewer: Option<u8>) -> Vec<RtsMessage> {
+    server_stream_timed(world, orders, ticks, viewer).0
+}
+
+pub fn server_stream_timed(mut world: EngineWorld, orders: &[(u32, OrderWire)], ticks: u32, viewer: Option<u8>) -> (Vec<RtsMessage>, Vec<f64>) {
     let mut previous: Vec<UnitState> = Vec::new();
     let mut next = 0;
     let mut messages = Vec::new();
+    let mut tick_ms = Vec::with_capacity(ticks as usize);
     for _ in 0..ticks {
+        let started = std::time::Instant::now();
         let tick = Engine::tick_number(&world);
         let mut due = Vec::new();
         while next < orders.len() && orders[next].0 <= tick {
@@ -84,8 +90,9 @@ pub fn server_stream(mut world: EngineWorld, orders: &[(u32, OrderWire)], ticks:
         }
         advance(&mut world);
         messages.push(next_message(&world, &mut previous, viewer));
+        tick_ms.push(started.elapsed().as_secs_f64() * 1000.0);
     }
-    messages
+    (messages, tick_ms)
 }
 
 #[derive(Default)]
@@ -197,11 +204,17 @@ mod bytes {
                 (tick, wire)
             })
             .collect();
-        let started = std::time::Instant::now();
-        let messages = server_stream(load_image(Path::new(IMAGE), Path::new(crate::rts::RULES)), &orders, TICKS, Some(0));
-        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-        let per_tick = elapsed / f64::from(TICKS);
+        let (messages, tick_ms) = server_stream_timed(load_image(Path::new(IMAGE), Path::new(crate::rts::RULES)), &orders, TICKS, Some(0));
+        let per_tick = tick_ms.iter().sum::<f64>() / f64::from(TICKS);
         eprintln!("S5_TICK_MS {:.4} per tick over {} ticks, {} messages (player 0 view, sim plus encoding)", per_tick, TICKS, messages.len());
+        let mut slowest: Vec<(usize, f64)> = tick_ms.iter().copied().enumerate().collect();
+        slowest.sort_by(|a, b| b.1.total_cmp(&a.1));
+        for (tick, ms) in slowest.iter().take(3) {
+            eprintln!("S5_TICK_SPIKE tick {tick} {ms:.3} ms");
+        }
+        if let Some(ms) = tick_ms.get(188) {
+            eprintln!("S5_TICK_188 {ms:.3} ms");
+        }
         assert!(messages.len() >= TICKS as usize);
         assert!(per_tick < TICK_BUDGET_MS, "server tick {per_tick:.2} ms is over the {TICK_BUDGET_MS} ms budget");
     }
