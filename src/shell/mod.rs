@@ -7,3 +7,5 @@ pub mod match_view;
 pub mod plugin;
 pub mod rules;
 pub use jayzee_engine::seam;
+pub mod editor;
+pub mod editor_view;

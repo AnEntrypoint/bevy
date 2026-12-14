@@ -117,6 +117,7 @@ impl Plugin for ShellPlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<AppState>()
             .init_resource::<Outbox>()
+            .init_resource::<super::editor_view::Editor>()
             .init_resource::<HashCheck>()
             .init_resource::<Selection>()
             .init_resource::<SimPaused>()
@@ -126,6 +127,7 @@ impl Plugin for ShellPlugin {
             .init_resource::<LobbyNet>()
             .add_systems(Update, lobby_net.run_if(in_state(AppState::Lobby)))
             .add_systems(Update, super::draft::drive_draft.run_if(in_state(AppState::Lobby)))
+            .add_systems(Update, (super::editor_view::editor_toggle, super::editor_view::editor_input).run_if(in_state(AppState::Lobby)))
             .add_systems(Update, super::bots_link::sync_bots)
             .add_systems(FixedUpdate, match_tick.run_if(in_state(AppState::Match)));
     }
