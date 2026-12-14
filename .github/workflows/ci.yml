@@ -42,6 +42,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: System libraries for Bevy
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Production oracle (investigation, ignored test)
+        continue-on-error: true
+        env:
+          RUSTFLAGS: ""
+          CARGO_INCREMENTAL: "0"
+        run: cargo test --lib production_routes_match -- --ignored --nocapture 2>&1 | tail -40
       - name: Library tests
         env:
           RUSTFLAGS: ""
