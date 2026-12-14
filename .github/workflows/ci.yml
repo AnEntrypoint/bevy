@@ -251,6 +251,7 @@ jobs:
     timeout-minutes: 120
     env:
       OSCRAFT_DIR: ${{ github.workspace }}/oscraft
+      RUSTFLAGS: "-C target-cpu=x86-64-v2"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -261,7 +262,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: duel-witness
+          shared-key: duel-witness-portable
       - uses: actions/setup-node@v4
         with:
           node-version: 24
