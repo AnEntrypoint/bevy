@@ -20,12 +20,14 @@ if true; then
   cargo test --bin bevy-jayzee duel_routes_server_tick_time -- --nocapture > "$D/tick-time.txt" 2>&1
   tick_rc=$?
   echo TICK_TIME_RC $tick_rc
-  if [ $tick_rc -ne 0 ]; then tail -60 "$D/tick-time.txt"; fi
-    grep S5_TICK_MS "$D/tick-time.txt"
+  if [ $tick_rc -ne 0 ]; then tail -60 "$D/tick-time.txt"; rc_all=$tick_rc; fi
+  grep S5_TICK_MS "$D/tick-time.txt" || true
   cd "$OSCRAFT/rust" || exit 1
   for s in 0 1 2; do
     CARGO_TARGET_DIR="$D/target-sim" TRACE_STEPS=$s TRACE_OUT="$D/sim-trace-$s.txt" timeout 900 cargo test -q -p replay --test mod_hosted_start_trace -- --ignored > "$D/sim-trace-$s.log" 2>&1
-    echo SIM_TRACE_${s}_RC $?
+    sim_rc=$?
+    echo SIM_TRACE_${s}_RC $sim_rc
+    if [ $sim_rc -ne 0 ]; then rc_all=$sim_rc; fi
   done
   cd "$ROOT" || exit 1
   node scripts/compare-traces.mjs "$D/bevy-trace-0.txt" "$D/sim-trace-0.txt" "$D/bevy-trace-1.txt" "$D/sim-trace-1.txt" "$D/bevy-trace-2.txt" "$D/sim-trace-2.txt"
