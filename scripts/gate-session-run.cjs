@@ -153,6 +153,8 @@ return 'RESULT started';
     const r = exec(s, poll("() => document.getElementById('app-status')?.dataset.appReady === 'true'", 'APP'));
     if (r.includes('APP_READY')) break;
   }
+  const delayRounds = Math.ceil(Number(process.env.TRACE_DELAY_S || 0) / 8);
+  for (let i = 0; i < delayRounds; i++) exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT delay';`);
   exec(s, `
 state.trace = [];
 state.traceDone = false;
