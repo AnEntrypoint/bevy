@@ -83,6 +83,7 @@ return 'RESULT started';
   const res = exec(s, `
 const adapter = await state.page.evaluate(async () => { if (!navigator.gpu) return { error: 'no navigator.gpu' }; const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); if (!a) return { error: 'requestAdapter null' }; const i = a.info ?? {}; return { vendor: i.vendor ?? '', architecture: i.architecture ?? '', device: i.device ?? '' }; }).catch(e => ({ error: e.message }));
 await state.page.addStyleTag({ content: 'body *:not(canvas){visibility:hidden !important} canvas{visibility:visible !important}' });
+await state.page.evaluate(() => { const a = window.__timeOfDayApi; if (a) { a.setPaused(true); a.setFraction(0.3); } });
 await state.page.screenshot({ path: ${JSON.stringify(shot)} });
 return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter });
 `);
