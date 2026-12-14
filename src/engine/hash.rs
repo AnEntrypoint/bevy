@@ -24,34 +24,53 @@ impl Fnv {
         if let Some(t) = self.trace.as_mut() {
             t.push((self.label.clone(), b.to_vec()));
         }
-        for &x in b {
-            self.h = (self.h ^ u64::from(x)).wrapping_mul(0x0000_0100_0000_01b3);
-        }
+        self.h = mix(self.h, b);
     }
 
     fn i32s(&mut self, v: &[i32]) {
-        for x in v {
-            self.bytes(&x.to_le_bytes());
+        if self.trace.is_some() {
+            for x in v {
+                self.bytes(&x.to_le_bytes());
+            }
+        } else {
+            self.h = v.iter().fold(self.h, |h, x| mix(h, &x.to_le_bytes()));
         }
     }
 
     fn u32s(&mut self, v: &[u32]) {
-        for x in v {
-            self.bytes(&x.to_le_bytes());
+        if self.trace.is_some() {
+            for x in v {
+                self.bytes(&x.to_le_bytes());
+            }
+        } else {
+            self.h = v.iter().fold(self.h, |h, x| mix(h, &x.to_le_bytes()));
         }
     }
 
     fn u64s(&mut self, v: &[u64]) {
-        for x in v {
-            self.bytes(&x.to_le_bytes());
+        if self.trace.is_some() {
+            for x in v {
+                self.bytes(&x.to_le_bytes());
+            }
+        } else {
+            self.h = v.iter().fold(self.h, |h, x| mix(h, &x.to_le_bytes()));
         }
     }
 
     fn u16s(&mut self, v: &[u16]) {
-        for x in v {
-            self.bytes(&x.to_le_bytes());
+        if self.trace.is_some() {
+            for x in v {
+                self.bytes(&x.to_le_bytes());
+            }
+        } else {
+            self.h = v.iter().fold(self.h, |h, x| mix(h, &x.to_le_bytes()));
         }
     }
+}
+
+#[inline(always)]
+fn mix(h: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(h, |h, &x| (h ^ u64::from(x)).wrapping_mul(0x0000_0100_0000_01b3))
 }
 
 fn hash_list(h: &mut Fnv, v: &[u32]) {
