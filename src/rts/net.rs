@@ -1,6 +1,6 @@
 use super::{advance, unit_alive, unit_position, unit_visible_to, Order};
 use jayzee_engine::world::EngineWorld;
-use crate::shell::seam::Engine;
+use bevy_jayzee::shell::seam::Engine;
 use serde::{Deserialize, Serialize};
 
 pub const SNAPSHOT_EVERY: u32 = 20;

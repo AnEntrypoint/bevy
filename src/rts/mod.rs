@@ -8,7 +8,7 @@ mod witness;
 
 use jayzee_engine::adapter::load_native;
 use jayzee_engine::world::EngineWorld;
-use crate::shell::seam::Engine;
+use bevy_jayzee::shell::seam::Engine;
 use bevy::prelude::*;
 use std::path::{Path, PathBuf};
 
