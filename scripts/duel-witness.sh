@@ -31,7 +31,8 @@ if true; then
   done
   cd "$ROOT" || exit 1
   node scripts/compare-traces.mjs "$D/bevy-trace-0.txt" "$D/sim-trace-0.txt" "$D/bevy-trace-1.txt" "$D/sim-trace-1.txt" "$D/bevy-trace-2.txt" "$D/sim-trace-2.txt"
-  rc_all=$?
-  echo COMPARE_RC $rc_all
+  compare_rc=$?
+  echo COMPARE_RC $compare_rc
+  if [ $compare_rc -ne 0 ]; then rc_all=$compare_rc; fi
 fi
 exit $rc_all
