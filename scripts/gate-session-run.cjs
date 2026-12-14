@@ -46,6 +46,13 @@ return 'RESULT started';
     const r = exec(s, poll("() => document.getElementById('app-status')?.dataset.appReady === 'true'", 'APP'));
     if (r.includes('APP_READY')) break;
   }
+  for (let fit = 0; fit < 6; fit++) {
+    const cur = exec(s, `const d = await state.page.evaluate(() => { const c = document.querySelector('canvas'); if (!c) return null; const b = c.getBoundingClientRect(); return { w: b.width, h: b.height, vh: window.innerHeight }; }); return 'RESULT ' + JSON.stringify(d);`);
+    const d = cur.startsWith('null') || cur === 'null' ? null : JSON.parse(cur);
+    if (!d || Math.abs(d.h - 540) < 1) break;
+    exec(s, `await state.page.setViewportSize({ width: 960, height: ${'${Math.round(d.vh + (540 - d.h))}'} }); return 'RESULT fitted';`);
+    exec(s, `await new Promise(r => setTimeout(r, 1500)); return 'RESULT settled';`);
+  }
   exec(s, `await state.page.evaluate(${JSON.stringify('(' + probe.INSTALL + ')()')}); return 'RESULT installed';`);
   while (step++ < 400) {
     const r = exec(s, poll(`() => document.getElementById('app-status')?.dataset[${JSON.stringify(doneAttr)}] === 'true'`, 'DONE'));
