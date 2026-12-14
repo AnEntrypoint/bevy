@@ -91,6 +91,10 @@ fn hash_field(h: &mut Fnv, f: &Field) {
 }
 
 fn hash_pool(h: &mut Fnv, p: &Pool) {
+    if h.trace.is_some() {
+        h.bytes(&pool_bytes(p));
+        return;
+    }
     h.u64s(&[p.owner.len() as u64, p.round as u64]);
     h.u32s(&[p.tick_no]);
     h.u64s(&[p.budget as u64]);
