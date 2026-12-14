@@ -79,6 +79,7 @@ impl Plugin for HudPlugin {
             .add_systems(OnExit(AppState::Lobby), despawn_lobby)
             .add_systems(OnEnter(AppState::Match), spawn_match_hud)
             .add_systems(Update, (lobby_buttons, refresh_lobby).run_if(in_state(AppState::Lobby)))
+            .add_systems(Update, lobby_click.run_if(in_state(AppState::Lobby)))
             .add_systems(Update, refresh_match_hud.run_if(in_state(AppState::Match)));
     }
 }
@@ -131,6 +132,16 @@ fn spawn_lobby(mut commands: Commands) {
 fn despawn_lobby(mut commands: Commands, roots: Query<Entity, With<LobbyRoot>>) {
     for root in &roots {
         commands.entity(root).despawn();
+    }
+}
+
+fn lobby_click(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    buttons: Query<&Interaction, (Changed<Interaction>, Or<(With<FillButton>, With<StartButton>, With<ModeButton>, With<PickButton>, With<RemoveBotButton>)>)>,
+) {
+    if buttons.iter().any(|interaction| *interaction == Interaction::Pressed) {
+        commands.spawn((AudioPlayer(assets.load("sounds/ui_click.ogg")), PlaybackSettings::DESPAWN));
     }
 }
 
