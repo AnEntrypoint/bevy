@@ -9,7 +9,11 @@ rc_all=0
 cargo build --bin bevy-jayzee > "$D/build.log" 2>&1
 build_rc=$?
 echo BUILD_RC $build_rc
-if [ $build_rc -eq 0 ]; then
+if [ $build_rc -ne 0 ]; then
+  tail -80 "$D/build.log"
+  exit 1
+fi
+if true; then
   DUEL_TRACE_DIR=$D timeout 900 ./target/debug/bevy-jayzee duel-routes > "$D/witness.txt" 2>&1
   echo WITNESS_RC $?
   cat "$D/witness.txt"
