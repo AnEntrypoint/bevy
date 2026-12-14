@@ -155,6 +155,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("duel-s1") => std::process::exit(s1::run_all()),
         Some("duel-routes") => std::process::exit(bevy_jayzee::games::duel_routes::witness::run_all()),
+        Some("mapexport") => std::process::exit(bevy_jayzee::osdt_data::cli(args.get(1..).unwrap_or(&[]))),
         Some("moba-witness") => std::process::exit(bevy_jayzee::games::moba::witness::run_all()),
         Some("bota-witness") => std::process::exit(bevy_jayzee::games::moba::witness::run_bota_all()),
         Some("mapgen") => {
