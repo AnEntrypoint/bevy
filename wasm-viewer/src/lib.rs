@@ -3,6 +3,7 @@
 use bevy::asset::{AssetMetaCheck, AssetPlugin, LoadState};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::render::renderer::RenderAdapterInfo;
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::settings::{RenderCreation, WgpuFeatures, WgpuSettings};
 use bevy::render::RenderPlugin;
@@ -139,7 +140,7 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
         .add_systems(Startup, spawn_planet_camera);
     match pose {
         Some(pose) => {
-            app.insert_resource(PoseDriver { pose, frame: None, streak: 0, flight: (query_value("pose").as_deref() == Some("flight")).then_some(0) }).add_systems(Update, drive_pose);
+            app.insert_resource(PoseDriver { pose, frame: None, streak: 0, flight: (query_value("pose").as_deref() == Some("flight")).then_some(0), shore: None }).add_systems(Update, drive_pose);
         }
         None => {
             app.add_systems(Update, globe::frame_globe_camera);
@@ -166,9 +167,11 @@ struct PoseDriver {
     frame: Option<Frame>,
     streak: usize,
     flight: Option<u32>,
+    shore: Option<planet_poses::ShoreSearch>,
 }
 
 const FLIGHT_FRAMES: u32 = 1800;
+const SHORE_SAMPLES_PER_FRAME: usize = 400;
 const FLIGHT_TOP_M: f64 = 100_000.0;
 
 fn flight_frame(radius: f64, landing_m: f64, step: u32) -> Frame {
@@ -189,10 +192,19 @@ fn drive_pose(world: &mut World) {
             Some(frame) => frame,
             None => {
                 let pose = world.resource::<PoseDriver>().pose;
-                let globe = world.resource::<GlobeWorld>();
-                let frame = pose.frame(radius, |dir| globe.planet.height(dir.to_array(), radius));
-                world.resource_mut::<PoseDriver>().frame = Some(frame.clone());
-                frame
+                let planet = world.resource::<GlobeWorld>().planet.clone();
+                let ground = |dir: DVec3| planet.height(dir.to_array(), radius);
+                if pose == Pose::Shoreline {
+                    let mut driver = world.resource_mut::<PoseDriver>();
+                    let search = driver.shore.get_or_insert_with(|| planet_poses::ShoreSearch::new(radius));
+                    let Some(frame) = search.step(&ground, SHORE_SAMPLES_PER_FRAME) else { return };
+                    driver.frame = Some(frame.clone());
+                    frame
+                } else {
+                    let frame = pose.frame(radius, ground);
+                    world.resource_mut::<PoseDriver>().frame = Some(frame.clone());
+                    frame
+                }
             }
         },
     };

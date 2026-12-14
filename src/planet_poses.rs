@@ -125,3 +125,84 @@ mod tests {
         assert!(coast(ahead) > 0.0, "the pose faces the sea, not the land");
     }
 }
+
+pub struct ShoreSearch {
+    radius: f64,
+    stage: ShoreStage,
+}
+
+enum ShoreStage {
+    Wet { next: usize, best: Option<(usize, f64)> },
+    Heading { wet: DVec3, east: DVec3, north: DVec3, heading: u32, step: usize },
+    Bisect { wet: DVec3, course: DVec3, low: f64, high: f64, left: usize },
+}
+
+impl ShoreSearch {
+    pub fn new(radius: f64) -> Self {
+        Self { radius, stage: ShoreStage::Wet { next: 0, best: None } }
+    }
+
+    pub fn step(&mut self, ground: &impl Fn(DVec3) -> f64, mut budget: usize) -> Option<Frame> {
+        while budget > 0 {
+            match &mut self.stage {
+                ShoreStage::Wet { next, best } => {
+                    if *next >= SEARCH_POINTS {
+                        let wet = fibonacci(best.expect("the search points").0);
+                        let east = DVec3::Y.cross(wet).normalize();
+                        let north = wet.cross(east);
+                        self.stage = ShoreStage::Heading { wet, east, north, heading: 0, step: 1 };
+                        continue;
+                    }
+                    let value = ground(fibonacci(*next));
+                    if best.is_none_or(|(_, v)| value < v) {
+                        *best = Some((*next, value));
+                    }
+                    *next += 1;
+                    budget -= 1;
+                }
+                ShoreStage::Heading { wet, east, north, heading, step } => {
+                    if *step >= SHORE_STEPS {
+                        *heading += 1;
+                        *step = 1;
+                        assert!(*heading < 16, "no coastline found from the deepest ocean");
+                        continue;
+                    }
+                    let angle = f64::from(*heading) * std::f64::consts::TAU / 16.0;
+                    let course = *east * angle.cos() + *north * angle.sin();
+                    let s = *step as f64 * SHORE_STEP_RAD;
+                    let along = (*wet * s.cos() + course * s.sin()).normalize();
+                    budget -= 1;
+                    if ground(along) > 0.0 {
+                        self.stage = ShoreStage::Bisect { wet: *wet, course, low: s - SHORE_STEP_RAD, high: s, left: SHORE_BISECTIONS };
+                    } else {
+                        *step += 1;
+                    }
+                }
+                ShoreStage::Bisect { wet, course, low, high, left } => {
+                    if *left == 0 {
+                        let along = (*wet * low.cos() + *course * low.sin()).normalize();
+                        let heading = (*course * low.cos() - *wet * low.sin()).normalize();
+                        return Some(shore_pose_frame(along, heading, self.radius));
+                    }
+                    let middle = (*low + *high) / 2.0;
+                    let along = (*wet * middle.cos() + *course * middle.sin()).normalize();
+                    if ground(along) > 0.0 {
+                        *high = middle;
+                    } else {
+                        *low = middle;
+                    }
+                    *left -= 1;
+                    budget -= 1;
+                }
+            }
+        }
+        None
+    }
+}
+
+fn shore_pose_frame(dir: DVec3, heading: DVec3, radius: f64) -> Frame {
+    let base = Frame::above(dir, radius, SHORE_ALTITUDE_M, SHORE_PITCH_DOWN_DEG);
+    let heading = (heading - dir * heading.dot(dir)).normalize();
+    let pitch = SHORE_PITCH_DOWN_DEG.to_radians();
+    Frame { forward: heading * pitch.cos() - dir * pitch.sin(), up: heading * pitch.sin() + dir * pitch.cos(), ..base }
+}
