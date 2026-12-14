@@ -82,11 +82,11 @@ impl BotWorld for EngineWorld {
     }
 
     fn route_len(&self, player: u8, id: u8) -> usize {
-        crate::engine::waypoints::route_len(&self.cat.routes, player, id)
+        crate::waypoints::route_len(&self.cat.routes, player, id)
     }
 
     fn route_point(&self, player: u8, id: u8, step: usize) -> (i32, i32) {
-        crate::engine::waypoints::route_point(&self.cat.routes, player, id, step)
+        crate::waypoints::route_point(&self.cat.routes, player, id, step)
     }
 
     fn hp(&self, u: usize) -> i32 {

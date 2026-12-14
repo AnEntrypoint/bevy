@@ -76,7 +76,7 @@ impl EngineWorld {
             return;
         }
         self.hp[i] = self.hp[i].saturating_add(per_tick).min(self.hp_max[i]);
-        crate::engine::inventory::touch(self, i);
+        crate::inventory::touch(self, i);
     }
 }
 

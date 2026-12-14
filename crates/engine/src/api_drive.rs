@@ -5,7 +5,7 @@ use super::refusal::Refusal;
 use super::tick;
 use super::waypoints;
 use super::world::EngineWorld;
-use crate::shell::seam::{Order, ACT_ATTACK, ACT_BUY, ACT_CAST, ACT_ITEM, ACT_ITEM_POINT, ACT_SKILL, ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_MOVE, ORDER_STOP};
+use crate::seam::{Order, ACT_ATTACK, ACT_BUY, ACT_CAST, ACT_ITEM, ACT_ITEM_POINT, ACT_SKILL, ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_MOVE, ORDER_STOP};
 
 fn index_of(value: i32, what: &str) -> Result<usize, String> {
     usize::try_from(value).map_err(|_| format!("{what} {value} is negative"))
@@ -94,7 +94,7 @@ impl EngineWorld {
     pub fn set_strike_target_now(&mut self, i: usize, target: i32) -> Result<(), &'static str> {
         issue::set_strike_target(self, i, target)?;
         if self.alive[i] != 0 && self.channel_left[i] == 0 && self.cooldown[i] == 0 {
-            let walking = crate::engine::movement_step::walking(self, i);
+            let walking = crate::movement_step::walking(self, i);
             issue::attack(self, &mut NativeHooks, i, walking);
         }
         Ok(())

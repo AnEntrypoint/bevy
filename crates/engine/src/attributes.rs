@@ -339,7 +339,7 @@ impl Counters {
 mod tests {
     use super::*;
 
-    const RULES: &str = include_str!("../../testdata/duel-routes/attr_rules.txt");
+    const RULES: &str = include_str!("../../../testdata/duel-routes/attr_rules.txt");
 
     #[test]
     fn the_committed_rules_parse_and_set_the_scalars() {

@@ -2,7 +2,7 @@ use super::bots::Bots;
 use super::fixed;
 use super::data::reader;
 use super::world::EngineWorld;
-use crate::shell::seam::{bot_orders_from, Engine, Order, PlayerId, Terrain, UnitView};
+use crate::seam::{bot_orders_from, Engine, Order, PlayerId, Terrain, UnitView};
 
 pub fn load_native(image: &[u8], rules: &str, max_units: usize) -> Result<EngineWorld, String> {
     let (cat, grid) = reader::parse(image).map_err(|e| format!("load: {e:?}"))?;
@@ -42,12 +42,12 @@ impl Engine for EngineWorld {
         self.player.get(unit as usize).copied()
     }
 
-    fn order_of(&self, unit: u32) -> Option<crate::shell::seam::OrderState> {
+    fn order_of(&self, unit: u32) -> Option<crate::seam::OrderState> {
         let i = unit as usize;
         if i >= self.n {
             return None;
         }
-        Some(crate::shell::seam::OrderState {
+        Some(crate::seam::OrderState {
             kind: self.order_kind[i],
             tx: fixed::to_int(self.tgt_x[i]),
             ty: fixed::to_int(self.tgt_y[i]),
@@ -58,17 +58,17 @@ impl Engine for EngineWorld {
     }
 
     fn seat_hero(&mut self, seat: PlayerId, hero: &str) -> bool {
-        let mut hooks = crate::engine::native_hooks::NativeHooks;
-        crate::engine::draft::seat_pick(self, &mut hooks, seat, hero).is_some()
+        let mut hooks = crate::native_hooks::NativeHooks;
+        crate::draft::seat_pick(self, &mut hooks, seat, hero).is_some()
     }
 
     fn draft_heroes(&mut self, seats: &[PlayerId]) {
-        let mut hooks = crate::engine::native_hooks::NativeHooks;
+        let mut hooks = crate::native_hooks::NativeHooks;
         let mut taken: Vec<&'static str> = Vec::new();
         for &seat in seats {
-            let Some(hero) = crate::engine::draft::random_free_hero(self, &taken) else { break };
+            let Some(hero) = crate::draft::random_free_hero(self, &taken) else { break };
             taken.push(hero);
-            crate::engine::draft::seat_pick(self, &mut hooks, seat, hero);
+            crate::draft::seat_pick(self, &mut hooks, seat, hero);
         }
     }
 
@@ -77,12 +77,12 @@ impl Engine for EngineWorld {
     }
 
     fn is_structure(&self, unit: u32) -> bool {
-        crate::engine::combat::strike::is_structure(self, unit as usize)
+        crate::combat::strike::is_structure(self, unit as usize)
     }
 
     fn is_mobile(&self, unit: u32) -> bool {
         let i = unit as usize;
-        i < self.n && self.speed[i] > 0 && !crate::engine::combat::strike::is_structure(self, i)
+        i < self.n && self.speed[i] > 0 && !crate::combat::strike::is_structure(self, i)
     }
 
     fn terrain(&self) -> Terrain {
@@ -109,8 +109,8 @@ impl Engine for EngineWorld {
 mod production_spawn {
     use super::load_native;
 
-    const PRODUCTION: &[u8] = include_bytes!("../../testdata/production-routes/production-routes.osdt");
-    const PRODUCTION_RULES: &str = include_str!("../../testdata/production-routes/attr_rules.txt");
+    const PRODUCTION: &[u8] = include_bytes!("../../../testdata/production-routes/production-routes.osdt");
+    const PRODUCTION_RULES: &str = include_str!("../../../testdata/production-routes/attr_rules.txt");
 
     #[test]
     fn the_first_production_spawn_is_on_a_blocked_cell_so_both_sides_refuse_it() {

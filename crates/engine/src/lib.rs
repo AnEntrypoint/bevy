@@ -76,3 +76,4 @@ pub mod native_hooks;
 pub mod api_drive;
 pub mod movement_step;
 pub mod ground_splat;
+pub mod seam;

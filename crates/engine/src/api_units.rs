@@ -1,4 +1,4 @@
-use crate::shell::seam::{PlayerId, UnitView};
+use crate::seam::{PlayerId, UnitView};
 
 use super::aggro::{self, TICKS_PER_SECOND};
 use super::buckets::rebucket;

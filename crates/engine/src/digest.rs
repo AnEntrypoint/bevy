@@ -407,9 +407,9 @@ pub fn attr_bytes(rules: &super::attributes::AttrRules, defs: &[Option<super::at
 #[cfg(test)]
 mod tests {
     use super::catalog_digest;
-    use crate::engine::data::reader;
+    use crate::data::reader;
 
-    const DUEL: &[u8] = include_bytes!("../../testdata/duel-routes/duel-routes.osdt");
+    const DUEL: &[u8] = include_bytes!("../../../testdata/duel-routes/duel-routes.osdt");
 
     #[test]
     fn the_catalog_digest_of_the_committed_image_is_stable_across_loads() {

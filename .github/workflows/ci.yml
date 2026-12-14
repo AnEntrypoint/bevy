@@ -28,7 +28,7 @@ jobs:
       - name: Check the native binaries and library
         env:
           RUSTFLAGS: ""
-        run: cargo check --bins --lib
+        run: cargo check --workspace --bins --lib
 
   native-tests:
     runs-on: ubuntu-latest
@@ -47,7 +47,7 @@ jobs:
           RUSTFLAGS: ""
           CARGO_INCREMENTAL: "0"
         run: |
-          cargo test --lib \
+          cargo test --workspace --lib \
             --config 'profile.dev.opt-level=0' \
             --config 'profile.dev.debug=0' \
             --config 'profile.dev.package."*".opt-level=0' \
@@ -60,7 +60,7 @@ jobs:
           SCENARIO: production-routes
           TRACE_OUT: ${{ github.workspace }}/production-start-trace.tsv
         run: |
-          cargo test --lib write_the_bevy_start_trace \
+          cargo test --workspace --lib write_the_bevy_start_trace \
             --config 'profile.dev.opt-level=0' --config 'profile.dev.debug=0' \
             --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package."*".debug=0' \
             -- --ignored

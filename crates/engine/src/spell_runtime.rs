@@ -28,7 +28,7 @@ impl EngineWorld {
                         if k == SLOW {
                             self.slow_mul[i] = SLOW_NONE;
                         }
-                        crate::engine::inventory::touch(self, i);
+                        crate::inventory::touch(self, i);
                     }
                 }
             }
@@ -49,7 +49,7 @@ impl EngineWorld {
                 self.buff_left[slot] -= 1;
                 if self.buff_left[slot] <= 0 {
                     self.buff_kind[slot] = -1;
-                    crate::engine::inventory::touch(self, i);
+                    crate::inventory::touch(self, i);
                 }
             }
         }
@@ -79,7 +79,7 @@ impl EngineWorld {
             if self.spell.tmod_left[k] <= 0 {
                 let (code, amt) = (self.spell.tmod_code[k] as usize, self.spell.tmod_amt[k]);
                 self.spell.tmod_code[k] = -1;
-                crate::engine::inventory::smod_add(self, i, code, -amt);
+                crate::inventory::smod_add(self, i, code, -amt);
             }
         }
     }
@@ -133,7 +133,7 @@ impl EngineWorld {
         for i in 0..self.n {
             if self.alive[i] == 0 {
                 if self.spell.smod[i * STAT_COUNT..(i + 1) * STAT_COUNT].iter().any(|&v| v != 0) {
-                    crate::engine::spawn::clear_timed(self, i);
+                    crate::spawn::clear_timed(self, i);
                 }
                 continue;
             }

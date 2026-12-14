@@ -72,7 +72,7 @@ pub struct InflictRules {
 
 impl super::super::world::EngineWorld {
     pub fn inflict(&mut self, j: usize, mut dmg: i32, attacker: i32, rules: InflictRules) -> Inflicted {
-        crate::engine::inventory::touch(self, j);
+        crate::inventory::touch(self, j);
         let now = self.ticks;
         let mut interrupt = false;
         let mut hit_by = None;

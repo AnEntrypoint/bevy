@@ -170,9 +170,9 @@ pub fn play(rec: &Recording, sim: &mut dyn Replayable) -> Result<(), ReplayError
 mod committed_recordings {
     use super::Recording;
 
-    const DUEL: &str = include_str!("../../testdata/duel-routes/duel-routes.replay");
-    const PRODUCTION: &str = include_str!("../../testdata/production-routes/production-routes-mod.replay");
-    const STRESS: &str = include_str!("../../testdata/stress-routes/stress-routes.replay");
+    const DUEL: &str = include_str!("../../../testdata/duel-routes/duel-routes.replay");
+    const PRODUCTION: &str = include_str!("../../../testdata/production-routes/production-routes-mod.replay");
+    const STRESS: &str = include_str!("../../../testdata/stress-routes/stress-routes.replay");
 
     #[test]
     fn the_committed_recordings_parse_with_commands_and_checkpoints() {

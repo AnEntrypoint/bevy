@@ -426,7 +426,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::engine::grid::Grid;
+    use crate::grid::Grid;
 
     fn flat(w: usize, h: usize, tile: u8) -> Grid {
         Grid { w, h, flags: vec![0; w * h], heights: vec![0; w * h], height_step: 1000, tiles: vec![tile; w * h] }
@@ -477,8 +477,8 @@ mod tests {
 
     #[test]
     fn duel_variant_cells_in_the_committed_image() {
-        const IMAGE: &[u8] = include_bytes!("../../testdata/duel-routes/duel-routes.osdt");
-        let (cat, grid) = crate::engine::data::reader::parse(IMAGE).expect("the duel image loads");
+        const IMAGE: &[u8] = include_bytes!("../../../testdata/duel-routes/duel-routes.osdt");
+        let (cat, grid) = crate::data::reader::parse(IMAGE).expect("the duel image loads");
         let _ = cat;
         let map = control_map(&grid);
         let count = map.variant.iter().filter(|&&v| v > 0).count();

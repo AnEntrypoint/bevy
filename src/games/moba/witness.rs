@@ -161,3 +161,58 @@ mod pack_witness_tests {
         assert_eq!(super::run_bota_all(), 0);
     }
 }
+
+#[cfg(test)]
+mod mirror_tests {
+    use std::collections::BTreeMap;
+
+    use super::{MOBA, MobaRules};
+    use crate::engine::adapter::{apply_replay_command, load_native};
+    use crate::engine::avian_mirror::{Agreement, AvianMirror};
+    use crate::engine::replay::Recording;
+    use crate::shell::seam::Engine;
+
+    const INPUT_CODES: [&str; 6] = ["ui", "ta", "tg", "tm", "sg", "sw"];
+
+    fn replay_samples(until: u32, every: u32) -> Vec<(u32, Agreement)> {
+        let recording = Recording::parse(MOBA.replay).expect("moba replay parses");
+        let mut world = load_native(MOBA.image, MOBA.rules, recording.header.max_units).expect("moba image loads");
+        let mut inputs: BTreeMap<u32, Vec<Vec<String>>> = BTreeMap::new();
+        for command in &recording.commands {
+            if INPUT_CODES.contains(&command.tokens.first().map(String::as_str).unwrap_or("")) {
+                inputs.entry(command.tick).or_default().push(command.tokens.clone());
+            }
+        }
+        let mut rules = MobaRules::default();
+        let mut mirror = AvianMirror::new();
+        let mut samples = Vec::new();
+        while world.tick_number() < until {
+            let now = world.tick_number();
+            for tokens in inputs.get(&now).into_iter().flatten() {
+                apply_replay_command(&mut world, tokens).expect("command applies");
+            }
+            Engine::tick(&mut world, &[]).expect("tick");
+            rules.on_tick(&mut world);
+            if world.tick_number() % every == 0 {
+                mirror.sync(&world);
+                samples.push((world.tick_number(), mirror.check(&world)));
+            }
+        }
+        samples
+    }
+
+    #[test]
+    fn avian_neighbour_queries_agree_with_the_engine_on_the_moba_replay() {
+        let samples = replay_samples(192, 32);
+        assert!(!samples.is_empty());
+        for (tick, agreement) in &samples {
+            assert!(agreement.queries > 50, "tick {tick}: only {} queries", agreement.queries);
+            assert_eq!(agreement.disagreements, 0, "tick {tick}: {agreement:?}");
+        }
+    }
+
+    #[test]
+    fn two_mirrors_of_the_same_replay_give_identical_query_hashes() {
+        assert_eq!(replay_samples(96, 32), replay_samples(96, 32));
+    }
+}

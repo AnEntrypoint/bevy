@@ -595,9 +595,9 @@ pub fn state_hash_trace(w: &EngineWorld) -> Trace {
 #[cfg(test)]
 mod trace_tests {
     use super::state_hash_trace;
-    use crate::engine::adapter::{apply_replay_command, load_native};
-    use crate::engine::replay::Recording;
-    use crate::shell::seam::Engine;
+    use crate::adapter::{apply_replay_command, load_native};
+    use crate::replay::Recording;
+    use crate::seam::Engine;
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
@@ -607,7 +607,7 @@ mod trace_tests {
     #[ignore]
     fn write_the_bevy_start_trace() {
         let scenario = std::env::var("SCENARIO").unwrap_or_else(|_| "duel-routes".to_owned());
-        let root = format!("{}/testdata/{scenario}", env!("CARGO_MANIFEST_DIR"));
+        let root = format!("{}/../../testdata/{scenario}", env!("CARGO_MANIFEST_DIR"));
         let image = std::fs::read(format!("{root}/{scenario}.osdt")).expect("the image");
         let rules = std::fs::read_to_string(format!("{root}/attr_rules.txt")).expect("the rules");
         let steps: u32 = std::env::var("TRACE_STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(0);

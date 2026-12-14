@@ -1,5 +1,5 @@
-use crate::engine::bots::{BotCmd, Bots};
-use crate::engine::world::EngineWorld;
+use crate::bots::{BotCmd, Bots};
+use crate::world::EngineWorld;
 
 pub type PlayerId = u8;
 
