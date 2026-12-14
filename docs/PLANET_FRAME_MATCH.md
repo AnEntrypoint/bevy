@@ -26,3 +26,15 @@ high = out-20km, low = out-5km, shoreline = coast. The bevy camera is the measur
 | shoreline (coast) | 57.3 | 114.4 | 35.4 | 77.0 |
 
 Sky is darker in bevy (mean R 54 to 91 against 98 to 154 in spoint). After a brightness and contrast match the ground error is still 27 to 42, so the frames differ in content (terrain and shading), not only in colour. Orbit (100 km) has no spoint counterpart: spoint's local frame reaches about 87 degrees and its out-100km teleport fails. Forest is not ported.
+
+## Bookmark-matched poses (AMD Radeon 680M)
+
+Same cameras, same screenshot rules (overlays hidden), 960x540.
+
+| pose | ground MAE | sky MAE |
+| --- | --- | --- |
+| high (out-20km) | 76.6 | 143.9 |
+| low (out-5km) | 61.0 | 93.9 |
+| shoreline (coast) | 60.0 | 115.0 |
+
+Both GPUs fail the 8.0 ground gate by the same margin, so the gap is in the scene content, not the renderer's GPU.
