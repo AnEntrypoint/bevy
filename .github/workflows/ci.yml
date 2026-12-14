@@ -229,3 +229,38 @@ jobs:
           name: moba-band-${{ matrix.variant.name }}
           path: rts-out/${{ matrix.variant.name }}
           retention-days: 7
+
+  pack-witness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native
+      - name: System libraries for Bevy
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Moba replay witness (every checkpoint hash and command)
+        env:
+          RUSTFLAGS: ""
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo run --bin bevy-jayzee -- moba-witness \
+            --config 'profile.dev.opt-level=0' --config 'profile.dev.debug=0' \
+            --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package."*".debug=0' | tee moba-witness.log
+      - name: Bota replay witness (every checkpoint hash and command)
+        env:
+          RUSTFLAGS: ""
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo run --bin bevy-jayzee -- bota-witness \
+            --config 'profile.dev.opt-level=0' --config 'profile.dev.debug=0' \
+            --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package."*".debug=0' | tee bota-witness.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pack-witness-logs
+          path: |
+            moba-witness.log
+            bota-witness.log
