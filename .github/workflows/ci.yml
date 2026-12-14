@@ -24,7 +24,7 @@ jobs:
         with:
           shared-key: native
       - name: System libraries for Bevy
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
       - name: Check the native binaries and library
         env:
           RUSTFLAGS: ""
@@ -41,7 +41,7 @@ jobs:
           shared-key: native
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: System libraries for Bevy
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
       - name: Library tests
         env:
           RUSTFLAGS: ""
@@ -209,7 +209,7 @@ jobs:
       - name: Install witness dependencies
         run: npm ci
       - name: Install Python imaging for the regions gate
-        run: sudo apt-get update && sudo apt-get install -y python3-pil python3-numpy
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y python3-pil python3-numpy
       - name: Fetch the render assets and the reference frame
         env:
           GH_TOKEN: ${{ github.token }}
