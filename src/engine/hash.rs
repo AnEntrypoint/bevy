@@ -1,5 +1,5 @@
 use super::digest::attr_bytes;
-use super::flow::pool_bytes;
+use super::flow::{pool_bytes, Field, Pool};
 use super::world::{EngineWorld, DEFAULT_PERCENT};
 
 struct Fnv {
@@ -54,6 +54,43 @@ impl Fnv {
     }
 }
 
+fn hash_list(h: &mut Fnv, v: &[u32]) {
+    h.u64s(&[v.len() as u64]);
+    h.u32s(v);
+}
+
+fn hash_field(h: &mut Fnv, f: &Field) {
+    h.i32s(&[f.goal_x, f.goal_y, f.want_x, f.want_y, f.b]);
+    h.bytes(&[u8::from(f.building), u8::from(f.ready)]);
+    h.i32s(&f.dist);
+    h.bytes(&f.dir);
+    h.bytes(&f.dir_next);
+    h.bytes(&f.settled);
+    hash_list(h, &f.cur);
+    hash_list(h, &f.n1);
+    hash_list(h, &f.n2);
+}
+
+fn hash_pool(h: &mut Fnv, p: &Pool) {
+    h.u64s(&[p.owner.len() as u64, p.round as u64]);
+    h.u32s(&[p.tick_no]);
+    h.u64s(&[p.budget as u64]);
+    h.i32s(&p.owner);
+    h.i32s(&p.want_x);
+    h.i32s(&p.want_y);
+    for &d in &p.dirty {
+        h.bytes(&[u8::from(d)]);
+    }
+    h.u32s(&p.age);
+    h.u32s(&p.seen);
+    for field in &p.fields {
+        h.bytes(&[u8::from(field.is_some())]);
+        if let Some(field) = field {
+            hash_field(h, field);
+        }
+    }
+}
+
 pub type Trace = Vec<(String, Vec<u8>)>;
 
 fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
@@ -63,7 +100,7 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
     h.at("abil_on_as_u8_fog_as_u8");
     h.bytes(&[u8::from(w.abil_on), u8::from(w.fog)]);
     h.at("pool");
-    h.bytes(&pool_bytes(&w.paths));
+    hash_pool(&mut h, &w.paths);
     h.at("n_as_u64_head_as_u64_ticks_as_u64");
     h.u64s(&[w.n as u64, w.head as u64, w.ticks as u64]);
     h.at("night_as_u8");
@@ -575,5 +612,21 @@ mod trace_tests {
         }
         let path = std::env::var("TRACE_OUT").expect("set TRACE_OUT to the output file");
         std::fs::write(path, out).expect("write the trace");
+    }
+}
+
+#[cfg(test)]
+mod pool_hash_tests {
+    use super::*;
+
+    #[test]
+    fn the_streamed_pool_hash_equals_the_hash_of_the_serialized_pool() {
+        let mut pool = Pool::new(8, 8, 4);
+        pool.fields[1] = Some(Field::new(8, 8));
+        let mut streamed = Fnv::new(false);
+        hash_pool(&mut streamed, &pool);
+        let mut serialized = Fnv::new(false);
+        serialized.bytes(&pool_bytes(&pool));
+        assert_eq!(streamed.h, serialized.h);
     }
 }

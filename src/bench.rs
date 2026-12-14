@@ -2,7 +2,10 @@ use avian3d::prelude::*;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 
-use crate::protocol::{BALL_RADIUS, GRAVITY_Y, TICK, TICK_HZ};
+const TICK_HZ: f64 = 64.0;
+const TICK: std::time::Duration = std::time::Duration::from_nanos(15_625_000);
+const GRAVITY_Y: f32 = -18.0;
+const BALL_RADIUS: f32 = 0.35;
 
 fn next_random(state: &mut u32) -> f32 {
     *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

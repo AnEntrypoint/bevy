@@ -1,4 +1,5 @@
 pub mod bots_link;pub mod controls;
+pub mod draft;
 pub mod ground;
 pub mod hud;
 pub mod lobby;

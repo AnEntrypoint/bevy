@@ -100,12 +100,9 @@ mod bench;
 mod bench_host;
 mod bench_planet;
 mod frame_clock;
-mod client;
-mod protocol;
 mod render_stats;
 mod runtime;
 mod script;
-mod server;
 mod spec;
 mod texture_quality;
 mod tree;
@@ -227,8 +224,6 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Some("server") => server::run(),
-        Some("client") => client::run(),
         Some("viewer") => {
             let directory = args.get(1).map(String::as_str).unwrap_or("testdata/spec-world");
             let place = args.get(2).map(String::as_str);
