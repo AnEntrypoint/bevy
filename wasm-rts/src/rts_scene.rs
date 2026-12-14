@@ -248,6 +248,8 @@ fn sizes(pack: Pack) -> HashMap<String, f32> {
 fn setup(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, asset_server: Res<AssetServer>, frame: Res<Frame>, names: Res<ModelNames>, field: Option<Res<terrain::GroundField>>) {
     let layers: [Handle<Image>; 4] = ["rts/textures/grass.jpg", "rts/textures/grass_b_256.jpg", "rts/textures/lane_earth_256.jpg", "rts/textures/rock024_color.jpg"].map(|path| asset_server.load(path));
     commands.insert_resource(GroundLayers(layers));
+    let disp: [Handle<Image>; 4] = ["rts/textures/grass_disp.jpg", "rts/textures/grass_b_256_disp.jpg", "rts/textures/lane_disp.jpg", "rts/textures/rock024_disp.jpg"].map(|path| asset_server.load(path));
+    commands.insert_resource(GroundDisplacement(disp));
     let target = Vec3::new(frame.fit.target[0] as f32, frame.fit.target[1] as f32, frame.fit.target[2] as f32);
     let camera = capture::Camera::orbit(frame.fit.target, frame.fit.distance, capture::FIT_PITCH);
     let eye = Vec3::new(camera.eye()[0] as f32, camera.eye()[1] as f32, camera.eye()[2] as f32);
@@ -442,6 +444,9 @@ fn attach_models(mut commands: Commands, scenes: Res<Assets<GlbScene>>, models: 
 struct GroundLayers([Handle<Image>; 4]);
 
 #[derive(Resource)]
+struct GroundDisplacement([Handle<Image>; 4]);
+
+#[derive(Resource)]
 struct GroundMaterial(Handle<StandardMaterial>);
 
 #[derive(Resource)]
@@ -473,6 +478,7 @@ fn mean_rgb(rgba: &[u8]) -> [f32; 3] {
 fn bake_ground(
     mut baked_flag: ResMut<GroundBaked>,
     layers: Res<GroundLayers>,
+    disp: Res<GroundDisplacement>,
     control: Res<GroundControl>,
     frame: Res<Frame>,
     ground: Res<GroundMaterial>,
@@ -483,7 +489,7 @@ fn bake_ground(
     if baked_flag.0 { return; }
     let (baked, size) = {
         let mut sources: Vec<(&[u8], usize, usize)> = Vec::with_capacity(4);
-        for handle in &layers.0 {
+        for handle in layers.0.iter().chain(disp.0.iter()) {
             let Some(image) = images.get(handle) else { return };
             let Some(bytes) = image.data.as_deref() else { return };
             let size = image.texture_descriptor.size;
@@ -492,6 +498,8 @@ fn bake_ground(
             sources.push((bytes, w, h));
         }
         let four: [ground_splat::Layer; 4] = std::array::from_fn(|k| sources[k]);
+        let disps: [ground_splat::Layer; 4] = std::array::from_fn(|k| sources[4 + k]);
+        let disps_opt = (frame.request.pack != Pack::Duel).then_some(disps);
         let mut tints = match frame.request.pack {
             Pack::Duel => ground_splat::LAYER_TINTS,
             Pack::Moba | Pack::Bota => MOBA_LAYER_TINTS,
@@ -499,7 +507,7 @@ fn bake_ground(
         if let Some(rock) = frame.request.rock_tint {
             tints[3] = [rock; 3];
         }
-        let baked = ground_splat::bake(&control.0, four, tints, GROUND_RES, GROUND_UV_PER_CELL, (frame.map[0] as f64, frame.map[1] as f64));
+        let baked = ground_splat::bake(&control.0, four, disps_opt, tints, GROUND_RES, GROUND_UV_PER_CELL, (frame.map[0] as f64, frame.map[1] as f64));
         (baked, (frame.map[0] as u32 * GROUND_RES as u32, frame.map[1] as u32 * GROUND_RES as u32))
     };
     let skirt_mean = mean_rgb(&baked);

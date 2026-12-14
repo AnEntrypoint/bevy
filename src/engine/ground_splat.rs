@@ -301,34 +301,73 @@ fn control_at(map: &ControlMap, wx: f64, wz: f64) -> [f64; 4] {
     out
 }
 
-pub fn bake(map: &ControlMap, layers: [Layer; 4], tints: [[f64; 3]; 4], res: usize, uv_per_cell: f64, plane: (f64, f64)) -> Vec<u8> {
+const HEIGHT_BIAS: f64 = 0.6;
+const SPLAT_BAND: f64 = 0.4;
+const ROCK_LO: f64 = 0.35;
+const ROCK_HI: f64 = 0.65;
+const ROCK_DISP_SCALE: f64 = 0.4;
+
+fn smooth_step(edge0: f64, edge1: f64, x: f64) -> f64 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn blend_weights(g: [f64; 3], d: [f64; 3]) -> [f64; 3] {
+    let score: [f64; 3] = std::array::from_fn(|k| g[k] + (d[k] - 0.5) * HEIGHT_BIAS);
+    let top = score[0].max(score[1]).max(score[2]);
+    let kept: [f64; 3] = std::array::from_fn(|k| smooth_step(top - 2.0 * SPLAT_BAND, top, score[k]) * g[k]);
+    let total: f64 = kept.iter().sum();
+    if total > 1e-4 {
+        kept.map(|v| v / total)
+    } else {
+        let sum = g.iter().sum::<f64>().max(1e-4);
+        g.map(|v| v / sum)
+    }
+}
+
+pub fn rock_share(cliff: f64, d_rock: f64) -> f64 {
+    smooth_step(ROCK_LO, ROCK_HI, cliff + (d_rock - 0.5) * ROCK_DISP_SCALE)
+}
+
+pub fn bake(map: &ControlMap, layers: [Layer; 4], disps: Option<[Layer; 4]>, tints: [[f64; 3]; 4], res: usize, uv_per_cell: f64, plane: (f64, f64)) -> Vec<u8> {
     let (bw, bh) = (res * plane.0 as usize, res * plane.1 as usize);
     let mut out = vec![255u8; bw * bh * 4];
+    let lit = shade_on_flat_ground();
     for by in 0..bh {
         for bx in 0..bw {
             let (wx, wz) = ((bx as f64 + 0.5) / res as f64, (by as f64 + 0.5) / res as f64);
             let weights = control_at(map, wx, wz);
-            let mut s: Vec<[f64; 3]> = (0..4).map(|k| { let (u, v) = warped_uv(wx, wz, k, uv_per_cell); layer_sample(layers[k], u, v) }).collect();
+            let uv: [(f64, f64); 4] = std::array::from_fn(|k| warped_uv(wx, wz, k, uv_per_cell));
+            let mut s: [[f64; 3]; 4] = std::array::from_fn(|k| layer_sample(layers[k], uv[k].0, uv[k].1));
+            let mut d: [f64; 4] = std::array::from_fn(|k| disps.map_or(0.5, |disp| layer_sample(disp[k], uv[k].0, uv[k].1)[0]));
             let vv = f64::from(map.variant[(by / res).min(map.h - 1) * map.w + (bx / res).min(map.w - 1)]) / 255.0;
             if vv > 0.0 {
                 let (wxv, wzv) = layer_warp(wx, wz, 4.0);
-                let (uv, vv_) = (wx * uv_per_cell * VARIANT_UV_SCALE + VARIANT_WARP * wxv, wz * uv_per_cell * VARIANT_UV_SCALE + VARIANT_WARP * wzv);
-                let alt = layer_sample(layers[0], uv, vv_);
+                let (uvx, uvz) = (wx * uv_per_cell * VARIANT_UV_SCALE + VARIANT_WARP * wxv, wz * uv_per_cell * VARIANT_UV_SCALE + VARIANT_WARP * wzv);
+                let alt = layer_sample(layers[0], uvx, uvz);
                 s[0] = std::array::from_fn(|c| s[0][c] * (1.0 - vv) + alt[c] * vv);
+                if let Some(disp) = disps {
+                    d[0] = d[0] * (1.0 - vv) + layer_sample(disp[0], uvx, uvz)[0] * vv;
+                }
             }
-            let mut colour = [0.0f64; 3];
             let grass_t: [f64; 3] = std::array::from_fn(|c| s[0][c] * tints[0][c]);
             let lum = 0.2126 * grass_t[0] + 0.7152 * grass_t[1] + 0.0722 * grass_t[2];
             let layer_colour = |k: usize, c: usize| -> f64 {
                 if k == 0 { lum + (grass_t[c] - lum) * 1.3 } else { s[k][c] * tints[k][c] }
             };
-            for c in 0..3 {
-                for k in 0..4 { colour[c] += weights[k] * layer_colour(k, c); }
-            }
-            let lit = shade_on_flat_ground();
-            for c in 0..3 { colour[c] *= lit; }
+            let blend = disps.map(|_| blend_weights([weights[0], weights[1], weights[2]], [d[0], d[1], d[2]]));
+            let rock = disps.map(|_| rock_share(weights[3], d[3]));
             let o = (by * bw + bx) * 4;
-            for c in 0..3 { out[o + c] = (colour[c] * 255.0).round().clamp(0.0, 255.0) as u8; }
+            for c in 0..3 {
+                let value: f64 = match (blend, rock) {
+                    (Some(b), Some(rw)) => {
+                        let ground: f64 = (0..3).map(|k| b[k] * layer_colour(k, c)).sum();
+                        ground * (1.0 - rw) + layer_colour(3, c) * rw
+                    }
+                    _ => (0..4).map(|k| weights[k] * layer_colour(k, c)).sum(),
+                };
+                out[o + c] = ((value * lit) * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
         }
     }
     out
@@ -403,5 +442,36 @@ mod tests {
         let map = control_map(&grid);
         let count = map.variant.iter().filter(|&&v| v > 0).count();
         eprintln!("DUEL_VARIANT_CELLS {count} of {}", map.variant.len());
+    }
+}
+
+#[cfg(test)]
+mod blend_tests {
+    use super::*;
+
+    #[test]
+    fn with_flat_displacement_the_weights_are_the_control_weights() {
+        let blend = blend_weights([1.0, 0.0, 0.0], [0.5, 0.5, 0.5]);
+        assert!((blend[0] - 1.0).abs() < 1e-12 && blend[1].abs() < 1e-12 && blend[2].abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_higher_displacement_wins_the_blend_and_the_weights_sum_to_one() {
+        let blend = blend_weights([0.5, 0.5, 0.0], [0.2, 0.8, 0.5]);
+        assert!(blend[1] > blend[0], "dirt raised by displacement wins: {blend:?}");
+        assert!((blend.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_layer_with_no_control_weight_gets_no_share() {
+        let blend = blend_weights([0.0, 1.0, 0.0], [0.9, 0.5, 0.1]);
+        assert!((blend[1] - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_rock_share_follows_the_cliff_weight_and_the_rock_displacement() {
+        assert_eq!(rock_share(0.0, 0.5), 0.0);
+        assert_eq!(rock_share(1.0, 0.5), 1.0);
+        assert!(rock_share(0.5, 0.9) > rock_share(0.5, 0.1));
     }
 }
