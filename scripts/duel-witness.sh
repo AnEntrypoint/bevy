@@ -18,8 +18,10 @@ if true; then
   echo WITNESS_RC $?
   cat "$D/witness.txt"
   cargo test --bin bevy-jayzee duel_routes_server_tick_time -- --nocapture > "$D/tick-time.txt" 2>&1
-  echo TICK_TIME_RC $?
-  grep S5_TICK_MS "$D/tick-time.txt"
+  tick_rc=$?
+  echo TICK_TIME_RC $tick_rc
+  if [ $tick_rc -ne 0 ]; then tail -60 "$D/tick-time.txt"; fi
+    grep S5_TICK_MS "$D/tick-time.txt"
   cd "$OSCRAFT/rust" || exit 1
   for s in 0 1 2; do
     CARGO_TARGET_DIR="$D/target-sim" TRACE_STEPS=$s TRACE_OUT="$D/sim-trace-$s.txt" timeout 900 cargo test -q -p replay --test mod_hosted_start_trace -- --ignored > "$D/sim-trace-$s.log" 2>&1
