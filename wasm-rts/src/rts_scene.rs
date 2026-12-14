@@ -511,7 +511,10 @@ fn bake_ground(
         (baked, (frame.map[0] as u32 * GROUND_RES as u32, frame.map[1] as u32 * GROUND_RES as u32))
     };
     let skirt_mean = mean_rgb(&baked);
-    let image = Image::new(Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 }, TextureDimension::D2, baked, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
+    let (mipped, levels) = ground_splat::mip_chain(&baked, size.0 as usize, size.1 as usize);
+    let mut image = Image::new(Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 }, TextureDimension::D2, mipped, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::default());
+    image.texture_descriptor.mip_level_count = levels;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { mipmap_filter: ImageFilterMode::Linear, ..ImageSamplerDescriptor::linear() });
     let texture = images.add(image);
     if let Some(mut material) = materials.get_mut(&ground.0) { material.base_color_texture = Some(texture); }
     if let Some(skirt) = skirt {

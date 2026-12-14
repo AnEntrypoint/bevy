@@ -335,6 +335,37 @@ pub fn slope_factor(diffuse: f64) -> f64 {
     (SHADE[0] + SHADE[1] * diffuse) / (SHADE[0] + SHADE[1] * SUN_UP)
 }
 
+pub fn mip_chain(rgba: &[u8], w: usize, h: usize) -> (Vec<u8>, u32) {
+    let mut out = rgba.to_vec();
+    let mut prev = rgba.to_vec();
+    let (mut cw, mut ch) = (w, h);
+    let mut levels = 1u32;
+    while cw > 1 || ch > 1 {
+        let (nw, nh) = ((cw / 2).max(1), (ch / 2).max(1));
+        let mut next = vec![0u8; nw * nh * 4];
+        for y in 0..nh {
+            for x in 0..nw {
+                for c in 0..4 {
+                    let mut sum = 0u32;
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let (sx, sy) = ((x * 2 + dx).min(cw - 1), (y * 2 + dy).min(ch - 1));
+                            sum += u32::from(prev[(sy * cw + sx) * 4 + c]);
+                        }
+                    }
+                    next[(y * nw + x) * 4 + c] = (sum / 4) as u8;
+                }
+            }
+        }
+        out.extend_from_slice(&next);
+        prev = next;
+        cw = nw;
+        ch = nh;
+        levels += 1;
+    }
+    (out, levels)
+}
+
 pub fn rock_share(cliff: f64, d_rock: f64) -> f64 {
     smooth_step(ROCK_LO, ROCK_HI, cliff + (d_rock - 0.5) * ROCK_DISP_SCALE)
 }
@@ -477,6 +508,16 @@ mod blend_tests {
         assert!((slope_factor(sun_diffuse([0.0, 1.0, 0.0])) - 1.0).abs() < 1e-4);
         assert!(slope_factor(0.0) < 1.0);
         assert_eq!(sun_diffuse([-1.0, 0.0, 0.0]), 0.0);
+    }
+
+    #[test]
+    fn a_mip_chain_halves_each_level_and_keeps_the_mean() {
+        let base = [10u8, 20, 30, 255, 30, 40, 50, 255, 70, 80, 90, 255, 110, 120, 130, 255];
+        let (chain, levels) = mip_chain(&base, 2, 2);
+        assert_eq!(levels, 2);
+        assert_eq!(chain.len(), (4 + 1) * 4);
+        assert_eq!(&chain[16..20], &[55, 65, 75, 255]);
+        assert_eq!(mip_chain(&[0u8; 32], 4, 2).1, 3);
     }
 
     #[test]

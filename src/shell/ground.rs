@@ -1,5 +1,5 @@
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{Image, ImageSampler};
+use bevy::image::{Image, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -71,14 +71,17 @@ fn bake_image(terrain: &Terrain, textures: &GroundTextures, images: &Assets<Imag
     let field = Heightfield::from_grid(&grid);
     let mut rgba = ground_splat::bake(&control, colour, Some(disp), TINTS, GROUND_RES, GROUND_UV_PER_CELL, (terrain.w as f64, terrain.h as f64));
     shade_by_slope(&mut rgba, terrain.w, GROUND_RES, &field);
+    let (width, height) = (terrain.w * GROUND_RES, terrain.h * GROUND_RES);
+    let (mipped, levels) = ground_splat::mip_chain(&rgba, width, height);
     let mut image = Image::new(
-        Extent3d { width: (terrain.w * GROUND_RES) as u32, height: (terrain.h * GROUND_RES) as u32, depth_or_array_layers: 1 },
+        Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: 1 },
         TextureDimension::D2,
-        rgba,
+        mipped,
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     );
-    image.sampler = ImageSampler::linear();
+    image.texture_descriptor.mip_level_count = levels;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor { mipmap_filter: ImageFilterMode::Linear, ..ImageSamplerDescriptor::linear() });
     Some(image)
 }
 
