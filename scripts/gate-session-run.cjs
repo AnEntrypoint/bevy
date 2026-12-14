@@ -37,7 +37,7 @@ await context.addInitScript({ content: ${JSON.stringify(probe.RECORDER)} });
 await context.addInitScript({ content: ${JSON.stringify(probe.MARKS)} });
 const page = await context.newPage();
 state.page = page;
-await page.setViewportSize({ width: 960, height: 540 });
+await page.setViewportSize({ width: 960, height: 736 });
 state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
 return 'RESULT started';
 `);
@@ -46,18 +46,28 @@ return 'RESULT started';
     const r = exec(s, poll("() => document.getElementById('app-status')?.dataset.appReady === 'true'", 'APP'));
     if (r.includes('APP_READY')) break;
   }
+  for (let fit = 0; fit < 6; fit++) {
+    const cur = exec(s, `const d = await state.page.evaluate(() => { const c = document.querySelector('canvas'); if (!c) return null; const b = c.getBoundingClientRect(); return { w: b.width, h: b.height, vh: window.innerHeight }; }); return 'RESULT ' + JSON.stringify(d);`);
+    const d = cur.startsWith('null') || cur === 'null' ? null : JSON.parse(cur);
+    if (!d || Math.abs(d.h - 540) < 1) break;
+    exec(s, `await state.page.setViewportSize({ width: 960, height: ${'${Math.round(d.vh + (540 - d.h))}'} }); return 'RESULT fitted';`);
+    exec(s, `await new Promise(r => setTimeout(r, 1500)); return 'RESULT settled';`);
+  }
   exec(s, `await state.page.evaluate(${JSON.stringify('(' + probe.INSTALL + ')()')}); return 'RESULT installed';`);
   while (step++ < 400) {
     const r = exec(s, poll(`() => document.getElementById('app-status')?.dataset[${JSON.stringify(doneAttr)}] === 'true'`, 'DONE'));
     if (r.includes('DONE_READY')) break;
   }
+  exec(s, `await state.page.evaluate(() => { window.__idleTs = []; const f = t => { window.__idleTs.push(t); if (window.__idleTs.length < 200000) requestAnimationFrame(f); }; requestAnimationFrame(f); }); return 'RESULT collecting';`);
+  exec(s, `await new Promise(r => setTimeout(r, 9000)); return 'RESULT held';`);
   let res = 'RESULT_TIMEOUT';
   for (let t = 0; t < 30 && res === 'RESULT_TIMEOUT'; t++) res = exec(s, `
 const stats = await state.page.evaluate(${JSON.stringify('(' + probe.STATS + ')()')});
 const gaps = await state.page.evaluate(${JSON.stringify('(' + probe.GAPS + ')()')});
 const adapter = await state.page.evaluate(async () => { const a = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); const i = a && a.info ? a.info : {}; return { vendor: i.vendor || '', architecture: i.architecture || '', device: i.device || '' }; }).catch(e => ({ error: e.message }));
-await state.page.screenshot({ path: ${JSON.stringify(shot)} });
-return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
+await state.page.locator('canvas').first().screenshot({ path: ${JSON.stringify(shot)} });
+const idle = await state.page.evaluate(() => { const raf = (window.__idleTs || []).slice(5); const d = []; for (let i = 1; i < raf.length; i++) d.push(raf[i] - raf[i - 1]); d.sort((a, b) => a - b); const p = q => d.length ? d[Math.min(d.length - 1, Math.floor(q * d.length))] : null; return { n: d.length, p50: p(0.5), p99: p(0.99), max: d.length ? d[d.length - 1] : null }; });
+return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, idle, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
 `);
   exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
   return JSON.parse(res);
@@ -81,16 +91,95 @@ return 'RESULT started';
   for (let i = 0; i < settleRounds; i++) exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT settle';`);
   const res = exec(s, `
 const adapter = await state.page.evaluate(async () => { if (!navigator.gpu) return { error: 'no navigator.gpu' }; const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); if (!a) return { error: 'requestAdapter null' }; const i = a.info ?? {}; return { vendor: i.vendor ?? '', architecture: i.architecture ?? '', device: i.device ?? '' }; }).catch(e => ({ error: e.message }));
-await state.page.screenshot({ path: ${JSON.stringify(shot)} });
+await state.page.evaluate(() => { const a = window.__timeOfDayApi; if (a) { a.setPaused(true); a.setFraction(0.3); } });
+await state.page.locator('canvas').first().screenshot({ path: ${JSON.stringify(shot)} });
 return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter });
 `);
   exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
   return JSON.parse(res);
 }
 
-module.exports = { planetRun, spointRun };
+function cameraRun(projectDir, url, name) {
+  const fs = require('fs');
+  const path = require('path');
+  const poseJs = fs.readFileSync(path.join(__dirname, 'gate', 'spoint-pose.js'), 'utf8');
+  const s = session(projectDir);
+  exec(s, `
+const page = await context.newPage();
+state.page = page;
+await page.setViewportSize({ width: 960, height: 540 });
+state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
+return 'RESULT started';
+`);
+  for (let step = 0; step < 300; step++) {
+    const r = exec(s, poll("() => !!window.__spointBoot && !!window.__camera", 'BOOT'));
+    if (r.includes('BOOT_READY')) break;
+  }
+  let res = 'RESULT_TIMEOUT';
+  for (let t = 0; t < 30 && res === 'RESULT_TIMEOUT'; t++) {
+    res = exec(s, `
+const pose = await state.page.evaluate(${JSON.stringify('(' + poseJs + ')()')});
+const data = await state.page.evaluate(() => {
+  const c = window.__camera;
+  const f = window.__terrain && window.__terrain.frame;
+  const q = c.quaternion;
+  return {
+    boot: window.__spointBoot ? { error: window.__spointBoot.error ?? null } : null,
+    position: [c.position.x, c.position.y, c.position.z],
+    quaternion: [q.x, q.y, q.z, q.w],
+    fov: c.fov, near: c.near, far: c.far,
+    where: window.__spoint ? window.__spoint.where() : null,
+    centreWorld: f && f.localToWorld ? f.localToWorld(0, 0, 0) : null,
+    dirAtOrigin: f && f.localToDir ? f.localToDir(0, 0, 0) : null,
+  };
+});
+return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, pose, data });
+`);
+  }
+  exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
+  return JSON.parse(res);
+}
+
+function traceRun(projectDir, url, seconds, name) {
+  const s = session(projectDir);
+  exec(s, `
+const page = await context.newPage();
+state.page = page;
+await page.setViewportSize({ width: 960, height: 736 });
+state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
+return 'RESULT started';
+`);
+  for (let step = 0; step < 200; step++) {
+    const r = exec(s, poll("() => document.getElementById('app-status')?.dataset.appReady === 'true'", 'APP'));
+    if (r.includes('APP_READY')) break;
+  }
+  exec(s, `
+state.trace = [];
+state.traceDone = false;
+state.cdp = await context.newCDPSession(state.page);
+state.cdp.on('Tracing.dataCollected', e => { for (const ev of e.value) state.trace.push(ev); });
+state.cdp.on('Tracing.tracingComplete', () => { state.traceDone = true; });
+await state.cdp.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing,gpu,disabled-by-default-devtools.timeline,disabled-by-default-gpu.dawn', transferMode: 'ReportEvents' });
+return 'RESULT tracing';
+`);
+  const rounds = Math.ceil(seconds / 8);
+  for (let i = 0; i < rounds; i++) exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT waited';`);
+  exec(s, `await state.cdp.send('Tracing.end'); for (let i = 0; i < 40 && !state.traceDone; i++) await new Promise(r => setTimeout(r, 250)); return 'RESULT ended ' + state.trace.length;`);
+  const summary = exec(s, `
+const frames = state.trace.filter(e => e.ph === 'X' && typeof e.dur === 'number');
+const byName = {};
+for (const e of frames) { const k = e.name; byName[k] = byName[k] || { n: 0, totalMs: 0, maxMs: 0 }; byName[k].n += 1; byName[k].totalMs += e.dur / 1000; byName[k].maxMs = Math.max(byName[k].maxMs, e.dur / 1000); }
+const top = Object.entries(byName).sort((a, b) => b[1].totalMs - a[1].totalMs).slice(0, 15).map(([k, v]) => ({ name: k, n: v.n, totalMs: Math.round(v.totalMs), maxMs: Math.round(v.maxMs * 10) / 10 }));
+const longest = frames.slice().sort((a, b) => b.dur - a.dur).slice(0, 12).map(e => ({ name: e.name, ms: Math.round(e.dur / 1000 * 10) / 10, tsMs: Math.round(e.ts / 1000), cat: e.cat }));
+return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, events: state.trace.length, top, longest });
+`);
+  exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
+  return JSON.parse(summary);
+}
+
+module.exports = { planetRun, spointRun, cameraRun, traceRun };
 if (require.main === module) {
   const [mode, projectDir, url, arg, shot, name] = process.argv.slice(2);
-  const out = mode === 'planet' ? planetRun(projectDir, url, arg, shot, name) : spointRun(projectDir, url, Number(arg), shot, name);
+  const out = mode === 'trace' ? traceRun(projectDir, url, Number(arg), name) : mode === 'planet' ? planetRun(projectDir, url, arg, shot, name) : mode === 'camera' ? cameraRun(projectDir, url, name) : spointRun(projectDir, url, Number(arg), shot, name);
   process.stdout.write('GATE_RUN ' + JSON.stringify(out) + '\n');
 }
