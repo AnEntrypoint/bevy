@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
-use super::lobby::{Action, Lobby};
+use super::lobby::{Action, Lobby, OFFERS};
+use crate::engine::draft_data::HEROES;
 use super::plugin::LOCAL_PEER;
 use super::plugin::{AppState, HashCheck};
 use super::seam::{EngineHandle, MAX_SEATS, SeatKind};
@@ -8,7 +9,11 @@ use super::seam::{EngineHandle, MAX_SEATS, SeatKind};
 pub const FILL_RECT: [f32; 4] = [16.0, 90.0, 200.0, 34.0];
 pub const START_RECT: [f32; 4] = [16.0, 132.0, 200.0, 34.0];
 pub const MODE_RECT: [f32; 4] = [16.0, 174.0, 200.0, 34.0];
-pub const SEAT_TOP: f32 = 220.0;
+pub const SEAT_TOP: f32 = 260.0;
+
+pub fn pick_rect(slot: usize) -> [f32; 4] {
+    [16.0 + slot as f32 * 104.0, 214.0, 96.0, 30.0]
+}
 pub const SEAT_STEP: f32 = 32.0;
 pub const PANEL_WIDTH: f32 = 330.0;
 
@@ -34,6 +39,12 @@ pub struct ModeButton;
 
 #[derive(Component)]
 pub struct ModeLabel;
+
+#[derive(Component)]
+pub struct PickButton(pub u8);
+
+#[derive(Component)]
+pub struct PickLabel(pub u8);
 
 #[derive(Component)]
 pub struct HudText;
@@ -97,6 +108,13 @@ fn spawn_lobby(mut commands: Commands) {
                 .with_children(|b| {
                     b.spawn((Text::new(format!("Draft: {}", super::draft::Mode::Default.label())), ModeLabel));
                 });
+            for slot in 0..OFFERS {
+                panel
+                    .spawn((Interaction::default(), PickButton(slot as u8), Node { display: Display::None, ..absolute(pick_rect(slot)) }, BackgroundColor(Color::srgb(0.25, 0.4, 0.3))))
+                    .with_children(|b| {
+                        b.spawn((Text::new(""), PickLabel(slot as u8)));
+                    });
+            }
             for seat in 0..MAX_SEATS {
                 let r = seat_label_rect(seat);
                 panel.spawn((SeatLabel(seat as u8), Text::new(format!("seat {seat}: open")), TextFont { font_size: FontSize::Px(18.0), ..default() }, Node { position_type: PositionType::Absolute, left: Val::Px(r[0]), top: Val::Px(r[1]), ..default() }));
@@ -122,7 +140,18 @@ fn lobby_buttons(
     remove: Query<(&Interaction, &RemoveBotButton), Changed<Interaction>>,
     start: Query<&Interaction, (Changed<Interaction>, With<StartButton>)>,
     mode: Query<&Interaction, (Changed<Interaction>, With<ModeButton>)>,
+    picks: Query<(&Interaction, &PickButton), Changed<Interaction>>,
 ) {
+    for (i, pick) in &picks {
+        if *i == Interaction::Pressed {
+            if let Some(seat) = lobby.human_seat_of(LOCAL_PEER) {
+                let code = lobby.offers[usize::from(seat)][usize::from(pick.0)];
+                if code != 0 {
+                    let _ = lobby.act(LOCAL_PEER, Action::Pick(code - 1));
+                }
+            }
+        }
+    }
     for i in &mode {
         if *i == Interaction::Pressed {
             let next = (lobby.mode + 1) % 6;
@@ -149,7 +178,9 @@ fn lobby_buttons(
 fn refresh_lobby(
     lobby: Res<Lobby>,
     mut labels: Query<(&SeatLabel, &mut Text)>,
-    mut removers: Query<(&RemoveBotButton, &mut Node)>,
+    mut removers: Query<(&RemoveBotButton, &mut Node), Without<PickButton>>,
+    mut picks: Query<(&PickButton, &mut Node), Without<RemoveBotButton>>,
+    mut pick_labels: Query<(&PickLabel, &mut Text), (Without<SeatLabel>, Without<HudText>, Without<ModeLabel>)>,
     mut status: Query<&mut Text, (With<HudText>, Without<SeatLabel>)>,
     mut mode_label: Query<&mut Text, (With<ModeLabel>, Without<SeatLabel>, Without<HudText>)>,
 ) {
@@ -172,10 +203,24 @@ fn refresh_lobby(
         let bot = lobby.seats[usize::from(remover.0)].kind == SeatKind::Bot;
         node.display = if bot { Display::Flex } else { Display::None };
     }
+    let seat = lobby.human_seat_of(LOCAL_PEER);
+    let offered = |slot: u8| seat.map(|s| lobby.offers[usize::from(s)][usize::from(slot)]).unwrap_or(0);
+    for (pick, mut node) in &mut picks {
+        node.display = if lobby.drafting && offered(pick.0) != 0 { Display::Flex } else { Display::None };
+    }
+    for (label, mut text) in &mut pick_labels {
+        let code = offered(label.0);
+        **text = if code == 0 { String::new() } else { format!("Pick {}", HEROES[usize::from(code - 1)]) };
+    }
     let bots = lobby.seats.iter().filter(|s| s.kind == SeatKind::Bot).count();
     let players = lobby.seats.iter().filter(|s| s.kind == SeatKind::Human).count();
+    let turn = match (lobby.drafting, lobby.turn) {
+        (true, Some(seat)) => format!(", draft turn: seat {seat}"),
+        (true, None) => ", drafting".to_string(),
+        _ => String::new(),
+    };
     for mut text in &mut status {
-        **text = format!("{players} player, {bots} bot seats");
+        **text = format!("{players} player, {bots} bot seats{turn}");
     }
 }
 

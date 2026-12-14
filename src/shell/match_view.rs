@@ -218,15 +218,15 @@ fn player_color(seat: u8, player: u8) -> Color {
 }
 
 fn draft_on_start(mut engine: ResMut<EngineHandle>, lobby: Res<super::lobby::Lobby>) {
-    let seats: Vec<u8> = lobby.seats.iter().enumerate().filter(|(_, s)| s.kind != super::seam::SeatKind::Empty).map(|(i, _)| i as u8).collect();
-    let mode = super::draft::Mode::from_code(lobby.mode);
-    match super::draft::auto_draft(mode, &seats, super::draft::DRAFT_SEED) {
-        Some(picks) => {
-            for (seat, hero) in picks {
-                engine.0.seat_hero(seat, hero);
+    if lobby.assigned.iter().any(|&code| code != 0) {
+        for (seat, &code) in lobby.assigned.iter().enumerate() {
+            if let Some(hero) = code.checked_sub(1).and_then(|index| crate::engine::draft_data::HEROES.get(usize::from(index))) {
+                engine.0.seat_hero(seat as u8, hero);
             }
         }
-        None => engine.0.draft_heroes(&seats),
+    } else {
+        let seats = lobby.seated_list();
+        engine.0.draft_heroes(&seats);
     }
 }
 

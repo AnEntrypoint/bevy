@@ -125,6 +125,7 @@ impl Plugin for ShellPlugin {
             .init_resource::<HeldFrames>()
             .init_resource::<LobbyNet>()
             .add_systems(Update, lobby_net.run_if(in_state(AppState::Lobby)))
+            .add_systems(Update, super::draft::drive_draft.run_if(in_state(AppState::Lobby)))
             .add_systems(Update, super::bots_link::sync_bots)
             .add_systems(FixedUpdate, match_tick.run_if(in_state(AppState::Match)));
     }
