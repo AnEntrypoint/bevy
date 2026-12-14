@@ -1,0 +1,24 @@
+const fs = require('fs');
+const probe = require('/data/workspace/bevy/scripts/wasm-frame-probe.cjs');
+const cfg = __CONFIG__;
+await context.addInitScript({ content: probe.RECORDER });
+await context.addInitScript({ content: probe.MARKS });
+const page = await context.newPage();
+state.page = page;
+await page.setViewportSize({ width: 960, height: 540 });
+await page.goto(cfg.url, { waitUntil: 'load', timeout: 120000 });
+await page.waitForFunction(() => document.getElementById('app-status')?.dataset.appReady === 'true', null, { timeout: 240000, polling: 200 });
+await page.evaluate('(' + probe.INSTALL + ')()');
+await page.waitForFunction((attr) => document.getElementById('app-status')?.dataset[attr] === 'true', cfg.doneAttr, { timeout: 280000, polling: 1000 });
+if (cfg.doneAttr === 'poseSettled') await page.waitForTimeout(3000);
+const stats = await page.evaluate('(' + probe.STATS + ')()');
+const gaps = await page.evaluate('(' + probe.GAPS + ')()');
+const adapter = await page.evaluate(async () => {
+  const a = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  const i = a && a.info ? a.info : {};
+  return { vendor: i.vendor || '', architecture: i.architecture || '', device: i.device || '' };
+}).catch((e) => ({ error: e.message }));
+await page.screenshot({ path: cfg.shot });
+fs.writeFileSync(cfg.json, JSON.stringify({ name: cfg.name, adapter, stats, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps }, null, 2) + '\n');
+await page.close();
+'DONE ' + JSON.stringify(adapter);

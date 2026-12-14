@@ -19,7 +19,7 @@ PLAYWRITER_PROJECT_DIR="$gate_dir" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH
 dbg=$(PLAYWRITER_PROJECT_DIR="$gate_dir" "$pw" status --json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);process.stdout.write(String(j.debugPort||""))})')
 if [ -z "$dbg" ]; then echo NO_GATE_PORT; exit 4; fi
 echo GATE_PORT $dbg
-timeout 900 node scripts/capture-spoint-reference.cjs "http://127.0.0.1:$sport/?app=tps-game" "$dbg" "$out" "${SPOINT_NAME:-gpu}"
+timeout 900 node scripts/capture-spoint-reference.cjs "http://127.0.0.1:$sport/?${SPOINT_QUERY:-app=tps-game}" "$dbg" "$out" "${SPOINT_NAME:-gpu}"
 rc=$?
 echo SPOINT_CAPTURE_RC $rc
 exit $rc

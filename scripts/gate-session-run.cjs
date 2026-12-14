@@ -1,0 +1,96 @@
+'use strict';
+const { spawnSync } = require('child_process');
+const probe = require('./wasm-frame-probe.cjs');
+const pw = '/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project';
+
+function sh(args, env, input) {
+  return spawnSync(args[0], args.slice(1), { env, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+}
+
+function session(projectDir) {
+  const env = { ...process.env, PLAYWRITER_PROJECT_DIR: projectDir };
+  const made = sh([pw, 'session'], env);
+  const m = /Session (\d+) created/.exec(made.stdout || '');
+  if (!m) throw new Error('SESSION_FAILED ' + (made.stdout || '') + (made.stderr || ''));
+  return { id: m[1], env };
+}
+
+function exec(s, code) {
+  const r = sh(['playwriter', '-s', s.id, '-e', code], s.env);
+  const out = (r.stdout || '') + (r.stderr || '');
+  const line = out.split('\n').find(l => l.includes('RESULT ')) || '';
+  const at = line.indexOf('RESULT ');
+  if (at < 0) return 'RESULT_TIMEOUT';
+  return line.slice(at + 7).trim();
+}
+
+const poll = (cond, label) => `
+let ok = false;
+for (let i = 0; i < 16 && !ok; i++) { ok = await state.page.evaluate(${cond}).catch(() => false); if (!ok) await new Promise(r => setTimeout(r, 500)); }
+return 'RESULT ' + (ok ? '${label}_READY' : '${label}_WAIT');
+`;
+
+function planetRun(projectDir, url, doneAttr, shot, name) {
+  const s = session(projectDir);
+  exec(s, `
+await context.addInitScript({ content: ${JSON.stringify(probe.RECORDER)} });
+await context.addInitScript({ content: ${JSON.stringify(probe.MARKS)} });
+const page = await context.newPage();
+state.page = page;
+await page.setViewportSize({ width: 960, height: 540 });
+state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
+return 'RESULT started';
+`);
+  let step = 0;
+  while (step++ < 200) {
+    const r = exec(s, poll("() => document.getElementById('app-status')?.dataset.appReady === 'true'", 'APP'));
+    if (r.includes('APP_READY')) break;
+  }
+  exec(s, `await state.page.evaluate(${JSON.stringify('(' + probe.INSTALL + ')()')}); return 'RESULT installed';`);
+  while (step++ < 400) {
+    const r = exec(s, poll(`() => document.getElementById('app-status')?.dataset[${JSON.stringify(doneAttr)}] === 'true'`, 'DONE'));
+    if (r.includes('DONE_READY')) break;
+  }
+  let res = 'RESULT_TIMEOUT';
+  for (let t = 0; t < 30 && res === 'RESULT_TIMEOUT'; t++) res = exec(s, `
+const stats = await state.page.evaluate(${JSON.stringify('(' + probe.STATS + ')()')});
+const gaps = await state.page.evaluate(${JSON.stringify('(' + probe.GAPS + ')()')});
+const adapter = await state.page.evaluate(async () => { const a = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); const i = a && a.info ? a.info : {}; return { vendor: i.vendor || '', architecture: i.architecture || '', device: i.device || '' }; }).catch(e => ({ error: e.message }));
+await state.page.screenshot({ path: ${JSON.stringify(shot)} });
+return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
+`);
+  exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
+  return JSON.parse(res);
+}
+
+function spointRun(projectDir, url, settleMs, shot, name) {
+  const s = session(projectDir);
+  exec(s, `
+const page = await context.newPage();
+state.page = page;
+await page.setViewportSize({ width: 960, height: 540 });
+state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
+return 'RESULT started';
+`);
+  let step = 0;
+  while (step++ < 200) {
+    const r = exec(s, poll("() => !!document.querySelector('canvas')", 'CANVAS'));
+    if (r.includes('CANVAS_READY')) break;
+  }
+  const settleRounds = Math.ceil(settleMs / 8000);
+  for (let i = 0; i < settleRounds; i++) exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT settle';`);
+  const res = exec(s, `
+const adapter = await state.page.evaluate(async () => { if (!navigator.gpu) return { error: 'no navigator.gpu' }; const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); if (!a) return { error: 'requestAdapter null' }; const i = a.info ?? {}; return { vendor: i.vendor ?? '', architecture: i.architecture ?? '', device: i.device ?? '' }; }).catch(e => ({ error: e.message }));
+await state.page.screenshot({ path: ${JSON.stringify(shot)} });
+return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter });
+`);
+  exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
+  return JSON.parse(res);
+}
+
+module.exports = { planetRun, spointRun };
+if (require.main === module) {
+  const [mode, projectDir, url, arg, shot, name] = process.argv.slice(2);
+  const out = mode === 'planet' ? planetRun(projectDir, url, arg, shot, name) : spointRun(projectDir, url, Number(arg), shot, name);
+  process.stdout.write('GATE_RUN ' + JSON.stringify(out) + '\n');
+}
