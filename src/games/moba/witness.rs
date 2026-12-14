@@ -216,3 +216,62 @@ mod mirror_tests {
         assert_eq!(replay_samples(96, 32), replay_samples(96, 32));
     }
 }
+
+#[cfg(test)]
+mod purchase_tests {
+    use jayzee_engine::adapter::load_native;
+    use jayzee_engine::api_items::ItemRequest;
+    use jayzee_engine::inventory::{ItemVerdict, NO_TAKE, ITEM_COMPONENTS};
+    use jayzee_engine::refusal::Refusal;
+    use jayzee_engine::world::EngineWorld;
+
+    use super::MOBA;
+
+    fn live_attributed_unit(w: &EngineWorld) -> usize {
+        (0..w.n).find(|&u| w.alive[u] != 0 && w.type_of[u] >= 0 && w.is_attributed(u)).expect("a live attributed unit")
+    }
+
+    fn store_verdict(w: &EngineWorld, unit: usize, item: usize) -> ItemVerdict {
+        let player = w.player[unit] as u8;
+        let cost = w.cat.items[item].cost;
+        let affordable = w.gold(player) >= cost;
+        ItemVerdict::Acquire {
+            unit,
+            item,
+            allow: affordable,
+            deny: if affordable { Refusal::Unset } else { Refusal::CannotAfford },
+            debit: if affordable { cost } else { 0 },
+            takes: [NO_TAKE; ITEM_COMPONENTS],
+        }
+    }
+
+    #[test]
+    fn a_queued_purchase_applies_the_store_verdict_and_debits_gold() {
+        let mut w = load_native(MOBA.image, MOBA.rules, 256).expect("moba image loads");
+        let unit = live_attributed_unit(&w);
+        let player = w.player[unit] as u8;
+        let item = (0..w.cat.items.len()).find(|&i| w.cat.items[i].cost > 0).expect("a priced item");
+        let cost = w.cat.items[item].cost;
+        w.add_resources(player, cost * 2, 0);
+        assert!(w.buy_item(unit, item), "the purchase is queued");
+        let requests = std::mem::take(&mut w.item_requests);
+        assert_eq!(requests, vec![ItemRequest::Acquire { unit, item }], "one acquire request is queued");
+        let gold_before = w.gold(player);
+        let verdict = store_verdict(&w, unit, item);
+        assert!(w.apply_verdict(&verdict), "the affordable verdict applies");
+        assert_eq!(w.gold(player), gold_before - cost, "the store debits the price");
+    }
+
+    #[test]
+    fn an_unaffordable_purchase_is_refused_and_keeps_gold() {
+        let mut w = load_native(MOBA.image, MOBA.rules, 256).expect("moba image loads");
+        let unit = live_attributed_unit(&w);
+        let player = w.player[unit] as u8;
+        let item = (0..w.cat.items.len()).find(|&i| w.cat.items[i].cost > 0).expect("a priced item");
+        w.add_resources(player, 0, 0);
+        let gold_before = w.gold(player);
+        let verdict = store_verdict(&w, unit, item);
+        assert!(!w.apply_verdict(&verdict), "the unaffordable verdict is refused");
+        assert_eq!(w.gold(player), gold_before, "a refused purchase keeps gold");
+    }
+}
