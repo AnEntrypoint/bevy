@@ -7,8 +7,11 @@ SKY_FRACTION = 0.30
 GROUND_BAR = 8.0
 
 
-def load(path):
-    return np.asarray(Image.open(path).convert("RGB")).astype(np.float32)
+def load(path, size=None):
+    img = Image.open(path).convert("RGB")
+    if size is not None and img.size != size:
+        img = img.resize(size, Image.BILINEAR)
+    return np.asarray(img).astype(np.float32)
 
 
 def mae(a, b, mask):
@@ -17,8 +20,8 @@ def mae(a, b, mask):
 
 def main():
     bevy, spoint, out = sys.argv[1], sys.argv[2], sys.argv[3]
-    ours = load(bevy)
     ref = load(spoint)
+    ours = load(bevy, (ref.shape[1], ref.shape[0]))
     if ours.shape != ref.shape:
         raise SystemExit("size mismatch: %s vs %s" % (ours.shape, ref.shape))
     h, w, _ = ref.shape
