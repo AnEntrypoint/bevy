@@ -4,7 +4,7 @@ use super::spell::{FLAG_PIERCE, TARGET_UNIT, TARGET_UNIT_OR_POINT};
 use super::world::EngineWorld;
 
 impl EngineWorld {
-    pub(crate) fn absorbs_cast(&mut self, caster: usize, ai: usize, target: i32) -> bool {
+    pub fn absorbs_cast(&mut self, caster: usize, ai: usize, target: i32) -> bool {
         let ability = self.cat.abilities[ai];
         let unit_target = ability.target == TARGET_UNIT || ability.target == TARGET_UNIT_OR_POINT;
         let Some(j) = usize::try_from(target)

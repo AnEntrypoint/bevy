@@ -8,7 +8,7 @@ const ZONE_PIN_TARGET: i32 = 1 << 29;
 const ZONE_FOLLOW_CASTER: i32 = 1 << 30;
 
 impl EngineWorld {
-    pub(crate) fn zone_start(&mut self, caster: usize, x: i32, y: i32, eff: Effect, target: i32) {
+    pub fn zone_start(&mut self, caster: usize, x: i32, y: i32, eff: Effect, target: i32) {
         let Some(k) = (0..ZONE_SLOTS).find(|&k| self.spell.zone_left[k] <= 0) else { return };
         self.spell.zone_left[k] = eff.p2;
         self.spell.zone_caster[k] = caster as i32;
@@ -24,7 +24,7 @@ impl EngineWorld {
         self.spell.zone_rank[k] = self.rank_of(caster, parent) as i32;
     }
 
-    pub(crate) fn tick_zones(&mut self) {
+    pub fn tick_zones(&mut self) {
         for k in 0..ZONE_SLOTS {
             if self.spell.zone_left[k] <= 0 {
                 continue;

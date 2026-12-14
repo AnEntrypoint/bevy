@@ -7,7 +7,7 @@ use super::world::EngineWorld;
 const WALL_FROM_CASTER: i32 = 0;
 
 impl EngineWorld {
-    pub(crate) fn wall_effect(&mut self, caster: usize, eff: Effect, tx: i32, ty: i32) {
+    pub fn wall_effect(&mut self, caster: usize, eff: Effect, tx: i32, ty: i32) {
         let (cx, cy) = (self.pos_x[caster] as i64, self.pos_y[caster] as i64);
         let (dx, dy) = (tx as i64 - cx, ty as i64 - cy);
         let len = isqrt(dx * dx + dy * dy);

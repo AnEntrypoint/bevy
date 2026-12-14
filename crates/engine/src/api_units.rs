@@ -36,7 +36,7 @@ fn param_mut(eff: &mut Effect, param: u8) -> &mut i32 {
 }
 
 impl EngineWorld {
-    pub(crate) fn unit_live(&self, i: usize) -> bool {
+    pub fn unit_live(&self, i: usize) -> bool {
         i < self.n && self.alive[i] != 0
     }
 

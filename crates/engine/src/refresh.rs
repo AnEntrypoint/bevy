@@ -6,7 +6,7 @@ const REFRESH_ABILITIES: i32 = 1;
 const REFRESH_ITEMS: i32 = 2;
 
 impl EngineWorld {
-    pub(crate) fn refresh_effect(&mut self, caster: usize, eff: Effect) {
+    pub fn refresh_effect(&mut self, caster: usize, eff: Effect) {
         if eff.p0 & REFRESH_ABILITIES != 0 {
             let base = caster * ABILITY_SLOTS;
             self.abil_cd[base..base + ABILITY_SLOTS].fill(0);

@@ -4,7 +4,7 @@ use super::data::types::{Trigger, ACTION_USE_ABILITY, TRIGGER_ABILITY_READY, TRI
 use super::world::{EngineWorld, ABILITY_SLOTS, MAX_PLAYERS};
 
 impl EngineWorld {
-    pub(crate) fn fire_triggers(&mut self, i: usize) {
+    pub fn fire_triggers(&mut self, i: usize) {
         if self.trig_spawn[i] != 0 {
             self.trig_spawn[i] = 0;
             self.run_behaviours(i, TRIGGER_SPAWNED, -1);
@@ -25,7 +25,7 @@ impl EngineWorld {
         }
     }
 
-    pub(crate) fn fire_destroyed(&mut self) {
+    pub fn fire_destroyed(&mut self) {
         for i in 0..self.n {
             if self.trig_death[i] != 0 {
                 self.trig_death[i] = 0;
@@ -52,7 +52,7 @@ impl EngineWorld {
         u8::try_from(self.winner).ok()
     }
 
-    pub(crate) fn note_idle(&mut self, i: usize) {
+    pub fn note_idle(&mut self, i: usize) {
         let resting = self.tgt_x[i] == self.pos_x[i] && self.tgt_y[i] == self.pos_y[i];
         if !resting {
             self.trig_idle[i] = 0;

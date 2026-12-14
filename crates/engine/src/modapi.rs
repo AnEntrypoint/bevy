@@ -287,7 +287,7 @@ impl EngineWorld {
         true
     }
 
-    pub(crate) fn stat_bonus(&mut self, caster: usize, target: i32, stat: i32, amount: i32) {
+    pub fn stat_bonus(&mut self, caster: usize, target: i32, stat: i32, amount: i32) {
         let r = if target >= 0 && (target as usize) < self.n { target as usize } else { caster };
         if r >= self.n || self.alive[r] == 0 {
             self.refuse(Refusal::NoTarget);

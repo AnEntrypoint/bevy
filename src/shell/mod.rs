@@ -6,5 +6,4 @@ pub mod lobby;
 pub mod match_view;
 pub mod plugin;
 pub mod rules;
-pub mod seam;
 pub use jayzee_engine::seam;

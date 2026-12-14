@@ -5,7 +5,7 @@ use super::world::{EngineWorld, INV_SLOTS};
 const FORM_SPEND_CHARGE: i32 = 1;
 
 impl EngineWorld {
-    pub(crate) fn item_form_effect(&mut self, caster: usize, eff: Effect) {
+    pub fn item_form_effect(&mut self, caster: usize, eff: Effect) {
         let using = self.expiry.casting_slot;
         if using < 0 || using as usize >= INV_SLOTS {
             return;

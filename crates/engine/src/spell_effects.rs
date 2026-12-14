@@ -197,7 +197,7 @@ impl EngineWorld {
         crate::inventory::touch(self, j);
     }
 
-    pub(crate) fn timed_stat_keyed(&mut self, j: usize, eff: Effect, key: i32) {
+    pub fn timed_stat_keyed(&mut self, j: usize, eff: Effect, key: i32) {
         let code = eff.p0 as usize;
         let mut amount = eff.p1;
         if eff.p3 == 1 {
@@ -400,7 +400,7 @@ mod tests {
 }
 
 impl EngineWorld {
-    pub(crate) fn aoe_effect(&mut self, caster: usize, eff: Effect, tx: i32, ty: i32) -> Option<Unhandled> {
+    pub fn aoe_effect(&mut self, caster: usize, eff: Effect, tx: i32, ty: i32) -> Option<Unhandled> {
         let ai = self.spell.cur_ai.max(0) as usize;
         let first = self.spell.cur_eff.max(0) as usize;
         let Some(ab) = self.cat.abilities.get(ai).copied() else { return None };

@@ -8,15 +8,15 @@ use super::orders::dispatch::clamp_to_grid;
 use super::refusal::Refusal;
 use super::world::EngineWorld;
 
-pub(crate) const FROM_POINT_AWAY: i32 = 0;
-pub(crate) const FROM_POINT_TOWARD: i32 = 1;
-pub(crate) const FROM_CASTER_TOWARD: i32 = 2;
-pub(crate) const CASTER_TO_POINT: i32 = 4;
-pub(crate) const FALLOFF: i32 = 8;
+pub const FROM_POINT_AWAY: i32 = 0;
+pub const FROM_POINT_TOWARD: i32 = 1;
+pub const FROM_CASTER_TOWARD: i32 = 2;
+pub const CASTER_TO_POINT: i32 = 4;
+pub const FALLOFF: i32 = 8;
 const FALLOFF_FLOOR_MILLI: i32 = 16;
 
 impl EngineWorld {
-    pub(crate) fn displace_effect(&mut self, caster: usize, eff: Effect, tx: i32, ty: i32, target: i32) {
+    pub fn displace_effect(&mut self, caster: usize, eff: Effect, tx: i32, ty: i32, target: i32) {
         let mode = eff.p1 & !FALLOFF;
         if mode == CASTER_TO_POINT {
             let origin = (self.pos_x[caster], self.pos_y[caster]);
@@ -86,7 +86,7 @@ impl EngineWorld {
         touch(self, j);
     }
 
-    pub(crate) fn tick_displace(&mut self, i: usize) {
+    pub fn tick_displace(&mut self, i: usize) {
         if self.spell.disp_left[i] <= 0 {
             return;
         }

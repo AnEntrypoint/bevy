@@ -218,7 +218,7 @@ impl EngineWorld {
         })
     }
 
-    pub(crate) fn tick_obstacles(&mut self) {
+    pub fn tick_obstacles(&mut self) {
         let now = self.ticks;
         for k in 0..self.obstacles.len() {
             let o = self.obstacles[k];
@@ -243,7 +243,7 @@ impl EngineWorld {
         }
     }
 
-    pub(crate) fn adopt_obstacles(&mut self, old: &EngineWorld) {
+    pub fn adopt_obstacles(&mut self, old: &EngineWorld) {
         let fits: Vec<Obstacle> = old
             .obstacles
             .iter()
@@ -263,7 +263,7 @@ impl EngineWorld {
         self.paths.invalidate();
     }
 
-    pub(crate) fn set_obstacles(&mut self, items: Vec<Obstacle>, guard: i32) {
+    pub fn set_obstacles(&mut self, items: Vec<Obstacle>, guard: i32) {
         self.obstacles = items;
         self.tree_guard = guard;
         self.obstacle_cover = vec![0; self.grid.flags.len()];

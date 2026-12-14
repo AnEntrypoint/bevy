@@ -6,7 +6,7 @@ fn is_alive(w: &EngineWorld, i: usize) -> bool {
     i < w.n && w.alive[i] != 0
 }
 
-pub(crate) fn mark_group(w: &mut EngineWorld, i: usize) {
+pub fn mark_group(w: &mut EngineWorld, i: usize) {
     let (x, y) = (w.pos_x[i], w.pos_y[i]);
     let groups = &mut w.groups;
     groups.member[i] = 1;
@@ -14,7 +14,7 @@ pub(crate) fn mark_group(w: &mut EngineWorld, i: usize) {
     groups.anchor_y[i] = y;
 }
 
-pub(crate) fn group_died(w: &mut EngineWorld, j: usize) {
+pub fn group_died(w: &mut EngineWorld, j: usize) {
     if w.groups.member[j] == 0 {
         return;
     }
@@ -22,7 +22,7 @@ pub(crate) fn group_died(w: &mut EngineWorld, j: usize) {
     w.groups.revive_at[j] = u32::MAX;
 }
 
-pub(crate) fn tick_groups(w: &mut EngineWorld) {
+pub fn tick_groups(w: &mut EngineWorld) {
     for i in 0..w.n {
         if w.groups.member[i] == 0 || w.groups.waiting[i] == 0 || w.ticks < w.groups.revive_at[i] || is_alive(w, i) {
             continue;

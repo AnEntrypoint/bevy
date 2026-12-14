@@ -48,7 +48,7 @@ impl EngineWorld {
         Ok(())
     }
 
-    pub(crate) fn rank_amount(&self, unit: usize, ai: usize, tree: Skill) -> Option<i32> {
+    pub fn rank_amount(&self, unit: usize, ai: usize, tree: Skill) -> Option<i32> {
         let base = unit * ABILITY_SLOTS;
         let k = (base..base + ABILITY_SLOTS).find(|&k| self.abil_idx[k] == ai as i32)?;
         let rank = self.abil_rank[k] as usize;

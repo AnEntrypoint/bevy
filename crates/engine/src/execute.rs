@@ -8,7 +8,7 @@ use super::world::{EngineWorld, ABILITY_SLOTS};
 const RESET_ON_HERO_KILL: i32 = 1;
 
 impl EngineWorld {
-    pub(crate) fn execute_effect(&mut self, caster: usize, eff: Effect, target: i32) {
+    pub fn execute_effect(&mut self, caster: usize, eff: Effect, target: i32) {
         let Some(j) = (target >= 0 && (target as usize) < self.n).then_some(target as usize) else {
             self.refuse(Refusal::NoTarget);
             return;
