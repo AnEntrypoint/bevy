@@ -1,7 +1,7 @@
 const fs = require('fs');
 const { decodePng } = require('/workspace/oscraft/scripts/reference/png.mjs');
 const [url, dbgPort, outDir] = process.argv.slice(2);
-const { chromium } = require('/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
+const { chromium } = require('playwright-core');
 const log = (m) => { fs.appendFileSync(`${outDir}/capture.log`, `${new Date().toISOString()} ${m}\n`); console.log(m); };
 const SETTLE_DEADLINE_MS = 360000;
 (async () => {
@@ -19,7 +19,7 @@ const SETTLE_DEADLINE_MS = 360000;
     const pending = await readAttr('data-unsettled');
     if (pending !== last) { log(`UNSETTLED ${pending ?? '(absent)'}`); last = pending; }
     if (pending === null || pending === '' || pending === 'EVAL') break;
-    if (Date.now() - start > SETTLE_DEADLINE_MS) { log(`SETTLE_DEADLINE still pending: ${pending}`); fs.writeFileSync(`${outDir}/settle-failed.txt`, pending + '\n'); await browser.close().catch(() => {}); process.exit(4); }
+    if (Date.now() - start > SETTLE_DEADLINE_MS) { log(`SETTLE_DEADLINE still pending: ${pending}`); fs.writeFileSync(`${outDir}/settle-failed.txt`, pending + '\n'); process.exit(4); }
     await new Promise((r) => setTimeout(r, 5000));
   }
   log('SETTLED');
@@ -33,7 +33,7 @@ const SETTLE_DEADLINE_MS = 360000;
   log(`ADAPTER ${JSON.stringify(adapterInfo)}`);
   fs.writeFileSync(`${outDir}/adapter.json`, JSON.stringify(adapterInfo, null, 2) + '\n');
   await page.waitForTimeout(3000);
-  const shot = `${outDir}/ridge-nvidia.png`;
+  const shot = `${outDir}/ridge-${process.env.RIDGE_NAME || 'gpu'}.png`;
   await page.screenshot({ path: shot });
   const img = decodePng(shot);
   let sum = 0, n = 0, bright = 0;
@@ -42,6 +42,5 @@ const SETTLE_DEADLINE_MS = 360000;
   log(`STILL ${shot} mean_luma ${mean.toFixed(1)} bright_fraction ${(bright / n).toFixed(3)}`);
   fs.writeFileSync(`${outDir}/still-check.txt`, `mean_luma ${mean.toFixed(1)}\nbright_fraction ${(bright / n).toFixed(3)}\nblack ${mean < 5 ? 'yes' : 'no'}\n`);
   await page.close().catch(() => {});
-  await browser.close().catch(() => {});
   log('CAPTURE_DONE');
 })().catch((e) => { fs.appendFileSync(`${outDir}/capture.log`, `FAILED ${e.message}\n`); console.error('CAPTURE_FAILED', e.message); process.exit(1); });
