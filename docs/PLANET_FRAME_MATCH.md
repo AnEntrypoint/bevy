@@ -14,3 +14,15 @@ Bevy planet (wasm-viewer, `?pose=<name>&still=1`) against spoint's tps-game at t
 | amd | shoreline | 95.257 | 105.418 | FAIL | 102.370 |
 
 Every pose fails the ground gate on both GPUs. The bevy and spoint scenes are not the same view at these bookmarks: the bevy poses are built from CENSUS_ANCHOR (wasm-viewer/src/planet_poses.rs), and spoint's bookmarks are chart points from src/shared/bookmarks.js. No camera mapping between them is recorded yet, so the numbers measure a mismatch, not a renderer difference. The forest pose has no bevy handler yet.
+
+## Bookmark-matched poses (NVIDIA RTX 3060)
+
+high = out-20km, low = out-5km, shoreline = coast. The bevy camera is the measured spoint camera at each bookmark: absolute position, forward and up from spoint's frame, fov 70, near 0.3 (docs/PLANET_CAMERA.md). The spoint bookmarks are surface points at arc distance 5, 20 and 100 km from the anchor, not altitudes above it; the earlier high and low poses were 20 km and 5 km above the anchor, which was the mismatch.
+
+| pose | ground MAE | sky MAE | ground MAE after per-channel brightness match | sky MAE after the same match |
+| --- | --- | --- | --- | --- |
+| high (out-20km) | 61.8 | 90.6 | 41.8 | 39.7 |
+| low (out-5km) | 54.1 | 94.2 | 27.1 | 36.7 |
+| shoreline (coast) | 57.3 | 114.4 | 35.4 | 77.0 |
+
+Sky is darker in bevy (mean R 54 to 91 against 98 to 154 in spoint). After a brightness and contrast match the ground error is still 27 to 42, so the frames differ in content (terrain and shading), not only in colour. Orbit (100 km) has no spoint counterpart: spoint's local frame reaches about 87 degrees and its out-100km teleport fails. Forest is not ported.

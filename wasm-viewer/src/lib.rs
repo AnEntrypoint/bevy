@@ -156,6 +156,7 @@ fn pose_request() -> Option<Pose> {
         "low" => Some(Pose::Low),
         "ground" => Some(Pose::Ground),
         "shoreline" => Some(Pose::Shoreline),
+        "shoreline-search" => Some(Pose::ShorelineSearch),
         "flight" => Some(Pose::Ground),
         _ => None,
     }
@@ -194,7 +195,7 @@ fn drive_pose(world: &mut World) {
                 let pose = world.resource::<PoseDriver>().pose;
                 let planet = world.resource::<GlobeWorld>().planet.clone();
                 let ground = |dir: DVec3| planet.height(dir.to_array(), radius);
-                if pose == Pose::Shoreline {
+                if pose == Pose::ShorelineSearch {
                     let mut driver = world.resource_mut::<PoseDriver>();
                     let search = driver.shore.get_or_insert_with(|| planet_poses::ShoreSearch::new(radius));
                     let Some(frame) = search.step(&ground, SHORE_SAMPLES_PER_FRAME) else { return };
@@ -218,6 +219,15 @@ fn drive_pose(world: &mut World) {
     let mut cameras = world.query_filtered::<&mut Transform, With<Camera3d>>();
     for mut transform in cameras.iter_mut(world) {
         *transform = Transform::from_translation(translation).looking_to(frame.forward.as_vec3(), frame.up.as_vec3());
+    }
+    let fov_deg = world.resource::<PoseDriver>().pose.matched_fov_deg();
+    let mut projections = world.query_filtered::<&mut Projection, With<Camera3d>>();
+    for mut projection in projections.iter_mut(world) {
+        *projection = Projection::Perspective(PerspectiveProjection {
+            fov: fov_deg.unwrap_or(45.0).to_radians(),
+            near: if fov_deg.is_some() { 0.3 } else { 0.1 },
+            ..default()
+        });
     }
     let mut bodies = world.query_filtered::<&mut Transform, With<NearBody>>();
     for mut transform in bodies.iter_mut(world) {

@@ -56,6 +56,7 @@ return 'RESULT started';
 const stats = await state.page.evaluate(${JSON.stringify('(' + probe.STATS + ')()')});
 const gaps = await state.page.evaluate(${JSON.stringify('(' + probe.GAPS + ')()')});
 const adapter = await state.page.evaluate(async () => { const a = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); const i = a && a.info ? a.info : {}; return { vendor: i.vendor || '', architecture: i.architecture || '', device: i.device || '' }; }).catch(e => ({ error: e.message }));
+await state.page.addStyleTag({ content: 'body *:not(canvas){visibility:hidden !important} canvas{visibility:visible !important}' });
 await state.page.screenshot({ path: ${JSON.stringify(shot)} });
 return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
 `);
@@ -81,6 +82,7 @@ return 'RESULT started';
   for (let i = 0; i < settleRounds; i++) exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT settle';`);
   const res = exec(s, `
 const adapter = await state.page.evaluate(async () => { if (!navigator.gpu) return { error: 'no navigator.gpu' }; const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); if (!a) return { error: 'requestAdapter null' }; const i = a.info ?? {}; return { vendor: i.vendor ?? '', architecture: i.architecture ?? '', device: i.device ?? '' }; }).catch(e => ({ error: e.message }));
+await state.page.addStyleTag({ content: 'body *:not(canvas){visibility:hidden !important} canvas{visibility:visible !important}' });
 await state.page.screenshot({ path: ${JSON.stringify(shot)} });
 return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter });
 `);
@@ -88,9 +90,50 @@ return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter });
   return JSON.parse(res);
 }
 
-module.exports = { planetRun, spointRun };
+function cameraRun(projectDir, url, name) {
+  const fs = require('fs');
+  const path = require('path');
+  const poseJs = fs.readFileSync(path.join(__dirname, 'gate', 'spoint-pose.js'), 'utf8');
+  const s = session(projectDir);
+  exec(s, `
+const page = await context.newPage();
+state.page = page;
+await page.setViewportSize({ width: 960, height: 540 });
+state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
+return 'RESULT started';
+`);
+  for (let step = 0; step < 300; step++) {
+    const r = exec(s, poll("() => !!window.__spointBoot && !!window.__camera", 'BOOT'));
+    if (r.includes('BOOT_READY')) break;
+  }
+  let res = 'RESULT_TIMEOUT';
+  for (let t = 0; t < 30 && res === 'RESULT_TIMEOUT'; t++) {
+    res = exec(s, `
+const pose = await state.page.evaluate(${JSON.stringify('(' + poseJs + ')()')});
+const data = await state.page.evaluate(() => {
+  const c = window.__camera;
+  const f = window.__terrain && window.__terrain.frame;
+  const q = c.quaternion;
+  return {
+    boot: window.__spointBoot ? { error: window.__spointBoot.error ?? null } : null,
+    position: [c.position.x, c.position.y, c.position.z],
+    quaternion: [q.x, q.y, q.z, q.w],
+    fov: c.fov, near: c.near, far: c.far,
+    where: window.__spoint ? window.__spoint.where() : null,
+    centreWorld: f && f.localToWorld ? f.localToWorld(0, 0, 0) : null,
+    dirAtOrigin: f && f.localToDir ? f.localToDir(0, 0, 0) : null,
+  };
+});
+return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, pose, data });
+`);
+  }
+  exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
+  return JSON.parse(res);
+}
+
+module.exports = { planetRun, spointRun, cameraRun };
 if (require.main === module) {
   const [mode, projectDir, url, arg, shot, name] = process.argv.slice(2);
-  const out = mode === 'planet' ? planetRun(projectDir, url, arg, shot, name) : spointRun(projectDir, url, Number(arg), shot, name);
+  const out = mode === 'planet' ? planetRun(projectDir, url, arg, shot, name) : mode === 'camera' ? cameraRun(projectDir, url, name) : spointRun(projectDir, url, Number(arg), shot, name);
   process.stdout.write('GATE_RUN ' + JSON.stringify(out) + '\n');
 }
