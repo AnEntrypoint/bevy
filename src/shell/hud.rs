@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use super::lobby::{Action, Lobby, OFFERS};
+use super::lobby::{Action, Lobby, CHAT_PHRASES, OFFERS};
 use crate::engine::draft_data::HEROES;
 use super::plugin::LOCAL_PEER;
 use super::plugin::{AppState, HashCheck};
