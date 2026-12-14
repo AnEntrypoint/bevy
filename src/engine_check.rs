@@ -186,3 +186,33 @@ pub fn run_all() -> i32 {
     }
     code
 }
+
+#[cfg(test)]
+mod oracle_tests {
+    use super::*;
+
+    fn assert_case_matches_the_oracle(name: &str) {
+        let case = CASES.iter().find(|c| c.name == name).expect("the case exists");
+        let report = check_case(case);
+        assert!(report.error.is_none(), "{name}: {:?}", report.error);
+        assert!(report.checked > 0, "{name}: no ticks were checked");
+        assert!(!report.start_mismatch, "{name}: the start hash differs from the recording header");
+        assert!(report.mismatches.is_empty(), "{name}: {} per-tick mismatches, first {:?}", report.mismatches.len(), report.mismatches.first());
+        assert!(report.checkpoint_mismatches.is_empty(), "{name}: checkpoint mismatches {:?}", report.checkpoint_mismatches.first());
+    }
+
+    #[test]
+    fn the_duel_routes_match_the_oracle_per_tick() {
+        assert_case_matches_the_oracle("duel");
+    }
+
+    #[test]
+    fn the_stress_routes_match_the_oracle_per_tick() {
+        assert_case_matches_the_oracle("stress");
+    }
+
+    #[test]
+    fn the_production_routes_match_the_oracle_per_tick() {
+        assert_case_matches_the_oracle("production");
+    }
+}

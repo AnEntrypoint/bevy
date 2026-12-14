@@ -53,6 +53,21 @@ jobs:
             --config 'profile.dev.package."*".opt-level=0' \
             --config 'profile.dev.package."*".debug=0'
 
+      - name: Production start trace (labelled, for oscraft's diff)
+        env:
+          RUSTFLAGS: ""
+          CARGO_INCREMENTAL: "0"
+          SCENARIO: production-routes
+          TRACE_OUT: ${{ github.workspace }}/production-start-trace.tsv
+        run: |
+          cargo test --lib write_the_bevy_start_trace -- --ignored \
+            --config 'profile.dev.opt-level=0' --config 'profile.dev.debug=0' \
+            --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package."*".debug=0'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: production-start-trace
+          path: production-start-trace.tsv
+          retention-days: 14
   wasm-check:
     runs-on: ubuntu-latest
     timeout-minutes: 45
