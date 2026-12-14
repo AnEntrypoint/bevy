@@ -141,7 +141,8 @@ fn lobby_click(
     buttons: Query<&Interaction, (Changed<Interaction>, Or<(With<FillButton>, With<StartButton>, With<ModeButton>, With<PickButton>, With<RemoveBotButton>)>)>,
 ) {
     if buttons.iter().any(|interaction| *interaction == Interaction::Pressed) {
-        commands.spawn((AudioPlayer(assets.load("sounds/ui_click.ogg")), PlaybackSettings::DESPAWN));
+        let click: Handle<bevy::audio::AudioSource> = assets.load("sounds/ui_click.ogg");
+        commands.spawn((AudioPlayer(click), PlaybackSettings::DESPAWN));
     }
 }
 
