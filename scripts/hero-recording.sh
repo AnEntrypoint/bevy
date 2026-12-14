@@ -7,8 +7,7 @@ OUT=${HERO_OUT:-$ROOT/target/hero}
 mkdir -p "$OUT"
 PROBE="$OSC/rust/crates/web/tests/moba_probe.rs"
 test -f "$PROBE" || { echo PROBE_MISSING; exit 1; }
-sed -i 's/\.filter(|p| p\.2 == "base")/.filter(|p| p.2.starts_with("base_"))/' "$PROBE"
-grep -c 'starts_with("base_")' "$PROBE"
+patch -p1 -d "$OSC" < "$ROOT/scripts/hero-probe.patch" || { echo PATCH_FAILED; exit 1; }
 cd "$OSC/rust" || exit 1
 HERO_REPLAY_OUT="$OUT/hero-recording.txt" timeout 2400 cargo test -p web --test moba_probe records_a_match_with_heroes_abilities_and_items -- --nocapture > "$OUT/probe.log" 2>&1
 rc=$?

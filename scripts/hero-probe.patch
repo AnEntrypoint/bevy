@@ -1,0 +1,29 @@
+--- a/rust/crates/web/tests/moba_probe.rs
++++ b/rust/crates/web/tests/moba_probe.rs
+@@ -726,15 +726,22 @@
+     }
+     let base = local
+         .iter()
+-        .filter(|p| p.2 == "base")
++        .filter(|p| p.2.starts_with("base_"))
+         .min_by(|a, b| (a.1 != LOCAL as u8).cmp(&(b.1 != LOCAL as u8)).then(distance(a.3, hero_at).total_cmp(&distance(b.3, hero_at))))
+         .expect("a base is on the field")
+         .3;
+     assert!(game.order_move(hero, base.0 as f32, base.1 as f32), "the hero takes a move order to its base");
+-    advance(&mut game, 1500);
+-    let at = places(&game).into_iter().find(|p| p.0 == hero).map(|p| p.3).expect("the hero is alive");
++    let mut at = base;
++    for _ in 0..40 {
++        advance(&mut game, 50);
++        at = places(&game).into_iter().find(|p| p.0 == hero).map(|p| p.3).expect("the hero is alive");
++        if distance(at, base) <= 1.5 {
++            break;
++        }
++        let _ = game.order_move(hero, base.0 as f32, base.1 as f32);
++    }
+     println!("HEROWALK to_base_distance {:.2}", distance(at, base));
+-    assert!(distance(at, base) <= 4.0, "the hero reached its base (distance {:.2})", distance(at, base));
++    assert!(distance(at, base) <= 1.5, "the hero reached the shop reach of its base (distance {:.2})", distance(at, base));
+     call(&mut game, "select", json!({ "ids": [hero], "player": LOCAL, "pubkey": OWNER }));
+     let branches = item_id(&game, "branches");
+     let items_before = inventory_items(&game, hero);

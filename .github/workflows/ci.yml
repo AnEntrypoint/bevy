@@ -320,8 +320,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            ../oscraft/rust
           shared-key: hero-recording
       - name: Hero recording probe
         run: bash scripts/hero-recording.sh
