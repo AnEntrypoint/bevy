@@ -180,7 +180,7 @@ mod tests {
 
 #[cfg(test)]
 mod bytes {
-    use super::{server_stream, OrderWire};
+    use super::{server_stream, server_stream_timed, OrderWire};
     use crate::rts::{load_image, script, Order};
     use std::path::Path;
 
