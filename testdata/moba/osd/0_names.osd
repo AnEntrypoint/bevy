@@ -10,7 +10,7 @@ effect_kinds([
     "damage", "heal", "move", "spawn", "buff", "issue_order", "remove_behaviour", "create_healer",
     "use_calldown", "vital_fraction", "shield_bonus", "stun", "slow", "silence", "root", "invisibility", "stat",
     "ward", "retired_glyph", "carry", "dot", "status", "timed_stat", "aoe", "dispel", "chain", "zone",
-    "illusion", "mana", "if_kill", "attack", "teleport", "refresh", "grant_upgrade", ])
+    "illusion", "mana", "if_kill", "attack", "teleport", "refresh", "grant_upgrade", "displace", "damage_by", "item_form", "execute", "wall", ])
 
 filter_names([
     "ground", "air", "armored", "biological", "mechanical", "psionic", "structure", "light", "massive", "worker",
@@ -171,6 +171,13 @@ prop_kinds([
     "weapon_bow", "weapon_spear", "weapon_sword", "wheel", "wheelchair", "wheelchair_deluxe", "wheelchair_power",
     "wheelchair_power_deluxe", "windmill", "windmill_low", "wood_structure", "wood_support", "workbench",
     "workbench_anvil", "workbench_grind",
-])
+    "flowers", "remains_scorched", "skull_pile", "torch", "torch_glowing",
+    "mushrooms", "cattail", "banner_tutorial_orc", "lily_pads_floating", "ltrc", "fish_green",
+    "broken_column", "grave_peasant", "fire_pit_with_pig", "tombstone",
+    "post_sign", "rowboat_destroyed", "ship_destroyed", "standard",
+    "brazier_skull", "lily_pad", "blocks_ruined", "cauldron_with_heads", "post_lantern", "fire_pit", "fissure", "fish_school", "pillar-rock-1-skinned", "pillar-rock-2-skinned", "pillar-rock-3-skinned", "pillar-rock-4-skinned", "pillar-rock-5-skinned", "pillar-rock-6-skinned",
+    "corpse_impaled",
+    "ancient_of_lore_lowpoly", "ancient_of_war_lowpoly", "ancient_of_wonders_lowpoly", "ancient_protector_lowpoly", "crypt_lowpoly", "fountain_of_health_lowpoly", "frozen_throne_lowpoly", "goblin_merchant_lowpoly", "moon_well_lowpoly", "orc_voodoo_lounge_lowpoly", "spirit_tower_lowpoly", "temple_of_the_damned_lowpoly", "tree_of_life_lowpoly", "ziggurat_lowpoly"
+    ])
 
 item_tags(["home", "side", "secret"])

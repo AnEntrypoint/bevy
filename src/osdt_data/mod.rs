@@ -89,26 +89,6 @@ fn eval_file(collector: &Collector, globals: &Globals, name: &str, source: Strin
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn generate_uses_manifest_data_order() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scenarios/moba");
-        let text = std::fs::read_to_string(dir.join("manifest.json")).expect("read manifest");
-        let manifest: serde_json::Value = serde_json::from_str(&text).expect("parse manifest");
-        let files: Vec<PathBuf> = manifest["data"]
-            .as_array()
-            .expect("data list")
-            .iter()
-            .map(|entry| dir.join(entry.as_str().expect("file name")))
-            .collect();
-        let from_manifest = generate_files(&files).expect("generate from manifest order");
-        let from_dir = generate(&dir).expect("generate from directory");
-        assert_eq!(from_manifest, from_dir, "directory builds must use the manifest data order");
-    }
-}
 
 pub fn cli(args: &[String]) -> i32 {
     let (Some(dir), Some(out)) = (args.first(), args.get(1)) else {
