@@ -285,6 +285,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: lanmower/oscraft
+          ref: 51d2baec366f6fce2b18636acf68c04d48918874
           path: oscraft
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
