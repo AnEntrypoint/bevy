@@ -24,12 +24,22 @@ for (const name of ['connected', 'peer-open', 'peer-close', 'peer-error', 'error
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const send = (message) => transport.sendAll(encoder.encode(JSON.stringify(message)));
+const TICK_HZ = 16;
+const hostTickSamples = [];
+const WARM_TICKS = 2;
+let lastAnnounce = 0;
+let hostBytes = 0;
+const send = (message) => {
+  const bytes = encoder.encode(JSON.stringify(message));
+  if (isHost) hostBytes += bytes.length;
+  transport.sendAll(bytes);
+};
 const records = [];
 const peerRecords = new Map();
 const peers = new Set();
 const orders = new Map();
 let compared = 0;
+let nextHostTickAt = 0;
 let started = false;
 let startedAt = 0;
 
@@ -47,8 +57,26 @@ const pump = () => {
   }
 };
 
+const summarizeHost = () => {
+  const ms = hostTickSamples.map((sample) => sample.ms);
+  const sorted = [...ms].sort((a, b) => a - b);
+  const mean = sorted.reduce((sum, value) => sum + value, 0) / Math.max(sorted.length, 1);
+  const worst = hostTickSamples.reduce((best, sample) => (sample.ms > best.ms ? sample : best), { tick: -1, ms: 0 });
+  state.stats.hostTick = {
+    mean: Number(mean.toFixed(3)),
+    p99: Number((sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.99) - 1)] || 0).toFixed(3)),
+    max: Number(worst.ms.toFixed(3)),
+    maxAt: worst.tick,
+    warmupTicks: WARM_TICKS,
+    over62: hostTickSamples.filter((sample) => sample.ms > 62.5).slice(0, 16).map((sample) => [sample.tick, Number(sample.ms.toFixed(1))]),
+  };
+  state.stats.bytesPerClientPerSecond = Math.round((hostBytes / Math.max(records.length, 1)) * TICK_HZ);
+};
+
 const stepWith = (lines) => {
+  const began = performance.now();
   const words = Array.from(step(lines));
+  if (isHost && records.length >= WARM_TICKS) hostTickSamples.push({ tick: records.length, ms: performance.now() - began });
   records.push(words);
   send({ t: 'rec', tick: words[2], words });
   state.ticks = words[2];
@@ -76,10 +104,18 @@ const compareReady = () => {
   }
 };
 
+const linkStates = () => [...(transport.session?.peers ?? new Map()).entries()].map(([k, p]) => [k.slice(0, 8), JSON.stringify(p.state), p.pc && p.pc.connectionState, p.pc && p.pc.iceConnectionState, p.pc && p.pc.signalingState, p.dc && p.dc.readyState].join('|'));
+
 const timer = () => {
   if (state.phase === 'done' || state.errors.length) return;
+  state.links = linkStates();
   pump();
   if (!started) {
+    if (transport.peerKeys.size < PEERS && Date.now() - lastAnnounce > 2000) {
+      lastAnnounce = Date.now();
+      state.announces = (state.announces || 0) + 1;
+      Promise.resolve(transport.session?._publishPresence?.('join')).catch(() => {});
+    }
     if (transport.peerKeys.size >= PEERS && Date.now() - startedAt > 2000) {
       started = true;
       state.phase = 'stepping';
@@ -87,11 +123,12 @@ const timer = () => {
     return;
   }
   if (isHost) {
-    while (records.length < TOTAL && (records.length === 0 || allPeersAt(records.length))) {
+    while (records.length < TOTAL && performance.now() >= nextHostTickAt) {
       const lines = recordedOrders(currentTick());
       send({ t: 'ord', tick: records.length + 1, lines });
       state.ordersSent += lineCount(lines);
       stepWith(lines);
+      nextHostTickAt = performance.now() + 1000 / TICK_HZ;
     }
   } else {
     while (records.length < TOTAL && orders.has(records.length + 1)) {
@@ -102,7 +139,8 @@ const timer = () => {
     }
   }
   compareReady();
-  if (records.length >= TOTAL && compared >= TOTAL) state.phase = 'done';
+  if (isHost && records.length >= TOTAL && !state.stats.hostTick) summarizeHost();
+  if (records.length >= TOTAL && (isHost || compared >= TOTAL)) state.phase = 'done';
 };
 
 (async () => {
