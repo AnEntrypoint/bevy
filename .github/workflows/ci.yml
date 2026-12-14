@@ -304,3 +304,30 @@ jobs:
           name: duel-witness
           path: target/duel
           retention-days: 7
+
+  hero-recording:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    env:
+      OSCRAFT_DIR: ${{ github.workspace }}/oscraft
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: lanmower/oscraft
+          ref: 8286f587092c4729250f22bef9f07ca4dd83a078
+          path: oscraft
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            ../oscraft/rust
+          shared-key: hero-recording
+      - name: Hero recording probe
+        run: bash scripts/hero-recording.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hero-recording
+          path: target/hero
+          retention-days: 30
