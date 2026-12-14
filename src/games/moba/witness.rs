@@ -148,3 +148,16 @@ fn run_pack(pack: &Pack) -> i32 {
         }
     }
 }
+
+#[cfg(test)]
+mod pack_witness_tests {
+    #[test]
+    fn the_moba_replay_matches_every_checkpoint_hash_and_command() {
+        assert_eq!(super::run_all(), 0);
+    }
+
+    #[test]
+    fn the_bota_replay_matches_every_checkpoint_hash_and_command() {
+        assert_eq!(super::run_bota_all(), 0);
+    }
+}
