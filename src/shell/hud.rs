@@ -1,6 +1,6 @@
 use bevy::prelude::*;
 
-use super::lobby::{Action, Lobby, OFFERS};
+use super::lobby::{Action, Lobby, CHAT_PHRASES, OFFERS};
 use crate::engine::draft_data::HEROES;
 use super::plugin::LOCAL_PEER;
 use super::plugin::{AppState, HashCheck};
@@ -9,7 +9,12 @@ use super::seam::{EngineHandle, MAX_SEATS, SeatKind};
 pub const FILL_RECT: [f32; 4] = [16.0, 90.0, 200.0, 34.0];
 pub const START_RECT: [f32; 4] = [16.0, 132.0, 200.0, 34.0];
 pub const MODE_RECT: [f32; 4] = [16.0, 174.0, 200.0, 34.0];
-pub const SEAT_TOP: f32 = 260.0;
+pub const SEAT_TOP: f32 = 300.0;
+pub const CHAT_TOP: f32 = 254.0;
+
+pub fn chat_rect(slot: usize) -> [f32; 4] {
+    [16.0 + slot as f32 * 80.0, CHAT_TOP, 74.0, 26.0]
+}
 
 pub fn pick_rect(slot: usize) -> [f32; 4] {
     [16.0 + slot as f32 * 104.0, 214.0, 96.0, 30.0]
@@ -45,6 +50,12 @@ pub struct PickButton(pub u8);
 
 #[derive(Component)]
 pub struct PickLabel(pub u8);
+
+#[derive(Component)]
+pub struct ChatButton(pub u8);
+
+#[derive(Component)]
+pub struct ChatLabel;
 
 #[derive(Component)]
 pub struct HudText;
@@ -109,6 +120,14 @@ fn spawn_lobby(mut commands: Commands) {
                 .with_children(|b| {
                     b.spawn((Text::new(format!("Draft: {}", super::draft::Mode::Default.label())), ModeLabel));
                 });
+            for (slot, phrase) in CHAT_PHRASES.iter().enumerate() {
+                panel
+                    .spawn((Interaction::default(), ChatButton(slot as u8), Node { display: Display::Flex, ..absolute(chat_rect(slot)) }, BackgroundColor(Color::srgb(0.2, 0.25, 0.35))))
+                    .with_children(|b| {
+                        b.spawn(Text::new(*phrase));
+                    });
+            }
+            panel.spawn((Text::new(""), TextFont { font_size: FontSize::Px(14.0), ..default() }, ChatLabel, Node { position_type: PositionType::Absolute, left: Val::Px(16.0), top: Val::Px(284.0), ..default() }));
             for slot in 0..OFFERS {
                 panel
                     .spawn((Interaction::default(), PickButton(slot as u8), Node { display: Display::None, ..absolute(pick_rect(slot)) }, BackgroundColor(Color::srgb(0.25, 0.4, 0.3))))
@@ -138,7 +157,7 @@ fn despawn_lobby(mut commands: Commands, roots: Query<Entity, With<LobbyRoot>>) 
 fn lobby_click(
     mut commands: Commands,
     assets: Res<AssetServer>,
-    buttons: Query<&Interaction, (Changed<Interaction>, Or<(With<FillButton>, With<StartButton>, With<ModeButton>, With<PickButton>, With<RemoveBotButton>)>)>,
+    buttons: Query<&Interaction, (Changed<Interaction>, Or<(With<FillButton>, With<StartButton>, With<ModeButton>, With<PickButton>, With<RemoveBotButton>, With<ChatButton>)>)>,
 ) {
     if buttons.iter().any(|interaction| *interaction == Interaction::Pressed) {
         let click: Handle<bevy::audio::AudioSource> = assets.load("sounds/ui_click.ogg");
@@ -153,7 +172,13 @@ fn lobby_buttons(
     start: Query<&Interaction, (Changed<Interaction>, With<StartButton>)>,
     mode: Query<&Interaction, (Changed<Interaction>, With<ModeButton>)>,
     picks: Query<(&Interaction, &PickButton), Changed<Interaction>>,
+    chats: Query<(&Interaction, &ChatButton), Changed<Interaction>>,
 ) {
+    for (i, chat) in &chats {
+        if *i == Interaction::Pressed {
+            let _ = lobby.act(LOCAL_PEER, Action::Chat(chat.0));
+        }
+    }
     for (i, pick) in &picks {
         if *i == Interaction::Pressed {
             if let Some(seat) = lobby.human_seat_of(LOCAL_PEER) {
@@ -189,15 +214,19 @@ fn lobby_buttons(
 
 fn refresh_lobby(
     lobby: Res<Lobby>,
-    mut labels: Query<(&SeatLabel, &mut Text)>,
+    mut labels: Query<(&SeatLabel, &mut Text), Without<ChatLabel>>,
     mut removers: Query<(&RemoveBotButton, &mut Node), Without<PickButton>>,
     mut picks: Query<(&PickButton, &mut Node), Without<RemoveBotButton>>,
-    mut pick_labels: Query<(&PickLabel, &mut Text), (Without<SeatLabel>, Without<HudText>, Without<ModeLabel>)>,
-    mut status: Query<&mut Text, (With<HudText>, Without<SeatLabel>)>,
-    mut mode_label: Query<&mut Text, (With<ModeLabel>, Without<SeatLabel>, Without<HudText>)>,
+    mut pick_labels: Query<(&PickLabel, &mut Text), (Without<SeatLabel>, Without<HudText>, Without<ModeLabel>, Without<ChatLabel>)>,
+    mut status: Query<&mut Text, (With<HudText>, Without<SeatLabel>, Without<ChatLabel>)>,
+    mut mode_label: Query<&mut Text, (With<ModeLabel>, Without<SeatLabel>, Without<HudText>, Without<ChatLabel>)>,
+    mut chat_label: Query<&mut Text, (With<ChatLabel>, Without<SeatLabel>, Without<HudText>, Without<ModeLabel>)>,
 ) {
     if !lobby.is_changed() {
         return;
+    }
+    for mut text in &mut chat_label {
+        **text = if lobby.chat_phrase == 0 { String::new() } else { format!("seat {}: {}", lobby.chat_from, super::lobby::CHAT_PHRASES[usize::from(lobby.chat_phrase - 1)]) };
     }
     for mut text in &mut mode_label {
         **text = format!("Draft: {}", super::draft::Mode::from_code(lobby.mode).label());

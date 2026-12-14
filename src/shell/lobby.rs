@@ -3,7 +3,8 @@ use super::seam::{PlayerId, Seat, SeatKind, MAX_SEATS};
 use crate::engine::draft_data::HEROES;
 
 pub const OFFERS: usize = 3;
-pub const FRAME_LEN: usize = 1 + MAX_SEATS * 5 + 3 + MAX_SEATS + MAX_SEATS * OFFERS + 1;
+pub const CHAT_PHRASES: [&str; 4] = ["gg", "hi", "wait", "nice"];
+pub const FRAME_LEN: usize = 1 + MAX_SEATS * 5 + 3 + MAX_SEATS + MAX_SEATS * OFFERS + 1 + 3;
 const NO_TURN: u8 = u8::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,6 +15,7 @@ pub enum Action {
     Remove(PlayerId),
     Start,
     Pick(u8),
+    Chat(u8),
 }
 
 impl Action {
@@ -25,6 +27,7 @@ impl Action {
             Action::Remove(s) => vec![3, s],
             Action::Start => vec![4],
             Action::Pick(h) => vec![5, h],
+            Action::Chat(p) => vec![6, p],
         }
     }
 
@@ -36,6 +39,7 @@ impl Action {
             [3, s] => Ok(Action::Remove(*s)),
             [4] => Ok(Action::Start),
             [5, h] => Ok(Action::Pick(*h)),
+            [6, p] => Ok(Action::Chat(*p)),
             [] => Err("empty lobby action"),
             _ => Err("unknown lobby action"),
         }
@@ -60,6 +64,9 @@ pub struct Lobby {
     pub turn: Option<PlayerId>,
     pub assigned: [u8; MAX_SEATS],
     pub offers: [[u8; OFFERS]; MAX_SEATS],
+    pub chat_seq: u8,
+    pub chat_from: u8,
+    pub chat_phrase: u8,
     session: Option<Session>,
 }
 
@@ -86,6 +93,9 @@ impl Lobby {
             turn: None,
             assigned: [0; MAX_SEATS],
             offers: [[0; OFFERS]; MAX_SEATS],
+            chat_seq: 0,
+            chat_from: 0,
+            chat_phrase: 0,
             session: None,
         }
     }
@@ -170,6 +180,17 @@ impl Lobby {
                 } else {
                     self.begin_draft()
                 }
+            }
+            Action::Chat(phrase) => {
+                self.require_seated(from)?;
+                let seat = self.human_seat_of(from).ok_or("claim a seat first")?;
+                if usize::from(phrase) >= CHAT_PHRASES.len() {
+                    return Err("no such phrase");
+                }
+                self.chat_seq = self.chat_seq.wrapping_add(1);
+                self.chat_from = seat;
+                self.chat_phrase = phrase + 1;
+                Ok(())
             }
             Action::Pick(hero) => {
                 self.require_seated(from)?;
@@ -256,6 +277,9 @@ impl Lobby {
             out.extend_from_slice(seat);
         }
         out.push(self.turn.unwrap_or(NO_TURN));
+        out.push(self.chat_from);
+        out.push(self.chat_phrase);
+        out.push(self.chat_seq);
         out
     }
 
@@ -281,6 +305,9 @@ impl Lobby {
             at += OFFERS;
         }
         self.turn = match body[at] { NO_TURN => None, seat => Some(seat) };
+        self.chat_from = body[at + 1];
+        self.chat_phrase = body[at + 2];
+        self.chat_seq = body[at + 3];
         Ok(())
     }
 
@@ -351,7 +378,7 @@ mod tests {
 
     #[test]
     fn actions_encode_and_decode_and_unknown_bytes_are_refused() {
-        for action in [Action::Claim(3), Action::Mode(2), Action::FillBots, Action::Remove(5), Action::Start, Action::Pick(7)] {
+        for action in [Action::Claim(3), Action::Mode(2), Action::FillBots, Action::Remove(5), Action::Start, Action::Pick(7), Action::Chat(1)] {
             assert_eq!(Action::decode(&action.encode()), Ok(action));
         }
         assert!(Action::decode(&[9]).is_err());
@@ -375,6 +402,19 @@ mod tests {
         assert!(!client.started);
         assert_eq!(client.turn, host.turn);
         assert_eq!(client.offers, host.offers);
+    }
+
+    #[test]
+    fn a_chat_phrase_reaches_every_page_in_the_lobby_frame() {
+        let mut host = server_with_seat(42, 2);
+        host.act(42, Action::Chat(1)).unwrap();
+        let mut client = Lobby::joiner();
+        client.adopt(&host.encode()).unwrap();
+        assert_eq!(CHAT_PHRASES[usize::from(client.chat_phrase - 1)], "hi");
+        assert_eq!(client.chat_from, 2);
+        assert_eq!(client.chat_seq, 1);
+        assert!(host.act(42, Action::Chat(9)).is_err(), "an unknown phrase is refused");
+        assert!(host.act(7, Action::Chat(0)).is_err(), "an unseated page cannot speak");
     }
 
     #[test]
