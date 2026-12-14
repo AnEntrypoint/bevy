@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci/s6-lightyear]
   pull_request:
 
 jobs:
