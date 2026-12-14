@@ -1,7 +1,7 @@
 use bevy::asset::{AssetMetaCheck, AssetPlugin};
 use bevy::prelude::*;
 use bevy::window::{Window, WindowPlugin, WindowResolution};
-use bevy_jayzee::engine::adapter::load_native;
+use jayzee_engine::adapter::load_native;
 use bevy_jayzee::games::moba::live::MobaEngine;
 use bevy_jayzee::net::frames::WireOrder;
 use bevy_jayzee::shell::seam::ACT_ATTACK;
@@ -183,7 +183,7 @@ fn publish_status(
         }
         if dataset.get("flags").is_none() {
             let t = engine.0.terrain();
-            let cells: String = t.flags.iter().map(|f| if f & bevy_jayzee::engine::grid::SOLID != 0 { '1' } else { '0' }).collect();
+            let cells: String = t.flags.iter().map(|f| if f & jayzee_engine::grid::SOLID != 0 { '1' } else { '0' }).collect();
             let _ = dataset.set("flags", &format!("{};{};{}", t.w, t.h, cells));
         }
         let vis = visible_units(engine.0.as_ref());

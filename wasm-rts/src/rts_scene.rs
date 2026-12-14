@@ -6,18 +6,18 @@ use bevy::prelude::*;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy_jayzee::engine::ground_splat;
+use jayzee_engine::ground_splat;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use crate::glb::GlbScene;
 use crate::terrain;
 use std::collections::HashMap;
-use bevy_jayzee::engine::adapter::{apply_replay_command, load_native};
+use jayzee_engine::adapter::{apply_replay_command, load_native};
 use bevy_jayzee::games::moba::rules::MobaRules;
 use std::collections::BTreeMap;
-use bevy_jayzee::engine::fixed;
-use bevy_jayzee::engine::replay::Recording;
-use bevy_jayzee::engine::replay_commands::decode_command_line;
-use bevy_jayzee::engine::world::EngineWorld;
+use jayzee_engine::fixed;
+use jayzee_engine::replay::Recording;
+use jayzee_engine::replay_commands::decode_command_line;
+use jayzee_engine::world::EngineWorld;
 use bevy_jayzee::shell::seam::Engine;
 
 #[path = "../../src/rts/capture.rs"]

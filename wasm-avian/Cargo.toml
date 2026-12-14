@@ -15,6 +15,7 @@ bevy = { version = "0.20.1", default-features = false, features = ["bevy_log", "
 avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-f32", "enhanced-determinism", "parallel", "xpbd_joints", "bevy_diagnostic"] }
 wasm-bindgen = "=0.2.129"
 bevy_jayzee = { package = "bevy-jayzee", path = "..", default-features = false }
+jayzee-engine = { path = "../crates/engine" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }

@@ -1,8 +1,8 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy_jayzee::engine::grid::Grid;
-use bevy_jayzee::engine::heightfield::Heightfield;
+use jayzee_engine::grid::Grid;
+use jayzee_engine::heightfield::Heightfield;
 
 #[derive(Resource, Clone)]
 pub struct GroundField(pub Heightfield);

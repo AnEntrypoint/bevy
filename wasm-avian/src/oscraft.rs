@@ -1,11 +1,11 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use bevy_jayzee::engine::adapter::{apply_replay_command, load_native};
-use bevy_jayzee::engine::avian_mirror::AvianMirror;
-use bevy_jayzee::engine::hash::state_hash;
-use bevy_jayzee::engine::replay::Recording;
-use bevy_jayzee::engine::world::EngineWorld;
+use jayzee_engine::adapter::{apply_replay_command, load_native};
+use jayzee_engine::avian_mirror::AvianMirror;
+use jayzee_engine::hash::state_hash;
+use jayzee_engine::replay::Recording;
+use jayzee_engine::world::EngineWorld;
 use bevy_jayzee::games::moba::rules::MobaRules;
 use bevy_jayzee::games::moba::witness::MOBA;
 use bevy_jayzee::shell::seam::Engine;
