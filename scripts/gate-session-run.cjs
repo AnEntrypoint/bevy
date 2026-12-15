@@ -140,9 +140,48 @@ return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, pose, data })
   return JSON.parse(res);
 }
 
-module.exports = { planetRun, spointRun, cameraRun };
+function traceRun(projectDir, url, seconds, name) {
+  const s = session(projectDir);
+  exec(s, `
+const page = await context.newPage();
+state.page = page;
+await page.setViewportSize({ width: 960, height: 736 });
+state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
+return 'RESULT started';
+`);
+  for (let step = 0; step < 200; step++) {
+    const r = exec(s, poll("() => document.getElementById('app-status')?.dataset.appReady === 'true'", 'APP'));
+    if (r.includes('APP_READY')) break;
+  }
+  const delayRounds = Math.ceil(Number(process.env.TRACE_DELAY_S || 0) / 8);
+  for (let i = 0; i < delayRounds; i++) exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT delay';`);
+  exec(s, `
+state.trace = [];
+state.traceDone = false;
+state.cdp = await context.newCDPSession(state.page);
+state.cdp.on('Tracing.dataCollected', e => { for (const ev of e.value) state.trace.push(ev); });
+state.cdp.on('Tracing.tracingComplete', () => { state.traceDone = true; });
+await state.cdp.send('Tracing.start', { categories: 'devtools.timeline,blink.user_timing,gpu,disabled-by-default-devtools.timeline,disabled-by-default-gpu.dawn', transferMode: 'ReportEvents' });
+return 'RESULT tracing';
+`);
+  const rounds = Math.ceil(seconds / 8);
+  for (let i = 0; i < rounds; i++) exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT waited';`);
+  exec(s, `await state.cdp.send('Tracing.end'); for (let i = 0; i < 40 && !state.traceDone; i++) await new Promise(r => setTimeout(r, 250)); return 'RESULT ended ' + state.trace.length;`);
+  const summary = exec(s, `
+const frames = state.trace.filter(e => e.ph === 'X' && typeof e.dur === 'number');
+const byName = {};
+for (const e of frames) { const k = e.name; byName[k] = byName[k] || { n: 0, totalMs: 0, maxMs: 0 }; byName[k].n += 1; byName[k].totalMs += e.dur / 1000; byName[k].maxMs = Math.max(byName[k].maxMs, e.dur / 1000); }
+const top = Object.entries(byName).sort((a, b) => b[1].totalMs - a[1].totalMs).slice(0, 15).map(([k, v]) => ({ name: k, n: v.n, totalMs: Math.round(v.totalMs), maxMs: Math.round(v.maxMs * 10) / 10 }));
+const longest = frames.slice().sort((a, b) => b.dur - a.dur).slice(0, 12).map(e => ({ name: e.name, ms: Math.round(e.dur / 1000 * 10) / 10, tsMs: Math.round(e.ts / 1000), cat: e.cat }));
+return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, events: state.trace.length, top, longest });
+`);
+  exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
+  return JSON.parse(summary);
+}
+
+module.exports = { planetRun, spointRun, cameraRun, traceRun };
 if (require.main === module) {
   const [mode, projectDir, url, arg, shot, name] = process.argv.slice(2);
-  const out = mode === 'planet' ? planetRun(projectDir, url, arg, shot, name) : mode === 'camera' ? cameraRun(projectDir, url, name) : spointRun(projectDir, url, Number(arg), shot, name);
+  const out = mode === 'trace' ? traceRun(projectDir, url, Number(arg), name) : mode === 'planet' ? planetRun(projectDir, url, arg, shot, name) : mode === 'camera' ? cameraRun(projectDir, url, name) : spointRun(projectDir, url, Number(arg), shot, name);
   process.stdout.write('GATE_RUN ' + JSON.stringify(out) + '\n');
 }
