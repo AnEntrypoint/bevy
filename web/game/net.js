@@ -1,4 +1,4 @@
-import init, { start_networked as startNetworked, net_take as netTake, net_put as netPut, lobby_action as lobbyAction } from './bevy-game-wasm.js';
+import init, { start_networked as startNetworked, net_take as netTake, net_put as netPut, lobby_action as lobbyAction, set_render_hidden as setRenderHidden } from './bevy-game-wasm.js';
 import { WireweaveTransport } from '../shell/net.mjs';
 import { setBackgroundTick } from './background-clock.js';
 
@@ -37,6 +37,15 @@ const pump = () => {
 };
 
 await init();
+const applyRenderVisibility = () => {
+  try {
+    setRenderHidden(document.hidden || new URLSearchParams(location.search).has('hidden-sim'));
+  } catch (error) {
+    game.errors.push(String(error && error.stack ? error.stack : error));
+  }
+};
+applyRenderVisibility();
+document.addEventListener('visibilitychange', applyRenderVisibility);
 transport.connect().catch((error) => game.errors.push(String(error && error.stack ? error.stack : error)));
 setBackgroundTick(() => {
   try {

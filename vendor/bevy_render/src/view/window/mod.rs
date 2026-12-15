@@ -15,6 +15,7 @@ use bevy_window::{
     CompositeAlphaMode, PresentMode, PrimaryWindow, RawHandleWrapper, Window, WindowClosing,
 };
 use core::num::NonZero;
+use core::sync::atomic::{AtomicBool, Ordering};
 use wgpu::{
     SurfaceConfiguration, SurfaceTargetUnsafe, TextureFormat, TextureUsages, TextureViewDescriptor,
 };
@@ -22,6 +23,8 @@ use wgpu::{
 pub mod screenshot;
 
 use screenshot::ScreenshotPlugin;
+
+pub static RENDER_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 pub struct WindowRenderPlugin;
 
@@ -107,6 +110,10 @@ impl ExtractedWindow {
 
     pub fn present(&mut self, queue: &RenderQueue) {
         if let Some(surface_texture) = self.swap_chain_texture.take() {
+            if RENDER_HIDDEN.load(Ordering::Relaxed) {
+                drop(surface_texture);
+                return;
+            }
             // TODO(clean): winit docs recommends calling pre_present_notify before this.
             // though `present()` doesn't present the frame, it schedules it to be presented
             // by wgpu.
@@ -262,6 +269,9 @@ pub fn prepare_windows(
     #[cfg(target_os = "linux")] render_instance: Res<RenderInstance>,
 ) {
     for (main_entity, mut window, maybe_surface_data) in &mut windows {
+        if RENDER_HIDDEN.load(Ordering::Relaxed) {
+            continue;
+        }
         // Skip acquiring a swap-chain texture for windows that no camera
         // targets. This avoids a wasted clear pass in
         // `handle_uncovered_swap_chains` that triggers a DMA-fence fd leak on

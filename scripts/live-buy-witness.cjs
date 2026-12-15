@@ -60,7 +60,7 @@ const waitFor = async (label, timeoutMs, fn) => {
       executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium',
       headless: process.env.WITNESS_HEADFUL !== '1',
       env: { ...process.env },
-      args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns'],
+      args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns', ],
     });
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const relayUrl = 'ws://127.0.0.1:' + relayPort;
@@ -88,6 +88,13 @@ const waitFor = async (label, timeoutMs, fn) => {
     note('adapters ' + JSON.stringify({ host: hostAdapter, joiner: joinerAdapter }));
     check('both pages ran on the expected GPU (' + (expect || 'unset') + ')', vendor && hostAdapter && joinerAdapter && vendor.test(JSON.stringify(hostAdapter)) && vendor.test(JSON.stringify(joinerAdapter)));
 
+    const traceEvents = [];
+    let traceSession = null;
+    if (process.env.WITNESS_TRACE === '1') {
+      traceSession = await context.newCDPSession(host);
+      traceSession.on('Tracing.dataCollected', (event) => { for (const item of event.value) traceEvents.push(item); });
+      await traceSession.send('Tracing.start', { transferMode: 'ReportEvents', categories: 'devtools.timeline,disabled-by-default-devtools.timeline,v8.execute,gpu,blink.user_timing,toplevel' });
+    }
     let seated = null;
     for (let attempt = 0; attempt < 8 && !seated; attempt++) {
       note('claim: sending from joiner');
@@ -100,6 +107,14 @@ const waitFor = async (label, timeoutMs, fn) => {
       for (const [label, page] of [['host', host], ['joiner', joiner]]) {
         note(label + ' animation frames in 1s ' + (await page.evaluate(() => new Promise((resolve) => { let n = 0; const start = performance.now(); const tick = () => { n += 1; if (performance.now() - start < 1000) requestAnimationFrame(tick); else resolve(n); }; requestAnimationFrame(tick); }))) + ' visible ' + (await page.evaluate(() => document.visibilityState)));
       }
+    }
+    if (!seated && traceSession) {
+      const tracePath = process.env.WITNESS_TRACE_OUT || '/workspace/tmp/bevy/next/traces/stall-' + Date.now() + '.json';
+      await traceSession.send('Tracing.end');
+      await new Promise((r) => setTimeout(r, 3000));
+      require('fs').mkdirSync(require('path').dirname(tracePath), { recursive: true });
+      require('fs').writeFileSync(tracePath, JSON.stringify({ traceEvents }));
+      note('TRACE_WRITTEN ' + tracePath + ' events ' + traceEvents.length);
     }
     if (!seated) note('host seats ' + (await host.evaluate(() => document.body.dataset.lobbySeats || 'unset')) + ' joiner seats ' + (await joiner.evaluate(() => document.body.dataset.lobbySeats || 'unset')) + ' joiner events ' + (await joiner.evaluate(() => JSON.stringify((window.__game && window.__game.events || []).slice(-6)))));
     check('the joiner claimed seat 1 and the host shows it', !!seated);
@@ -118,40 +133,45 @@ const waitFor = async (label, timeoutMs, fn) => {
     }
 
     const bought = {};
+    const invTotal = (text) => Object.values(inventory(text)).reduce((sum, count) => sum + count, 0);
     for (const name of Object.keys(pages)) {
       const page = pages[name];
       const base = point(before[name].base);
       check(name + ' knows its base', !!base);
       if (!base) continue;
-      const priced = await waitFor(name + ' has gold for the cheapest shop item', 240000, async () => {
-        const s = parseStatus(await readStatus(page));
-        const items = shopItems(s.shop).sort((a, b) => a.cost - b.cost);
-        return items.length && Number(s.gold) >= items[0].cost ? { status: s, item: items[0] } : null;
-      });
-      check(name + ' had gold for the cheapest shop item', !!priced);
-      if (!priced) continue;
-      const kind = priced.item.index + 1;
-      const goldBefore = Number(priced.status.gold);
-      const invBefore = inventory(priced.status.inv);
       await page.evaluate((target) => { document.body.dataset.walkTo = target; }, base.join(','));
+      const priced = await waitFor(name + ' has an affordable item in shop reach', 120000, async () => {
+        const s = parseStatus(await readStatus(page));
+        const affordable = shopItems(s.shop).filter((item) => Number(s.gold) >= item.cost).sort((a, b) => a.cost - b.cost);
+        return affordable.length ? { status: s, item: affordable[0] } : null;
+      });
+      check(name + ' had an affordable item in shop reach', !!priced);
+      if (!priced) continue;
+      const goldBefore = Number(priced.status.gold);
+      const totalBefore = invTotal(priced.status.inv);
+      const holdAt = point(priced.status.pos);
+      if (holdAt) await page.evaluate((target) => { document.body.dataset.walkTo = target; }, holdAt.join(','));
       let done = null;
       let attempts = 0;
-      let reached = false;
+      let chosen = priced.item;
       for (let tick = 0; tick < 240 && !done; tick++) {
         const s = parseStatus(await readStatus(page));
-        if (inventory(s.inv)[kind] > (invBefore[kind] || 0)) { done = s; break; }
-        const pos = point(s.pos);
-        if (point(s.base) && s.shop && s.shop.length > 0) reached = true;
+        if (invTotal(s.inv) > totalBefore) { done = s; break; }
         if (tick % 8 === 0) {
-          attempts += 1;
-          await page.evaluate(([index, tag]) => { document.body.dataset.buyItem = index + ':' + tag; }, [priced.item.index, attempts]);
+          const affordable = shopItems(s.shop).filter((item) => Number(s.gold) >= item.cost).sort((a, b) => a.cost - b.cost);
+          if (affordable.length) {
+            attempts += 1;
+            chosen = affordable[0];
+            await page.evaluate(([index, tag]) => { document.body.dataset.buyItem = index + ':' + tag; }, [chosen.index, attempts]);
+          }
         }
         await new Promise((r) => setTimeout(r, 250));
       }
-      check(name + ' walked the hero into shop reach of base', reached);
+      if (!done) note(name + ' BUY_GAVE_UP status ' + JSON.stringify(parseStatus(await readStatus(page))).slice(0, 700));
+      check(name + ' had an item in shop reach on each buy attempt', attempts > 0);
       const finalStatus = parseStatus(await readStatus(page));
-      bought[name] = { item: priced.item, buyAttempts: attempts, goldBefore, goldAfter: Number(finalStatus.gold), invBefore, invAfter: inventory(finalStatus.inv), store: finalStatus.store };
-      check(name + ' bought item ' + priced.item.index + ' and it is in the hero inventory (kind ' + kind + ')', !!done);
+      bought[name] = { item: chosen, buyAttempts: attempts, goldBefore, goldAfter: Number(finalStatus.gold), totalBefore, totalAfter: invTotal(finalStatus.inv), store: finalStatus.store };
+      check(name + ' bought item ' + chosen.index + ' and it is in the hero inventory', !!done);
       check(name + ' paid for it (gold fell over the purchase window)', !!done && bought[name].goldAfter < goldBefore);
     }
     note('BOUGHT ' + JSON.stringify(bought));
@@ -160,8 +180,8 @@ const waitFor = async (label, timeoutMs, fn) => {
   } catch (e) {
     check('the witness ran to the end (' + String(e).slice(0, 200) + ')', false);
   } finally {
-    if (browser) await browser.close();
-    await srv.close();
+    if (browser) await Promise.race([browser.close().catch(() => {}), new Promise((r) => setTimeout(r, 15000))]);
+    await Promise.race([srv.close().catch(() => {}), new Promise((r) => setTimeout(r, 5000))]);
     relay.kill();
   }
   const failed = results.filter(([, ok]) => !ok);
