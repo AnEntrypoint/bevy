@@ -37,7 +37,7 @@ await context.addInitScript({ content: ${JSON.stringify(probe.RECORDER)} });
 await context.addInitScript({ content: ${JSON.stringify(probe.MARKS)} });
 const page = await context.newPage();
 state.page = page;
-await page.setViewportSize({ width: 960, height: 540 });
+await page.setViewportSize({ width: 960, height: 736 });
 state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
 return 'RESULT started';
 `);
@@ -45,6 +45,13 @@ return 'RESULT started';
   while (step++ < 200) {
     const r = exec(s, poll("() => document.getElementById('app-status')?.dataset.appReady === 'true'", 'APP'));
     if (r.includes('APP_READY')) break;
+  }
+  for (let fit = 0; fit < 6; fit++) {
+    const cur = exec(s, `const d = await state.page.evaluate(() => { const c = document.querySelector('canvas'); if (!c) return null; const b = c.getBoundingClientRect(); return { w: b.width, h: b.height, vh: window.innerHeight }; }); return 'RESULT ' + JSON.stringify(d);`);
+    const d = cur.startsWith('null') || cur === 'null' ? null : JSON.parse(cur);
+    if (!d || Math.abs(d.h - 540) < 1) break;
+    exec(s, `await state.page.setViewportSize({ width: 960, height: ${'${Math.round(d.vh + (540 - d.h))}'} }); return 'RESULT fitted';`);
+    exec(s, `await new Promise(r => setTimeout(r, 1500)); return 'RESULT settled';`);
   }
   exec(s, `await state.page.evaluate(${JSON.stringify('(' + probe.INSTALL + ')()')}); return 'RESULT installed';`);
   while (step++ < 400) {
@@ -58,8 +65,7 @@ return 'RESULT started';
 const stats = await state.page.evaluate(${JSON.stringify('(' + probe.STATS + ')()')});
 const gaps = await state.page.evaluate(${JSON.stringify('(' + probe.GAPS + ')()')});
 const adapter = await state.page.evaluate(async () => { const a = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); const i = a && a.info ? a.info : {}; return { vendor: i.vendor || '', architecture: i.architecture || '', device: i.device || '' }; }).catch(e => ({ error: e.message }));
-await state.page.addStyleTag({ content: 'body *:not(canvas){visibility:hidden !important} canvas{visibility:visible !important}' });
-await state.page.screenshot({ path: ${JSON.stringify(shot)} });
+await state.page.locator('canvas').first().screenshot({ path: ${JSON.stringify(shot)} });
 const idle = await state.page.evaluate(() => { const raf = (window.__idleTs || []).slice(5); const d = []; for (let i = 1; i < raf.length; i++) d.push(raf[i] - raf[i - 1]); d.sort((a, b) => a - b); const p = q => d.length ? d[Math.min(d.length - 1, Math.floor(q * d.length))] : null; return { n: d.length, p50: p(0.5), p99: p(0.99), max: d.length ? d[d.length - 1] : null }; });
 return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, idle, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
 `);
@@ -85,9 +91,8 @@ return 'RESULT started';
   for (let i = 0; i < settleRounds; i++) exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT settle';`);
   const res = exec(s, `
 const adapter = await state.page.evaluate(async () => { if (!navigator.gpu) return { error: 'no navigator.gpu' }; const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); if (!a) return { error: 'requestAdapter null' }; const i = a.info ?? {}; return { vendor: i.vendor ?? '', architecture: i.architecture ?? '', device: i.device ?? '' }; }).catch(e => ({ error: e.message }));
-await state.page.addStyleTag({ content: 'body *:not(canvas){visibility:hidden !important} canvas{visibility:visible !important}' });
 await state.page.evaluate(() => { const a = window.__timeOfDayApi; if (a) { a.setPaused(true); a.setFraction(0.3); } });
-await state.page.screenshot({ path: ${JSON.stringify(shot)} });
+await state.page.locator('canvas').first().screenshot({ path: ${JSON.stringify(shot)} });
 return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter });
 `);
   exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
