@@ -44,6 +44,11 @@ impl Transport for PageTransport {
 }
 
 #[wasm_bindgen]
+pub fn set_render_hidden(hidden: bool) {
+    bevy::render::view::window::RENDER_HIDDEN.store(hidden, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[wasm_bindgen]
 pub fn net_take() -> Vec<u8> {
     let mut packed = Vec::new();
     for (peer, bytes) in std::mem::take(&mut *OUTGOING.lock().expect("outgoing queue")) {
