@@ -28,3 +28,16 @@ Per band (rows 216-540, six bands per pose), the final port against PBR:
 
 - Shoreline is worse than PBR in most bands on both GPUs. The residual is a blue cast of +20 to +30 in the lower half of the frame. It comes from the direct term, since removing the direct term turns the frame far too dark, so it is not the ambient.
 - The legacy port replaces the keyframe sun intensity in the terrain shader, so it does not use the sun light's illuminance any more. The parity fixture at light.rs:412 still checks the light itself and is unchanged.
+
+
+## Horizon sky: what is ruled out
+
+The horizon in spoint is near white (mean about 231, 234, 224 over rows 30-216). bevy's is cyan with low red (about 124-205 red, 212-221 green, 223-225 blue). Checked against spoint's sky:
+
+- Constants match: Rayleigh (0.005802, 0.013558, 0.0331), Mie scatter 0.003996 with extinction 0.00444, radii 6360 and 6500 km, solar irradiance (1.474, 1.8504, 1.91198), tint (0.82, 0.95, 1.22), exposure 48 to 14 by sun elevation, saturation 1.3, the ACES display curve.
+- The sun-elevation term is the same expression on both sides: dot(sun, normalize(camera)).
+- The Mie phase matches. bevy's ATM_MIE_G2 is g squared (0.64), with 2g = 1.6, which is the g = 0.8 phase spoint uses.
+- The camera altitude maps the same way on both sides (camera from centre times bottom over radius, against camWorldPos times s). s was not checked numerically.
+- Turning on SkyConfig.aces to match the post tonemap made the horizon worse (red -109 at rows 30-60) and was reverted.
+
+Not yet checked: the transmittance and multiple-scatter LUT bake against spoint's analytic sky, and the altitude scale s. Next probe: bevy's probe_radiance at a fixed elevation, against spoint's radiance at the same elevation.
