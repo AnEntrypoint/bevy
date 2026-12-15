@@ -5,7 +5,6 @@ let nextId = 1;
 let backgroundTick = () => {};
 
 const isHidden = () => simulateHidden || document.hidden;
-const stubHidden = !new URLSearchParams(location.search).has('nostub');
 
 function fire(id, time) {
   const callback = pending.get(id);
@@ -31,25 +30,6 @@ window.cancelAnimationFrame = (id) => {
 export function setBackgroundTick(fn) {
   backgroundTick = fn;
 }
-
-const canvasConfig = new WeakMap();
-const configureCanvas = GPUCanvasContext.prototype.configure;
-GPUCanvasContext.prototype.configure = function configure(config) {
-  canvasConfig.set(this, config);
-  return configureCanvas.call(this, config);
-};
-const currentCanvasTexture = GPUCanvasContext.prototype.getCurrentTexture;
-GPUCanvasContext.prototype.getCurrentTexture = function getCurrentTexture() {
-  const config = canvasConfig.get(this);
-  if (!stubHidden || !isHidden() || !config) return currentCanvasTexture.call(this);
-  const { width, height } = this.canvas;
-  if (!this.hiddenTexture || this.hiddenTexture.width !== width || this.hiddenTexture.height !== height) {
-    if (this.hiddenTexture) this.hiddenTexture.texture.destroy();
-    const texture = config.device.createTexture({ size: [width, height], format: config.format, usage: config.usage ?? GPUTextureUsage.RENDER_ATTACHMENT });
-    this.hiddenTexture = { texture, width, height };
-  }
-  return this.hiddenTexture.texture;
-};
 
 const clock = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 16);'], { type: 'text/javascript' })));
 const MIN_BACKGROUND_INTERVAL_MS = 12;
