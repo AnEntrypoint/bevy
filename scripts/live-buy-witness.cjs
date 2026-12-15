@@ -58,13 +58,14 @@ const waitFor = async (label, timeoutMs, fn) => {
     await waitPort(relayPort);
     browser = await chromium.launch({
       executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium',
-      headless: true,
+      headless: process.env.WITNESS_HEADFUL !== '1',
       env: { ...process.env },
-      args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows'],
+      args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns'],
     });
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const relayUrl = 'ws://127.0.0.1:' + relayPort;
-    const pageUrl = (role) => srv.url + '/web/game/net.html?role=' + role + '&relay=' + encodeURIComponent(relayUrl) + '&room=' + room;
+    const hiddenSim = process.env.WITNESS_HIDE === '1' ? '&hidden-sim=1' : '';
+    const pageUrl = (role) => srv.url + '/web/game/net.html?role=' + role + '&relay=' + encodeURIComponent(relayUrl) + '&room=' + room + hiddenSim;
     const hostErrors = [];
     const joinerErrors = [];
     const host = await context.newPage();
@@ -74,6 +75,8 @@ const waitFor = async (label, timeoutMs, fn) => {
     joiner.on('pageerror', (e) => joinerErrors.push(e.message));
     await joiner.goto(pageUrl('joiner'), { waitUntil: 'load', timeout: 120000 });
 
+    await new Promise((r) => setTimeout(r, 1500));
+    note('visibility host ' + (await host.evaluate(() => document.visibilityState)) + ' joiner ' + (await joiner.evaluate(() => document.visibilityState)));
     const hostReady = await host.waitForFunction(() => document.body.dataset.lobbySeats !== undefined, null, { timeout: 240000, polling: 500 }).then(() => true, () => false);
     check('the host page started the networked game', hostReady);
     const joinerReady = await joiner.waitForFunction(() => document.body.dataset.lobbySeats !== undefined, null, { timeout: 240000, polling: 500 }).then(() => true, () => false);
@@ -87,7 +90,9 @@ const waitFor = async (label, timeoutMs, fn) => {
 
     let seated = null;
     for (let attempt = 0; attempt < 8 && !seated; attempt++) {
-      await joiner.evaluate(() => window.__game.lobbyAction(0, 1));
+      note('claim: sending from joiner');
+    await joiner.evaluate(() => window.__game.lobbyAction(0, 1));
+    note('claim: sent from joiner');
       seated = await waitFor('the joiner takes seat 1 (attempt ' + (attempt + 1) + ')', 12000, async () => (await host.evaluate(() => document.body.dataset.lobbySeats || '')).charAt(1) === 'H');
     }
     if (!seated) note('game stats host ' + JSON.stringify(await host.evaluate(() => { const g = window.__game || {}; return { sent: g.sent, received: g.received, peers: g.peers, errors: (g.errors || []).slice(-3), events: (g.events || []).slice(-6) }; })) + ' joiner ' + JSON.stringify(await joiner.evaluate(() => { const g = window.__game || {}; return { sent: g.sent, received: g.received, peers: g.peers, errors: (g.errors || []).slice(-3), events: (g.events || []).slice(-6) }; })));

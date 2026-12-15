@@ -1,5 +1,6 @@
 import init, { start_networked as startNetworked, net_take as netTake, net_put as netPut, lobby_action as lobbyAction } from './bevy-game-wasm.js';
 import { WireweaveTransport } from '../shell/net.mjs';
+import { setBackgroundTick } from './background-clock.js';
 
 const params = new URLSearchParams(location.search);
 const role = params.get('role') || 'joiner';
@@ -37,6 +38,13 @@ const pump = () => {
 
 await init();
 transport.connect().catch((error) => game.errors.push(String(error && error.stack ? error.stack : error)));
+setBackgroundTick(() => {
+  try {
+    pump();
+  } catch (error) {
+    game.errors.push(String(error && error.stack ? error.stack : error));
+  }
+});
 setInterval(() => {
   try {
     pump();
