@@ -224,7 +224,7 @@ mod purchase_tests {
     use jayzee_engine::inventory::inventory_count;
     use jayzee_engine::world::EngineWorld;
 
-    use super::store;
+    use crate::games::moba::store;
     use crate::shell::seam::Engine;
 
     const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
