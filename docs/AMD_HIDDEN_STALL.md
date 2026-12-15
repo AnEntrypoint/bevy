@@ -9,3 +9,12 @@ Before this batch, the same configuration had one stall in about 14 hidden AMD r
 Stall cause: not established. The stall is in the page's main thread, not the relay (the relay answers; the joiner's frames keep counting until the host stops). Candidates: a blocked surface acquire on the hidden canvas, or the paced background frames starving the main thread on this driver.
 
 Next: a per-run trace of the host main thread during a stall, and a batch with the canvas acquire skipped to measure the effect directly.
+
+
+## Result: skip-acquire build (ci/skip-acquire-hidden, 90d3039)
+
+Window `amd-window-8ebfd39`: the trace phase captured on the baseline build (6f8913c), then the 30-run hidden AMD batch on the skip-acquire build. Result: 30 of 30 pass, 0 stalls, about 40 s per run (the earlier build stalled in 8 of 30 runs at 400 s each). Probe and adapter checks passed before the batch: both pages report `amd`.
+
+The skip-acquire build skips the canvas surface acquire and present while the page is hidden (vendor/bevy_render `RENDER_HIDDEN`). The earlier canvas stub is removed; the result above is for the skip-acquire build, not the stub. The witness' buy loop was fixed in the same branch (buys from the shop list at the hero's position, holds the hero there first).
+
+Not yet run: NVIDIA hidden at the same count, and a real hidden tab (headless Chromium here cannot hide a page).
