@@ -60,7 +60,7 @@ const waitFor = async (label, timeoutMs, fn) => {
       executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium',
       headless: process.env.WITNESS_HEADFUL !== '1',
       env: { ...process.env },
-      args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns'],
+      args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns', ],
     });
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const relayUrl = 'ws://127.0.0.1:' + relayPort;
@@ -149,6 +149,8 @@ const waitFor = async (label, timeoutMs, fn) => {
       const goldBefore = Number(priced.status.gold);
       const invBefore = inventory(priced.status.inv);
       await page.evaluate((target) => { document.body.dataset.walkTo = target; }, base.join(','));
+      const arrived = await waitFor(name + ' reaches base before the hold', 120000, async () => { const s = parseStatus(await readStatus(page)); const pos = point(s.pos); return pos && within(pos, base) ? pos : null; });
+      if (arrived) await page.evaluate((target) => { document.body.dataset.walkTo = target; }, arrived.join(','));
       let done = null;
       let attempts = 0;
       let reached = false;
