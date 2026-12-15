@@ -210,20 +210,6 @@ impl super::world::EngineWorld {
         self.attributed.kind_def(self.type_of[i]).map_or(0, |d| d.mana_regen) + super::status::stat(self, i, super::spell::S_SLOT_13)
     }
 
-    pub fn attribute_unit(&mut self, i: usize, x: i32, y: i32) {
-        let a = &mut self.attributed;
-        a.is_attributed[i] = 1;
-        a.home_x[i] = x;
-        a.home_y[i] = y;
-        a.waiting[i] = 0;
-        a.respawn_at[i] = 0;
-        a.gold[i] = 0;
-        a.mana_max[i] = 0;
-        self.energy[i] = 0;
-        self.apply_attr_stats(i);
-        self.hp[i] = self.hp_max[i];
-    }
-
     pub fn hold_dead(&mut self, j: usize) {
         if !self.is_attributed(j) {
             return;
