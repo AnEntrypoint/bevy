@@ -219,13 +219,40 @@ mod mirror_tests {
 
 #[cfg(test)]
 mod purchase_tests {
-    use jayzee_engine::adapter::load_native;
+    use std::collections::BTreeMap;
+
+    use jayzee_engine::adapter::{apply_replay_command, load_native};
     use jayzee_engine::api_items::ItemRequest;
     use jayzee_engine::inventory::{ItemVerdict, ITEM_COMPONENTS, NO_TAKE};
     use jayzee_engine::refusal::Refusal;
+    use jayzee_engine::replay::Recording;
     use jayzee_engine::world::EngineWorld;
 
-    use super::MOBA;
+    use super::{MobaRules, MOBA};
+    use crate::shell::seam::Engine;
+
+    const INPUT_CODES: [&str; 6] = ["ui", "ta", "tg", "tm", "sg", "sw"];
+
+    fn replayed_world(until: u32) -> EngineWorld {
+        let recording = Recording::parse(MOBA.replay).expect("moba replay parses");
+        let mut world = load_native(MOBA.image, MOBA.rules, recording.header.max_units).expect("moba image loads");
+        let mut inputs: BTreeMap<u32, Vec<Vec<String>>> = BTreeMap::new();
+        for command in &recording.commands {
+            if INPUT_CODES.contains(&command.tokens.first().map(String::as_str).unwrap_or("")) {
+                inputs.entry(command.tick).or_default().push(command.tokens.clone());
+            }
+        }
+        let mut rules = MobaRules::default();
+        while world.tick_number() < until {
+            let now = world.tick_number();
+            for tokens in inputs.get(&now).into_iter().flatten() {
+                apply_replay_command(&mut world, tokens).expect("command applies");
+            }
+            Engine::tick(&mut world, &[]).expect("tick");
+            rules.on_tick(&mut world);
+        }
+        world
+    }
 
     const ITEM_FLAG_NO_BUY: u16 = 4;
 
@@ -280,7 +307,7 @@ mod purchase_tests {
 
     #[test]
     fn an_affordable_purchase_in_reach_debits_the_price() {
-        let mut w = load_native(MOBA.image, MOBA.rules, 256).expect("moba image loads");
+        let mut w = replayed_world(96);
         let (unit, item, cost) = funded_unit(&mut w);
         let player = w.player[unit];
         w.add_resources(player, cost * 2, 0);
@@ -291,7 +318,7 @@ mod purchase_tests {
 
     #[test]
     fn an_unaffordable_purchase_is_refused_as_cannot_afford() {
-        let mut w = load_native(MOBA.image, MOBA.rules, 256).expect("moba image loads");
+        let mut w = replayed_world(96);
         let (unit, item, _) = funded_unit(&mut w);
         let player = w.player[unit];
         w.add_resources(player, 0, 0);
@@ -302,7 +329,7 @@ mod purchase_tests {
 
     #[test]
     fn a_purchase_out_of_shop_reach_is_refused() {
-        let mut w = load_native(MOBA.image, MOBA.rules, 256).expect("moba image loads");
+        let mut w = replayed_world(96);
         let (unit, item, cost) = funded_unit(&mut w);
         let player = w.player[unit];
         w.add_resources(player, cost * 2, 0);
@@ -313,7 +340,7 @@ mod purchase_tests {
 
     #[test]
     fn a_no_buy_item_is_refused_as_no_item() {
-        let mut w = load_native(MOBA.image, MOBA.rules, 256).expect("moba image loads");
+        let mut w = replayed_world(96);
         let (unit, item, cost) = funded_unit(&mut w);
         let player = w.player[unit];
         w.cat.items[item].flags |= ITEM_FLAG_NO_BUY;
@@ -325,7 +352,7 @@ mod purchase_tests {
 
     #[test]
     fn an_empty_stock_is_refused_as_no_item() {
-        let mut w = load_native(MOBA.image, MOBA.rules, 256).expect("moba image loads");
+        let mut w = replayed_world(96);
         let (unit, item, cost) = funded_unit(&mut w);
         let player = w.player[unit];
         w.cat.items[item].stock_max = 1;
