@@ -24,3 +24,8 @@ Not yet run: NVIDIA hidden at the same count, and a real hidden tab (headless Ch
 Normal and hidden two-page buy witness on NVIDIA, after the warm-up launch fix (a fresh browser gave the first page a null adapter; a warm-up page before it gives both pages nvidia). Both runs pass: both heroes buy item 26 (50 gold) on both pages.
 
 Hidden runs on NVIDIA: 1 of 1. Not yet run: the 30-run hidden count on NVIDIA, and a real hidden tab.
+
+
+## NVIDIA hidden, 30 runs (gpu-batch-main, main 11ef6a3)
+
+29 of 30 hidden NVIDIA runs pass. Run 7 failed without a main-thread stall: the joiner connected to the relay room but never got a peer-open, so its claim never reached the host (host sent 606 frames to no peer; joiner peers 0). This is a relay peer-connection failure, not the hidden-tab stall; it is tracked separately.
