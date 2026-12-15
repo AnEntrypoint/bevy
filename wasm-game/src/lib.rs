@@ -4,7 +4,8 @@ use bevy::window::{Window, WindowPlugin, WindowResolution};
 use jayzee_engine::adapter::load_native;
 use bevy_jayzee::games::moba::live::MobaEngine;
 use bevy_jayzee::net::frames::WireOrder;
-use bevy_jayzee::shell::seam::ACT_ATTACK;
+use bevy_jayzee::shell::seam::{ACT_ATTACK, ACT_BUY};
+use bevy_jayzee::shell::controls;
 use bevy_jayzee::shell::plugin::Outbox;
 use bevy_jayzee::net::transport::{Loopback, Net, Transport};
 use std::sync::Mutex;
@@ -110,6 +111,24 @@ fn apply_script(mut engine: ResMut<EngineHandle>, mut outbox: ResMut<Outbox>, se
         }
         let _ = dataset.set("attacked", "1");
     }
+    if let Some(target) = dataset.get("walkTo").filter(|value| !value.is_empty()) {
+        if dataset.get("walked").as_deref() != Some(target.as_str()) {
+            let hero = status_value(&engine.0.status(seat.0), "hero").and_then(|h| h.parse::<u32>().ok());
+            if let (Some(unit), Some((x, y))) = (hero, parse_point(&target)) {
+                outbox.0.push(WireOrder { player: seat.0, cmd: controls::MOVE, unit, x, y, aux: 0 });
+            }
+            let _ = dataset.set("walked", &target);
+        }
+    }
+    if let Some(item) = dataset.get("buyItem").filter(|value| !value.is_empty()) {
+        if dataset.get("bought").as_deref() != Some(item.as_str()) {
+            let hero = status_value(&engine.0.status(seat.0), "hero").and_then(|h| h.parse::<u32>().ok());
+            if let (Some(unit), Ok(index)) = (hero, item.parse::<i32>()) {
+                outbox.0.push(WireOrder { player: seat.0, cmd: ACT_BUY, unit, x: 0, y: 0, aux: index });
+            }
+            let _ = dataset.set("bought", &item);
+        }
+    }
     if dataset.get("retire").as_deref() == Some("1") && dataset.get("retired").is_none() {
         let local = engine.0.team_of(seat.0);
         engine.0.retire_other_teams(local);
@@ -120,6 +139,15 @@ fn apply_script(mut engine: ResMut<EngineHandle>, mut outbox: ResMut<Outbox>, se
 fn apply_pause(mut paused: ResMut<SimPaused>) {
     let Some(body) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) else { return };
     paused.0 = body.dataset().get("pause").as_deref() == Some("1");
+}
+
+fn status_value<'a>(status: &'a str, key: &str) -> Option<&'a str> {
+    status.split(';').find_map(|part| part.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
+}
+
+fn parse_point(text: &str) -> Option<(i32, i32)> {
+    let (x, y) = text.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
 
 fn rect_json(name: &str, r: [f32; 4]) -> String {
@@ -156,6 +184,9 @@ fn publish_status(
     let outcome_word = match outcome.and_then(|o| o.0) { Some(true) => "win", Some(false) => "lose", None => "" };
     let _ = dataset.set("outcome", outcome_word);
     let _ = dataset.set("localSeat", &seat.0.to_string());
+    if let Some(engine) = &engine {
+        let _ = dataset.set("status", &engine.0.status(seat.0));
+    }
     let (check, lobby, lobby_net) = network;
     if let Some(check) = check {
         let _ = dataset.set("hashChecked", &check.checked.to_string());

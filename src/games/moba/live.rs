@@ -1,5 +1,6 @@
 use super::rules::MobaRules;
 use jayzee_engine::bots::{Bots, BotWorld};
+use jayzee_engine::inventory::{inventory_slot, INV_SLOTS};
 use jayzee_engine::world::EngineWorld;
 use crate::shell::seam::{Engine, Order, OrderState, PlayerId, Terrain, UnitView, MAX_SEATS};
 
@@ -58,6 +59,22 @@ impl Engine for MobaEngine {
     }
     fn seat_hero(&mut self, seat: PlayerId, hero: &str) -> bool {
         Engine::seat_hero(&mut self.world, seat, hero)
+    }
+    fn status(&self, seat: PlayerId) -> String {
+        let world = &self.world;
+        let hero = (0..world.n).find(|&u| world.alive[u] != 0 && world.is_hero(u) && world.owner(u) == seat);
+        let base = world.base_of(seat).map_or_else(|| "none".to_owned(), |(x, y)| format!("{x},{y}"));
+        let (pos, inventory) = match hero {
+            Some(h) => {
+                let (x, y) = world.position(h);
+                let kinds: Vec<String> = (0..INV_SLOTS).map(|s| inventory_slot(world, h, s)).filter(|&(k, _)| k != 0).map(|(k, c)| format!("{k}:{c}")).collect();
+                (format!("{x},{y}"), kinds.join(","))
+            }
+            None => ("none".to_owned(), String::new()),
+        };
+        let shop: Vec<String> = (0..world.cat.items.len()).filter(|&i| world.cat.items[i].cost > 0).take(8).map(|i| format!("{}:{}", i, world.cat.items[i].cost)).collect();
+        let hero_text = hero.map_or_else(|| "none".to_owned(), |h| h.to_string());
+        format!("hero={hero_text};pos={pos};base={base};gold={};inv={inventory};shop={}", world.gold(seat), shop.join(","))
     }
     fn team_of(&self, player: PlayerId) -> u8 {
         self.world.team(player)

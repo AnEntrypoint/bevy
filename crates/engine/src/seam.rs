@@ -107,6 +107,9 @@ pub trait Engine: Send + Sync + 'static {
     fn order_of(&self, _unit: u32) -> Option<OrderState> {
         None
     }
+    fn status(&self, _seat: PlayerId) -> String {
+        String::new()
+    }
     fn terrain(&self) -> Terrain {
         Terrain::default()
     }
