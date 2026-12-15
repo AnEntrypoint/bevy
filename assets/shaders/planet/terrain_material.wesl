@@ -388,7 +388,7 @@ const TERM_WIDTH_LEGACY: f32 = 0.45;
 const AMBIENT_FLOOR_ALBEDO_LEGACY: f32 = 0.14;
 const AMBIENT_FLOOR_ADD_LEGACY: vec3<f32> = vec3<f32>(0.020, 0.026, 0.038);
 
-fn legacy_lit(albedo: vec3<f32>, n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+fn legacy_lit(albedo: vec3<f32>, n: vec3<f32>, up: vec3<f32>, view: vec3<f32>, pool_p: f32, spec_exp: f32) -> vec3<f32> {
     let sun = terrain.sun_dir;
     let mu_s = dot(up, sun);
     let nl = clamp(dot(n, sun), 0.0, 1.0);
@@ -396,7 +396,17 @@ fn legacy_lit(albedo: vec3<f32>, n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
     let night = 1.0 - smoothstep(-TERM_WIDTH_LEGACY, 0.0, mu_s);
     let day_floor = albedo * AMBIENT_FLOOR_ALBEDO_LEGACY + AMBIENT_FLOOR_ADD_LEGACY;
     let night_floor = albedo * AMBIENT_FLOOR_ALBEDO_LEGACY;
-    return direct + mix(day_floor, night_floor, night);
+    let half_v = normalize(sun + view);
+    let pool_fresnel = pow(1.0 - max(dot(n, view), 0.0), 5.0) * 0.98 + 0.02;
+    let pool_weight = pool_fresnel * pool_p;
+    let spec = pow(max(dot(n, half_v), 0.0), spec_exp) * (spec_exp + 8.0) / (8.0 * PI_LEGACY);
+    let sun_spec = sun_base_spec(up, sun) * spec * pool_weight;
+    let keep = 1.0 - pool_weight;
+    return (direct + mix(day_floor, night_floor, night)) * keep + sun_spec;
+}
+
+fn sun_base_spec(up: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    return SOLAR_LEGACY * atm_transmittance_to_sun_at_ground(up, sun) * SUN_IRRADIANCE_GAIN_LEGACY / PI_LEGACY;
 }
 
 struct AerialPerspective {
@@ -475,7 +485,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.N = n_lit;
 
     var out: FragmentOutput;
-    let lit = vec4<f32>(legacy_lit(pbr_input.material.base_color.rgb, pbr_input.N, dir0), 1.0);
+    let lit = vec4<f32>(legacy_lit(pbr_input.material.base_color.rgb, pbr_input.N, dir0, normalize(-rel), pool_p, spec_exp), 1.0);
     out.color = vec4<f32>(grade_output(lit.rgb, dir0, rel), 1.0);
 @if(LAYER_CENSUS)
     out.color = vec4<f32>(splat.top_layer / 255.0, splat_band_warp(dir0) / BAND_WARP_SPLAT_RANGE * 0.5 + 0.5, 0.0, 1.0);
