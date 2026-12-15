@@ -381,6 +381,24 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     return select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045));
 }
 
+const PI_LEGACY: f32 = 3.14159265;
+const SOLAR_LEGACY: vec3<f32> = vec3<f32>(1.474, 1.8504, 1.91198);
+const SUN_IRRADIANCE_GAIN_LEGACY: f32 = 1.0;
+const TERM_WIDTH_LEGACY: f32 = 0.45;
+const AMBIENT_FLOOR_ALBEDO_LEGACY: f32 = 0.14;
+const AMBIENT_FLOOR_ADD_LEGACY: vec3<f32> = vec3<f32>(0.020, 0.026, 0.038);
+
+fn legacy_lit(albedo: vec3<f32>, n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+    let sun = terrain.sun_dir;
+    let mu_s = dot(up, sun);
+    let nl = clamp(dot(n, sun), 0.0, 1.0);
+    let direct = albedo * SOLAR_LEGACY * atm_transmittance_to_sun_at_ground(up, sun) * nl * SUN_IRRADIANCE_GAIN_LEGACY / PI_LEGACY;
+    let night = 1.0 - smoothstep(-TERM_WIDTH_LEGACY, 0.0, mu_s);
+    let day_floor = albedo * AMBIENT_FLOOR_ALBEDO_LEGACY + AMBIENT_FLOOR_ADD_LEGACY;
+    let night_floor = albedo * AMBIENT_FLOOR_ALBEDO_LEGACY;
+    return direct + mix(day_floor, night_floor, night);
+}
+
 struct AerialPerspective {
     trans: vec3<f32>,
     radiance: vec3<f32>,
@@ -457,7 +475,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.N = n_lit;
 
     var out: FragmentOutput;
-    let lit = apply_pbr_lighting(pbr_input);
+    let lit = vec4<f32>(legacy_lit(pbr_input.material.base_color.rgb, pbr_input.N, dir0), 1.0);
     out.color = vec4<f32>(grade_output(lit.rgb, dir0, rel), 1.0);
 @if(LAYER_CENSUS)
     out.color = vec4<f32>(splat.top_layer / 255.0, splat_band_warp(dir0) / BAND_WARP_SPLAT_RANGE * 0.5 + 0.5, 0.0, 1.0);

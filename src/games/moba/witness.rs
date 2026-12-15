@@ -216,3 +216,152 @@ mod mirror_tests {
         assert_eq!(replay_samples(96, 32), replay_samples(96, 32));
     }
 }
+
+#[cfg(test)]
+mod purchase_tests {
+    use std::collections::BTreeMap;
+
+    use jayzee_engine::adapter::{apply_replay_command, load_native};
+    use jayzee_engine::api_items::ItemRequest;
+    use jayzee_engine::inventory::{ItemVerdict, ITEM_COMPONENTS, NO_TAKE};
+    use jayzee_engine::refusal::Refusal;
+    use jayzee_engine::replay::Recording;
+    use jayzee_engine::world::EngineWorld;
+
+    use super::{MobaRules, MOBA};
+    use crate::shell::seam::Engine;
+
+    const INPUT_CODES: [&str; 6] = ["ui", "ta", "tg", "tm", "sg", "sw"];
+
+    fn replayed_world(until: u32) -> EngineWorld {
+        let recording = Recording::parse(MOBA.replay).expect("moba replay parses");
+        let mut world = load_native(MOBA.image, MOBA.rules, recording.header.max_units).expect("moba image loads");
+        let mut inputs: BTreeMap<u32, Vec<Vec<String>>> = BTreeMap::new();
+        for command in &recording.commands {
+            if INPUT_CODES.contains(&command.tokens.first().map(String::as_str).unwrap_or("")) {
+                inputs.entry(command.tick).or_default().push(command.tokens.clone());
+            }
+        }
+        let mut rules = MobaRules::default();
+        while world.tick_number() < until {
+            let now = world.tick_number();
+            for tokens in inputs.get(&now).into_iter().flatten() {
+                apply_replay_command(&mut world, tokens).expect("command applies");
+            }
+            Engine::tick(&mut world, &[]).expect("tick");
+            rules.on_tick(&mut world);
+        }
+        world
+    }
+
+    const ITEM_FLAG_NO_BUY: u16 = 4;
+
+    fn live_attributed_unit(w: &mut EngineWorld) -> usize {
+        let unit = (0..w.n).find(|&u| w.alive[u] != 0 && w.type_of[u] >= 0).expect("a live unit");
+        if !w.is_attributed(unit) {
+            w.attribute_unit(unit, 0, 0);
+        }
+        unit
+    }
+
+    fn priced_item(w: &EngineWorld) -> usize {
+        (0..w.cat.items.len())
+            .find(|&i| {
+                let def = &w.cat.items[i];
+                def.cost > 0 && def.components.iter().all(|&c| c as usize >= w.cat.items.len())
+            })
+            .expect("a priced item without components")
+    }
+
+    fn store_verdict(w: &EngineWorld, unit: usize, item: usize, in_reach: bool) -> ItemVerdict {
+        let def = &w.cat.items[item];
+        let (allow, deny, debit) = if def.flags & ITEM_FLAG_NO_BUY != 0 {
+            (false, Refusal::NoItem, 0)
+        } else if !in_reach {
+            (false, Refusal::OutOfReach, 0)
+        } else if def.stock_max > 0 && def.stock_initial == 0 {
+            (false, Refusal::NoItem, 0)
+        } else if w.gold(w.player[unit]) < def.cost {
+            (false, Refusal::CannotAfford, 0)
+        } else {
+            (true, Refusal::Unset, def.cost)
+        };
+        ItemVerdict::Acquire { unit, item, allow, deny, debit, takes: [NO_TAKE; ITEM_COMPONENTS] }
+    }
+
+    fn queue_and_answer(w: &mut EngineWorld, unit: usize, item: usize, in_reach: bool) -> bool {
+        assert!(w.buy_item(unit, item), "the purchase is queued");
+        let requests = std::mem::take(&mut w.item_requests);
+        assert!(
+            matches!(requests.as_slice(), [ItemRequest::Acquire { unit: u, item: i }] if *u == unit && *i == item),
+            "one acquire request is queued"
+        );
+        let verdict = store_verdict(w, unit, item, in_reach);
+        w.apply_verdict(&verdict)
+    }
+
+    fn funded_unit(w: &mut EngineWorld) -> (usize, usize, i32) {
+        let unit = live_attributed_unit(w);
+        let item = priced_item(w);
+        let cost = w.cat.items[item].cost;
+        (unit, item, cost)
+    }
+
+    #[test]
+    fn an_affordable_purchase_in_reach_debits_the_price() {
+        let mut w = replayed_world(96);
+        let (unit, item, cost) = funded_unit(&mut w);
+        let player = w.player[unit];
+        w.add_resources(player, cost * 2, 0);
+        let gold_before = w.gold(player);
+        assert!(queue_and_answer(&mut w, unit, item, true), "the store allows the purchase");
+        assert_eq!(w.gold(player), gold_before - cost, "the store debits the price");
+    }
+
+    #[test]
+    fn an_unaffordable_purchase_is_refused_as_cannot_afford() {
+        let mut w = replayed_world(96);
+        let (unit, item, _) = funded_unit(&mut w);
+        let player = w.player[unit];
+        w.add_resources(player, 0, 0);
+        let gold_before = w.gold(player);
+        assert!(!queue_and_answer(&mut w, unit, item, true), "the store refuses an unaffordable purchase");
+        assert_eq!(w.gold(player), gold_before, "a refused purchase keeps gold");
+    }
+
+    #[test]
+    fn a_purchase_out_of_shop_reach_is_refused() {
+        let mut w = replayed_world(96);
+        let (unit, item, cost) = funded_unit(&mut w);
+        let player = w.player[unit];
+        w.add_resources(player, cost * 2, 0);
+        let gold_before = w.gold(player);
+        assert!(!queue_and_answer(&mut w, unit, item, false), "the store refuses out of reach");
+        assert_eq!(w.gold(player), gold_before, "an out-of-reach purchase keeps gold");
+    }
+
+    #[test]
+    fn a_no_buy_item_is_refused_as_no_item() {
+        let mut w = replayed_world(96);
+        let (unit, item, cost) = funded_unit(&mut w);
+        let player = w.player[unit];
+        w.cat.items[item].flags |= ITEM_FLAG_NO_BUY;
+        w.add_resources(player, cost * 2, 0);
+        let gold_before = w.gold(player);
+        assert!(!queue_and_answer(&mut w, unit, item, true), "the store refuses a no-buy item");
+        assert_eq!(w.gold(player), gold_before, "a no-buy refusal keeps gold");
+    }
+
+    #[test]
+    fn an_empty_stock_is_refused_as_no_item() {
+        let mut w = replayed_world(96);
+        let (unit, item, cost) = funded_unit(&mut w);
+        let player = w.player[unit];
+        w.cat.items[item].stock_max = 1;
+        w.cat.items[item].stock_initial = 0;
+        w.add_resources(player, cost * 2, 0);
+        let gold_before = w.gold(player);
+        assert!(!queue_and_answer(&mut w, unit, item, true), "the store refuses an empty stock");
+        assert_eq!(w.gold(player), gold_before, "an empty-stock refusal keeps gold");
+    }
+}

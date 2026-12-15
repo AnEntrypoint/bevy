@@ -9,7 +9,7 @@ const log = (m) => { fs.appendFileSync(outDir + '/spoint-capture.log', new Date(
   const context = browser.contexts()[0] ?? await browser.newContext();
   const page = await context.newPage();
   page.on('pageerror', (err) => log('PAGEERROR ' + String(err.message).slice(0, 300)));
-  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.setViewportSize({ width: Number(process.env.SPOINT_W || 960), height: Number(process.env.SPOINT_H || 540) });
   await page.goto(url, { waitUntil: 'load', timeout: 120000 });
   await page.waitForSelector('canvas', { timeout: 240000 });
   log('CANVAS');

@@ -12,32 +12,75 @@ const SHORE_STEP_RAD: f64 = 0.002;
 const SHORE_STEPS: usize = 3000;
 const SHORE_BISECTIONS: usize = 40;
 
+pub struct BookmarkCamera {
+    pub position: DVec3,
+    pub forward: DVec3,
+    pub up: DVec3,
+}
+
+pub const OUT_20KM: BookmarkCamera = BookmarkCamera {
+    position: DVec3::new(-23872.766364780146, 15505.456674431809, 57116.34447948355),
+    forward: DVec3::new(-0.16960090992862883, -0.9667316306345396, 0.1914823377809687),
+    up: DVec3::new(-0.37408182173155474, 0.24296763060138812, 0.8950025257673571),
+};
+
+pub const OUT_5KM: BookmarkCamera = BookmarkCamera {
+    position: DVec3::new(-36852.4814728193, 16204.202155102286, 49147.58790681712),
+    forward: DVec3::new(-0.1696009099326967, -0.966731630635171, 0.1914823377741781),
+    up: DVec3::new(-0.5800723641983621, 0.25506043225314684, 0.7736021123240039),
+};
+
+pub const COAST: BookmarkCamera = BookmarkCamera {
+    position: DVec3::new(-40531.54517203266, 16522.05611056317, 46148.720642862034),
+    forward: DVec3::new(-0.16960090993246044, -0.9667316306338243, 0.19148233778118734),
+    up: DVec3::new(-0.637246785043548, 0.25976377397105477, 0.7255613803696948),
+};
+
+pub const MATCHED_FOV_DEG: f32 = 70.0;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pose {
     Orbit,
     High,
     Low,
     Ground,
-    #[allow(dead_code)]
     Shoreline,
+    ShorelineSearch,
 }
 
 impl Pose {
     pub fn altitude_m(self) -> Option<f64> {
         match self {
             Self::Orbit => Some(100_000.0),
-            Self::High => Some(20_000.0),
-            Self::Low => Some(5_000.0),
-            Self::Ground | Self::Shoreline => None,
+            Self::High | Self::Low | Self::Ground | Self::Shoreline | Self::ShorelineSearch => None,
+        }
+    }
+
+    pub fn matched_fov_deg(self) -> Option<f32> {
+        match self {
+            Self::High | Self::Low | Self::Shoreline => Some(MATCHED_FOV_DEG),
+            Self::Orbit | Self::Ground | Self::ShorelineSearch => None,
         }
     }
 
     pub fn frame(self, radius: f64, ground: impl Fn(DVec3) -> f64) -> Frame {
-        match (self.altitude_m(), self) {
-            (Some(altitude), _) => Frame::above(CENSUS_ANCHOR.normalize(), radius, altitude, STRAIGHT_DOWN_DEG),
-            (None, Self::Shoreline) => shoreline_frame(radius, &ground),
-            (None, _) => on_ground(radius, ground, 0.0),
+        match self {
+            Self::High => bookmark_frame(&OUT_20KM),
+            Self::Low => bookmark_frame(&OUT_5KM),
+            Self::Shoreline => bookmark_frame(&COAST),
+            Self::Orbit => Frame::above(CENSUS_ANCHOR.normalize(), radius, 100_000.0, STRAIGHT_DOWN_DEG),
+            Self::ShorelineSearch => shoreline_frame(radius, &ground),
+            Self::Ground => on_ground(radius, ground, 0.0),
         }
+    }
+}
+
+fn bookmark_frame(camera: &BookmarkCamera) -> Frame {
+    Frame {
+        position: camera.position,
+        forward: camera.forward,
+        up: camera.up,
+        sun_to: (camera.up * 0.7 + camera.forward * 0.2).normalize(),
     }
 }
 
@@ -124,4 +167,85 @@ mod tests {
         let ahead = (frame.position + frame.forward * 2_000.0).normalize();
         assert!(coast(ahead) > 0.0, "the pose faces the sea, not the land");
     }
+}
+
+pub struct ShoreSearch {
+    radius: f64,
+    stage: ShoreStage,
+}
+
+enum ShoreStage {
+    Wet { next: usize, best: Option<(usize, f64)> },
+    Heading { wet: DVec3, east: DVec3, north: DVec3, heading: u32, step: usize },
+    Bisect { wet: DVec3, course: DVec3, low: f64, high: f64, left: usize },
+}
+
+impl ShoreSearch {
+    pub fn new(radius: f64) -> Self {
+        Self { radius, stage: ShoreStage::Wet { next: 0, best: None } }
+    }
+
+    pub fn step(&mut self, ground: &impl Fn(DVec3) -> f64, mut budget: usize) -> Option<Frame> {
+        while budget > 0 {
+            match &mut self.stage {
+                ShoreStage::Wet { next, best } => {
+                    if *next >= SEARCH_POINTS {
+                        let wet = fibonacci(best.expect("the search points").0);
+                        let east = DVec3::Y.cross(wet).normalize();
+                        let north = wet.cross(east);
+                        self.stage = ShoreStage::Heading { wet, east, north, heading: 0, step: 1 };
+                        continue;
+                    }
+                    let value = ground(fibonacci(*next));
+                    if best.is_none_or(|(_, v)| value < v) {
+                        *best = Some((*next, value));
+                    }
+                    *next += 1;
+                    budget -= 1;
+                }
+                ShoreStage::Heading { wet, east, north, heading, step } => {
+                    if *step >= SHORE_STEPS {
+                        *heading += 1;
+                        *step = 1;
+                        assert!(*heading < 16, "no coastline found from the deepest ocean");
+                        continue;
+                    }
+                    let angle = f64::from(*heading) * std::f64::consts::TAU / 16.0;
+                    let course = *east * angle.cos() + *north * angle.sin();
+                    let s = *step as f64 * SHORE_STEP_RAD;
+                    let along = (*wet * s.cos() + course * s.sin()).normalize();
+                    budget -= 1;
+                    if ground(along) > 0.0 {
+                        self.stage = ShoreStage::Bisect { wet: *wet, course, low: s - SHORE_STEP_RAD, high: s, left: SHORE_BISECTIONS };
+                    } else {
+                        *step += 1;
+                    }
+                }
+                ShoreStage::Bisect { wet, course, low, high, left } => {
+                    if *left == 0 {
+                        let along = (*wet * low.cos() + *course * low.sin()).normalize();
+                        let heading = (*course * low.cos() - *wet * low.sin()).normalize();
+                        return Some(shore_pose_frame(along, heading, self.radius));
+                    }
+                    let middle = (*low + *high) / 2.0;
+                    let along = (*wet * middle.cos() + *course * middle.sin()).normalize();
+                    if ground(along) > 0.0 {
+                        *high = middle;
+                    } else {
+                        *low = middle;
+                    }
+                    *left -= 1;
+                    budget -= 1;
+                }
+            }
+        }
+        None
+    }
+}
+
+fn shore_pose_frame(dir: DVec3, heading: DVec3, radius: f64) -> Frame {
+    let base = Frame::above(dir, radius, SHORE_ALTITUDE_M, SHORE_PITCH_DOWN_DEG);
+    let heading = (heading - dir * heading.dot(dir)).normalize();
+    let pitch = SHORE_PITCH_DOWN_DEG.to_radians();
+    Frame { forward: heading * pitch.cos() - dir * pitch.sin(), up: heading * pitch.sin() + dir * pitch.cos(), ..base }
 }
