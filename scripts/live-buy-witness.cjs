@@ -88,6 +88,13 @@ const waitFor = async (label, timeoutMs, fn) => {
     note('adapters ' + JSON.stringify({ host: hostAdapter, joiner: joinerAdapter }));
     check('both pages ran on the expected GPU (' + (expect || 'unset') + ')', vendor && hostAdapter && joinerAdapter && vendor.test(JSON.stringify(hostAdapter)) && vendor.test(JSON.stringify(joinerAdapter)));
 
+    const traceEvents = [];
+    let traceSession = null;
+    if (process.env.WITNESS_TRACE === '1') {
+      traceSession = await context.newCDPSession(host);
+      traceSession.on('Tracing.dataCollected', (event) => { for (const item of event.value) traceEvents.push(item); });
+      await traceSession.send('Tracing.start', { transferMode: 'ReportEvents', categories: 'devtools.timeline,disabled-by-default-devtools.timeline,v8.execute,gpu,blink.user_timing,toplevel' });
+    }
     let seated = null;
     for (let attempt = 0; attempt < 8 && !seated; attempt++) {
       note('claim: sending from joiner');
@@ -100,6 +107,14 @@ const waitFor = async (label, timeoutMs, fn) => {
       for (const [label, page] of [['host', host], ['joiner', joiner]]) {
         note(label + ' animation frames in 1s ' + (await page.evaluate(() => new Promise((resolve) => { let n = 0; const start = performance.now(); const tick = () => { n += 1; if (performance.now() - start < 1000) requestAnimationFrame(tick); else resolve(n); }; requestAnimationFrame(tick); }))) + ' visible ' + (await page.evaluate(() => document.visibilityState)));
       }
+    }
+    if (!seated && traceSession) {
+      const tracePath = process.env.WITNESS_TRACE_OUT || '/workspace/tmp/bevy/next/traces/stall-' + Date.now() + '.json';
+      await traceSession.send('Tracing.end');
+      await new Promise((r) => setTimeout(r, 3000));
+      require('fs').mkdirSync(require('path').dirname(tracePath), { recursive: true });
+      require('fs').writeFileSync(tracePath, JSON.stringify({ traceEvents }));
+      note('TRACE_WRITTEN ' + tracePath + ' events ' + traceEvents.length);
     }
     if (!seated) note('host seats ' + (await host.evaluate(() => document.body.dataset.lobbySeats || 'unset')) + ' joiner seats ' + (await joiner.evaluate(() => document.body.dataset.lobbySeats || 'unset')) + ' joiner events ' + (await joiner.evaluate(() => JSON.stringify((window.__game && window.__game.events || []).slice(-6)))));
     check('the joiner claimed seat 1 and the host shows it', !!seated);
