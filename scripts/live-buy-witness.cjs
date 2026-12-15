@@ -64,7 +64,7 @@ const waitFor = async (label, timeoutMs, fn) => {
     });
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const relayUrl = 'ws://127.0.0.1:' + relayPort;
-    const hiddenSim = process.env.WITNESS_HIDE === '1' ? '&hidden-sim=1' : '';
+    const hiddenSim = process.env.WITNESS_HIDE === '1' ? '&hidden-sim=1' + (process.env.WITNESS_NOSTUB === '1' ? '&nostub=1' : '') : '';
     const pageUrl = (role) => srv.url + '/web/game/net.html?role=' + role + '&relay=' + encodeURIComponent(relayUrl) + '&room=' + room + hiddenSim;
     const hostErrors = [];
     const joinerErrors = [];
