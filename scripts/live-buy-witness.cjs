@@ -60,7 +60,7 @@ const waitFor = async (label, timeoutMs, fn) => {
       executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium',
       headless: true,
       env: { ...process.env },
-      args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns'],
+      args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns', '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows'],
     });
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const relayUrl = 'ws://127.0.0.1:' + relayPort;
@@ -89,6 +89,12 @@ const waitFor = async (label, timeoutMs, fn) => {
     for (let attempt = 0; attempt < 8 && !seated; attempt++) {
       await joiner.evaluate(() => window.__game.lobbyAction(0, 1));
       seated = await waitFor('the joiner takes seat 1 (attempt ' + (attempt + 1) + ')', 12000, async () => (await host.evaluate(() => document.body.dataset.lobbySeats || '')).charAt(1) === 'H');
+    }
+    if (!seated) note('game stats host ' + JSON.stringify(await host.evaluate(() => { const g = window.__game || {}; return { sent: g.sent, received: g.received, peers: g.peers, errors: (g.errors || []).slice(-3), events: (g.events || []).slice(-6) }; })) + ' joiner ' + JSON.stringify(await joiner.evaluate(() => { const g = window.__game || {}; return { sent: g.sent, received: g.received, peers: g.peers, errors: (g.errors || []).slice(-3), events: (g.events || []).slice(-6) }; })));
+    if (!seated) {
+      for (const [label, page] of [['host', host], ['joiner', joiner]]) {
+        note(label + ' animation frames in 1s ' + (await page.evaluate(() => new Promise((resolve) => { let n = 0; const start = performance.now(); const tick = () => { n += 1; if (performance.now() - start < 1000) requestAnimationFrame(tick); else resolve(n); }; requestAnimationFrame(tick); }))) + ' visible ' + (await page.evaluate(() => document.visibilityState)));
+      }
     }
     if (!seated) note('host seats ' + (await host.evaluate(() => document.body.dataset.lobbySeats || 'unset')) + ' joiner seats ' + (await joiner.evaluate(() => document.body.dataset.lobbySeats || 'unset')) + ' joiner events ' + (await joiner.evaluate(() => JSON.stringify((window.__game && window.__game.events || []).slice(-6)))));
     check('the joiner claimed seat 1 and the host shows it', !!seated);
