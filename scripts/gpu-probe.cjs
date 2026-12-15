@@ -23,11 +23,15 @@ const launch = { executablePath: process.env.CHROMIUM || '/data/cache/bin/chromi
       process.stdout.write('PROBE_PAGE ' + role + ' ' + JSON.stringify(result) + '\n');
       if (!result.gpu || !result.adapter || typeof result.adapter !== 'string' || result.adapter.startsWith('error') || result.adapter === 'null') failed = true;
     }
-    const gpuPage = await context.newPage();
-    await gpuPage.goto('chrome://gpu', { waitUntil: 'load', timeout: 60000 }).catch(() => {});
-    await new Promise((r) => setTimeout(r, 3000));
-    const lines = await gpuPage.evaluate(() => document.body.innerText.split('\n').filter((l) => /webgpu|vulkan|gpu compositing/i.test(l)).slice(0, 12)).catch((e) => ['chrome://gpu unreadable ' + e.message]);
-    process.stdout.write('PROBE_CHROME_GPU ' + JSON.stringify(lines) + '\n');
+    const cdpPage = await context.newPage();
+    await cdpPage.goto(srv.url + '/web/gpu-probe.html', { waitUntil: 'load', timeout: 60000 });
+    const cdp = await browser.newBrowserCDPSession();
+    const info = await cdp.send('SystemInfo.getInfo').catch((e) => ({ error: e.message }));
+    const gpuInfo = info.gpu || {};
+    const featureStatus = gpuInfo.featureStatus || {};
+    const webgpuLines = Object.entries(featureStatus).filter(([k]) => /webgpu|vulkan|gpu_compositing/i.test(k)).map(([k, v]) => k + '=' + v);
+    const devices = (gpuInfo.devices || []).map((d) => ({ vendor: d.vendorString || d.vendorId, device: d.deviceString || d.deviceId, active: d.active }));
+    process.stdout.write('PROBE_CHROME_GPU ' + JSON.stringify({ features: webgpuLines, devices, error: info.error || null }) + '\n');
   } finally {
     await browser.close();
     await srv.close();
