@@ -18,3 +18,9 @@ Window `amd-window-8ebfd39`: the trace phase captured on the baseline build (6f8
 The skip-acquire build skips the canvas surface acquire and present while the page is hidden (vendor/bevy_render `RENDER_HIDDEN`). The earlier canvas stub is removed; the result above is for the skip-acquire build, not the stub. The witness' buy loop was fixed in the same branch (buys from the shop list at the hero's position, holds the hero there first).
 
 Not yet run: NVIDIA hidden at the same count, and a real hidden tab (headless Chromium here cannot hide a page).
+
+## NVIDIA, same witness (main 153cbea)
+
+Normal and hidden two-page buy witness on NVIDIA, after the warm-up launch fix (a fresh browser gave the first page a null adapter; a warm-up page before it gives both pages nvidia). Both runs pass: both heroes buy item 26 (50 gold) on both pages.
+
+Hidden runs on NVIDIA: 1 of 1. Not yet run: the 30-run hidden count on NVIDIA, and a real hidden tab.
