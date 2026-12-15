@@ -43,6 +43,7 @@ const HEARTBEAT = 30000;
 const DISCONNECT_GRACE = 8000;
 const OFFER_RETRY_MS = 4000;
 const OFFER_RETRIES = 5;
+const CONNECT_DEADLINE_MS = 25000;
 const DC_LABEL = 'wireweave-data';
 
 const DC_LABEL_UNRELIABLE = 'wireweave-data-unreliable';
@@ -255,9 +256,15 @@ export class DataSession extends EventTarget {
         if (peer.pendingCandidates.length) this._publishSignal(peerPubkey, 'ice', peer.pendingCandidates.splice(0));
       }
     };
+    peer.connectDeadline = setTimeout(() => {
+      if (this.peers.get(peerPubkey) !== peer || pc.connectionState === 'connected') return;
+      this._closePeer(peerPubkey);
+      this._scheduleReconnect(peerPubkey, peer.failCount);
+    }, CONNECT_DEADLINE_MS);
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'connected') {
         peer.failCount = 0; this._cancelReconnect(peerPubkey);
+        if (peer.connectDeadline) { clearTimeout(peer.connectDeadline); peer.connectDeadline = null; }
         if (fsmActor.getSnapshot().can({ type: 'recv_answer' })) fsmActor.send({ type: 'recv_answer' });
         if (peer.disconnectTimer) { clearTimeout(peer.disconnectTimer); peer.disconnectTimer = null; }
       }
@@ -378,6 +385,7 @@ export class DataSession extends EventTarget {
     if (peer.iceTimer) clearTimeout(peer.iceTimer);
     if (peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
     if (peer.offerTimer) clearTimeout(peer.offerTimer);
+    if (peer.connectDeadline) clearTimeout(peer.connectDeadline);
     try { peer.dc?.close(); } catch {}
     try { peer.dcUnreliable?.close(); } catch {}
     try { peer.pc?.close(); } catch {}
