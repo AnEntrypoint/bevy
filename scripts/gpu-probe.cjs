@@ -1,30 +1,37 @@
-const fs = require('fs');
-const [dbgPort, outDir] = process.argv.slice(2);
-const { chromium } = require('/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
+'use strict';
+const path = require('path');
+const { chromium } = (() => { try { return require('playwright-core'); } catch { return require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core'); } })();
+const { serve } = require('./static-serve.cjs');
+const gpuArgs = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=native', '--use-angle=vulkan'];
+const launch = { executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium', headless: process.env.WITNESS_HEADFUL !== '1' };
 (async () => {
-  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${dbgPort}`);
-  const context = browser.contexts()[0] ?? await browser.newContext();
-  const page = await context.newPage();
-  await page.goto('about:blank');
-  const probe = await page.evaluate(() => {
-    const out = {};
-    for (const kind of ['webgl', 'webgl2']) {
-      const c = document.createElement('canvas'); c.width = 64; c.height = 64;
-      const gl = c.getContext(kind);
-      if (!gl) { out[kind] = null; continue; }
-      const d = gl.getExtension('WEBGL_debug_renderer_info');
-      out[kind] = { renderer: d ? gl.getParameter(d.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER), version: gl.getParameter(gl.VERSION) };
+  const env = { ICD: process.env.VK_ICD_FILENAMES || '(unset)', DISPLAY: process.env.DISPLAY || '(unset)', chromium: launch.executablePath, args: gpuArgs.join(' ') };
+  process.stdout.write('PROBE_ENV ' + JSON.stringify(env) + '\n');
+  const srv = await serve(path.join(__dirname, '..'));
+  const browser = await chromium.launch({ ...launch, args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns'], env: { ...process.env } });
+  let failed = false;
+  try {
+    const context = await browser.newContext();
+    for (const role of ['host', 'joiner']) {
+      const page = await context.newPage();
+      await page.goto(srv.url + '/web/gpu-probe.html', { waitUntil: 'load', timeout: 60000 });
+      const result = await page.evaluate(async () => {
+        if (!navigator.gpu) return { gpu: false };
+        const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }).catch((e) => 'error ' + e.message);
+        return { gpu: true, adapter: adapter && adapter.info ? adapter.info.vendor : String(adapter) };
+      });
+      process.stdout.write('PROBE_PAGE ' + role + ' ' + JSON.stringify(result) + '\n');
+      if (!result.gpu || !result.adapter || typeof result.adapter !== 'string' || result.adapter.startsWith('error') || result.adapter === 'null') failed = true;
     }
-    out.webgpu = !!navigator.gpu;
-    return out;
-  });
-  const cdp = await page.context().newCDPSession(page);
-  const info = await cdp.send('SystemInfo.getInfo').catch((e) => ({ error: e.message }));
-  const gpu = info.gpu ? { devices: info.gpu.devices, featureStatus: info.gpu.featureStatus, driverBugWorkarounds: info.gpu.driverBugWorkarounds, auxAttributes: info.gpu.auxAttributes } : info;
-  fs.writeFileSync(`${outDir}/gpu-probe.json`, JSON.stringify({ probe, gpu }, null, 2));
-  console.log('PROBE', JSON.stringify(probe));
-  console.log('GPU_DEVICES', JSON.stringify(info.gpu ? info.gpu.devices : info.error));
-  console.log('FEATURE_STATUS', JSON.stringify(info.gpu ? info.gpu.featureStatus : null).slice(0, 1200));
-  await page.close().catch(() => {});
-  await browser.close().catch(() => {});
-})().catch((e) => { console.error('FAILED ' + e.message); process.exit(1); });
+    const gpuPage = await context.newPage();
+    await gpuPage.goto('chrome://gpu', { waitUntil: 'load', timeout: 60000 }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 3000));
+    const lines = await gpuPage.evaluate(() => document.body.innerText.split('\n').filter((l) => /webgpu|vulkan|gpu compositing/i.test(l)).slice(0, 12)).catch((e) => ['chrome://gpu unreadable ' + e.message]);
+    process.stdout.write('PROBE_CHROME_GPU ' + JSON.stringify(lines) + '\n');
+  } finally {
+    await browser.close();
+    await srv.close();
+  }
+  process.stdout.write(failed ? 'PROBE_FAIL no WebGPU adapter on a page\n' : 'PROBE_PASS\n');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { process.stdout.write('PROBE_FAIL ' + e.stack + '\n'); process.exit(1); });

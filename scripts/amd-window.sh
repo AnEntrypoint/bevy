@@ -7,6 +7,12 @@ art=/workspace/tmp/bevy/next/window-artifacts
 out=/workspace/tmp/bevy/next/window
 mkdir -p "$out"
 : > "$out/summary.txt"
+if ! VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.json node scripts/gpu-probe.cjs > "$out/probe.txt" 2>&1; then
+  echo PROBE_FAILED_FAST >> "$out/summary.txt"
+  cat "$out/probe.txt" >> "$out/summary.txt"
+  exit 3
+fi
+echo PROBE_OK >> "$out/summary.txt"
 rm -rf "$art"; mkdir -p "$art/base" "$art/skip"
 gh run download "$base_run" --repo AnEntrypoint/bevy -n game-web -D "$art/base" || { echo DOWNLOAD_FAILED base >> "$out/summary.txt"; exit 1; }
 gh run download "$skip_run" --repo AnEntrypoint/bevy -n game-web -D "$art/skip" || { echo DOWNLOAD_FAILED skip >> "$out/summary.txt"; exit 1; }
