@@ -72,9 +72,9 @@ impl Engine for MobaEngine {
             }
             None => ("none".to_owned(), String::new()),
         };
-        let shop: Vec<String> = (0..world.cat.items.len()).filter(|&i| world.cat.items[i].cost > 0).take(8).map(|i| format!("{}:{}", i, world.cat.items[i].cost)).collect();
+        let shop: Vec<String> = (0..world.cat.items.len()).filter(|&i| world.cat.items[i].cost > 0).take(8).map(|i| { let d = &world.cat.items[i]; format!("{}:{}:{}:{}:{}", i, d.cost, d.flags, d.stock_max, d.stock_initial) }).collect();
         let hero_text = hero.map_or_else(|| "none".to_owned(), |h| h.to_string());
-        format!("hero={hero_text};pos={pos};base={base};gold={};inv={inventory};shop={}", world.gold(seat), shop.join(","))
+        format!("hero={hero_text};pos={pos};base={base};gold={};inv={inventory};store={};shop={}", world.gold(seat), self.rules.store_log.join("|"), shop.join(","))
     }
     fn team_of(&self, player: PlayerId) -> u8 {
         self.world.team(player)

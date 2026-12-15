@@ -122,11 +122,16 @@ fn apply_script(mut engine: ResMut<EngineHandle>, mut outbox: ResMut<Outbox>, se
     }
     if let Some(item) = dataset.get("buyItem").filter(|value| !value.is_empty()) {
         if dataset.get("bought").as_deref() != Some(item.as_str()) {
-            let hero = status_value(&engine.0.status(seat.0), "hero").and_then(|h| h.parse::<u32>().ok());
-            if let (Some(unit), Ok(index)) = (hero, item.parse::<i32>()) {
+            let status = engine.0.status(seat.0);
+            let hero = status_value(&status, "hero").and_then(|h| h.parse::<u32>().ok());
+            let in_reach = match (status_value(&status, "pos").and_then(parse_point), status_value(&status, "base").and_then(parse_point)) {
+                (Some(pos), Some(base)) => f64::from(pos.0 - base.0).hypot(f64::from(pos.1 - base.1)) <= SHOP_REACH_UNITS,
+                _ => false,
+            };
+            if let (Some(unit), Ok(index), true) = (hero, item.split(':').next().unwrap_or("").parse::<i32>(), in_reach) {
                 outbox.0.push(WireOrder { player: seat.0, cmd: ACT_BUY, unit, x: 0, y: 0, aux: index });
+                let _ = dataset.set("bought", &item);
             }
-            let _ = dataset.set("bought", &item);
         }
     }
     if dataset.get("retire").as_deref() == Some("1") && dataset.get("retired").is_none() {
@@ -144,6 +149,8 @@ fn apply_pause(mut paused: ResMut<SimPaused>) {
 fn status_value<'a>(status: &'a str, key: &str) -> Option<&'a str> {
     status.split(';').find_map(|part| part.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
 }
+
+const SHOP_REACH_UNITS: f64 = 65_536.0 * 1.5;
 
 fn parse_point(text: &str) -> Option<(i32, i32)> {
     let (x, y) = text.split_once(',')?;

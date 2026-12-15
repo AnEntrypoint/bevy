@@ -6,13 +6,20 @@ use jayzee_engine::world::EngineWorld;
 
 const ITEM_FLAG_NO_BUY: u16 = 4;
 
-pub fn on_tick(w: &mut EngineWorld) {
+pub fn on_tick(w: &mut EngineWorld) -> Vec<String> {
+    let mut log = Vec::new();
     for request in std::mem::take(&mut w.item_requests) {
         if let ItemRequest::Acquire { unit, item } = request {
             let verdict = acquire_verdict(w, unit, item);
-            w.apply_verdict(&verdict);
+            let (allow, deny) = match verdict {
+                ItemVerdict::Acquire { allow, deny, .. } => (allow, deny),
+                _ => (false, Refusal::Unset),
+            };
+            let applied = w.apply_verdict(&verdict);
+            log.push(format!("u{unit}i{item} allow={allow} deny={deny:?} applied={applied}"));
         }
     }
+    log
 }
 
 pub fn acquire_verdict(w: &EngineWorld, unit: usize, item: usize) -> ItemVerdict {
