@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
-use jayzee_engine::api_items::ItemRequest;
+use jayzee_engine::api_items::{claimable_pool, ItemRequest};
 use jayzee_engine::bots::BotWorld;
 use jayzee_engine::data::types::Item;
 use jayzee_engine::fixed::from_milli;
-use jayzee_engine::inventory::{ItemVerdict, ITEM_COMPONENTS, NO_TAKE};
+use jayzee_engine::inventory::{item_kind, ItemVerdict, ITEM_COMPONENTS, NO_TAKE};
 use jayzee_engine::orders::queue::within_reach;
 use jayzee_engine::refusal::Refusal;
 use jayzee_engine::world::EngineWorld;
@@ -76,18 +76,26 @@ pub fn on_tick(w: &mut EngineWorld, book: &mut StockBook) -> Vec<String> {
         let team = w.team(player);
         let def = w.cat.items[item];
         let name = w.cat.name(def.name).to_owned();
+        let mut pool = claimable_pool(w, unit);
+        let mut claimed = Vec::new();
+        let saved = claim_parts(w, &mut pool, item, &mut claimed);
+        let price = def.cost - saved;
         let (allow, deny, debit) = if def.flags & ITEM_FLAG_NO_BUY != 0 {
             (false, Refusal::NoItem, 0)
         } else if !sold_in_reach(w, unit, &name) {
             (false, Refusal::OutOfReach, 0)
         } else if def.stock_max > 0 && stock_cell(book, team, item, &def, now).count <= 0 {
             (false, Refusal::NoItem, 0)
-        } else if w.gold(player) < def.cost {
+        } else if w.gold(player) < price {
             (false, Refusal::CannotAfford, 0)
         } else {
-            (true, Refusal::Unset, def.cost)
+            (true, Refusal::Unset, price)
         };
-        let verdict = ItemVerdict::Acquire { unit, item, allow, deny, debit, takes: [NO_TAKE; ITEM_COMPONENTS] };
+        let mut takes = [NO_TAKE; ITEM_COMPONENTS];
+        for (slot, part) in takes.iter_mut().zip(claimed.iter()) {
+            *slot = *part;
+        }
+        let verdict = ItemVerdict::Acquire { unit, item, allow, deny, debit, takes };
         let applied = w.apply_verdict(&verdict);
         if applied && allow && def.stock_max > 0 {
             let every = restock_every(&def);
@@ -100,4 +108,24 @@ pub fn on_tick(w: &mut EngineWorld, book: &mut StockBook) -> Vec<String> {
         log.push(format!("u{unit}i{item} allow={allow} deny={deny:?} applied={applied}"));
     }
     log
+}
+
+fn claim_parts(w: &EngineWorld, pool: &mut [(u32, u32)], item: usize, claimed: &mut Vec<u32>) -> i32 {
+    let mut saved = 0;
+    for component in w.cat.items[item].components {
+        let part = component as usize;
+        if part >= w.cat.items.len() {
+            continue;
+        }
+        let kind = item_kind(part);
+        match pool.iter().position(|&(k, n)| k == kind && n > 0) {
+            Some(index) if claimed.len() < ITEM_COMPONENTS => {
+                pool[index].1 -= 1;
+                claimed.push(part as u32);
+                saved += w.cat.items[part].cost;
+            }
+            _ => saved += claim_parts(w, pool, part, claimed),
+        }
+    }
+    saved
 }
