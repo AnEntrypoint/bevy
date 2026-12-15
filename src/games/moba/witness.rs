@@ -242,6 +242,9 @@ mod purchase_tests {
             .find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0)
             .expect("a drafted hero of player 0");
         assert!(w.is_attributed(hero), "a drafted hero is attributed at spawn");
+        let player = w.player[hero];
+        let (bx, by) = w.base_of(player).expect("the player has a base");
+        assert!(w.set_position(hero, bx, by), "the drafted hero walks to base");
         (w, hero)
     }
 
@@ -269,7 +272,7 @@ mod purchase_tests {
         let gold_before = w.gold(player);
         buy_on_live_path(&mut w, hero, item);
         assert_eq!(w.gold(player), gold_before - cost, "the live store debits the price");
-        assert_eq!(inventory_count(&w, hero, item as u32), 1, "the bought item is in the hero's inventory");
+        assert_eq!(inventory_count(&w, hero, item as u32 + 1), 1, "the bought item is in the hero's inventory");
     }
 
     #[test]
@@ -281,7 +284,7 @@ mod purchase_tests {
         let gold_before = w.gold(player);
         buy_on_live_path(&mut w, hero, item);
         assert_eq!(w.gold(player), gold_before, "a refused purchase keeps gold");
-        assert_eq!(inventory_count(&w, hero, item as u32), 0, "a refused purchase adds nothing");
+        assert_eq!(inventory_count(&w, hero, item as u32 + 1), 0, "a refused purchase adds nothing");
     }
 
     #[test]
@@ -297,7 +300,7 @@ mod purchase_tests {
         let gold_before = w.gold(player);
         buy_on_live_path(&mut w, hero, item);
         assert_eq!(w.gold(player), gold_before, "an out-of-reach purchase keeps gold");
-        assert_eq!(inventory_count(&w, hero, item as u32), 0, "an out-of-reach purchase adds nothing");
+        assert_eq!(inventory_count(&w, hero, item as u32 + 1), 0, "an out-of-reach purchase adds nothing");
     }
 
     #[test]
