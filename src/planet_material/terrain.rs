@@ -224,7 +224,7 @@ fn update_frame(
     frame: Res<TerrainFrame>,
     origin: Res<FloatingOrigin>,
     camera: Query<&Transform, With<Camera3d>>,
-    sun: Query<&GlobalTransform, With<DirectionalLight>>,
+    sun: Query<&GlobalTransform, (With<DirectionalLight>, With<crate::planet_sky::light::Sun>)>,
     handle: Res<TerrainMaterialHandle>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
 ) {
