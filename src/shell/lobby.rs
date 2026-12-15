@@ -67,6 +67,8 @@ pub struct Lobby {
     pub chat_seq: u8,
     pub chat_from: u8,
     pub chat_phrase: u8,
+    pub pending_claim: Option<PlayerId>,
+    pub host_seen: bool,
     session: Option<Session>,
 }
 
@@ -96,6 +98,8 @@ impl Lobby {
             chat_seq: 0,
             chat_from: 0,
             chat_phrase: 0,
+            pending_claim: None,
+            host_seen: false,
             session: None,
         }
     }
@@ -110,10 +114,25 @@ impl Lobby {
 
     pub fn act(&mut self, from: u32, action: Action) -> Result<(), &'static str> {
         if self.server {
-            self.apply(from, action)
+            return self.apply(from, action);
+        }
+        if let Action::Claim(seat) = action {
+            self.pending_claim = Some(seat);
+            if self.host_seen {
+                self.outbox.push(action);
+            }
         } else {
             self.outbox.push(action);
-            Ok(())
+        }
+        Ok(())
+    }
+
+    pub fn resend_claim(&mut self) {
+        if self.server || !self.host_seen {
+            return;
+        }
+        if let Some(seat) = self.pending_claim {
+            self.outbox.push(Action::Claim(seat));
         }
     }
 
@@ -132,8 +151,8 @@ impl Lobby {
     fn apply(&mut self, from: u32, action: Action) -> Result<(), &'static str> {
         match action {
             Action::Claim(seat) => {
-                if self.human_seat_of(from).is_some() {
-                    return Err("this player already has a seat");
+                if let Some(held) = self.human_seat_of(from) {
+                    return if held == seat { Ok(()) } else { Err("this player already has a seat") };
                 }
                 let slot = self.seats.get_mut(usize::from(seat)).ok_or("no such seat")?;
                 if slot.kind != SeatKind::Empty {
@@ -293,6 +312,14 @@ impl Lobby {
             let peer = u32::from_le_bytes([body[at + 1], body[at + 2], body[at + 3], body[at + 4]]);
             *slot = Seat { kind, peer };
         }
+        self.host_seen = true;
+        if let Some(seat) = self.pending_claim {
+            if self.seats[usize::from(seat)].kind == SeatKind::Human {
+                self.pending_claim = None;
+            } else {
+                self.outbox.push(Action::Claim(seat));
+            }
+        }
         let mut at = 1 + MAX_SEATS * 5;
         self.mode = body[at];
         self.started = body[at + 1] != 0;
@@ -320,6 +347,29 @@ impl Lobby {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_joiner_claim_waits_for_the_host_and_clears_only_on_the_ack() {
+        let mut joiner = Lobby::joiner();
+        joiner.act(0, Action::Claim(1)).unwrap();
+        assert!(joiner.take_outbox().is_empty(), "nothing is sent before the host is seen");
+        joiner.adopt(&Lobby::server().encode()).unwrap();
+        assert_eq!(joiner.take_outbox(), vec![Action::Claim(1)], "the first host state sends the claim");
+        joiner.resend_claim();
+        assert_eq!(joiner.take_outbox(), vec![Action::Claim(1)], "an unacked claim is sent again");
+        joiner.adopt(&server_with_seat(7, 1).encode()).unwrap();
+        assert_eq!(joiner.pending_claim, None, "the host showing the seat human is the ack");
+        joiner.resend_claim();
+        assert!(joiner.take_outbox().is_empty(), "an acked claim is not sent again");
+    }
+
+    #[test]
+    fn a_repeated_claim_for_the_same_seat_from_the_same_peer_is_accepted() {
+        let mut server = server_with_seat(7, 1);
+        assert!(server.act(7, Action::Claim(1)).is_ok());
+        assert_eq!(server.seats[1].kind, SeatKind::Human);
+        assert!(server.act(7, Action::Claim(2)).is_err(), "a second seat for the same player is refused");
+    }
+
     fn server_with_seat(peer: u32, seat: PlayerId) -> Lobby {
         let mut server = Lobby::server();
         server.act(peer, Action::Claim(seat)).unwrap();
@@ -329,6 +379,7 @@ mod tests {
     #[test]
     fn a_joiner_relays_its_actions_and_does_not_apply_them() {
         let mut joiner = Lobby::joiner();
+        joiner.adopt(&Lobby::server().encode()).unwrap();
         joiner.act(9, Action::Claim(2)).unwrap();
         joiner.act(9, Action::Start).unwrap();
         assert!(!joiner.started);
@@ -342,6 +393,7 @@ mod tests {
     fn the_server_applies_a_relayed_claim_from_the_sender_identity() {
         let mut server = Lobby::server();
         let mut joiner = Lobby::joiner();
+        joiner.adopt(&Lobby::server().encode()).unwrap();
         joiner.act(9, Action::Claim(2)).unwrap();
         for action in joiner.take_outbox() {
             server.receive(9, &action.encode()).unwrap();

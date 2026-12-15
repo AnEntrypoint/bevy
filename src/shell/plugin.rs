@@ -26,6 +26,7 @@ pub struct SimPaused(pub bool);
 pub const LOBBY_ACTION_TAG: u8 = 0xA0;
 pub const LOBBY_STATE_TAG: u8 = 0xF0;
 const LOBBY_STATE_EVERY: u32 = 10;
+const CLAIM_RESEND_EVERY: u32 = 30;
 
 #[derive(Resource, Default)]
 pub struct HeldFrames(pub Vec<(u32, Result<Frame, String>)>);
@@ -150,13 +151,16 @@ fn lobby_net(mut lobby: ResMut<Lobby>, mut net: ResMut<Net>, mut held: ResMut<He
             other => held.0.push((peer, other)),
         }
     }
+    stats.frames += 1;
+    if stats.frames % CLAIM_RESEND_EVERY == 0 {
+        lobby.resend_claim();
+    }
     for action in lobby.take_outbox() {
         let mut body = vec![LOBBY_ACTION_TAG];
         body.extend(action.encode());
         net.send_frame_all(&Frame::Lobby { body });
     }
     if lobby.is_server() {
-        stats.frames += 1;
         if lobby.started || stats.frames % LOBBY_STATE_EVERY == 0 {
             let mut body = vec![LOBBY_STATE_TAG];
             body.extend(lobby.encode());
