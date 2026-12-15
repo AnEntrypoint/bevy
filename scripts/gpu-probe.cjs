@@ -12,6 +12,10 @@ const launch = { executablePath: process.env.CHROMIUM || '/data/cache/bin/chromi
   let failed = false;
   try {
     const context = await browser.newContext();
+    const warm = await context.newPage();
+    await warm.goto(srv.url + '/web/gpu-probe.html', { waitUntil: 'load', timeout: 60000 });
+    await warm.evaluate(async () => { const a = navigator.gpu && (await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); return !!a; }).catch(() => false);
+    await warm.close();
     for (const role of ['host', 'joiner']) {
       const page = await context.newPage();
       await page.goto(srv.url + '/web/gpu-probe.html', { waitUntil: 'load', timeout: 60000 });

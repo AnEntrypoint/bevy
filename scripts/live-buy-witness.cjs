@@ -63,6 +63,10 @@ const waitFor = async (label, timeoutMs, fn) => {
       args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns', ],
     });
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const warmPage = await context.newPage();
+    await warmPage.goto(srv.url + '/web/gpu-probe.html', { waitUntil: 'load', timeout: 60000 });
+    await warmPage.evaluate(async () => { const a = navigator.gpu && (await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); return !!a; }).catch(() => false);
+    await warmPage.close();
     const relayUrl = 'ws://127.0.0.1:' + relayPort;
     const hiddenSim = process.env.WITNESS_HIDE === '1' ? '&hidden-sim=1' : '';
     const pageUrl = (role) => srv.url + '/web/game/net.html?role=' + role + '&relay=' + encodeURIComponent(relayUrl) + '&room=' + room + hiddenSim;
