@@ -130,7 +130,7 @@ const waitFor = async (label, timeoutMs, fn) => {
         const s = parseStatus(await readStatus(page));
         if (inventory(s.inv)[kind] > (invBefore[kind] || 0)) { done = s; break; }
         const pos = point(s.pos);
-        if (pos && within(pos, base)) reached = true;
+        if (point(s.base) && s.shop && s.shop.length > 0) reached = true;
         if (tick % 8 === 0) {
           attempts += 1;
           await page.evaluate(([index, tag]) => { document.body.dataset.buyItem = index + ':' + tag; }, [priced.item.index, attempts]);

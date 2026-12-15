@@ -28,6 +28,7 @@ pub struct Record {
 pub struct MobaRules {
     pub issued: Vec<String>,
     pub store_log: Vec<String>,
+    pub stock: super::store::StockBook,
     pub applied: BTreeMap<usize, Record>,
     pub seen: BTreeSet<usize>,
     pub unported: Vec<String>,
@@ -104,7 +105,7 @@ impl MobaRules {
     }
 
     pub fn on_tick(&mut self, w: &mut EngineWorld) {
-        let store = super::store::on_tick(w);
+        let store = super::store::on_tick(w, &mut self.stock);
         if !store.is_empty() {
             self.store_log = store;
         }

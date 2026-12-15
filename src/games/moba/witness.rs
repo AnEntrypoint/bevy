@@ -219,12 +219,14 @@ mod mirror_tests {
 
 #[cfg(test)]
 mod purchase_tests {
+    use std::collections::BTreeMap;
+
     use jayzee_engine::adapter::load_native;
-    use jayzee_engine::bots::{within_shop_reach, BotWorld};
+    use jayzee_engine::bots::BotWorld;
     use jayzee_engine::inventory::inventory_count;
     use jayzee_engine::world::EngineWorld;
 
-    use crate::games::moba::store;
+    use crate::games::moba::store::{self, sellable_in_reach, sold_in_reach};
     use crate::shell::seam::Engine;
 
     const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
@@ -248,24 +250,26 @@ mod purchase_tests {
         (w, hero)
     }
 
-    fn priced_item(w: &EngineWorld) -> usize {
-        (0..w.cat.items.len())
+    fn sellable_item(w: &EngineWorld, hero: usize) -> usize {
+        sellable_in_reach(w, hero)
+            .into_iter()
             .find(|&i| {
                 let def = &w.cat.items[i];
-                def.cost > 0 && def.components.iter().all(|&c| c as usize >= w.cat.items.len())
+                def.cost > 0 && def.flags & ITEM_FLAG_NO_BUY == 0 && (def.stock_max == 0 || def.stock_initial > 0)
             })
-            .expect("a priced item without components")
+            .expect("a sellable item in reach of the base")
     }
 
     fn buy_on_live_path(w: &mut EngineWorld, unit: usize, item: usize) {
         assert!(w.buy_item(unit, item), "the purchase is queued");
-        store::on_tick(w);
+        let mut book = BTreeMap::new();
+        store::on_tick(w, &mut book);
     }
 
     #[test]
     fn an_affordable_purchase_at_the_base_debits_gold_and_adds_the_item() {
         let (mut w, hero) = drafted_world();
-        let item = priced_item(&w);
+        let item = sellable_item(&w, hero);
         let cost = w.cat.items[item].cost;
         let player = w.player[hero];
         w.add_resources(player, cost * 2, 0);
@@ -278,7 +282,7 @@ mod purchase_tests {
     #[test]
     fn an_unaffordable_purchase_is_refused_and_keeps_gold() {
         let (mut w, hero) = drafted_world();
-        let item = priced_item(&w);
+        let item = sellable_item(&w, hero);
         let player = w.player[hero];
         w.add_resources(player, 0, 0);
         let gold_before = w.gold(player);
@@ -288,14 +292,17 @@ mod purchase_tests {
     }
 
     #[test]
-    fn a_hero_away_from_the_base_is_refused_as_out_of_reach() {
+    fn a_hero_away_from_every_shop_that_sells_the_item_is_refused_as_out_of_reach() {
         let (mut w, hero) = drafted_world();
-        let item = priced_item(&w);
+        let item = sellable_item(&w, hero);
+        let name = w.cat.name(w.cat.items[item].name).to_owned();
         let cost = w.cat.items[item].cost;
         let player = w.player[hero];
         let (bx, by) = w.base_of(player).expect("the player has a base");
-        assert!(w.set_position(hero, bx + 6 * TILE, by), "the hero moves away");
-        assert!(!within_shop_reach(&w, hero, player), "the hero is out of shop reach");
+        let moved = [(40 * TILE, 0), (-40 * TILE, 0), (0, 40 * TILE), (0, -40 * TILE)]
+            .into_iter()
+            .any(|(dx, dy)| w.set_position(hero, bx + dx, by + dy) && !sold_in_reach(&w, hero, &name));
+        assert!(moved, "some position is out of reach of every shop that sells the item");
         w.add_resources(player, cost * 2, 0);
         let gold_before = w.gold(player);
         buy_on_live_path(&mut w, hero, item);
@@ -306,7 +313,7 @@ mod purchase_tests {
     #[test]
     fn a_no_buy_item_is_refused() {
         let (mut w, hero) = drafted_world();
-        let item = priced_item(&w);
+        let item = sellable_item(&w, hero);
         let cost = w.cat.items[item].cost;
         let player = w.player[hero];
         w.cat.items[item].flags |= ITEM_FLAG_NO_BUY;
@@ -319,11 +326,13 @@ mod purchase_tests {
     #[test]
     fn an_empty_stock_is_refused() {
         let (mut w, hero) = drafted_world();
-        let item = priced_item(&w);
+        let item = sellable_item(&w, hero);
         let cost = w.cat.items[item].cost;
         let player = w.player[hero];
         w.cat.items[item].stock_max = 1;
         w.cat.items[item].stock_initial = 0;
+        w.cat.items[item].stock_start_s = u16::MAX;
+        w.cat.items[item].stock_time_s = u16::MAX;
         w.add_resources(player, cost * 2, 0);
         let gold_before = w.gold(player);
         buy_on_live_path(&mut w, hero, item);

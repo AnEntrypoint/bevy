@@ -10,6 +10,7 @@ pub mod march;
 pub mod protection;
 pub mod redirect;
 pub mod rules;
+pub mod shops;
 pub mod store;
 pub mod targeting;
 pub mod turn_rates;

@@ -124,11 +124,9 @@ fn apply_script(mut engine: ResMut<EngineHandle>, mut outbox: ResMut<Outbox>, se
         if dataset.get("bought").as_deref() != Some(item.as_str()) {
             let status = engine.0.status(seat.0);
             let hero = status_value(&status, "hero").and_then(|h| h.parse::<u32>().ok());
-            let in_reach = match (status_value(&status, "pos").and_then(parse_point), status_value(&status, "base").and_then(parse_point)) {
-                (Some(pos), Some(base)) => f64::from(pos.0 - base.0).hypot(f64::from(pos.1 - base.1)) <= SHOP_REACH_UNITS,
-                _ => false,
-            };
-            if let (Some(unit), Ok(index), true) = (hero, item.split(':').next().unwrap_or("").parse::<i32>(), in_reach) {
+            let index_text = item.split(':').next().unwrap_or("").to_owned();
+            let in_reach = status_value(&status, "shop").is_some_and(|shop| shop.split(',').any(|entry| entry.split(':').next() == Some(index_text.as_str())));
+            if let (Some(unit), Ok(index), true) = (hero, index_text.parse::<i32>(), in_reach) {
                 outbox.0.push(WireOrder { player: seat.0, cmd: ACT_BUY, unit, x: 0, y: 0, aux: index });
                 let _ = dataset.set("bought", &item);
             }
@@ -149,8 +147,6 @@ fn apply_pause(mut paused: ResMut<SimPaused>) {
 fn status_value<'a>(status: &'a str, key: &str) -> Option<&'a str> {
     status.split(';').find_map(|part| part.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
 }
-
-const SHOP_REACH_UNITS: f64 = 65_536.0 * 1.5;
 
 fn parse_point(text: &str) -> Option<(i32, i32)> {
     let (x, y) = text.split_once(',')?;

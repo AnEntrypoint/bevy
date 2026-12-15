@@ -72,7 +72,7 @@ impl Engine for MobaEngine {
             }
             None => ("none".to_owned(), String::new()),
         };
-        let shop: Vec<String> = (0..world.cat.items.len()).filter(|&i| world.cat.items[i].cost > 0).take(8).map(|i| { let d = &world.cat.items[i]; format!("{}:{}:{}:{}:{}", i, d.cost, d.flags, d.stock_max, d.stock_initial) }).collect();
+        let shop: Vec<String> = hero.map_or_else(Vec::new, |h| super::store::sellable_in_reach(world, h)).into_iter().map(|i| { let d = &world.cat.items[i]; format!("{}:{}:{}:{}:{}", i, d.cost, d.flags, d.stock_max, d.stock_initial) }).collect();
         let hero_text = hero.map_or_else(|| "none".to_owned(), |h| h.to_string());
         format!("hero={hero_text};pos={pos};base={base};gold={};inv={inventory};store={};shop={}", world.gold(seat), self.rules.store_log.join("|"), shop.join(","))
     }
