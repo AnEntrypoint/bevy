@@ -338,4 +338,28 @@ mod purchase_tests {
         buy_on_live_path(&mut w, hero, item);
         assert_eq!(w.gold(player), gold_before, "an empty-stock refusal keeps gold");
     }
+
+    #[test]
+    fn a_held_component_is_claimed_and_discounts_the_price() {
+        let (mut w, hero) = drafted_world();
+        let (item, part) = sellable_in_reach(&w, hero)
+            .into_iter()
+            .find_map(|i| {
+                let def = &w.cat.items[i];
+                let part = def.components.iter().map(|&c| c as usize).find(|&c| c < w.cat.items.len())?;
+                let sellable = def.flags & ITEM_FLAG_NO_BUY == 0 && (def.stock_max == 0 || def.stock_initial > 0);
+                (sellable && w.cat.items[part].cost < def.cost).then_some((i, part))
+            })
+            .expect("a sellable item with a cheaper component");
+        let player = w.player[hero];
+        let cost = w.cat.items[item].cost;
+        let part_cost = w.cat.items[part].cost;
+        assert!(w.grant_item(hero, part, 1), "the hero holds the component");
+        w.add_resources(player, cost, 0);
+        let gold_before = w.gold(player);
+        buy_on_live_path(&mut w, hero, item);
+        assert_eq!(w.gold(player), gold_before - (cost - part_cost), "the claimed component discounts the price");
+        assert_eq!(inventory_count(&w, hero, part as u32 + 1), 0, "the claimed component is consumed");
+        assert_eq!(inventory_count(&w, hero, item as u32 + 1), 1, "the bought item is in the inventory");
+    }
 }

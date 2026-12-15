@@ -19,6 +19,12 @@ fn unit_is_attributed(w: &EngineWorld, unit: usize) -> bool {
     unit < w.n && w.is_attributed(unit) && unit_is_live(w, unit) && w.type_of[unit] >= 0
 }
 
+pub fn claimable_pool(w: &EngineWorld, unit: usize) -> Vec<(u32, u32)> {
+    let inv = bank_of(w, unit, false);
+    let stash = bank_of(w, unit, true);
+    inv[..NEUTRAL_SLOT].iter().chain(stash[..STASH_SLOTS].iter()).copied().collect()
+}
+
 fn bank_of(w: &EngineWorld, unit: usize, stash: bool) -> Bank {
     let base = unit * INV_SLOTS;
     std::array::from_fn(|s| {
