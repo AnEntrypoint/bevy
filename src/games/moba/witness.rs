@@ -216,3 +216,114 @@ mod mirror_tests {
         assert_eq!(replay_samples(96, 32), replay_samples(96, 32));
     }
 }
+
+#[cfg(test)]
+mod purchase_tests {
+    use jayzee_engine::adapter::load_native;
+    use jayzee_engine::bots::{within_shop_reach, BotWorld};
+    use jayzee_engine::inventory::inventory_count;
+    use jayzee_engine::world::EngineWorld;
+
+    use super::store;
+    use crate::shell::seam::Engine;
+
+    const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
+    const RULES: &str = include_str!("../../../testdata/moba/attr_rules.txt");
+    const ITEM_FLAG_NO_BUY: u16 = 4;
+    const TILE: i32 = 65_536;
+
+    fn drafted_world() -> (EngineWorld, usize) {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..200 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        Engine::draft_heroes(&mut w, &[0]);
+        let hero = (0..w.n)
+            .find(|&u| w.alive[u] != 0 && w.is_hero(u) && w.owner(u) == 0)
+            .expect("a drafted hero of player 0");
+        assert!(w.is_attributed(hero), "a drafted hero is attributed at spawn");
+        (w, hero)
+    }
+
+    fn priced_item(w: &EngineWorld) -> usize {
+        (0..w.cat.items.len())
+            .find(|&i| {
+                let def = &w.cat.items[i];
+                def.cost > 0 && def.components.iter().all(|&c| c as usize >= w.cat.items.len())
+            })
+            .expect("a priced item without components")
+    }
+
+    fn buy_on_live_path(w: &mut EngineWorld, unit: usize, item: usize) {
+        assert!(w.buy_item(unit, item), "the purchase is queued");
+        store::on_tick(w);
+    }
+
+    #[test]
+    fn an_affordable_purchase_at_the_base_debits_gold_and_adds_the_item() {
+        let (mut w, hero) = drafted_world();
+        let item = priced_item(&w);
+        let cost = w.cat.items[item].cost;
+        let player = w.player[hero];
+        w.add_resources(player, cost * 2, 0);
+        let gold_before = w.gold(player);
+        buy_on_live_path(&mut w, hero, item);
+        assert_eq!(w.gold(player), gold_before - cost, "the live store debits the price");
+        assert_eq!(inventory_count(&w, hero, item as u32), 1, "the bought item is in the hero's inventory");
+    }
+
+    #[test]
+    fn an_unaffordable_purchase_is_refused_and_keeps_gold() {
+        let (mut w, hero) = drafted_world();
+        let item = priced_item(&w);
+        let player = w.player[hero];
+        w.add_resources(player, 0, 0);
+        let gold_before = w.gold(player);
+        buy_on_live_path(&mut w, hero, item);
+        assert_eq!(w.gold(player), gold_before, "a refused purchase keeps gold");
+        assert_eq!(inventory_count(&w, hero, item as u32), 0, "a refused purchase adds nothing");
+    }
+
+    #[test]
+    fn a_hero_away_from_the_base_is_refused_as_out_of_reach() {
+        let (mut w, hero) = drafted_world();
+        let item = priced_item(&w);
+        let cost = w.cat.items[item].cost;
+        let player = w.player[hero];
+        let (bx, by) = w.base_of(player).expect("the player has a base");
+        assert!(w.set_position(hero, bx + 6 * TILE, by), "the hero moves away");
+        assert!(!within_shop_reach(&w, hero, player), "the hero is out of shop reach");
+        w.add_resources(player, cost * 2, 0);
+        let gold_before = w.gold(player);
+        buy_on_live_path(&mut w, hero, item);
+        assert_eq!(w.gold(player), gold_before, "an out-of-reach purchase keeps gold");
+        assert_eq!(inventory_count(&w, hero, item as u32), 0, "an out-of-reach purchase adds nothing");
+    }
+
+    #[test]
+    fn a_no_buy_item_is_refused() {
+        let (mut w, hero) = drafted_world();
+        let item = priced_item(&w);
+        let cost = w.cat.items[item].cost;
+        let player = w.player[hero];
+        w.cat.items[item].flags |= ITEM_FLAG_NO_BUY;
+        w.add_resources(player, cost * 2, 0);
+        let gold_before = w.gold(player);
+        buy_on_live_path(&mut w, hero, item);
+        assert_eq!(w.gold(player), gold_before, "a no-buy refusal keeps gold");
+    }
+
+    #[test]
+    fn an_empty_stock_is_refused() {
+        let (mut w, hero) = drafted_world();
+        let item = priced_item(&w);
+        let cost = w.cat.items[item].cost;
+        let player = w.player[hero];
+        w.cat.items[item].stock_max = 1;
+        w.cat.items[item].stock_initial = 0;
+        w.add_resources(player, cost * 2, 0);
+        let gold_before = w.gold(player);
+        buy_on_live_path(&mut w, hero, item);
+        assert_eq!(w.gold(player), gold_before, "an empty-stock refusal keeps gold");
+    }
+}

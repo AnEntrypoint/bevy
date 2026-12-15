@@ -103,6 +103,7 @@ impl MobaRules {
     }
 
     pub fn on_tick(&mut self, w: &mut EngineWorld) {
+        super::store::on_tick(w);
         self.issued.clear();
         if !self.economy_open {
             self.economy_open = true;

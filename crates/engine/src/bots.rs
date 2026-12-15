@@ -234,8 +234,7 @@ impl Bots {
     }
 
     fn distance(a: (i32, i32), b: (i32, i32)) -> f64 {
-        let (dx, dy) = ((f64::from(a.0) - f64::from(b.0)) / TILE, (f64::from(a.1) - f64::from(b.1)) / TILE);
-        (dx * dx + dy * dy).sqrt()
+        tile_distance(a, b)
     }
 
     fn dist_from(w: &dyn BotWorld, hero: usize, u: usize) -> f64 {
@@ -556,4 +555,13 @@ mod tests {
         bots.seat(5);
         assert_eq!(bots.seats[1].lane, Lane::Top);
     }
+}
+
+pub fn within_shop_reach(w: &dyn BotWorld, hero: usize, player: u8) -> bool {
+    w.base_of(player).is_some_and(|base| tile_distance(w.position(hero), base) <= SHOP_REACH)
+}
+
+fn tile_distance(a: (i32, i32), b: (i32, i32)) -> f64 {
+    let (dx, dy) = ((f64::from(a.0) - f64::from(b.0)) / TILE, (f64::from(a.1) - f64::from(b.1)) / TILE);
+    (dx * dx + dy * dy).sqrt()
 }
