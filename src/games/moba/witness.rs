@@ -256,10 +256,12 @@ mod purchase_tests {
 
     const ITEM_FLAG_NO_BUY: u16 = 4;
 
-    fn live_attributed_unit(w: &EngineWorld) -> usize {
-        (0..w.n)
-            .find(|&u| w.alive[u] != 0 && w.type_of[u] >= 0 && w.is_attributed(u))
-            .expect("a live attributed unit")
+    fn live_attributed_unit(w: &mut EngineWorld) -> usize {
+        let unit = (0..w.n).find(|&u| w.alive[u] != 0 && w.type_of[u] >= 0).expect("a live unit");
+        if !w.is_attributed(unit) {
+            w.attribute_unit(unit, 0, 0);
+        }
+        unit
     }
 
     fn priced_item(w: &EngineWorld) -> usize {
