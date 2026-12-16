@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+use bevy::app::{First, Last, MainScheduleOrder, PostUpdate, PreUpdate, Update};
+use bevy::platform::time::Instant;
 
 use bevy::asset::{AssetMetaCheck, AssetPlugin, LoadState};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
@@ -99,6 +101,7 @@ pub fn start() {
     let asset_root = if model.is_some() { "/" } else { "assets" };
     crate::frame_clock::set_budget_ms(query_value("budget").and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0));
     let mut app = App::new();
+    install_schedule_markers(&mut app);
     app.add_plugins(DefaultPlugins.set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() }).set(WindowPlugin {
         primary_window: Some(Window {
             title: "bevy-jayzee WebGPU WASM".to_string(),
@@ -213,6 +216,11 @@ fn drive_pose(world: &mut World) {
 }
 
 fn drive_pose_inner(world: &mut World) {
+    let frame_index = FRAME_INDEX.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let dt_ms = world.resource::<Time>().delta_secs_f64() * 1000.0;
+    if dt_ms > 40.0 && frame_index > 1 {
+        record_spike(world, dt_ms);
+    }
     mark_startup(1);
     if query_value("albedo").as_deref() == Some("white") {
         let handle = world.resource::<crate::planet_material::terrain::TerrainMaterialHandle>().0.clone();
@@ -287,6 +295,8 @@ fn drive_pose_inner(world: &mut World) {
         publish_status_attribute("data-planet-state", &planet_state_json(world, &reasons));
         publish_status_attribute("data-frame-update", &crate::frame_clock::update_and_count_report(60.0));
         publish_status_attribute("data-startup", &startup_report());
+        publish_status_attribute("data-sched", &sched_report(60.0));
+        publish_status_attribute("data-spikes", &spikes_report());
     }
     publish_status_attribute("data-tree-bake", &world.resource::<TreesWitness>().bake_state.lock().unwrap());
     if let Some(refusal) = world.resource::<TreesWitness>().refusal.lock().unwrap().as_ref() {
@@ -827,4 +837,84 @@ fn startup_report() -> String {
         })
         .collect();
     format!("{{{}}}", parts.join(","))
+}
+
+#[derive(bevy::ecs::schedule::ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+enum SchedMark {
+    Begin(usize),
+    End(usize),
+}
+
+const SCHED_NAMES: [&str; 5] = ["first", "preUpdate", "update", "postUpdate", "last"];
+static SCHED_BEGIN: std::sync::Mutex<[Option<Instant>; 5]> = std::sync::Mutex::new([None; 5]);
+static SCHED_MICROS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+static SPIKES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static FRAME_INDEX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn sched_begin(slot: usize) {
+    if let Ok(mut begins) = SCHED_BEGIN.lock() {
+        begins[slot] = Some(Instant::now());
+    }
+}
+
+fn sched_end(slot: usize) {
+    let begin = SCHED_BEGIN.lock().ok().and_then(|mut begins| begins[slot].take());
+    if let Some(begin) = begin {
+        SCHED_MICROS[slot].fetch_add(begin.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn install_schedule_markers(app: &mut App) {
+    {
+        let mut order = app.world_mut().resource_mut::<MainScheduleOrder>();
+        order.insert_before(First, SchedMark::Begin(0));
+        order.insert_after(First, SchedMark::End(0));
+        order.insert_before(PreUpdate, SchedMark::Begin(1));
+        order.insert_after(PreUpdate, SchedMark::End(1));
+        order.insert_before(Update, SchedMark::Begin(2));
+        order.insert_after(Update, SchedMark::End(2));
+        order.insert_before(PostUpdate, SchedMark::Begin(3));
+        order.insert_after(PostUpdate, SchedMark::End(3));
+        order.insert_before(Last, SchedMark::Begin(4));
+        order.insert_after(Last, SchedMark::End(4));
+    }
+    app.add_systems(SchedMark::Begin(0), || sched_begin(0));
+    app.add_systems(SchedMark::End(0), || sched_end(0));
+    app.add_systems(SchedMark::Begin(1), || sched_begin(1));
+    app.add_systems(SchedMark::End(1), || sched_end(1));
+    app.add_systems(SchedMark::Begin(2), || sched_begin(2));
+    app.add_systems(SchedMark::End(2), || sched_end(2));
+    app.add_systems(SchedMark::Begin(3), || sched_begin(3));
+    app.add_systems(SchedMark::End(3), || sched_end(3));
+    app.add_systems(SchedMark::Begin(4), || sched_begin(4));
+    app.add_systems(SchedMark::End(4), || sched_end(4));
+}
+
+fn sched_report(frames: f64) -> String {
+    let parts: Vec<String> = (0..5)
+        .map(|i| format!("\"{}\":{:.4}", SCHED_NAMES[i], SCHED_MICROS[i].swap(0, std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0 / frames))
+        .collect();
+    format!("{{{}}}", parts.join(","))
+}
+
+fn record_spike(world: &World, dt_ms: f64) {
+    let frame = FRAME_INDEX.load(std::sync::atomic::Ordering::Relaxed);
+    let lod = world.resource::<PlanetLodStats>();
+    let veg = world.resource::<VegStreamStats>();
+    let draws = world.resource::<SharedFrameStats>().snapshot().main.draws;
+    let entry = format!(
+        "{{\"frame\":{},\"dtMs\":{:.1},\"lodSpawnedThisFrame\":{},\"lodTasksInFlight\":{},\"vegTasksInFlight\":{},\"vegQueued\":{:?},\"mainDraws\":{}}}",
+        frame, dt_ms, lod.spawned_this_frame, lod.tasks_in_flight, veg.tasks_in_flight, veg.queued_chunks, draws
+    );
+    if let Ok(mut spikes) = SPIKES.lock() {
+        if spikes.len() < 32 {
+            spikes.push(entry);
+        }
+    }
+}
+
+fn spikes_report() -> String {
+    let mut spikes = SPIKES.lock().map(|mut spikes| std::mem::take(&mut *spikes)).unwrap_or_default();
+    spikes.insert(0, format!("{{\"count\":{}}}", spikes.len()));
+    format!("[{}]", spikes.join(","))
 }
