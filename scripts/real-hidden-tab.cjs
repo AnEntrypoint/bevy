@@ -20,6 +20,14 @@ const switchTab = async (wid, key, title) => {
   }
   return false;
 };
+const activateTab = async (page, title) => {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await page.bringToFront();
+    await new Promise((r) => setTimeout(r, 2000));
+    if (wmctrlLines().some((l) => l.includes(title))) return true;
+  }
+  return false;
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function launch(raw = false) {
@@ -101,11 +109,11 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
     if (!wid) throw new Error('no chromium window on the display');
     xdo(['windowactivate', '--sync', wid]);
     await sleep(1000);
-    const hostActive = await switchTab(wid, 'ctrl+Prior', 'HOSTWIN-' + token);
+    const hostActive = await activateTab(host, 'HOSTWIN-' + token);
     const rafActive = await rafFrames(host);
     const pumpsActive = await pumpRate(host);
     const before = await visibility(host);
-    const joinerActive = await switchTab(wid, 'ctrl+Next', 'JOINWIN-' + token);
+    const joinerActive = await activateTab(joiner, 'JOINWIN-' + token);
     const rafBackground = await rafFrames(host);
     const pumpsBackground = await pumpRate(host);
     const after = await visibility(host);
