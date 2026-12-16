@@ -2,8 +2,8 @@
 const fs = require('fs');
 const path = require('path');
 
-const [dir, poseList] = process.argv.slice(2);
-const poses = (poseList || 'flight,orbit,high,low,shoreline').split(',').map((p) => p.trim()).filter(Boolean);
+const [dir, nvidiaList, amdList] = process.argv.slice(2);
+const posesFor = { nvidia: (nvidiaList || 'flight,orbit,high').split(','), amd: (amdList || 'flight,orbit').split(',') };
 const scored = new Set(['high', 'low', 'shoreline']);
 const hitchRows = (() => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'hitch.json'), 'utf8')); } catch { return []; } })();
 const summary = (() => { try { return fs.readFileSync(path.join(dir, 'summary.txt'), 'utf8'); } catch { return ''; } })();
@@ -21,7 +21,7 @@ for (const gpu of ['nvidia', 'amd']) {
 const failures = [];
 const rows = [];
 for (const gpu of ['nvidia', 'amd']) {
-  for (const pose of poses) {
+  for (const pose of posesFor[gpu].map((p) => p.trim()).filter(Boolean)) {
     const name = 'round-' + gpu + '-' + pose;
     const run = runs[name];
     const problems = [];

@@ -63,16 +63,17 @@ async function tabTrial(srv, relayUrl, token) {
   try {
     const context = await browser.newContext();
     const host = await context.newPage();
-    await host.goto(srv.url + '/web/game/net.html?role=host&relay=' + encodeURIComponent(relayUrl) + '&room=tab-' + token, { waitUntil: 'load', timeout: 120000 });
-    const session = await browser.newBrowserCDPSession();
-    await session.send('Target.createTarget', { url: srv.url + '/web/game/net.html?role=joiner&relay=' + encodeURIComponent(relayUrl) + '&room=tab-' + token, newWindow: false, background: false });
-    let joiner = null;
-    for (let t = 0; t < 60 && !joiner; t++) {
-      await sleep(500);
-      joiner = context.pages().find((p) => p.url().includes('role=joiner')) || null;
-    }
-    if (!joiner) throw new Error('the joiner tab did not open in the same window');
+    const room = 'tab-' + token;
+    const relayParam = '&relay=' + encodeURIComponent(relayUrl) + '&room=' + room;
+    await host.goto(srv.url + '/web/game/net.html?role=host' + relayParam, { waitUntil: 'load', timeout: 120000 });
+    await host.mouse.click(4, 4);
+    const joinUrl = srv.url + '/web/game/net.html?role=joiner' + relayParam;
+    const [joiner] = await Promise.all([
+      context.waitForEvent('page', { timeout: 60000 }),
+      host.evaluate((url) => window.open(url, '_blank'), joinUrl),
+    ]);
     await joiner.waitForLoadState('load', { timeout: 120000 });
+    const windows = xdo(['search', '--pid', String(browser.process().pid), '--onlyvisible']).split('\n').filter(Boolean);
     const connected = await connect(host, joiner);
     const before = await visibility(host);
     await joiner.bringToFront();
@@ -81,7 +82,7 @@ async function tabTrial(srv, relayUrl, token) {
     await sleep(holdMs);
     const after = await visibility(host);
     const joinerAfter = await visibility(joiner);
-    return { kind: 'tab', connected, before, hidden, after, joinerAfter, pass: connected && after.visibility === 'hidden' && after.peers > 0 && joinerAfter.visibility === 'visible' };
+    return { kind: 'tab', connected, visibleWindows: windows.length, before, hidden, after, joinerAfter, pass: connected && after.visibility === 'hidden' && after.peers > 0 && joinerAfter.visibility === 'visible' };
   } finally {
     await Promise.race([browser.close(), sleep(10000)]);
   }
@@ -94,8 +95,8 @@ async function tabTrial(srv, relayUrl, token) {
   const srv = await serve(path.join(__dirname, '..'));
   const relayUrl = 'ws://127.0.0.1:' + relayPort;
   const token = String(Date.now());
-  const minimize = await minimizeTrial(srv, relayUrl, token);
-  const tab = await tabTrial(srv, relayUrl, token);
+  const minimize = await minimizeTrial(srv, relayUrl, token).catch((e) => ({ kind: 'minimize', error: String(e.message || e).slice(0, 300), pass: false }));
+  const tab = await tabTrial(srv, relayUrl, token).catch((e) => ({ kind: 'tab', error: String(e.message || e).slice(0, 300), pass: false }));
   const verdict = tab.pass ? 'PASS' : 'FAIL';
   log('REAL_HIDDEN ' + JSON.stringify({ verdict, display: process.env.DISPLAY, minimize, tab, holdMs }));
   await srv.close();
