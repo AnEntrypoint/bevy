@@ -100,20 +100,14 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
     await joiner.waitForLoadState('load', { timeout: 120000 });
     await joiner.evaluate((t) => { document.title = 'JOINWIN-' + t; }, token);
     const connected = await connect(host, joiner);
-    const targetId = async (page) => (await (await context.newCDPSession(page)).send('Target.getTargetInfo')).targetInfo.targetId;
-    const hostTarget = await targetId(host);
-    const joinerTarget = await targetId(joiner);
-    const bcdp = await browser.newBrowserCDPSession();
-    const activate = async (target, title) => {
-      await bcdp.send('Target.activateTarget', { targetId: target });
-      await sleep(3000);
-      return wmctrlLines().some((l) => l.includes(title));
-    };
-    const hostActive = await activate(hostTarget, 'HOSTWIN-' + token);
+    const chromiumLine = wmctrlLines().find((l) => l.includes('.Chromium'));
+    const wid = chromiumLine ? chromiumLine.split(/\s+/)[0] : null;
+    if (!wid) throw new Error('no chromium window on the display');
+    const hostActive = await switchTab(wid, 'ctrl+Prior', 'HOSTWIN-' + token);
     const rafActive = await rafFrames(host);
     const pumpsActive = await pumpRate(host);
     const before = await visibility(host);
-    const joinerActive = await activate(joinerTarget, 'JOINWIN-' + token);
+    const joinerActive = await switchTab(wid, 'ctrl+Next', 'JOINWIN-' + token);
     await sleep(5000);
     const rafBackground = await rafFrames(host);
     const pumpsBackground = await pumpRate(host);
@@ -124,7 +118,7 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
     const throttled = rafBackground < rafActive / 4;
     const ticksContinue = pumpsActive > 0 && pumpsBackground >= pumpsActive / 2;
     const pass = connected && hostActive && joinerActive && throttled && ticksContinue && afterHold.peers > 0 && joinerAfter.visibility === 'visible';
-    return { kind: 'tab', connected, hostActive, joinerActive, before, rafActive, rafBackground, pumpsActive, pumpsBackground, visibilityReadings: { before, after }, afterHold, joinerAfter, pass };
+    return { kind: 'tab', connected, wid, hostActive, joinerActive, before, rafActive, rafBackground, pumpsActive, pumpsBackground, visibilityReadings: { before, after }, afterHold, joinerAfter, pass };
   } finally {
     await Promise.race([browser.close(), sleep(10000)]);
   }
