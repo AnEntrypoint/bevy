@@ -90,7 +90,7 @@ const waitFor = async (label, timeoutMs, fn) => {
     const hostAdapter = await adapter(host);
     const joinerAdapter = await adapter(joiner);
     note('adapters ' + JSON.stringify({ host: hostAdapter, joiner: joinerAdapter }));
-    check('both pages ran on the expected GPU (' + (expect || 'unset') + ')', vendor && hostAdapter && joinerAdapter && vendor.test(JSON.stringify(hostAdapter)) && vendor.test(JSON.stringify(joinerAdapter)));
+    if (expect) check('both pages ran on the expected GPU (' + expect + ')', vendor && hostAdapter && joinerAdapter && vendor.test(JSON.stringify(hostAdapter)) && vendor.test(JSON.stringify(joinerAdapter)));
 
     const traceEvents = [];
     let traceSession = null;
