@@ -109,6 +109,9 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
     await joiner.waitForLoadState('load', { timeout: 120000 });
     await joiner.evaluate((t) => { document.title = 'JOINWIN-' + t; }, token);
     const connected = await connect(host, joiner);
+    for (const page of [host, joiner]) {
+      await (await context.newCDPSession(page)).send('Emulation.setFocusEmulationEnabled', { enabled: false });
+    }
     await sleep(2000);
     const ours = wmctrlLines().find((l) => l.includes('HOSTWIN-' + token) || l.includes('JOINWIN-' + token));
     const wid = ours ? ours.split(/\s+/)[0] : null;
