@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -u
 cd "$(dirname "$0")/.." || exit 2
+stop_run() { [ -n "${wpid:-}" ] && kill -- -"$wpid" 2>/dev/null; true; }
 out=${BATCH_OUT:-/workspace/tmp/bevy/next/batch-main}
 mkdir -p "$out"
 : > "$out/summary.txt"
@@ -8,12 +9,13 @@ wesl=assets/shaders/planet/terrain_material.wesl
 cp "$wesl" "$out/wesl.orig"
 restore() { cp "$out/wesl.orig" "$wesl"; }
 trap restore EXIT
-clean() { pkill -f playwright_chromiumdev_profile 2>/dev/null; pkill -f nostr-relay.cjs 2>/dev/null; sleep 2; }
+clean() { stop_run; sleep 2; }
 
 echo PHASE nvidia-hidden-30 >> "$out/summary.txt"
 clean
 for n in $(seq 1 30); do
-  WITNESS_HIDE=1 EXPECT_GPU=nvidia VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json RELAY_PORT=$((9200 + n)) timeout 400 node scripts/live-buy-witness.cjs > "$out/nv-hidden-$n.txt" 2>&1
+  WITNESS_HIDE=1 EXPECT_GPU=nvidia VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json RELAY_PORT=$((9200 + n)) setsid timeout 400 node scripts/live-buy-witness.cjs > "$out/nv-hidden-$n.txt" 2>&1 & wpid=$!
+  wait "$wpid"
   rc=$?
   if [ "$rc" = 124 ]; then v=STALL; elif grep -q LIVE_BUY_PASS "$out/nv-hidden-$n.txt"; then v=PASS; else v=FAIL; fi
   echo "nv-hidden $n $v rc=$rc" >> "$out/summary.txt"

@@ -22,7 +22,8 @@ const DROP_MARGIN_M: f64 = 64.0;
 const ROCK_RENDER_DISTANCE_M: f64 = 320.0;
 const GRASS_RENDER_DISTANCE_M: f64 = 88.0;
 const GRASS_DROP_MARGIN_M: f64 = 16.0;
-const TASKS_PER_THREAD: usize = 2;
+const TASKS_PER_THREAD: usize = 4;
+const MAX_VEG_TASKS_IN_FLIGHT: usize = 48;
 const RING_WORK_PER_FRAME: usize = 64;
 const NEAREST_KIND_FIRST: [VegKind; 3] = [VegKind::Grass, VegKind::Rock, VegKind::Tree];
 
@@ -289,7 +290,7 @@ impl VegStream {
 
     fn spawn(&mut self, work: &mut usize, scale: usize) {
         let pool = AsyncComputeTaskPool::get();
-        let mut room = (pool.thread_num() * TASKS_PER_THREAD * scale).saturating_sub(self.kinds.iter().map(|kind| kind.building.len()).sum());
+        let mut room = (pool.thread_num() * TASKS_PER_THREAD * scale).min(MAX_VEG_TASKS_IN_FLIGHT).saturating_sub(self.kinds.iter().map(|kind| kind.building.len()).sum());
         let time_budget = crate::frame_clock::budget_start();
         let mut spawned_now = 0usize;
         for kind in NEAREST_KIND_FIRST {
