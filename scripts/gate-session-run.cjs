@@ -89,6 +89,8 @@ return 'RESULT started';
   process.stderr.write('PLANET ' + name + ' settled ' + planetAtSettle + '\n');
   const sectionsAtSettle = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const a = el ? el.getAttribute('data-frame-sections') : null; const b = el ? el.getAttribute('data-frame-render') : null; return (a || 'none') + ' ' + (b || 'none'); });`);
   process.stderr.write('IDLE-WINDOW ' + name + ' ' + sectionsAtSettle + '\n');
+  const tabText = exec(s, `return 'RESULT ' + await state.page.evaluate(async () => { const out = {}; for (const t of ['Terrain', 'Jobs', 'Frame Graph', 'GPU Passes', 'Memory', 'Textures', 'World', 'Fields', 'Physics', 'Vibes', 'Multiplayer']) { const b = document.querySelector('[data-tab="' + t + '"]'); if (b) { b.click(); await new Promise(r => setTimeout(r, 300)); } out[t] = document.getElementById('inspector-note')?.textContent ?? 'none'; } return JSON.stringify(out); });`);
+  process.stderr.write('INSPECTOR ' + name + ' ' + tabText + '\n');
   exec(s, `await new Promise(r => setTimeout(r, 9000)); return 'RESULT held';`);
   phase('held');
   let res = 'RESULT_TIMEOUT';
