@@ -80,6 +80,10 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
     await joiner.waitForLoadState('load', { timeout: 120000 });
     await joiner.evaluate((t) => { document.title = 'JOINWIN-' + t; }, token);
     const connected = await connect(host, joiner);
+    for (const page of [host, joiner]) {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+    }
     const chromiumWindow = wmctrlLines().find((l) => l.includes('.Chromium') && l.includes('Chromium'));
     const wid = chromiumWindow ? chromiumWindow.split(/\s+/)[0] : null;
     if (!wid) throw new Error('no chromium window on the display');
