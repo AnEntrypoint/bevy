@@ -1,5 +1,4 @@
 use super::context::PlacementContext;
-use super::contact::{ContactOcclusion, ContactStamp, rock_stamps, tree_stamps, update_contact_occlusion};
 use super::gpu::buffers::{EncodedRecords, GrassRecord, RockRecord, TreeRecord, VegKind, tint_rgb8};
 use super::gpu::draw::VegCamera;
 use super::gpu::store::{ChunkRef, VegStore};
@@ -56,7 +55,6 @@ pub struct PlacedChunk {
     anchor: DVec3,
     rotation: Quat,
     records: EncodedRecords,
-    contacts: Vec<ContactStamp>,
 }
 
 fn tree_record(tree: &TreeInstance) -> TreeRecord {
@@ -98,21 +96,15 @@ fn encode<I, R: super::gpu::buffers::GpuRecord>(instances: Vec<I>, record: fn(&I
 
 pub async fn place_chunk(source: &VegSource, kind: VegKind, key: u64) -> PlacedChunk {
     let ctx = PlacementContext::new(&source.planet, source.seed, source.radius, source.hash);
-    let frame = ctx.chunk_frame(&ctx.lattice(CHUNK_M, tree::GRID), key);
-    let (records, contacts) = match kind {
-        VegKind::Tree => {
-            let trees = place_tree_chunk_sliced(&ctx, key).await;
-            (encode(trees.clone(), tree_record), tree_stamps(&frame, &trees))
-        }
-        VegKind::Rock => {
-            let rocks = place_rock_chunk_sliced(&ctx, key).await;
-            (encode(rocks.clone(), rock_record), rock_stamps(&frame, &rocks))
-        }
-        VegKind::Grass => (encode(place_grass_chunk_sliced(&ctx, key).await, grass_record), Vec::new()),
+    let records = match kind {
+        VegKind::Tree => encode(place_tree_chunk_sliced(&ctx, key).await, tree_record),
+        VegKind::Rock => encode(place_rock_chunk_sliced(&ctx, key).await, rock_record),
+        VegKind::Grass => encode(place_grass_chunk_sliced(&ctx, key).await, grass_record),
     };
+    let frame = ctx.chunk_frame(&ctx.lattice(CHUNK_M, tree::GRID), key);
     let axes = [frame.basis.east, frame.basis.up, frame.basis.north].map(DVec3::from);
     let rotation = Quat::from_mat3(&DMat3::from_cols(axes[0], axes[1], axes[2]).as_mat3());
-    PlacedChunk { anchor: axes[1] * frame.surface_base(), rotation, records, contacts }
+    PlacedChunk { anchor: axes[1] * frame.surface_base(), rotation, records }
 }
 
 fn chord_sq_within(radius_m: f64, planet_radius: f64) -> f64 {
@@ -149,8 +141,6 @@ struct KindStream {
     building: HashMap<u64, Task<PlacedChunk>>,
     dropping: Vec<u64>,
     refused: usize,
-    contacts: HashMap<u64, Vec<ContactStamp>>,
-    changes: u64,
 }
 
 impl KindStream {
@@ -173,9 +163,6 @@ impl KindStream {
             let Some(key) = self.dropping.pop() else { return };
             *work += 1;
             self.building.remove(&key);
-            if self.contacts.remove(&key).is_some() {
-                self.changes += 1;
-            }
             if let Some(Some(chunk)) = self.loaded.remove(&key) {
                 store.remove_chunk(chunk);
             }
@@ -183,10 +170,9 @@ impl KindStream {
     }
 
     fn finish(&mut self, store: &mut VegStore, centre: DVec3, eye: DVec3) {
-        let (loaded, refused, contacts, changes) = (&mut self.loaded, &mut self.refused, &mut self.contacts, &mut self.changes);
+        let (loaded, refused) = (&mut self.loaded, &mut self.refused);
         self.building.retain(|key, task| {
             let Some(placed) = check_ready(task) else { return true };
-            let stamps: Vec<ContactStamp> = placed.contacts.iter().map(|stamp| ContactStamp { at: centre + stamp.at, ..*stamp }).collect();
             let chunk = (placed.records.len() > 0).then(|| {
                 let anchor = centre + placed.anchor;
                 let chunk = store.add_chunk(anchor, placed.rotation)?;
@@ -199,12 +185,7 @@ impl KindStream {
                 }
             });
             *refused += usize::from(matches!(chunk, Some(None)));
-            let chunk = chunk.flatten();
-            if chunk.is_some() {
-                contacts.insert(*key, stamps);
-                *changes += 1;
-            }
-            loaded.insert(*key, chunk);
+            loaded.insert(*key, chunk.flatten());
             false
         });
     }
@@ -301,18 +282,6 @@ impl VegStream {
         }
     }
 
-    pub fn radius(&self) -> f64 {
-        self.source.radius
-    }
-
-    pub fn contact_version(&self) -> u64 {
-        self.kinds.iter().map(|kind| kind.changes).sum()
-    }
-
-    pub fn contact_stamps(&self) -> impl Iterator<Item = &ContactStamp> + '_ {
-        self.kinds.iter().flat_map(|kind| kind.contacts.values().flatten())
-    }
-
     fn stats(&self, ring_work: usize) -> VegStreamStats {
         VegStreamStats {
             resident_chunks: self.kinds.each_ref().map(|kind| kind.loaded.values().filter(|chunk| chunk.is_some()).count()),
@@ -353,11 +322,7 @@ pub struct VegStreamPlugin {
 
 impl Plugin for VegStreamPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(VegStream::new(self))
-            .init_resource::<FloatingOrigin>()
-            .init_resource::<VegStreamStats>()
-            .init_resource::<ContactOcclusion>()
-            .add_systems(Update, (stream_vegetation, update_contact_occlusion.after(stream_vegetation)));
+        app.insert_resource(VegStream::new(self)).init_resource::<FloatingOrigin>().init_resource::<VegStreamStats>().add_systems(Update, stream_vegetation);
     }
 }
 

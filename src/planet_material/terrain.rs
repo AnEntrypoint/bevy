@@ -85,9 +85,6 @@ pub struct TerrainParams {
     pub relief_shade: f32,
     pub flat_normal: f32,
     pub atm_ready: f32,
-    pub contact_centre: Vec4,
-    pub contact_east: Vec4,
-    pub contact_north: Vec4,
 }
 
 impl Default for TerrainParams {
@@ -111,9 +108,6 @@ impl Default for TerrainParams {
             relief_shade: RELIEF_SHADE,
             flat_normal: FLAT_NORMAL,
             atm_ready: 0.0,
-            contact_centre: Vec4::ZERO,
-            contact_east: Vec4::ZERO,
-            contact_north: Vec4::ZERO,
         }
     }
 }
@@ -134,9 +128,6 @@ pub struct TerrainExtension {
     pub transmittance: Handle<Image>,
     #[texture(106, dimension = "2d_array")]
     pub scattering: Handle<Image>,
-    #[texture(108)]
-    #[sampler(109)]
-    pub contact: Handle<Image>,
     #[reflect(ignore)]
     pub key: TerrainKey,
 }
@@ -180,15 +171,9 @@ pub fn terrain_material(key: TerrainKey, images: &mut Assets<Image>) -> TerrainM
         normals: images.add(placeholder_array(TextureFormat::Rgba8Unorm, PLACEHOLDER_NORMAL)),
         transmittance: images.add(placeholder_flat(PLACEHOLDER_LUT)),
         scattering: images.add(placeholder_array(TextureFormat::Rgba8Unorm, PLACEHOLDER_LUT)),
-        contact: images.add(contact_image()),
         key,
     };
     ExtendedMaterial { base, extension }
-}
-
-pub fn contact_image() -> Image {
-    let size = super::super::planet_veg::contact_field::FIELD_SIZE as u32;
-    Image::new(Extent3d { width: size, height: size, depth_or_array_layers: 1 }, TextureDimension::D2, vec![super::super::planet_veg::contact_field::LIT; (size * size) as usize], TextureFormat::R8Unorm, RenderAssetUsages::RENDER_WORLD)
 }
 
 fn placeholder_flat(texel: [u8; 4]) -> Image {
