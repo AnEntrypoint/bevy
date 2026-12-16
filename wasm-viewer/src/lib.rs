@@ -209,6 +209,11 @@ fn forest_dir(world: &World) -> DVec3 {
 }
 
 fn drive_pose(world: &mut World) {
+    crate::frame_clock::update_timed(0, || drive_pose_inner(world));
+}
+
+fn drive_pose_inner(world: &mut World) {
+    mark_startup(1);
     if query_value("albedo").as_deref() == Some("white") {
         let handle = world.resource::<crate::planet_material::terrain::TerrainMaterialHandle>().0.clone();
         if let Some(mut material) = world.resource_mut::<Assets<crate::planet_material::terrain::TerrainMaterial>>().get_mut(&handle) {
@@ -274,11 +279,14 @@ fn drive_pose(world: &mut World) {
     let reasons = unsettled(world);
     publish_status_attribute("data-unsettled", &reasons.join(","));
     let render = world.resource::<SharedFrameStats>().snapshot();
+    crate::frame_clock::record_counts(render.main.draws, render.main.triangles, render.shadow.draws);
     crate::frame_clock::record_render([render.sim_ms, render.launch_ms, render.draw_ms, render.cpu_ms, Some(bevy::render::renderer::last_present_ms())]);
     if let Some(report) = crate::frame_clock::window_report(60) {
         publish_status_attribute("data-frame-sections", &report);
         publish_status_attribute("data-frame-render", &crate::frame_clock::render_report());
         publish_status_attribute("data-planet-state", &planet_state_json(world, &reasons));
+        publish_status_attribute("data-frame-update", &crate::frame_clock::update_and_count_report(60.0));
+        publish_status_attribute("data-startup", &startup_report());
     }
     publish_status_attribute("data-tree-bake", &world.resource::<TreesWitness>().bake_state.lock().unwrap());
     if let Some(refusal) = world.resource::<TreesWitness>().refusal.lock().unwrap().as_ref() {
@@ -287,6 +295,7 @@ fn drive_pose(world: &mut World) {
     let streak = if reasons.is_empty() { world.resource::<PoseDriver>().streak + 1 } else { 0 };
     world.resource_mut::<PoseDriver>().streak = streak;
     if streak == SETTLED_STREAK {
+        mark_startup(2);
         let lod = world.resource::<PlanetLodStats>();
         publish_status_attribute("data-highest-level", &lod.highest_level.to_string());
         publish_status_attribute("data-live-patches", &lod.live_patches.to_string());
@@ -585,6 +594,7 @@ fn mark_ready(
     let window = web_sys::window().expect("window");
     let document = window.document().expect("document");
     if let Some(element) = document.get_element_by_id("app-status") {
+        mark_startup(0);
         let _ = element.set_attribute("data-app-ready", "true");
         element.set_text_content(Some("Bevy WebGPU WASM initialized"));
     }
@@ -799,4 +809,22 @@ fn number(value: Option<f64>) -> String {
 
 fn escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+static STARTUP_MS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+const STARTUP_NAMES: [&str; 3] = ["appReady", "firstPose", "settled"];
+
+fn mark_startup(slot: usize) {
+    let now = js_sys::Date::now();
+    let _ = STARTUP_MS[slot].compare_exchange(0, now.to_bits().max(1), std::sync::atomic::Ordering::Relaxed, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn startup_report() -> String {
+    let parts: Vec<String> = (0..3)
+        .map(|i| {
+            let bits = STARTUP_MS[i].load(std::sync::atomic::Ordering::Relaxed);
+            if bits <= 1 { format!("\"{}\":null", STARTUP_NAMES[i]) } else { format!("\"{}\":{:.0}", STARTUP_NAMES[i], f64::from_bits(bits)) }
+        })
+        .collect();
+    format!("{{{}}}", parts.join(","))
 }

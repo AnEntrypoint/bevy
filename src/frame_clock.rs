@@ -98,3 +98,45 @@ pub fn render_report() -> String {
         .collect();
     format!("{{{}}}", parts.join(","))
 }
+
+pub const UPDATE_NAMES: [&str; 6] = ["drive_pose", "model_systems", "terrain_systems", "veg_gpu_systems", "lod_systems", "other_update"];
+static UPDATE_MICROS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+static COUNT_DRAWS: AtomicU64 = AtomicU64::new(0);
+static COUNT_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+static COUNT_SHADOW_DRAWS: AtomicU64 = AtomicU64::new(0);
+static COUNT_MAX_DRAWS: AtomicU64 = AtomicU64::new(0);
+static COUNT_MAX_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+
+pub fn update_timed<T>(slot: usize, body: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let out = body();
+    UPDATE_MICROS[slot].fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+    out
+}
+
+pub fn record_counts(draws: u64, triangles: u64, shadow_draws: u64) {
+    COUNT_DRAWS.fetch_add(draws, Ordering::Relaxed);
+    COUNT_TRIANGLES.fetch_add(triangles, Ordering::Relaxed);
+    COUNT_SHADOW_DRAWS.fetch_add(shadow_draws, Ordering::Relaxed);
+    COUNT_MAX_DRAWS.fetch_max(draws, Ordering::Relaxed);
+    COUNT_MAX_TRIANGLES.fetch_max(triangles, Ordering::Relaxed);
+}
+
+pub fn update_and_count_report(frames: f64) -> String {
+    let timed: Vec<String> = (0..UPDATE_NAMES.len())
+        .map(|i| format!("\"{}\":{:.4}", UPDATE_NAMES[i], UPDATE_MICROS[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / frames))
+        .collect();
+    let draws = COUNT_DRAWS.swap(0, Ordering::Relaxed) as f64 / frames;
+    let triangles = COUNT_TRIANGLES.swap(0, Ordering::Relaxed) as f64 / frames;
+    let shadow = COUNT_SHADOW_DRAWS.swap(0, Ordering::Relaxed) as f64 / frames;
+    format!(
+        "{{\"update\":{{{}}},\"counts\":{{\"drawsAvg\":{:.1},\"drawsMax\":{},\"trianglesAvg\":{:.1},\"trianglesMax\":{},\"shadowDrawsAvg\":{:.1}}}}}",
+        timed.join(","),
+        draws,
+        COUNT_MAX_DRAWS.swap(0, Ordering::Relaxed),
+        triangles,
+        COUNT_MAX_TRIANGLES.swap(0, Ordering::Relaxed),
+        shadow,
+    )
+}
+
