@@ -225,7 +225,10 @@ fn finish_tasks(
         let entity = commands
             .spawn((Mesh3d(mesh), MeshMaterial3d(material.0.clone()), Transform::from_translation(local), OriginRelative, PatchKey(key)))
             .id();
-        streamer.live.insert(key, LivePatch { entity, mesh: mesh_id, vertices, triangles, min_elevation, max_elevation });
+        if let Some(old) = streamer.live.insert(key, LivePatch { entity, mesh: mesh_id, vertices, triangles, min_elevation, max_elevation }) {
+            uploaded.forget(old.mesh);
+            commands.entity(old.entity).despawn();
+        }
     }
 });
 }
