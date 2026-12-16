@@ -426,10 +426,7 @@ fn grade_output(lit: vec3<f32>, up: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let day_shade = mix(NIGHT_FLOOR, 1.0, smoothstep(-TERM_WIDTH, TERM_WIDTH, nw_sun));
     let night_amt = 1.0 - smoothstep(-TERM_WIDTH, 0.0, nw_sun);
     let c = (color * day_shade + NIGHT_FILL * NIGHT_LIGHTS * (1.0 - day_shade) * (1.0 - night_amt)) * EXPOSURE;
-    let aces = clamp(c * (c * ACES_FILMIC.x + ACES_FILMIC.y) / (c * (c * ACES_FILMIC.z + ACES_FILMIC_TAIL.x) + ACES_FILMIC_TAIL.y), vec3<f32>(0.0), vec3<f32>(1.0));
-    let sat = mix(vec3<f32>(dot(aces, LUMA_DISPLAY)), aces, LOOK_SAT);
-    let graded = clamp((sat - 0.5) * LOOK_CONTRAST + 0.5, vec3<f32>(0.0), vec3<f32>(1.0));
-    return srgb_to_linear(pow(graded, vec3<f32>(DISPLAY_GAMMA_INV)));
+    return c;
 }
 
 @fragment
