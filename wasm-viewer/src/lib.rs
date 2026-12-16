@@ -274,7 +274,7 @@ fn drive_pose(world: &mut World) {
     let reasons = unsettled(world);
     publish_status_attribute("data-unsettled", &reasons.join(","));
     let render = world.resource::<SharedFrameStats>().snapshot();
-    crate::frame_clock::record_render([render.sim_ms, render.launch_ms, render.draw_ms, render.cpu_ms]);
+    crate::frame_clock::record_render([render.sim_ms, render.launch_ms, render.draw_ms, render.cpu_ms, Some(bevy::render::renderer::last_present_ms())]);
     if let Some(report) = crate::frame_clock::window_report(60) {
         publish_status_attribute("data-frame-sections", &report);
         publish_status_attribute("data-frame-render", &crate::frame_clock::render_report());

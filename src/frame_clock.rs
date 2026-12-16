@@ -71,12 +71,12 @@ pub fn window_report(frames: u64) -> Option<String> {
     Some(format!("{{{}}}", parts.join(",")))
 }
 
-static RENDER_MICROS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-static RENDER_MAX_MICROS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static RENDER_MICROS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+static RENDER_MAX_MICROS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
 static RENDER_COUNT: AtomicU64 = AtomicU64::new(0);
-const RENDER_NAMES: [&str; 4] = ["sim", "launch", "draw", "cpu"];
+const RENDER_NAMES: [&str; 5] = ["sim", "launch", "draw", "cpu", "present"];
 
-pub fn record_render(values: [Option<f64>; 4]) {
+pub fn record_render(values: [Option<f64>; 5]) {
     RENDER_COUNT.fetch_add(1, Ordering::Relaxed);
     for (i, value) in values.into_iter().enumerate() {
         if let Some(ms) = value {
@@ -89,7 +89,7 @@ pub fn record_render(values: [Option<f64>; 4]) {
 
 pub fn render_report() -> String {
     let count = RENDER_COUNT.swap(0, Ordering::Relaxed).max(1) as f64;
-    let parts: Vec<String> = (0..4)
+    let parts: Vec<String> = (0..5)
         .map(|i| {
             let avg = RENDER_MICROS[i].swap(0, Ordering::Relaxed) as f64 / 1000.0 / count;
             let max = RENDER_MAX_MICROS[i].swap(0, Ordering::Relaxed) as f64 / 1000.0;

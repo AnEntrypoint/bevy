@@ -111,6 +111,7 @@ pub fn render_system(
         let _span = info_span!("present_frames").entered();
 
         if let Ok((views, mut windows, render_queue)) = present_state.get_mut(world) {
+            let present_started = bevy_platform::time::Instant::now();
             for (window_entity, mut window) in &mut windows {
                 let view_needs_present = views.iter().any(|(view_target, camera)| {
                     matches!(
@@ -124,6 +125,7 @@ pub fn render_system(
                     window.needs_initial_present = false;
                 }
             }
+            PRESENT_MICROS.store(present_started.elapsed().as_micros() as u64, core::sync::atomic::Ordering::Relaxed);
         }
 
         #[cfg(feature = "tracing-tracy")]
@@ -385,4 +387,10 @@ pub async fn initialize_renderer(
         #[cfg(feature = "raw_vulkan_init")]
         additional_vulkan_features,
     )
+}
+
+pub static PRESENT_MICROS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+pub fn last_present_ms() -> f64 {
+    PRESENT_MICROS.load(core::sync::atomic::Ordering::Relaxed) as f64 / 1000.0
 }
