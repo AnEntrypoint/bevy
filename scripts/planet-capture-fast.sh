@@ -10,11 +10,16 @@ mkdir -p "$out"
 : > "$out/summary.txt"
 stamp() { echo "$1 $(date +%s)" >> "$out/summary.txt"; }
 sha=$(git rev-parse HEAD)
+wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs web/wasm-index.html web/wasm-boot.js web/favicon.svg web/inspector.js web/status.json"
 artifact_run() {
-  gh run list --workflow planet-wasm.yml --branch main --limit 30 --json databaseId,headSha,conclusion -q ".[] | select(.headSha==\"$sha\" and .conclusion==\"success\") | .databaseId" | head -1
+  gh run list --workflow planet-wasm.yml --branch main --limit 30 --json databaseId,headSha,conclusion -q '.[] | select(.conclusion=="success") | [.databaseId, .headSha] | @tsv' | while IFS=$'\t' read -r id built; do
+    if git cat-file -e "$built^{commit}" 2>/dev/null && git diff --quiet "$built" HEAD -- $wasm_inputs; then echo "$id $built"; break; fi
+  done
 }
-run_id=$(artifact_run)
-[ -n "$run_id" ] || { echo "NO_ARTIFACT for $sha (single check, not polling)" >> "$out/summary.txt"; exit 3; }
+found=$(artifact_run)
+[ -n "$found" ] || { echo "NO_ARTIFACT for $sha (single check, not polling)" >> "$out/summary.txt"; exit 3; }
+run_id=${found%% *}
+echo "ARTIFACT run=$run_id built=${found##* } head=$sha" >> "$out/summary.txt"
 stamp ARTIFACT_READY
 rm -rf web/wasm
 gh run download "$run_id" -n planet-wasm -D web/wasm
