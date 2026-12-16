@@ -1,3 +1,16 @@
+const rafLog = { frames: 0, gaps: [], last: null };
+window.__rafLog = rafLog;
+const rafTick = (time) => {
+  const epoch = performance.timeOrigin + time;
+  rafLog.frames += 1;
+  if (rafLog.last !== null) {
+    const gap = epoch - rafLog.last;
+    if (gap > 40 && rafLog.gaps.length < 64) rafLog.gaps.push({ at: rafLog.last, gapMs: gap });
+  }
+  rafLog.last = epoch;
+  requestAnimationFrame(rafTick);
+};
+requestAnimationFrame(rafTick);
 const gcLog = { gc: 0, gcMs: 0, lastGc: null, longTasks: 0, longTaskMs: 0, longTaskStarts: [] };
 window.__gcLog = gcLog;
 for (const type of ['gc', 'longtask']) {
@@ -16,7 +29,7 @@ for (const type of ['gc', 'longtask']) {
 }
 setInterval(() => {
   const el = document.getElementById('app-status');
-  if (el) el.setAttribute('data-gc', JSON.stringify({ ...gcLog, heapUsed: performance.memory ? performance.memory.usedJSHeapSize : null }));
+  if (el) el.setAttribute('data-gc', JSON.stringify({ ...gcLog, raf: rafLog, heapUsed: performance.memory ? performance.memory.usedJSHeapSize : null }));
 }, 1000);
 const statusEl = document.getElementById('app-status');
 const errorEl = document.getElementById('boot-error');
@@ -44,6 +57,9 @@ HTMLElement.prototype.focus = function (options) {
   return focusElement.call(this, this instanceof HTMLCanvasElement ? { ...options, preventScroll: true } : options);
 };
 const hasWebGpu = typeof navigator !== 'undefined' && 'gpu' in navigator;
+if (hasWebGpu) {
+  navigator.gpu.requestAdapter().then((adapter) => { window.__timestampQuery = Boolean(adapter && adapter.features && adapter.features.has('timestamp-query')); }).catch(() => { window.__timestampQuery = false; });
+}
 statusEl.dataset.webgpu = hasWebGpu ? 'available' : 'unavailable';
 if (!hasWebGpu) {
   statusEl.textContent = 'navigator.gpu unavailable: fallback status shown';

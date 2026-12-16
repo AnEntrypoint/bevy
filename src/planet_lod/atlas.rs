@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
-use bevy::math::Vec3;
+use bevy::math::{Vec3, Vec4};
 use bevy::prelude::Resource;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -11,6 +11,8 @@ use super::patch::{corner_index, patch_indices, PatchMesh, CORNER_COUNT, GRID_CE
 use super::quadtree::NodeKey;
 
 pub const ATLAS_LEVEL: u8 = 11;
+pub const PLANET_RADIUS_M: f32 = 63_600.0;
+pub const RELIEF_MARGIN_M: f32 = 2_000.0;
 pub const ATLAS_LAYERS: usize = 2048;
 pub const TEXELS_PER_CORNER: usize = 3;
 pub const ROW_TEXELS: usize = CORNER_COUNT * TEXELS_PER_CORNER;
@@ -114,6 +116,41 @@ pub struct InstanceRecord {
 pub struct InstanceTable {
     records: HashMap<NodeKey, InstanceRecord>,
     generation: u64,
+}
+
+pub fn patch_radius(level: u8) -> f32 {
+    PLANET_RADIUS_M * 2.0 / (1u32 << level) as f32 * 0.75 + RELIEF_MARGIN_M
+}
+
+pub fn sphere_in_frustum(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool {
+    planes.iter().all(|plane| plane.truncate().dot(center) + plane.w >= -radius)
+}
+
+fn record_origin(record: &[u8]) -> Vec3 {
+    Vec3::new(
+        f32::from_le_bytes(record[0..4].try_into().unwrap()),
+        f32::from_le_bytes(record[4..8].try_into().unwrap()),
+        f32::from_le_bytes(record[8..12].try_into().unwrap()),
+    )
+}
+
+pub fn cull_packed(bytes: &[u8], levels: &[(u8, Range<u32>)], planes: &[Vec4; 6]) -> (Vec<u8>, Vec<(u8, Range<u32>)>) {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut visible = Vec::new();
+    for (level, range) in levels {
+        let start = (out.len() / INSTANCE_BYTES) as u32;
+        for index in range.start as usize..range.end as usize {
+            let record = &bytes[index * INSTANCE_BYTES..(index + 1) * INSTANCE_BYTES];
+            if sphere_in_frustum(planes, record_origin(record), patch_radius(*level)) {
+                out.extend_from_slice(record);
+            }
+        }
+        let end = (out.len() / INSTANCE_BYTES) as u32;
+        if end > start {
+            visible.push((*level, start..end));
+        }
+    }
+    (out, visible)
 }
 
 pub struct PackedInstances {
@@ -248,6 +285,31 @@ pub fn vertex_corner_map() -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::planet_veg::gpu::cull::frustum_planes;
+    use bevy::math::Mat4;
+
+    #[test]
+    fn culling_keeps_only_the_records_in_view_and_renumbers_their_levels() {
+        let planes = frustum_planes(Mat4::perspective_rh(1.0, 1.0, 0.1, 100_000.0));
+        let mut table = InstanceTable::default();
+        table.insert(NodeKey { face: 0, level: 13, x: 0, y: 0 }, [0.0, 0.0, -5_000.0], 0);
+        table.insert(NodeKey { face: 0, level: 13, x: 1, y: 0 }, [0.0, 0.0, 10_000.0], 1);
+        table.insert(NodeKey { face: 0, level: 12, x: 0, y: 0 }, [0.0, 0.0, -20_000.0], 2);
+        let packed = table.packed();
+        let (bytes, levels) = cull_packed(&packed.bytes, &packed.levels, &planes);
+        assert_eq!(bytes.len(), 2 * INSTANCE_BYTES, "the record behind the camera is culled");
+        assert_eq!(levels.len(), 2);
+        assert_eq!(levels[0].1, 0..1);
+        assert_eq!(levels[1].1, 1..2);
+    }
+
+    #[test]
+    fn a_sphere_outside_a_plane_by_more_than_its_radius_is_culled() {
+        let planes = frustum_planes(Mat4::perspective_rh(1.0, 1.0, 0.1, 100_000.0));
+        assert!(sphere_in_frustum(&planes, Vec3::new(0.0, 0.0, -100.0), 1.0));
+        assert!(!sphere_in_frustum(&planes, Vec3::new(0.0, 0.0, 100.0), 1.0));
+        assert!(sphere_in_frustum(&planes, Vec3::new(0.0, 0.0, 100.0), 300.0), "a large sphere that reaches into view is kept");
+    }
 
     fn vertex_output_locations(module: &naga::Module, entry: &str) -> Vec<u32> {
         let entry = module.entry_points.iter().find(|point| point.name == entry).expect("the entry point exists");

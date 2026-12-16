@@ -463,7 +463,9 @@ fn device_request(disable_bc: bool, disable_astc: bool) -> RenderCreation {
     if disable_astc {
         disabled |= WgpuFeatures::TEXTURE_COMPRESSION_ASTC;
     }
+    let timestamps = js_sys::Reflect::get(&web_sys::window().expect("window"), &JsValue::from_str("__timestampQuery")).ok().and_then(|value| value.as_bool()).unwrap_or(false);
     RenderCreation::Automatic(Box::new(WgpuSettings {
+        features: if timestamps { WgpuFeatures::TIMESTAMP_QUERY } else { WgpuFeatures::empty() },
         disabled_features: (!disabled.is_empty()).then_some(disabled),
         ..default()
     }))
