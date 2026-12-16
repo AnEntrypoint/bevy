@@ -195,8 +195,14 @@ impl KindStream {
 
     fn finish(&mut self, store: &mut VegStore, centre: DVec3, eye: DVec3) {
         let (loaded, refused) = (&mut self.loaded, &mut self.refused);
+        let time_budget = crate::frame_clock::budget_start();
+        let mut finished_now = 0usize;
         self.building.retain(|key, task| {
+            if finished_now > 0 && !crate::frame_clock::within_budget(time_budget) {
+                return true;
+            }
             let Some(placed) = check_ready(task) else { return true };
+            finished_now += 1;
             let chunk = (placed.records.len() > 0).then(|| {
                 let anchor = centre + placed.anchor;
                 let chunk = store.add_chunk(anchor, placed.rotation)?;

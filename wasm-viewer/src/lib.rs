@@ -97,6 +97,7 @@ pub fn start() {
     let planet = model.is_none();
     let pose = if planet { pose_request() } else { None };
     let asset_root = if model.is_some() { "/" } else { "assets" };
+    crate::frame_clock::set_budget_ms(query_value("budget").and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0));
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() }).set(WindowPlugin {
         primary_window: Some(Window {
@@ -266,6 +267,9 @@ fn drive_pose(world: &mut World) {
     }
     let reasons = unsettled(world);
     publish_status_attribute("data-unsettled", &reasons.join(","));
+    if let Some(report) = crate::frame_clock::window_report(60) {
+        publish_status_attribute("data-frame-sections", &report);
+    }
     publish_status_attribute("data-tree-bake", &world.resource::<TreesWitness>().bake_state.lock().unwrap());
     if let Some(refusal) = world.resource::<TreesWitness>().refusal.lock().unwrap().as_ref() {
         publish_status_attribute("data-tree-refusal", &format!("{}: {}", refusal.name, refusal.message));

@@ -187,8 +187,9 @@ fn finish_tasks(
     crate::frame_clock::timed(2, || {
     let mut finished = Vec::new();
     let spawn_limit = PATCH_SPAWNS_PER_FRAME * budget.as_ref().map_or(1, |budget| budget.scale);
+    let time_budget = crate::frame_clock::budget_start();
     for (key, task) in streamer.pending.iter_mut() {
-        if finished.len() == spawn_limit {
+        if finished.len() == spawn_limit || (!finished.is_empty() && !crate::frame_clock::within_budget(time_budget)) {
             break;
         }
         if let Some(patch) = check_ready(task) {

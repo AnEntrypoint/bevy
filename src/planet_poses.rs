@@ -67,7 +67,7 @@ impl Pose {
 
     pub fn frame(self, radius: f64, ground: impl Fn(DVec3) -> f64) -> Frame {
         match self {
-            Self::High => bookmark_frame(&OUT_20KM),
+            Self::High => bookmark_frame_anchor_up(&OUT_20KM),
             Self::Low => bookmark_frame(&OUT_5KM),
             Self::Shoreline => bookmark_frame(&COAST),
             Self::Orbit => Frame::above(CENSUS_ANCHOR.normalize(), radius, 100_000.0, STRAIGHT_DOWN_DEG),

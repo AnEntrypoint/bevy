@@ -77,7 +77,11 @@ return 'RESULT started';
     if (step % 6 === 0) process.stderr.write('UNSETTLED ' + name + ' ' + (Date.now() - started) + 'ms ' + exec(s, "return 'RESULT ' + (document.getElementById('app-status')?.getAttribute('data-unsettled') ?? 'none');") + '\n');
   }
   exec(s, `await state.page.evaluate(() => { window.__idleTs = []; const f = t => { window.__idleTs.push(t); if (window.__idleTs.length < 200000) requestAnimationFrame(f); }; requestAnimationFrame(f); }); return 'RESULT collecting';`);
-  for (let i = 0; i < Math.ceil(fixedSeconds / 7.5); i++) exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT waited';`);
+  for (let i = 0; i < Math.ceil(fixedSeconds / 7.5); i++) {
+    exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT waited';`);
+    const sections = exec(s, "return 'RESULT ' + (document.getElementById('app-status')?.getAttribute('data-frame-sections') ?? 'none');");
+    process.stderr.write('SECTIONS ' + name + ' ' + (Date.now() - started) + 'ms ' + sections + '\n');
+  }
   phase('settled');
   exec(s, `await new Promise(r => setTimeout(r, 9000)); return 'RESULT held';`);
   phase('held');
