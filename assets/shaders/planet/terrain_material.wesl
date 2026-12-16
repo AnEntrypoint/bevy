@@ -24,6 +24,9 @@ struct TerrainParams {
     relief_shade: f32,
     flat_normal: f32,
     atm_ready: f32,
+    contact_centre: vec4<f32>,
+    contact_east: vec4<f32>,
+    contact_north: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> terrain: TerrainParams;
@@ -31,6 +34,10 @@ struct TerrainParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(102) var surf_alb_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var surf_nrm: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var surf_nrm_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(108) var contact_tex: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(109) var contact_sampler: sampler;
+
+const CONTACT_WINDOW_M: f32 = 512.0;
 
 const PLANET_RADIUS_M = 6360000.0;
 const ATM_BOTTOM_KM = 6360.0;
@@ -388,11 +395,24 @@ const TERM_WIDTH_LEGACY: f32 = 0.45;
 const AMBIENT_FLOOR_ALBEDO_LEGACY: f32 = 0.14;
 const AMBIENT_FLOOR_ADD_LEGACY: vec3<f32> = vec3<f32>(0.020, 0.026, 0.038);
 
-fn legacy_lit(albedo: vec3<f32>, n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+fn contact_occlusion(world: vec3<f32>) -> f32 {
+    if (terrain.contact_centre.w < 0.5) {
+        return 1.0;
+    }
+    let rel = world - terrain.contact_centre.xyz;
+    let plane = vec2<f32>(dot(rel, terrain.contact_east.xyz), dot(rel, terrain.contact_north.xyz)) - vec2<f32>(terrain.contact_east.w, terrain.contact_north.w);
+    let uv = plane / CONTACT_WINDOW_M;
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+        return 1.0;
+    }
+    return textureSampleLevel(contact_tex, contact_sampler, uv, 0.0).r;
+}
+
+fn legacy_lit(albedo: vec3<f32>, n: vec3<f32>, up: vec3<f32>, occ: f32) -> vec3<f32> {
     let sun = terrain.sun_dir;
     let mu_s = dot(up, sun);
     let nl = clamp(dot(n, sun), 0.0, 1.0);
-    let direct = albedo * SOLAR_LEGACY * atm_transmittance_to_sun_at_ground(up, sun) * nl * SUN_IRRADIANCE_GAIN_LEGACY / PI_LEGACY;
+    let direct = albedo * SOLAR_LEGACY * atm_transmittance_to_sun_at_ground(up, sun) * nl * SUN_IRRADIANCE_GAIN_LEGACY / PI_LEGACY * occ;
     let night = 1.0 - smoothstep(-TERM_WIDTH_LEGACY, 0.0, mu_s);
     let day_floor = albedo * AMBIENT_FLOOR_ALBEDO_LEGACY + AMBIENT_FLOOR_ADD_LEGACY;
     let night_floor = albedo * AMBIENT_FLOOR_ALBEDO_LEGACY;
@@ -475,7 +495,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     pbr_input.N = n_lit;
 
     var out: FragmentOutput;
-    let lit = vec4<f32>(legacy_lit(pbr_input.material.base_color.rgb, pbr_input.N, dir0), 1.0);
+    let lit = vec4<f32>(legacy_lit(pbr_input.material.base_color.rgb, pbr_input.N, dir0, contact_occlusion(in.world_position.xyz)), 1.0);
     out.color = vec4<f32>(grade_output(lit.rgb, dir0, rel), 1.0);
 @if(LAYER_CENSUS)
     out.color = vec4<f32>(splat.top_layer / 255.0, splat_band_warp(dir0) / BAND_WARP_SPLAT_RANGE * 0.5 + 0.5, 0.0, 1.0);
