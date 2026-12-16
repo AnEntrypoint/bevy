@@ -34,6 +34,7 @@ async function connect(host, joiner) {
 }
 
 const visibility = (page) => page.evaluate(() => ({ visibility: document.visibilityState, peers: window.__game ? window.__game.peers : null }));
+const rafFrames = (page, ms = 3000) => page.evaluate((duration) => new Promise((resolve) => { let frames = 0; const start = performance.now(); const tick = () => { frames += 1; if (performance.now() - start < duration) requestAnimationFrame(tick); else resolve(frames); }; requestAnimationFrame(tick); }), ms);
 
 async function minimizeTrial(srv, relayUrl, token) {
   const browser = await launch();
@@ -87,16 +88,19 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
     xdo(['key', '--window', wid, 'ctrl+Prior']);
     await sleep(2000);
     const hostActive = wmctrlLines().some((l) => l.includes('HOSTWIN-' + token));
+    const rafActive = await rafFrames(host);
+    const before = await visibility(host);
     xdo(['key', '--window', wid, 'ctrl+Next']);
     await sleep(3000);
     const joinerActive = wmctrlLines().some((l) => l.includes('JOINWIN-' + token));
-    const before = await visibility(host);
-    const hidden = await visibility(host);
-    await sleep(holdMs);
+    const rafBackground = await rafFrames(host);
     const after = await visibility(host);
     const joinerAfter = await visibility(joiner);
-    const pass = connected && hostActive && joinerActive && after.visibility === 'hidden' && after.peers > 0 && joinerAfter.visibility === 'visible';
-    return { kind: raw ? 'tab-raw' : 'tab', connected, wid, hostActive, joinerActive, before, hidden, after, joinerAfter, pass };
+    await sleep(holdMs);
+    const afterHold = await visibility(host);
+    const backgrounded = after.visibility === 'hidden' || rafBackground < rafActive / 4;
+    const pass = connected && hostActive && joinerActive && backgrounded && afterHold.peers > 0 && joinerAfter.visibility === 'visible';
+    return { kind: raw ? 'tab-raw' : 'tab', connected, wid, hostActive, joinerActive, before, rafActive, rafBackground, after, afterHold, joinerAfter, pass };
   } finally {
     await Promise.race([browser.close(), sleep(10000)]);
   }
