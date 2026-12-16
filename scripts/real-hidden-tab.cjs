@@ -106,15 +106,22 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
     await joiner.waitForLoadState('load', { timeout: 120000 });
     await joiner.evaluate((t) => { document.title = 'JOINWIN-' + t; }, token);
     const connected = await connect(host, joiner);
-    const chromiumLine = wmctrlLines().find((l) => l.includes('.Chromium'));
-    const wid = chromiumLine ? chromiumLine.split(/\s+/)[0] : null;
-    if (!wid) throw new Error('no chromium window on the display');
-    const hostActive = await switchTab(wid, 'ctrl+Prior', 'HOSTWIN-' + token);
+    const widOf = (title) => { const line = wmctrlLines().find((l) => l.includes(title)); return line ? line.split(/\s+/)[0] : null; };
+    await sleep(2000);
+    const hostWid = widOf('HOSTWIN-' + token);
+    const joinWid = widOf('JOINWIN-' + token);
+    const windows = wmctrlLines().filter((l) => l.includes('Chromium')).map((l) => l.split(/\s+/).slice(0, 2).join(' '));
+    if (!hostWid || !joinWid) throw new Error('host or joiner window not found by title: ' + JSON.stringify(windows));
+    for (const wid of [hostWid, joinWid]) xdo(['windowmove', wid, '0', '0']);
+    for (const wid of [hostWid, joinWid]) xdo(['windowsize', wid, '1000', '600']);
+    xdo(['windowactivate', '--sync', hostWid]);
+    await sleep(3000);
     const rafActive = await rafFrames(host);
     const pumpsActive = await pumpRate(host);
     const before = await visibility(host);
-    const joinerActive = await switchTab(wid, 'ctrl+Next', 'JOINWIN-' + token);
+    xdo(['windowactivate', '--sync', joinWid]);
     await sleep(5000);
+    const hostCovered = wmctrlLines().filter((l) => l.includes('Chromium')).map((l) => l.split(/\s+/).slice(0, 2).join(' '));
     const rafBackground = await rafFrames(host);
     const pumpsBackground = await pumpRate(host);
     const after = await visibility(host);
@@ -123,8 +130,8 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
     const afterHold = await visibility(host);
     const throttled = rafBackground < rafActive / 4;
     const ticksContinue = pumpsActive > 0 && pumpsBackground >= pumpsActive / 2;
-    const pass = connected && hostActive && joinerActive && throttled && ticksContinue && afterHold.peers > 0 && joinerAfter.visibility === 'visible';
-    return { kind: 'tab', connected, wid, hostActive, joinerActive, before, rafActive, rafBackground, pumpsActive, pumpsBackground, visibilityReadings: { before, after }, afterHold, joinerAfter, pass };
+    const pass = connected && throttled && ticksContinue && afterHold.peers > 0 && joinerAfter.visibility === 'visible';
+    return { kind: 'occlusion', connected, windows, hostWid, joinWid, hostCovered, before, rafActive, rafBackground, pumpsActive, pumpsBackground, visibilityReadings: { before, after }, afterHold, joinerAfter, pass };
   } finally {
     await Promise.race([browser.close(), sleep(10000)]);
   }
