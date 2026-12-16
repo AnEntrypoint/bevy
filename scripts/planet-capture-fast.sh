@@ -10,7 +10,7 @@ pw=${PLAYWRITER_BIN:-/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project}
 mkdir -p "$out"
 : > "$out/summary.txt"
 stamp() { echo "$1 $(date +%s)" >> "$out/summary.txt"; }
-sha=$(git rev-parse HEAD)
+sha=${FAST_SHA:-$(git rev-parse HEAD)}
 wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs web/wasm-index.html web/wasm-boot.js web/favicon.svg web/inspector.js web/status.json"
 artifact_run() {
   gh run list --workflow planet-wasm.yml --branch main --limit 30 --json databaseId,headSha,conclusion -q '.[] | select(.conclusion=="success") | [.databaseId, .headSha] | @tsv' | while IFS=$'\t' read -r id built; do

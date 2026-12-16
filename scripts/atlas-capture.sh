@@ -3,10 +3,15 @@ set -u
 cd "$(dirname "$0")/.." || exit 2
 root=/workspace/tmp/bevy/next/atlas-capture
 mkdir -p "$root"
-FAST_POSES_NVIDIA=high FAST_POSES_AMD= FAST_QUERY='&atlas=1' FAST_OUT="$root/atlas1" timeout 1500 bash scripts/planet-capture-fast.sh atlas1 > "$root/atlas1.txt" 2>&1
-echo "ATLAS1_RC $?" > "$root/summary.txt"
-FAST_POSES_NVIDIA=high FAST_POSES_AMD= FAST_QUERY='&atlas=0' FAST_OUT="$root/atlas0" timeout 1500 bash scripts/planet-capture-fast.sh atlas0 > "$root/atlas0.txt" 2>&1
-echo "ATLAS0_RC $?" >> "$root/summary.txt"
-FAST_POSES_NVIDIA=high FAST_POSES_AMD= FAST_QUERY='&atlas=0' FAST_OUT="$root/atlas0b" timeout 1500 bash scripts/planet-capture-fast.sh atlas0b > "$root/atlas0b.txt" 2>&1
-echo "ATLAS0B_RC $?" >> "$root/summary.txt"
-exit 0
+fail=0
+run_arm() {
+  local tag=$1 query=$2 rc
+  FAST_POSES_NVIDIA=high FAST_POSES_AMD= FAST_QUERY="$query" FAST_OUT="$root/$tag" timeout 1500 bash scripts/planet-capture-fast.sh "$tag" > "$root/$tag.txt" 2>&1
+  rc=$?
+  echo "$(echo "$tag" | tr a-z A-Z)_RC $rc" >> "$root/summary.txt"
+  [ "$rc" = 0 ] || fail=1
+}
+run_arm atlas1 '&atlas=1'
+run_arm atlas0 '&atlas=0'
+run_arm atlas0b '&atlas=0'
+exit $fail
