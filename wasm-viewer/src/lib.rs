@@ -311,6 +311,9 @@ fn drive_pose_inner(world: &mut World) {
         publish_status_attribute("data-sched", &sched_report(60.0));
         publish_status_attribute("data-veg", &veg_entries_report(world));
         publish_status_attribute("data-instanced", &instanced_report(world));
+        if let Some(stats) = world.get_resource::<crate::planet_lod::atlas_render::AtlasCullStats>() {
+            publish_status_attribute("data-atlas-cull", &format!("{{\"hasView\":{},\"total\":{},\"visible\":{}}}", stats.has_view.load(std::sync::atomic::Ordering::SeqCst), stats.total.load(std::sync::atomic::Ordering::SeqCst), stats.visible.load(std::sync::atomic::Ordering::SeqCst)));
+        }
         publish_status_attribute("data-spikes", &spikes_report());
     }
     publish_status_attribute("data-tree-bake", &world.resource::<TreesWitness>().bake_state.lock().unwrap());

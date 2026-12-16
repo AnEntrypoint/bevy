@@ -29,7 +29,7 @@ for (const type of ['gc', 'longtask']) {
 }
 setInterval(() => {
   const el = document.getElementById('app-status');
-  if (el) el.setAttribute('data-gc', JSON.stringify({ ...gcLog, raf: rafLog, heapUsed: performance.memory ? performance.memory.usedJSHeapSize : null }));
+  if (el) el.setAttribute('data-gc', JSON.stringify({ ...gcLog, raf: rafLog, timestampQuery: window.__timestampQuery ?? null, heapUsed: performance.memory ? performance.memory.usedJSHeapSize : null }));
 }, 1000);
 const statusEl = document.getElementById('app-status');
 const errorEl = document.getElementById('boot-error');

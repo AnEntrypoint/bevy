@@ -91,6 +91,8 @@ return 'RESULT started';
     process.stderr.write('VEG-WINDOW ' + name + ' ' + vegWin + '\n');
     const instWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-instanced') : null; return v || 'none'; });`);
     process.stderr.write('INSTANCED-WINDOW ' + name + ' ' + instWin + '\n');
+    const cullWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-atlas-cull') : null; return v || 'none'; });`);
+    process.stderr.write('ATLAS-CULL-WINDOW ' + name + ' ' + cullWin + '\n');
     const schedWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-sched') : null; return v || 'none'; });`);
     process.stderr.write('SCHED-WINDOW ' + name + ' ' + schedWin + '\n');
     const spikesWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-spikes') : null; return v || 'none'; });`);

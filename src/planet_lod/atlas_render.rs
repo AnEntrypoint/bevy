@@ -37,6 +37,8 @@ use bevy::render::{Extract, MainWorld, Render, RenderApp, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::Arc;
 use std::ops::Range;
 
 pub const RECORDS_BINDING: u32 = 100;
@@ -242,6 +244,7 @@ fn prepare_atlas(
     queue: Res<RenderQueue>,
     pipeline_cache: Res<PipelineCache>,
     views: Query<&ExtractedView, With<ExtractedCamera>>,
+    cull_stats: Option<Res<AtlasCullStats>>,
 ) {
     if !frame.enabled {
         return;
@@ -324,6 +327,10 @@ fn prepare_atlas(
         let clip_from_world = view.clip_from_world.unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse());
         frustum_planes(clip_from_world)
     });
+    if let Some(stats) = cull_stats.as_deref() {
+        stats.has_view.store(planes.is_some(), std::sync::atomic::Ordering::SeqCst);
+        stats.total.store(gpu.levels_all.iter().map(|(_, range)| range.len() as u32).sum(), std::sync::atomic::Ordering::SeqCst);
+    }
     let (bytes, levels) = match (gpu.packed.as_ref(), planes) {
         (None, _) => return,
         (Some(packed), Some(planes)) => cull_packed(&packed.bytes, &gpu.levels_all, &planes),
@@ -336,6 +343,9 @@ fn prepare_atlas(
         if !bytes.is_empty() {
             queue.write_buffer(visible, 0, &bytes);
         }
+    }
+    if let Some(stats) = cull_stats.as_deref() {
+        stats.visible.store(levels.iter().map(|(_, range)| range.len() as u32).sum(), std::sync::atomic::Ordering::SeqCst);
     }
     gpu.levels = levels;
 }
@@ -564,14 +574,24 @@ type DrawAtlasShadowWithMaterial = (
 
 pub struct AtlasRenderPlugin;
 
+#[derive(Resource, Clone, Default)]
+pub struct AtlasCullStats {
+    pub has_view: Arc<AtomicBool>,
+    pub total: Arc<AtomicU32>,
+    pub visible: Arc<AtomicU32>,
+}
+
 impl Plugin for AtlasRenderPlugin {
     fn build(&self, app: &mut App) {
+        let cull_stats = AtlasCullStats::default();
+        app.insert_resource(cull_stats.clone());
         if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
             let _ = shaders.insert(ATLAS_SHADER.id(), Shader::from_wgsl(ATLAS_SHADER_SOURCE, ATLAS_SHADER_PATH));
         }
         app.add_systems(Startup, spawn_atlas_draw);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
+            .insert_resource(cull_stats)
             .init_resource::<AtlasFrame>()
             .init_resource::<AtlasGpu>()
             .init_resource::<AtlasPipelines>()
