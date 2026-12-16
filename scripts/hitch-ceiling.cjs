@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('fs');
 const files = process.argv.slice(2);
+const round = (v) => Math.round(v * 100) / 100;
 const rows = [];
 for (const file of files) {
   for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
@@ -21,5 +22,4 @@ for (const file of files) {
     });
   }
 }
-const round = (v) => Math.round(v * 100) / 100;
 process.stdout.write(JSON.stringify(rows, null, 2) + '\n');
