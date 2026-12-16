@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tag=${1:?usage: planet-capture-fast.sh <tag>}
+out=${FAST_OUT:-/workspace/tmp/bevy/next/planet-fast}
+refs=${PLANET_REFS:-/workspace/tmp/bevy/next/planet-match}
+port=${FAST_PORT:-9420}
+pw=${PLAYWRITER_BIN:-/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project}
+mkdir -p "$out"
+: > "$out/summary.txt"
+stamp() { echo "$1 $(date +%s)" >> "$out/summary.txt"; }
+sha=$(git rev-parse HEAD)
+wait_for_artifact() {
+  local deadline=$(( $(date +%s) + ${ARTIFACT_WAIT_S:-2700} ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    run_id=$(gh run list --workflow planet-wasm.yml --branch main --limit 30 --json databaseId,headSha,conclusion -q ".[] | select(.headSha==\"$sha\" and .conclusion==\"success\") | .databaseId" | head -1)
+    if [ -n "$run_id" ]; then echo "$run_id"; return 0; fi
+    sleep 30
+  done
+  return 1
+}
+run_id=$(wait_for_artifact) || { echo "NO_ARTIFACT for $sha" >> "$out/summary.txt"; exit 3; }
+stamp ARTIFACT_READY
+rm -rf web/wasm
+gh run download "$run_id" -n planet-wasm -D web/wasm
+stamp ARTIFACT_DOWNLOADED
+PORT="$port" python3 scripts/serve-wasm.py > "$out/serve-$tag.log" 2>&1 &
+srv=$!
+trap 'kill $srv 2>/dev/null || true' EXIT
+for _ in $(seq 60); do
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/web/wasm/index.html")" = "200" ] && break
+  sleep 1
+done
+stamp CAPTURE_START
+run_gpu() {
+  local gpu=$1 icd=$2 gate=$3
+  local spec="$out/spec-$tag-$gpu.json"
+  python3 - "$spec" "$gpu" "$tag" "$port" "$out" > /dev/null <<'PY'
+import json, sys
+spec, gpu, tag, port, out = sys.argv[1:6]
+runs = []
+for pose in ["high", "low", "shoreline"]:
+    name = f"{tag}-{gpu}-{pose}"
+    runs.append({"url": f"http://127.0.0.1:{port}/web/wasm/index.html?pose={pose}&still=1", "doneAttr": "poseSettled", "shot": f"{out}/shot-{name}.png", "name": name})
+json.dump(runs, open(spec, "w"))
+PY
+  PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium \
+    DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth "$pw" start >/dev/null 2>&1 || true
+  sleep 3
+  timeout 1500 node scripts/gate-session-run.cjs planet-batch "$gate" "$spec" > "$out/batch-$tag-$gpu.txt" 2>&1 || echo "BATCH_FAILED $gpu" >> "$out/summary.txt"
+  grep -c GATE_RUN "$out/batch-$tag-$gpu.txt" | sed "s/^/GATE_RUNS $gpu /" >> "$out/summary.txt"
+}
+run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy
+run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy
+stamp CAPTURE_END
+for gpu in nvidia amd; do for pose in high low shoreline; do
+  shot="$out/shot-$tag-$gpu-$pose.png"
+  if [ -f "$shot" ]; then
+    echo "REGION $tag $gpu $pose $(python3 scripts/planet-regions.py "$shot" "$refs/spoint-m13-$gpu-$pose.png" "$out/regions-$tag-$gpu-$pose.json" 2>&1 | tail -1)" >> "$out/summary.txt"
+  else
+    echo "REGION $tag $gpu $pose MISSING" >> "$out/summary.txt"
+  fi
+done; done
+echo FAST_DONE >> "$out/summary.txt"

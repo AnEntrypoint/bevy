@@ -1,0 +1,39 @@
+name: planet-wasm
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  planet-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      WASM_BINDGEN_VERSION: 0.2.129
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: planet-wasm
+      - name: System libraries for Bevy
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Install wasm-bindgen CLI
+        run: |
+          mkdir -p target/tools-wasm/bin
+          curl -fsSL "https://github.com/rustwasm/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl/wasm-bindgen" target/tools-wasm/bin/
+          target/tools-wasm/bin/wasm-bindgen --version
+      - name: Build the planet viewer wasm
+        run: bash scripts/build-wasm.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: planet-wasm
+          path: web/wasm
+          retention-days: 14

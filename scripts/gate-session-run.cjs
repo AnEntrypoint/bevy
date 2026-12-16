@@ -31,7 +31,15 @@ return 'RESULT ' + (ok ? '${label}_READY' : '${label}_WAIT');
 `;
 
 function planetRun(projectDir, url, doneAttr, shot, name) {
+  return planetOne(session(projectDir), url, doneAttr, shot, name);
+}
+
+function planetBatch(projectDir, runs) {
   const s = session(projectDir);
+  return runs.map((run) => planetOne(s, run.url, run.doneAttr, run.shot, run.name));
+}
+
+function planetOne(s, url, doneAttr, shot, name) {
   exec(s, `
 await context.addInitScript({ content: ${JSON.stringify(probe.RECORDER)} });
 await context.addInitScript({ content: ${JSON.stringify(probe.MARKS)} });
@@ -179,9 +187,14 @@ return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, events: state
   return JSON.parse(summary);
 }
 
-module.exports = { planetRun, spointRun, cameraRun, traceRun };
+module.exports = { planetRun, planetBatch, spointRun, cameraRun, traceRun };
 if (require.main === module) {
   const [mode, projectDir, url, arg, shot, name] = process.argv.slice(2);
+  if (mode === 'planet-batch') {
+    const runs = JSON.parse(require('fs').readFileSync(url, 'utf8'));
+    for (const run of planetBatch(projectDir, runs)) process.stdout.write('GATE_RUN ' + JSON.stringify(run) + '\n');
+    process.exit(0);
+  }
   const out = mode === 'trace' ? traceRun(projectDir, url, Number(arg), name) : mode === 'planet' ? planetRun(projectDir, url, arg, shot, name) : mode === 'camera' ? cameraRun(projectDir, url, name) : spointRun(projectDir, url, Number(arg), shot, name);
   process.stdout.write('GATE_RUN ' + JSON.stringify(out) + '\n');
 }
