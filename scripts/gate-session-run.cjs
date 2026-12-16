@@ -70,11 +70,13 @@ return 'RESULT started';
   }
   phase('app-ready');
   exec(s, `await state.page.evaluate(${JSON.stringify('(' + probe.INSTALL + ')()')}); return 'RESULT installed';`);
-  while (step++ < 400 && live()) {
+  const fixedSeconds = doneAttr.startsWith('fixed:') ? Number(doneAttr.slice(6)) : 0;
+  while (!fixedSeconds && step++ < 400 && live()) {
     const r = exec(s, poll(`() => document.getElementById('app-status')?.dataset[${JSON.stringify(doneAttr)}] === 'true'`, 'DONE'));
     if (r.includes('DONE_READY')) break;
   }
   exec(s, `await state.page.evaluate(() => { window.__idleTs = []; const f = t => { window.__idleTs.push(t); if (window.__idleTs.length < 200000) requestAnimationFrame(f); }; requestAnimationFrame(f); }); return 'RESULT collecting';`);
+  for (let i = 0; i < Math.ceil(fixedSeconds / 7.5); i++) exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT waited';`);
   phase('settled');
   exec(s, `await new Promise(r => setTimeout(r, 9000)); return 'RESULT held';`);
   phase('held');
