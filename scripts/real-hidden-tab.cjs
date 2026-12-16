@@ -74,7 +74,7 @@ async function tabTrial(srv, relayUrl, token) {
     ]);
     await joiner.waitForLoadState('load', { timeout: 120000 });
     await host.evaluate((t) => { document.title = 'HOSTWIN-' + t; }, token);
-    const windows = xdo(['search', '--name', 'HOSTWIN-' + token]).split('\n').filter(Boolean);
+    const windows = (() => { try { return xdo(['search', '--name', 'WINDOWS-' + token]).split('\n').filter(Boolean); } catch { return []; } })();
     const connected = await connect(host, joiner);
     const before = await visibility(host);
     await joiner.bringToFront();
