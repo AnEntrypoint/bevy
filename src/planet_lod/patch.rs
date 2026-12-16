@@ -28,12 +28,6 @@ pub struct PatchMesh {
     pub max_elevation: f32,
 }
 
-struct Corner {
-    dir: DVec3,
-    height: f64,
-    normal: DVec3,
-    climate: [f32; 2],
-}
 
 #[derive(Clone, Copy)]
 struct Probe {
@@ -101,16 +95,6 @@ fn probe(planet: &Planet, radius: f64, key: NodeKey, index: usize) -> Probe {
     Probe { dir, height: height_at(planet, radius, dir) }
 }
 
-fn corner(source: &HpfFaces, radius: f64, probes: &[Probe], x: usize, y: usize) -> Corner {
-    let n = y * CORNERS + x;
-    let here = probes[n];
-    let along_u = if x + 1 < CORNERS { probes[n + 1] } else { probes[CORNER_COUNT + y] };
-    let along_v = if y + 1 < CORNERS { probes[n + CORNERS] } else { probes[CORNER_COUNT + CORNERS + x] };
-    let position = |sample: Probe| sample.dir * (radius + sample.height);
-    let facing = (position(along_u) - position(here)).cross(position(along_v) - position(here)).normalize();
-    let normal = if facing.dot(here.dir) < 0.0 { -facing } else { facing };
-    Corner { dir: here.dir, height: here.height, normal, climate: climate_at(source, here.dir) }
-}
 
 fn to_f32(v: DVec3) -> [f32; 3] {
     [v.x as f32, v.y as f32, v.z as f32]
@@ -135,26 +119,59 @@ pub async fn build_patch_sliced(planet: &Planet, source: &HpfFaces, config: &Qua
     assemble(planet, source, config, key, &probes)
 }
 
+#[derive(Clone, Copy)]
+struct Shape {
+    dir: DVec3,
+    height: f64,
+    normal: DVec3,
+}
+
+fn shape(probes: &[Probe], radius: f64, x: usize, y: usize) -> Shape {
+    let n = y * CORNERS + x;
+    let here = probes[n];
+    let along_u = if x + 1 < CORNERS { probes[n + 1] } else { probes[CORNER_COUNT + y] };
+    let along_v = if y + 1 < CORNERS { probes[n + CORNERS] } else { probes[CORNER_COUNT + CORNERS + x] };
+    let position = |sample: Probe| sample.dir * (radius + sample.height);
+    let facing = (position(along_u) - position(here)).cross(position(along_v) - position(here)).normalize();
+    let normal = if facing.dot(here.dir) < 0.0 { -facing } else { facing };
+    Shape { dir: here.dir, height: here.height, normal }
+}
+
+fn corner_index(x: usize, y: usize) -> usize {
+    y.saturating_sub(1).min(GRID_CELLS) * CORNERS + x.saturating_sub(1).min(GRID_CELLS)
+}
+
+fn vertices(origin: DVec3, radius: f64, drop: f64, shapes: &[Shape]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    let mut positions = Vec::with_capacity(SIDE * SIDE);
+    let mut normals = Vec::with_capacity(SIDE * SIDE);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let s = shapes[corner_index(x, y)];
+            let skirt = if is_ring(x) || is_ring(y) { drop } else { 0.0 };
+            positions.push(to_f32(s.dir * (radius + s.height - skirt) - origin));
+            normals.push(to_f32(s.normal));
+        }
+    }
+    (positions, normals)
+}
+
 fn assemble(planet: &Planet, source: &HpfFaces, config: &QuadtreeConfig, key: NodeKey, probes: &[Probe]) -> PatchMesh {
     let radius = config.radius;
     let origin = key.centre_dir() * radius;
     let drop = skirt_drop(key.size_m(radius), planet.relief(radius));
-    let corners: Vec<Corner> = (0..CORNER_COUNT).map(|n| corner(source, radius, probes, n % CORNERS, n / CORNERS)).collect();
-    let mut positions = Vec::with_capacity(SIDE * SIDE);
-    let mut normals = Vec::with_capacity(SIDE * SIDE);
+    let shapes: Vec<Shape> = (0..CORNER_COUNT).map(|n| shape(probes, radius, n % CORNERS, n / CORNERS)).collect();
+    let corner_climate: Vec<[f32; 2]> = shapes.iter().map(|s| climate_at(source, s.dir)).collect();
+    let (positions, normals) = vertices(origin, radius, drop, &shapes);
     let mut climate = Vec::with_capacity(SIDE * SIDE);
     let mut height = Vec::with_capacity(SIDE * SIDE);
     for y in 0..SIDE {
         for x in 0..SIDE {
-            let c = &corners[y.saturating_sub(1).min(GRID_CELLS) * CORNERS + x.saturating_sub(1).min(GRID_CELLS)];
-            let skirt = if is_ring(x) || is_ring(y) { drop } else { 0.0 };
-            positions.push(to_f32(c.dir * (radius + c.height - skirt) - origin));
-            normals.push(to_f32(c.normal));
-            climate.push(c.climate);
-            height.push(c.height as f32);
+            let index = corner_index(x, y);
+            climate.push(corner_climate[index]);
+            height.push(shapes[index].height as f32);
         }
     }
-    let heights = corners.iter().map(|c| c.height);
+    let heights = shapes.iter().map(|s| s.height);
     PatchMesh {
         origin,
         positions,
@@ -165,6 +182,17 @@ fn assemble(planet: &Planet, source: &HpfFaces, config: &QuadtreeConfig, key: No
         min_elevation: heights.clone().fold(f64::INFINITY, f64::min) as f32,
         max_elevation: heights.fold(f64::NEG_INFINITY, f64::max) as f32,
     }
+}
+
+pub fn vertices_from_heights(key: NodeKey, radius: f64, relief: f64, heights: &[f64]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    let probes: Vec<Probe> = (0..PROBES)
+        .map(|index| {
+            let (u, v) = probe_coordinates(index);
+            Probe { dir: key.dir(u, v), height: heights[index] }
+        })
+        .collect();
+    let shapes: Vec<Shape> = (0..CORNER_COUNT).map(|n| shape(&probes, radius, n % CORNERS, n / CORNERS)).collect();
+    vertices(key.centre_dir() * radius, radius, skirt_drop(key.size_m(radius), relief), &shapes)
 }
 
 #[cfg(test)]
@@ -221,6 +249,30 @@ mod tests {
         assert_eq!(mesh.height.len(), 144);
         assert_eq!(mesh.indices.len() / 3, 242);
         assert!(mesh.indices.iter().all(|&i| (i as usize) < mesh.positions.len()));
+    }
+
+    #[test]
+    fn atlas_heights_rebuild_the_built_positions_and_normals() {
+        let fixture = parse(FIXTURE);
+        for case in cases(&fixture, "cases") {
+            let radius = case["radius"].as_f64().unwrap();
+            let planet = planet_of(radius);
+            let key = key_of(case);
+            let built = build_patch(&planet, baked(), &QuadtreeConfig::reference(radius, 1080.0, FRAC_PI_3), key);
+            let heights: Vec<f64> = (0..PROBES).map(|index| probe(&planet, radius, key, index).height).collect();
+            let (positions, normals) = vertices_from_heights(key, radius, planet.relief(radius), &heights);
+            assert_eq!(positions.len(), built.positions.len());
+            for (n, (got, want)) in positions.iter().zip(&built.positions).enumerate() {
+                for axis in 0..3 {
+                    close(f64::from(got[axis]), f64::from(want[axis]), POSITION_FLOOR_M, &format!("position {n} axis {axis}"));
+                }
+            }
+            for (n, (got, want)) in normals.iter().zip(&built.normals).enumerate() {
+                for axis in 0..3 {
+                    close(f64::from(got[axis]), f64::from(want[axis]), NORMAL_TOLERANCE, &format!("normal {n} axis {axis}"));
+                }
+            }
+        }
     }
 
     #[test]
