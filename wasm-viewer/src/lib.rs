@@ -220,8 +220,19 @@ fn drive_pose(world: &mut World) {
 fn drive_pose_inner(world: &mut World) {
     let frame_index = FRAME_INDEX.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let dt_ms = world.resource::<Time>().delta_secs_f64() * 1000.0;
+    let sections_now = crate::frame_clock::totals_ms();
+    let sched_now: [f64; 5] = std::array::from_fn(|i| SCHED_MICROS[i].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0);
+    let (sections_delta, sched_delta) = {
+        let mut prev_sections = PREV_SECTIONS.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut prev_sched = PREV_SCHED.lock().unwrap_or_else(|poison| poison.into_inner());
+        let sections_delta: Vec<f64> = (0..sections_now.len()).map(|i| (sections_now[i] - prev_sections.get(i).copied().unwrap_or(0.0)).max(0.0)).collect();
+        let sched_delta: [f64; 5] = std::array::from_fn(|i| if sched_now[i] >= prev_sched[i] { sched_now[i] - prev_sched[i] } else { sched_now[i] });
+        *prev_sections = sections_now.to_vec();
+        *prev_sched = sched_now;
+        (sections_delta, sched_delta)
+    };
     if dt_ms > 40.0 && frame_index > 1 {
-        record_spike(world, dt_ms);
+        record_spike(world, dt_ms, &sections_delta, &sched_delta);
     }
     mark_startup(1);
     if query_value("albedo").as_deref() == Some("white") {
@@ -298,6 +309,7 @@ fn drive_pose_inner(world: &mut World) {
         publish_status_attribute("data-frame-update", &crate::frame_clock::update_and_count_report(60.0));
         publish_status_attribute("data-startup", &startup_report());
         publish_status_attribute("data-sched", &sched_report(60.0));
+        publish_status_attribute("data-veg", &veg_entries_report(world));
         publish_status_attribute("data-spikes", &spikes_report());
     }
     publish_status_attribute("data-tree-bake", &world.resource::<TreesWitness>().bake_state.lock().unwrap());
@@ -899,20 +911,34 @@ fn sched_report(frames: f64) -> String {
     format!("{{{}}}", parts.join(","))
 }
 
-fn record_spike(world: &World, dt_ms: f64) {
+fn record_spike(world: &World, dt_ms: f64, sections: &[f64], sched: &[f64; 5]) {
     let frame = FRAME_INDEX.load(std::sync::atomic::Ordering::Relaxed);
     let lod = world.resource::<PlanetLodStats>();
     let veg = world.resource::<VegStreamStats>();
     let draws = world.resource::<SharedFrameStats>().snapshot().main.draws;
+    let named: Vec<String> = (0..sections.len()).filter(|&i| sections[i] > 0.005).map(|i| format!("\"{}\":{:.3}", crate::frame_clock::NAMES[i], sections[i])).collect();
+    let sched_named: Vec<String> = (0..5).map(|i| format!("\"{}\":{:.3}", SCHED_NAMES[i], sched[i])).collect();
     let entry = format!(
-        "{{\"frame\":{},\"atMs\":{:.0},\"dtMs\":{:.1},\"lodSpawnedThisFrame\":{},\"lodTasksInFlight\":{},\"vegTasksInFlight\":{},\"vegQueued\":{:?},\"mainDraws\":{}}}",
-        frame, js_sys::Date::now(), dt_ms, lod.spawned_this_frame, lod.tasks_in_flight, veg.tasks_in_flight, veg.queued_chunks, draws
+        "{{\"frame\":{},\"atMs\":{:.0},\"dtMs\":{:.1},\"lodSpawnedThisFrame\":{},\"lodTasksInFlight\":{},\"vegTasksInFlight\":{},\"vegQueued\":{:?},\"mainDraws\":{},\"sectionsMs\":{{{}}},\"schedMs\":{{{}}}}}",
+        frame, js_sys::Date::now(), dt_ms, lod.spawned_this_frame, lod.tasks_in_flight, veg.tasks_in_flight, veg.queued_chunks, draws, named.join(","), sched_named.join(",")
     );
     if let Ok(mut spikes) = SPIKES.lock() {
         if spikes.len() < 32 {
             spikes.push(entry);
         }
     }
+}
+
+static PREV_SECTIONS: std::sync::Mutex<Vec<f64>> = std::sync::Mutex::new(Vec::new());
+static PREV_SCHED: std::sync::Mutex<[f64; 5]> = std::sync::Mutex::new([0.0; 5]);
+
+fn veg_entries_report(world: &World) -> String {
+    let entries = world.get_resource::<crate::planet_veg::gpu::cull::VegWitness>().map(|witness| {
+        let kinds = ["tree", "rock", "grass"];
+        kinds.iter().enumerate().map(|(i, name)| format!("\"{}\":{}", name, witness.entries[i].load(std::sync::atomic::Ordering::SeqCst))).collect::<Vec<_>>().join(",")
+    }).unwrap_or_default();
+    let instances = world.get_resource::<crate::planet_veg::gpu::store::VegFrame>().map(|frame| format!("{:?}", frame.instance_counts)).unwrap_or_else(|| "null".to_string());
+    format!("{{{},\"instances\":{}}}", entries, instances)
 }
 
 fn spikes_report() -> String {

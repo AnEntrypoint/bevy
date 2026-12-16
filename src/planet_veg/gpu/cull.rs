@@ -211,6 +211,7 @@ impl CullStats {
 pub struct VegWitness {
     pub dispatches: Arc<AtomicU32>,
     pub draws: Arc<AtomicU32>,
+    pub entries: [Arc<AtomicU32>; 3],
     pub stats: Arc<Mutex<Option<CullStats>>>,
     pub view: Arc<Mutex<Option<CullView>>>,
     pub readback: Arc<AtomicBool>,

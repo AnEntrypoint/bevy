@@ -87,6 +87,8 @@ return 'RESULT started';
     process.stderr.write('PLANET-WINDOW ' + name + ' ' + (Date.now() - started) + 'ms ' + planetInFlight + '\n');
     const updateWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-frame-update') : null; return v || 'none'; });`);
     process.stderr.write('UPDATE-WINDOW ' + name + ' ' + (Date.now() - started) + 'ms ' + updateWin + '\n');
+    const vegWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-veg') : null; return v || 'none'; });`);
+    process.stderr.write('VEG-WINDOW ' + name + ' ' + vegWin + '\n');
     const schedWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-sched') : null; return v || 'none'; });`);
     process.stderr.write('SCHED-WINDOW ' + name + ' ' + schedWin + '\n');
     const spikesWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-spikes') : null; return v || 'none'; });`);

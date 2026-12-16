@@ -362,4 +362,8 @@ pub fn render_vegetation(
         issued += 1;
     }
     witness.draws.store(issued, Ordering::SeqCst);
+    for kind in VegKind::ALL {
+        let queued = draws.0.iter().filter(|draw| draw.kind == kind).count();
+        witness.entries[kind.index()].store(queued as u32, Ordering::SeqCst);
+    }
 }
