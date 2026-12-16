@@ -3,8 +3,8 @@ const { spawnSync } = require('child_process');
 const probe = require('./wasm-frame-probe.cjs');
 const pw = '/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project';
 
-function sh(args, env, input) {
-  return spawnSync(args[0], args.slice(1), { env, encoding: 'utf8', timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
+function sh(args, env, timeout = 120000) {
+  return spawnSync(args[0], args.slice(1), { env, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 });
 }
 
 function session(projectDir) {
@@ -18,7 +18,7 @@ function session(projectDir) {
 let lastRaw = '';
 
 function exec(s, code) {
-  const r = sh(['playwriter', '-s', s.id, '-e', code], s.env);
+  const r = sh(['playwriter', '-s', s.id, '-e', code], s.env, Number(process.env.EXEC_TIMEOUT_MS || 60000));
   const out = (r.stdout || '') + (r.stderr || '');
   lastRaw = out.slice(-2000);
   const line = out.split('\n').find(l => l.includes('RESULT ')) || '';
@@ -43,6 +43,8 @@ function planetBatch(projectDir, runs) {
 }
 
 function planetOne(s, url, doneAttr, shot, name) {
+  const deadline = Date.now() + Number(process.env.POSE_DEADLINE_MS || 150000);
+  const live = () => Date.now() < deadline;
   exec(s, `
 await context.addInitScript({ content: ${JSON.stringify(probe.RECORDER)} });
 await context.addInitScript({ content: ${JSON.stringify(probe.MARKS)} });
@@ -53,11 +55,11 @@ state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 1200
 return 'RESULT started';
 `);
   let step = 0;
-  while (step++ < 200) {
+  while (step++ < 200 && live()) {
     const r = exec(s, poll("() => document.getElementById('app-status')?.dataset.appReady === 'true'", 'APP'));
     if (r.includes('APP_READY')) break;
   }
-  for (let fit = 0; fit < 6; fit++) {
+  for (let fit = 0; fit < 6 && live(); fit++) {
     const cur = exec(s, `const d = await state.page.evaluate(() => { const c = document.querySelector('canvas'); if (!c) return null; const b = c.getBoundingClientRect(); return { w: b.width, h: b.height, vh: window.innerHeight }; }); return 'RESULT ' + JSON.stringify(d);`);
     const d = cur.startsWith('null') || cur === 'null' ? null : JSON.parse(cur);
     if (!d || Math.abs(d.h - 540) < 1) break;
@@ -65,14 +67,14 @@ return 'RESULT started';
     exec(s, `await new Promise(r => setTimeout(r, 1500)); return 'RESULT settled';`);
   }
   exec(s, `await state.page.evaluate(${JSON.stringify('(' + probe.INSTALL + ')()')}); return 'RESULT installed';`);
-  while (step++ < 400) {
+  while (step++ < 400 && live()) {
     const r = exec(s, poll(`() => document.getElementById('app-status')?.dataset[${JSON.stringify(doneAttr)}] === 'true'`, 'DONE'));
     if (r.includes('DONE_READY')) break;
   }
   exec(s, `await state.page.evaluate(() => { window.__idleTs = []; const f = t => { window.__idleTs.push(t); if (window.__idleTs.length < 200000) requestAnimationFrame(f); }; requestAnimationFrame(f); }); return 'RESULT collecting';`);
   exec(s, `await new Promise(r => setTimeout(r, 9000)); return 'RESULT held';`);
   let res = 'RESULT_TIMEOUT';
-  for (let t = 0; t < 30 && res === 'RESULT_TIMEOUT'; t++) res = exec(s, `
+  for (let t = 0; t < 30 && res === 'RESULT_TIMEOUT' && live(); t++) res = exec(s, `
 const stats = await state.page.evaluate(${JSON.stringify('(' + probe.STATS + ')()')});
 const gaps = await state.page.evaluate(${JSON.stringify('(' + probe.GAPS + ')()')});
 const adapter = await state.page.evaluate(async () => { const a = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); const i = a && a.info ? a.info : {}; return { vendor: i.vendor || '', architecture: i.architecture || '', device: i.device || '' }; }).catch(e => ({ error: e.message }));
@@ -81,7 +83,7 @@ const idle = await state.page.evaluate(() => { const raf = (window.__idleTs || [
 return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, idle, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
 `);
   exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
-  if (res === 'RESULT_TIMEOUT') return { name, error: 'RESULT_TIMEOUT', raw: lastRaw.slice(-800) };
+  if (res === 'RESULT_TIMEOUT') return { name, error: live() ? 'RESULT_TIMEOUT' : 'POSE_DEADLINE', raw: lastRaw.slice(-800) };
   return JSON.parse(res);
 }
 
@@ -196,7 +198,8 @@ if (require.main === module) {
   const [mode, projectDir, url, arg, shot, name] = process.argv.slice(2);
   if (mode === 'planet-batch') {
     const runs = JSON.parse(require('fs').readFileSync(url, 'utf8'));
-    for (const run of planetBatch(projectDir, runs)) process.stdout.write('GATE_RUN ' + JSON.stringify(run) + '\n');
+    const batchSession = session(projectDir);
+    for (const run of runs) process.stdout.write('GATE_RUN ' + JSON.stringify(planetOne(batchSession, run.url, run.doneAttr, run.shot, run.name)) + '\n');
     process.exit(0);
   }
   const out = mode === 'trace' ? traceRun(projectDir, url, Number(arg), name) : mode === 'planet' ? planetRun(projectDir, url, arg, shot, name) : mode === 'camera' ? cameraRun(projectDir, url, name) : spointRun(projectDir, url, Number(arg), shot, name);
