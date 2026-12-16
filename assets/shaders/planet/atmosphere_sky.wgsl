@@ -6,7 +6,7 @@ struct SkyFrame {
   cam_atm: vec3<f32>,
   aces: f32,
   sun_dir: vec3<f32>,
-  pad: f32,
+  cam_excess: f32,
 }
 
 @group(0) @binding(0) var<uniform> sky: SkyFrame;
@@ -48,11 +48,15 @@ fn sky_radiance(ndc: vec2<f32>) -> vec3<f32> {
     camera = cam_in + ray * dt_in;
   }
   let r = length(camera);
-  let mu = dot(camera, ray) / r;
-  let mu_tangent = -sqrt(max(1.0 - ATM_BOTTOM2 / (r * r), 0.0));
+  let dr = dot(camera, ray);
+  let mu = dr / r;
+  let moved = r_in > ATM_TOP && dt_in > 0.0;
+  let excess = select(sky.cam_excess, r * r - ATM_BOTTOM2, moved);
+  let mu_tangent = -sqrt(max(excess, 0.0)) / r;
   let w_sky = smoothstep(mu_tangent - ATM_HORIZON_BLEND_MU, mu_tangent + ATM_HORIZON_BLEND_MU, mu);
   let d_top = atm_dist_to_top(r, mu);
-  let d_end = mix(max(atm_dist_to_ground_continuous(r, mu), 1e-3), d_top, w_sky);
+  let d_ground = -dr - sqrt(max(dr * dr - excess, 0.0));
+  let d_end = mix(max(d_ground, 1e-3), d_top, w_sky);
   let marched = atm_march_steps(camera, ray, sun, d_end, SKY_MARCH_STEPS);
   let sky_visible = d_top > 0.0 && (r_in <= ATM_TOP || dt_in >= 0.0);
   var radiance_base = vec3<f32>(0.0);

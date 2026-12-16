@@ -123,7 +123,7 @@ pub struct SkyFrame {
     pub cam_atm: Vec3,
     pub aces: f32,
     pub sun_dir: Vec3,
-    pub pad: f32,
+    pub cam_excess: f32,
 }
 
 pub fn sky_frame(world_from_view: &GlobalTransform, clip_from_view: Mat4, planet: &SkyPlanet, sun: &SkySun, config: &SkyConfig) -> SkyFrame {
@@ -136,8 +136,13 @@ pub fn sky_frame(world_from_view: &GlobalTransform, clip_from_view: Mat4, planet
         cam_atm: from_centre * (ATMOSPHERE.bottom as f32 / planet.radius),
         aces: f32::from(config.aces),
         sun_dir: sun.0.normalize_or(Vec3::Y),
-        pad: 0.0,
+        cam_excess: camera_excess(from_centre, planet.radius),
     }
+}
+
+fn camera_excess(from_centre: Vec3, radius: f32) -> f32 {
+    let altitude_km = (from_centre.as_dvec3().length() - f64::from(radius)) / 1000.0;
+    (altitude_km * (2.0 * ATMOSPHERE.bottom + altitude_km)) as f32
 }
 
 #[derive(Resource)]

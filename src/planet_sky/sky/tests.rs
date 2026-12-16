@@ -533,19 +533,25 @@ fn the_gpu_sky_radiance_equals_the_cpu_twin_before_the_display_curve_at_ground_h
     for (name, frame) in poses {
         let config = SkyConfig { view: SkyView::ProbeRadiance, ..SkyConfig::default() };
         let image = render_with(&frame, Setup { config, format: TextureFormat::Rgba32Float, hdr: true, ..Setup::default() });
-        let (mut outside, mut near_sun) = (0, 0);
+        let (mut outside, mut near_sun) = (Vec::new(), 0usize);
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
                 let expected = sky_radiance(lut, &frame, x, y);
                 let got = probe_values(&image, x, y);
-                let off = (0..3).any(|c| (got[c] - [expected.x, expected.y, expected.z][c]).abs() > RADIUS_TOLERANCE_RELATIVE * [expected.x, expected.y, expected.z][c].abs() + RADIUS_TOLERANCE_ABSOLUTE);
+                let expected = [expected.x, expected.y, expected.z];
+                let off = (0..3).any(|c| (got[c] - expected[c]).abs() > RADIUS_TOLERANCE_RELATIVE * expected[c].abs() + RADIUS_TOLERANCE_ABSOLUTE);
                 let by_the_sun = frame.pixel_ray(x, y).dot(frame.sun_to) > SUN_NEIGHBOURHOOD_COS;
-                outside += usize::from(off && !by_the_sun);
+                if off && !by_the_sun {
+                    outside.push((x, y, frame.pixel_ray(x, y).y, expected, [got[0], got[1], got[2]]));
+                }
                 near_sun += usize::from(off && by_the_sun);
             }
         }
-        eprintln!("{name}: {outside} pixels outside the radiance tolerance, {near_sun} of them by the sun");
-        assert!(outside as f64 <= RADIANCE_OUTSIDE_SHARE_MAX * f64::from(WIDTH * HEIGHT), "{name}: {outside} pixels outside the radiance tolerance");
+        for failure in outside.iter().take(12) {
+            eprintln!("{name}: pixel ({}, {}) ray.y {:.6} expected {:?} got {:?}", failure.0, failure.1, failure.2, failure.3, failure.4);
+        }
+        eprintln!("{name}: {} pixels outside the radiance tolerance, {near_sun} of them by the sun", outside.len());
+        assert!(outside.is_empty(), "{name}: {} pixels outside the radiance tolerance", outside.len());
         assert!(near_sun <= SUN_EDGE_PIXELS_MAX, "{name}: {near_sun} pixels by the sun outside the radiance tolerance");
     }
 }
