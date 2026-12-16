@@ -1,0 +1,51 @@
+name: witnesses
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: witnesses-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  browser-witnesses:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      WASM_BINDGEN_VERSION: 0.2.129
+      GAME_PROFILE: release
+      CHROMIUM: /usr/bin/google-chrome
+      RELAY_PORT: "9990"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: witnesses
+      - name: System libraries for Bevy
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Install wasm-bindgen CLI
+        run: |
+          mkdir -p target/tools-wasm/bin
+          curl -fsSL "https://github.com/rustwasm/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl/wasm-bindgen" target/tools-wasm/bin/
+          target/tools-wasm/bin/wasm-bindgen --version
+      - name: Install witness dependencies
+        run: npm ci
+      - name: Build the game
+        env:
+          RTS_OUT: ${{ runner.temp }}/game-witness
+        run: bash scripts/game-wasm-build.sh
+      - name: Relay peer-open witness (run 7)
+        run: node scripts/relay-peer-open-witness.cjs
+      - name: Live buy witness
+        env:
+          HEARTBEAT_LIMIT_S: "1500"
+        run: node scripts/live-buy-witness.cjs

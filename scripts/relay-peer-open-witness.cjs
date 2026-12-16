@@ -2,7 +2,7 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const WebSocket = require('ws');
-const { chromium } = require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
+const { chromium } = (() => { try { return require('playwright-core'); } catch { return require(process.env.PLAYWRIGHT); } })();
 const { serve } = require('./static-serve.cjs');
 
 const repo = path.join(__dirname, '..');
@@ -40,7 +40,7 @@ proxy.on('connection', (client) => {
   const relay = spawn(process.execPath, [path.join(__dirname, 'nostr-relay.cjs'), String(relayPort)], { stdio: ['ignore', 'pipe', 'pipe'] });
   await new Promise((r) => setTimeout(r, 1500));
   const srv = await serve(repo);
-  const browser = await chromium.launch({ executablePath: '/data/cache/bin/chromium', headless: true, args: ['--no-proxy-server', '--no-sandbox'] });
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, headless: true, args: ['--no-proxy-server', '--no-sandbox'] });
   const context = await browser.newContext();
   const room = 'race-' + Date.now();
   const q = '&relay=' + encodeURIComponent('ws://127.0.0.1:' + proxyPort) + '&room=' + room;
