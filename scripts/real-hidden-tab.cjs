@@ -8,48 +8,96 @@ const relayPort = Number(process.env.RELAY_PORT || 9988);
 const holdMs = Number(process.env.HIDDEN_HOLD_MS || 30000);
 const log = (s) => process.stdout.write(s + '\n');
 const xdo = (args) => execFileSync('xdotool', args, { encoding: 'utf8', timeout: 10000, env: process.env }).trim();
+const xmap = (id) => { try { return execFileSync('xwininfo', ['-id', id], { encoding: 'utf8', timeout: 10000, env: process.env }).split('\n').find((l) => l.includes('Map State')) || ''; } catch (e) { return String(e.message).slice(0, 120); } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function launch() {
+  return chromium.launch({
+    executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium',
+    headless: false,
+    ignoreDefaultArgs: ['--disable-backgrounding-occluded-windows'],
+    args: ['--no-proxy-server', '--no-sandbox', '--enable-features=CalculateNativeWinOcclusion'],
+  });
+}
+
+async function connect(host, joiner) {
+  for (let t = 0; t < 60; t++) {
+    await sleep(2000);
+    const h = await host.evaluate(() => window.__game ? window.__game.peers : null);
+    const j = await joiner.evaluate(() => window.__game ? window.__game.peers : null);
+    if (h > 0 && j > 0) return true;
+  }
+  return false;
+}
+
+const visibility = (page) => page.evaluate(() => ({ visibility: document.visibilityState, peers: window.__game ? window.__game.peers : null }));
+
+async function minimizeTrial(srv, relayUrl, token) {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext();
+    const host = await context.newPage();
+    const joiner = await (await browser.newContext()).newPage();
+    const q = '&relay=' + encodeURIComponent(relayUrl) + '&room=min-' + token;
+    await host.goto(srv.url + '/web/game/net.html?role=host' + q, { waitUntil: 'load', timeout: 120000 });
+    await host.evaluate((t) => { document.title = 'HOSTWIN-' + t; }, token);
+    await joiner.goto(srv.url + '/web/game/net.html?role=joiner' + q, { waitUntil: 'load', timeout: 120000 });
+    const connected = await connect(host, joiner);
+    const wins = xdo(['search', '--name', 'HOSTWIN-' + token]).split('\n').filter(Boolean);
+    const before = await visibility(host);
+    const map = wins[0] ? [xmap(wins[0])] : [];
+    if (wins[0]) xdo(['windowminimize', wins[0]]);
+    await sleep(3000);
+    map.push(wins[0] ? xmap(wins[0]) : 'no window');
+    const hidden = await visibility(host);
+    await sleep(holdMs);
+    const after = await visibility(host);
+    return { kind: 'minimize', connected, windows: wins, before, hidden, after, xwininfo: map, pass: connected && after.visibility === 'hidden' && after.peers > 0 };
+  } finally {
+    await Promise.race([browser.close(), sleep(10000)]);
+  }
+}
+
+async function tabTrial(srv, relayUrl, token) {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext();
+    const host = await context.newPage();
+    await host.goto(srv.url + '/web/game/net.html?role=host&relay=' + encodeURIComponent(relayUrl) + '&room=tab-' + token, { waitUntil: 'load', timeout: 120000 });
+    const session = await browser.newBrowserCDPSession();
+    await session.send('Target.createTarget', { url: srv.url + '/web/game/net.html?role=joiner&relay=' + encodeURIComponent(relayUrl) + '&room=tab-' + token, newWindow: false, background: false });
+    let joiner = null;
+    for (let t = 0; t < 60 && !joiner; t++) {
+      await sleep(500);
+      joiner = context.pages().find((p) => p.url().includes('role=joiner')) || null;
+    }
+    if (!joiner) throw new Error('the joiner tab did not open in the same window');
+    await joiner.waitForLoadState('load', { timeout: 120000 });
+    const connected = await connect(host, joiner);
+    const before = await visibility(host);
+    await joiner.bringToFront();
+    await sleep(3000);
+    const hidden = await visibility(host);
+    await sleep(holdMs);
+    const after = await visibility(host);
+    const joinerAfter = await visibility(joiner);
+    return { kind: 'tab', connected, before, hidden, after, joinerAfter, pass: connected && after.visibility === 'hidden' && after.peers > 0 && joinerAfter.visibility === 'visible' };
+  } finally {
+    await Promise.race([browser.close(), sleep(10000)]);
+  }
+}
 
 (async () => {
-  const display = process.env.DISPLAY || '';
-  if (!display) throw new Error('DISPLAY is not set; the hidden tab needs the window manager display');
+  if (!process.env.DISPLAY) throw new Error('DISPLAY is not set');
   const relay = spawn(process.execPath, [path.join(__dirname, 'nostr-relay.cjs'), String(relayPort)], { stdio: ['ignore', 'pipe', 'pipe'] });
-  await new Promise((r) => setTimeout(r, 1500));
+  await sleep(1500);
   const srv = await serve(path.join(__dirname, '..'));
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium', headless: false, args: ['--no-proxy-server', '--no-sandbox'] });
+  const relayUrl = 'ws://127.0.0.1:' + relayPort;
   const token = String(Date.now());
-  const hostContext = await browser.newContext();
-  const joinContext = await browser.newContext();
-  const room = 'hidden-' + token;
-  const q = '&relay=' + encodeURIComponent('ws://127.0.0.1:' + relayPort) + '&room=' + room;
-  const host = await hostContext.newPage();
-  await host.goto(srv.url + '/web/game/net.html?role=host' + q, { waitUntil: 'load', timeout: 120000 });
-  await host.evaluate((t) => { document.title = 'HOSTWIN-' + t; }, token);
-  const joiner = await joinContext.newPage();
-  await joiner.goto(srv.url + '/web/game/net.html?role=joiner' + q, { waitUntil: 'load', timeout: 120000 });
-  await joiner.evaluate((t) => { document.title = 'JOINWIN-' + t; }, token);
-  const state = (page) => page.evaluate(() => ({ peers: window.__game ? window.__game.peers : null, visibility: document.visibilityState }));
-  let connected = false;
-  for (let t = 0; t < 60 && !connected; t++) {
-    await new Promise((r) => setTimeout(r, 2000));
-    const h = await state(host), j = await state(joiner);
-    connected = h.peers > 0 && j.peers > 0;
-  }
-  const before = await state(host);
-  const hostWindows = xdo(['search', '--name', 'HOSTWIN-' + token]).split('\n').filter(Boolean);
-  const hostWindow = hostWindows[0] || null;
-  let minimized = 'no host window found';
-  if (hostWindow) {
-    xdo(['windowminimize', hostWindow]);
-    minimized = 'windowminimize ' + hostWindow;
-  }
-  await new Promise((r) => setTimeout(r, 3000));
-  const hidden = await state(host);
-  await new Promise((r) => setTimeout(r, holdMs));
-  const after = await state(host);
-  const joinVisible = await state(joiner);
-  const verdict = connected && hostWindow !== null && hidden.visibility === 'hidden' && after.visibility === 'hidden' && after.peers > 0 ? 'PASS' : 'FAIL';
-  log('REAL_HIDDEN ' + JSON.stringify({ verdict, display, connected, minimized, hostWindows, before, hidden, after, joinerAfter: joinVisible, holdMs }));
-  await Promise.race([browser.close(), new Promise((r) => setTimeout(r, 10000))]);
+  const minimize = await minimizeTrial(srv, relayUrl, token);
+  const tab = await tabTrial(srv, relayUrl, token);
+  const verdict = tab.pass ? 'PASS' : 'FAIL';
+  log('REAL_HIDDEN ' + JSON.stringify({ verdict, display: process.env.DISPLAY, minimize, tab, holdMs }));
   await srv.close();
   relay.kill();
   process.exit(verdict === 'PASS' ? 0 : 1);

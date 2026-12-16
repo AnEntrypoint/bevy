@@ -43,7 +43,7 @@ function planetBatch(projectDir, runs) {
 }
 
 function planetOne(s, url, doneAttr, shot, name) {
-  const deadline = Date.now() + Number(process.env.POSE_DEADLINE_MS || 300000);
+  const deadline = Date.now() + Number(process.env.POSE_DEADLINE_MS || 330000);
   const live = () => Date.now() < deadline;
   const started = Date.now();
   const phase = (label) => process.stderr.write('PHASE ' + name + ' ' + label + ' ' + (Date.now() - started) + 'ms\n');

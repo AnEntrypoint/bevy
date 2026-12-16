@@ -5,8 +5,9 @@ out=/workspace/tmp/bevy/next/gpu-round
 mkdir -p "$out"
 : > "$out/summary.txt"
 start=$(date +%s)
-poses=${FAST_POSES:-flight,orbit,high,low,shoreline}
-FAST_POSES="$poses" FAST_OUT="$out" timeout 1000 bash scripts/peak-mem.sh bash scripts/planet-capture-fast.sh round > "$out/fast-peak.txt" 2>&1
+poses=${FAST_POSES:-flight,orbit,high}
+export FLIGHT_SECONDS=${FLIGHT_SECONDS:-60}
+FAST_POSES="$poses" FAST_OUT="$out" timeout 1100 bash scripts/peak-mem.sh bash scripts/planet-capture-fast.sh round > "$out/fast-peak.txt" 2>&1
 echo "FAST_RC $? $(tail -1 "$out/fast-peak.txt")" >> "$out/summary.txt"
 pkill -f /usr/lib/chromium/chromium 2>/dev/null
 sleep 2

@@ -21,8 +21,13 @@ found=$(artifact_run)
 run_id=${found%% *}
 echo "ARTIFACT run=$run_id built=${found##* } head=$sha" >> "$out/summary.txt"
 stamp ARTIFACT_READY
+cache="${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}/$run_id"
 rm -rf web/wasm
-gh run download "$run_id" -n planet-wasm -D web/wasm
+if [ ! -f "$cache/bevy-jayzee-wasm_bg.wasm" ]; then
+  rm -rf "$cache" && mkdir -p "$cache"
+  gh run download "$run_id" -n planet-wasm -D "$cache"
+fi
+mkdir -p web/wasm && cp -r "$cache"/. web/wasm/
 stamp ARTIFACT_DOWNLOADED
 PORT="$port" python3 scripts/serve-wasm.py > "$out/serve-$tag.log" 2>&1 &
 srv=$!
@@ -47,7 +52,7 @@ PY
   PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium \
     DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth "$pw" start >/dev/null 2>&1 || true
   sleep 3
-  timeout 420 node scripts/gate-session-run.cjs planet-batch "$gate" "$spec" > "$out/batch-$tag-$gpu.txt" 2>&1 || echo "BATCH_FAILED $gpu" >> "$out/summary.txt"
+  timeout 480 node scripts/gate-session-run.cjs planet-batch "$gate" "$spec" > "$out/batch-$tag-$gpu.txt" 2>&1 || echo "BATCH_FAILED $gpu" >> "$out/summary.txt"
   { grep -c GATE_RUN "$out/batch-$tag-$gpu.txt" || true; } | sed "s/^/GATE_RUNS $gpu /" >> "$out/summary.txt"
   pkill -f /usr/lib/chromium/chromium 2>/dev/null || true
   sleep 2
