@@ -1,4 +1,4 @@
-use super::atlas::{place, AtlasEnabled, HeightAtlas, ATLAS_LEVEL};
+use super::atlas::{place, AtlasEnabled, HeightAtlas};
 use super::collider::ColliderStreamPlugin;
 use super::guard::{mark_main_thread, note_build};
 use super::origin::{FloatingOrigin, OriginRelative, rebase_system};
@@ -216,7 +216,7 @@ fn finish_tasks(
         let local = origin.to_local(patch.origin + source.centre);
         let (vertices, triangles, min_elevation, max_elevation) = (patch.positions.len(), patch.indices.len() / 3, patch.min_elevation, patch.max_elevation);
         let layer = match (atlas_enabled.as_deref().is_some_and(|flag| flag.0), atlas.as_deref_mut(), images.as_deref_mut()) {
-            (true, Some(atlas), Some(images)) if key.level == ATLAS_LEVEL => place(atlas, images, key, &patch.height),
+            (true, Some(atlas), Some(images)) => place(atlas, images, key, &patch.height),
             _ => -1.0,
         };
         let mesh = meshes.add(patch_mesh(patch, layer));

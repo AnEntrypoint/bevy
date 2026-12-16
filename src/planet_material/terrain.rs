@@ -131,7 +131,7 @@ pub struct TerrainExtension {
     pub transmittance: Handle<Image>,
     #[texture(106, dimension = "2d_array")]
     pub scattering: Handle<Image>,
-    #[texture(108, dimension = "2d_array", sample_type = "float", filterable = false)]
+    #[texture(108, sample_type = "float", filterable = false)]
     pub heights: Handle<Image>,
     #[reflect(ignore)]
     pub key: TerrainKey,

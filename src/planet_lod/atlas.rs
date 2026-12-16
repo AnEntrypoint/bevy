@@ -9,7 +9,7 @@ use super::patch::{corner_index, patch_indices, CORNER_COUNT, PROBES, SIDE};
 use super::quadtree::NodeKey;
 
 pub const ATLAS_LEVEL: u8 = 11;
-pub const ATLAS_LAYERS: usize = 256;
+pub const ATLAS_LAYERS: usize = 2048;
 
 #[derive(Resource, Clone, Copy, Default)]
 pub struct AtlasEnabled(pub bool);
@@ -28,7 +28,7 @@ impl HeightAtlas {
 
 pub fn new_image() -> Image {
     Image::new(
-        Extent3d { width: LAYER_TEXELS as u32, height: 1, depth_or_array_layers: ATLAS_LAYERS as u32 },
+        Extent3d { width: LAYER_TEXELS as u32, height: ATLAS_LAYERS as u32, depth_or_array_layers: 1 },
         TextureDimension::D2,
         vec![0u8; LAYER_TEXELS * ATLAS_LAYERS * 4],
         TextureFormat::R32Float,
