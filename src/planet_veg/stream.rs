@@ -195,14 +195,8 @@ impl KindStream {
 
     fn finish(&mut self, store: &mut VegStore, centre: DVec3, eye: DVec3) {
         let (loaded, refused) = (&mut self.loaded, &mut self.refused);
-        let time_budget = crate::frame_clock::budget_start();
-        let mut finished_now = 0usize;
         self.building.retain(|key, task| {
-            if finished_now > 0 && !crate::frame_clock::within_budget(time_budget) {
-                return true;
-            }
             let Some(placed) = check_ready(task) else { return true };
-            finished_now += 1;
             let chunk = (placed.records.len() > 0).then(|| {
                 let anchor = centre + placed.anchor;
                 let chunk = store.add_chunk(anchor, placed.rotation)?;
@@ -296,9 +290,11 @@ impl VegStream {
     fn spawn(&mut self, work: &mut usize, scale: usize) {
         let pool = AsyncComputeTaskPool::get();
         let mut room = (pool.thread_num() * TASKS_PER_THREAD * scale).saturating_sub(self.kinds.iter().map(|kind| kind.building.len()).sum());
+        let time_budget = crate::frame_clock::budget_start();
+        let mut spawned_now = 0usize;
         for kind in NEAREST_KIND_FIRST {
             let stream = &mut self.kinds[kind.index()];
-            while room > 0 && has_room(*work, scale) && stream.cursor < stream.ring.len() {
+            while room > 0 && has_room(*work, scale) && stream.cursor < stream.ring.len() && (spawned_now == 0 || crate::frame_clock::within_budget(time_budget)) {
                 let key = stream.ring[stream.cursor];
                 stream.cursor += 1;
                 *work += 1;
@@ -308,6 +304,7 @@ impl VegStream {
                 let source = self.source.clone();
                 stream.building.insert(key, pool.spawn(async move { place_chunk(&source, kind, key).await }));
                 room -= 1;
+                spawned_now += 1;
             }
         }
     }

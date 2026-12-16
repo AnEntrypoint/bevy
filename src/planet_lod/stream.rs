@@ -165,11 +165,20 @@ fn start_tasks(source: Res<Source>, climate: Res<ClimateBake>, mut streamer: Res
     stats.waiting_on_climate = 0;
     let room = MAX_TASKS_IN_FLIGHT.saturating_sub(streamer.pending.len());
     let first_started = streamer.nearest_last.len().saturating_sub(room);
-    for key in streamer.nearest_last.split_off(first_started) {
+    let time_budget = crate::frame_clock::budget_start();
+    let mut todo = streamer.nearest_last.split_off(first_started).into_iter().peekable();
+    let mut started = 0usize;
+    while let Some(&key) = todo.peek() {
+        if started > 0 && !crate::frame_clock::within_budget(time_budget) {
+            break;
+        }
+        todo.next();
         let (planet, config, baked) = (source.planet.clone(), source.config.clone(), baked.clone());
         let task = AsyncComputeTaskPool::get().spawn(async move { build_patch_sliced(&planet, &baked, &config, key).await });
         streamer.pending.insert(key, task);
+        started += 1;
     }
+    streamer.nearest_last.extend(todo);
 });
 }
 
@@ -187,9 +196,8 @@ fn finish_tasks(
     crate::frame_clock::timed(2, || {
     let mut finished = Vec::new();
     let spawn_limit = PATCH_SPAWNS_PER_FRAME * budget.as_ref().map_or(1, |budget| budget.scale);
-    let time_budget = crate::frame_clock::budget_start();
     for (key, task) in streamer.pending.iter_mut() {
-        if finished.len() == spawn_limit || (!finished.is_empty() && !crate::frame_clock::within_budget(time_budget)) {
+        if finished.len() == spawn_limit {
             break;
         }
         if let Some(patch) = check_ready(task) {

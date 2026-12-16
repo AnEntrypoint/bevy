@@ -8,8 +8,15 @@ pub const NAMES: [&str; SECTIONS] = ["plan_leaves", "start_tasks", "finish_tasks
 static NANOS: [AtomicU64; SECTIONS] = [const { AtomicU64::new(0) }; SECTIONS];
 static MARK: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn thread_cpu_ns() -> u64 {
     std::fs::read_to_string("/proc/thread-self/schedstat").ok().and_then(|stat| stat.split_whitespace().next()?.parse().ok()).unwrap_or(0)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn thread_cpu_ns() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_nanos() as u64
 }
 
 pub fn timed<T>(section: usize, body: impl FnOnce() -> T) -> T {
