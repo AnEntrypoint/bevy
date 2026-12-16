@@ -18,11 +18,22 @@ pub struct AtlasEnabled(pub bool);
 pub struct HeightAtlas {
     pub handle: Handle<Image>,
     pub layers: LayerAllocator,
+    dirty: Vec<u32>,
 }
 
 impl HeightAtlas {
     pub fn new(handle: Handle<Image>) -> Self {
-        Self { handle, layers: LayerAllocator::new(ATLAS_LAYERS) }
+        Self { handle, layers: LayerAllocator::new(ATLAS_LAYERS), dirty: Vec::new() }
+    }
+
+    pub fn mark_dirty(&mut self, layer: u32) {
+        if !self.dirty.contains(&layer) {
+            self.dirty.push(layer);
+        }
+    }
+
+    pub fn take_dirty(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.dirty)
     }
 }
 
@@ -56,6 +67,7 @@ pub fn place(atlas: &mut HeightAtlas, images: &mut Assets<Image>, key: NodeKey, 
     let Some(layer) = atlas.layers.allocate(key) else { return -1.0 };
     if let Some(mut image) = images.get_mut(&atlas.handle) {
         write_layer(&mut image, layer, &corner_heights(per_vertex));
+        atlas.mark_dirty(layer);
     }
     layer as f32
 }
@@ -80,6 +92,19 @@ pub struct InstanceTable {
 }
 
 impl InstanceTable {
+    pub fn bytes(&self, level: u8) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(INSTANCE_BYTES * self.level(level).len());
+        for record in self.level(level) {
+            for value in record.origin {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            for value in [record.layer, record.face, record.level, record.x, record.y] {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        bytes
+    }
+
     pub fn insert(&mut self, key: NodeKey, origin_local: [f32; 3], layer: u32) {
         self.records.insert(key, instance(key, origin_local, layer));
     }
@@ -166,6 +191,32 @@ pub fn vertex_corner_map() -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_bytes_are_the_thirty_two_byte_records_in_order() {
+        let mut table = InstanceTable::default();
+        table.insert(NodeKey { face: 1, level: 12, x: 7, y: 2 }, [1.5, -2.0, 3.25], 9);
+        let bytes = table.bytes(12);
+        assert_eq!(bytes.len(), INSTANCE_BYTES);
+        assert_eq!(f32::from_le_bytes(bytes[0..4].try_into().unwrap()), 1.5);
+        assert_eq!(f32::from_le_bytes(bytes[8..12].try_into().unwrap()), 3.25);
+        assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 9, "layer");
+        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1, "face");
+        assert_eq!(u32::from_le_bytes(bytes[20..24].try_into().unwrap()), 12, "level");
+        assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 7, "x");
+        assert_eq!(u32::from_le_bytes(bytes[28..32].try_into().unwrap()), 2, "y");
+        assert!(table.bytes(13).is_empty());
+    }
+
+    #[test]
+    fn dirty_rows_are_reported_once_until_taken() {
+        let mut atlas = HeightAtlas::new(Handle::default());
+        atlas.mark_dirty(4);
+        atlas.mark_dirty(4);
+        atlas.mark_dirty(9);
+        assert_eq!(atlas.take_dirty(), vec![4, 9]);
+        assert!(atlas.take_dirty().is_empty());
+    }
 
     #[test]
     fn instance_table_groups_records_by_level_and_forgets_removed_patches() {
