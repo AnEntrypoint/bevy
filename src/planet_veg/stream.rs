@@ -111,8 +111,32 @@ fn chord_sq_within(radius_m: f64, planet_radius: f64) -> f64 {
     4.0 * (radius_m / planet_radius / 2.0).sin().powi(2)
 }
 
-fn has_room(work: usize) -> bool {
-    work < RING_WORK_PER_FRAME
+fn has_room(work: usize, scale: usize) -> bool {
+    work < RING_WORK_PER_FRAME * scale
+}
+
+#[derive(Resource)]
+pub struct StreamBudget {
+    pub scale: usize,
+}
+
+impl Default for StreamBudget {
+    fn default() -> Self {
+        Self { scale: 1 }
+    }
+}
+
+const STILL_FRAMES: u32 = 30;
+const STILL_SCALE: usize = 8;
+
+pub fn update_stream_budget(camera: Query<&Transform, With<VegCamera>>, mut budget: ResMut<StreamBudget>, mut last: Local<Option<(Vec3, Quat, u32)>>) {
+    let Ok(transform) = camera.single() else { return };
+    let still = match *last {
+        Some((translation, rotation, frames)) if translation == transform.translation && rotation == transform.rotation => frames.saturating_add(1),
+        _ => 0,
+    };
+    *last = Some((transform.translation, transform.rotation, still));
+    budget.scale = if still >= STILL_FRAMES { STILL_SCALE } else { 1 };
 }
 
 struct RingPlan {
@@ -158,8 +182,8 @@ impl KindStream {
         self.dropping = plan.dropped;
     }
 
-    fn drop_some(&mut self, work: &mut usize, store: &mut VegStore) {
-        while has_room(*work) {
+    fn drop_some(&mut self, work: &mut usize, store: &mut VegStore, scale: usize) {
+        while has_room(*work, scale) {
             let Some(key) = self.dropping.pop() else { return };
             *work += 1;
             self.building.remove(&key);
@@ -233,7 +257,7 @@ impl VegStream {
         Self { source, centre: plugin.centre, lattice, wind, focus: None, planning: None, kinds: Default::default() }
     }
 
-    fn advance(&mut self, eye: DVec3, store: &mut VegStore) -> usize {
+    fn advance(&mut self, eye: DVec3, store: &mut VegStore, scale: usize) -> usize {
         let dir = eye.normalize().to_array();
         let focus = self.lattice.chunk_key_of_dir(dir);
         if self.planning.is_none() && self.focus != Some(focus) {
@@ -250,25 +274,25 @@ impl VegStream {
             kind.finish(store, centre, eye);
         }
         let mut work = 0;
-        self.drop_due(&mut work, store);
+        self.drop_due(&mut work, store, scale);
         if self.planning.is_none() {
-            self.spawn(&mut work);
+            self.spawn(&mut work, scale);
         }
         work
     }
 
-    fn drop_due(&mut self, work: &mut usize, store: &mut VegStore) {
+    fn drop_due(&mut self, work: &mut usize, store: &mut VegStore, scale: usize) {
         for kind in &mut self.kinds {
-            kind.drop_some(work, store);
+            kind.drop_some(work, store, scale);
         }
     }
 
-    fn spawn(&mut self, work: &mut usize) {
+    fn spawn(&mut self, work: &mut usize, scale: usize) {
         let pool = AsyncComputeTaskPool::get();
-        let mut room = (pool.thread_num() * TASKS_PER_THREAD).saturating_sub(self.kinds.iter().map(|kind| kind.building.len()).sum());
+        let mut room = (pool.thread_num() * TASKS_PER_THREAD * scale).saturating_sub(self.kinds.iter().map(|kind| kind.building.len()).sum());
         for kind in NEAREST_KIND_FIRST {
             let stream = &mut self.kinds[kind.index()];
-            while room > 0 && has_room(*work) && stream.cursor < stream.ring.len() {
+            while room > 0 && has_room(*work, scale) && stream.cursor < stream.ring.len() {
                 let key = stream.ring[stream.cursor];
                 stream.cursor += 1;
                 *work += 1;
@@ -295,6 +319,7 @@ impl VegStream {
 
 fn stream_vegetation(
     mut stream: ResMut<VegStream>,
+    budget: Res<StreamBudget>,
     mut store: ResMut<VegStore>,
     mut stats: ResMut<VegStreamStats>,
     mut look: Option<ResMut<GrassLook>>,
@@ -309,7 +334,7 @@ fn stream_vegetation(
         look.set_if_neq(anchored);
     }
     let eye = eye_world - stream.centre;
-    let ring_work = stream.advance(eye, &mut store);
+    let ring_work = stream.advance(eye, &mut store, budget.scale);
     stats.set_if_neq(stream.stats(ring_work));
 });
 }
@@ -322,7 +347,7 @@ pub struct VegStreamPlugin {
 
 impl Plugin for VegStreamPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(VegStream::new(self)).init_resource::<FloatingOrigin>().init_resource::<VegStreamStats>().add_systems(Update, stream_vegetation);
+        app.insert_resource(VegStream::new(self)).init_resource::<FloatingOrigin>().init_resource::<VegStreamStats>().init_resource::<StreamBudget>().add_systems(Update, (update_stream_budget, stream_vegetation.after(update_stream_budget)));
     }
 }
 

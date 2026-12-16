@@ -39,6 +39,7 @@ done
 stamp CAPTURE_START
 run_gpu() {
   local gpu=$1 icd=$2 gate=$3 poses=$4
+  if [ -z "$poses" ]; then return 0; fi
   local spec="$out/spec-$tag-$gpu.json"
   POSES="$poses" python3 - "$spec" "$gpu" "$tag" "$port" "$out" > /dev/null <<'PY'
 import json, os, sys

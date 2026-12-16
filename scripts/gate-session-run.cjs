@@ -74,6 +74,7 @@ return 'RESULT started';
   while (!fixedSeconds && step++ < 400 && live()) {
     const r = exec(s, poll(`() => document.getElementById('app-status')?.dataset[${JSON.stringify(doneAttr)}] === 'true'`, 'DONE'));
     if (r.includes('DONE_READY')) break;
+    if (step % 6 === 0) process.stderr.write('UNSETTLED ' + name + ' ' + (Date.now() - started) + 'ms ' + exec(s, "return 'RESULT ' + (document.getElementById('app-status')?.getAttribute('data-unsettled') ?? 'none');") + '\n');
   }
   exec(s, `await state.page.evaluate(() => { window.__idleTs = []; const f = t => { window.__idleTs.push(t); if (window.__idleTs.length < 200000) requestAnimationFrame(f); }; requestAnimationFrame(f); }); return 'RESULT collecting';`);
   for (let i = 0; i < Math.ceil(fixedSeconds / 7.5); i++) exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT waited';`);
