@@ -573,3 +573,47 @@ fn the_gpu_forward_display_curve_equals_the_tonemap_twin_on_a_colour_gradient() 
     eprintln!("display curve worst absolute difference {worst:.5}");
     assert!(worst <= DISPLAY_PROBE_TOLERANCE, "worst {worst}");
 }
+
+#[test]
+fn the_cpu_reference_dump_for_the_spoint_comparison() {
+    let Ok(path) = std::env::var("BEVY_REF_DUMP") else { return };
+    let bottom = ATMOSPHERE.bottom;
+    let radii: Vec<f64> = [0.0, 0.01, 0.5, 2.0, 10.0, 50.0, 100.0, 140.0].iter().map(|h| bottom + h).collect();
+    let mus: Vec<f64> = (0..21).map(|i| -1.0 + 2.0 * f64::from(i) / 20.0).collect();
+    let mu_suns: Vec<f64> = (0..9).map(|i| -1.0 + 2.0 * f64::from(i) / 8.0).collect();
+    let trans_cpu = &baked().transmittance;
+    let mut transmittance = Vec::new();
+    for &r in &radii {
+        for &mu in &mus {
+            let t = transmittance_lookup(trans_cpu, r, mu);
+            transmittance.push(format!("[{r:.9},{mu:.9},{:.9e},{:.9e},{:.9e}]", t.x, t.y, t.z));
+        }
+    }
+    let mut scattering = Vec::new();
+    for &r in &radii {
+        for &mu in &mus {
+            for &mu_s in &mu_suns {
+                let s = scattering_lookup(r, mu, mu_s);
+                scattering.push(format!("[{r:.9},{mu:.9},{mu_s:.9},{:.9e},{:.9e},{:.9e},{:.9e}]", s[0], s[1], s[2], s[3]));
+            }
+        }
+    }
+    let poses = [("ground", pose(2.0, 0.0, 12.0, 5.0)), ("high", pose(20_000.0, 4.5, 25.0, 20.0)), ("orbit", orbit_frame())];
+    let lut = &baked_through_half().transmittance;
+    let mut pose_json = Vec::new();
+    for (name, frame) in poses {
+        let mut pixels = Vec::new();
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let ray = frame.pixel_ray(x, y);
+                let rad = sky_radiance(lut, &frame, x, y);
+                pixels.push(format!("[{:.9e},{:.9e},{:.9e},{:.9e},{:.9e},{:.9e}]", ray.x, ray.y, ray.z, rad.x, rad.y, rad.z));
+            }
+        }
+        let p = frame.position;
+        let s = frame.sun_to;
+        pose_json.push(format!("{{\"name\":\"{name}\",\"position\":[{:.9},{:.9},{:.9}],\"sun\":[{:.12},{:.12},{:.12}],\"width\":{WIDTH},\"height\":{HEIGHT},\"pixels\":[{}]}}", p.x, p.y, p.z, s.x, s.y, s.z, pixels.join(",")));
+    }
+    let json = format!("{{\"radius\":{RADIUS_M:.1},\"transmittance\":[{}],\"scattering\":[{}],\"poses\":[{}]}}", transmittance.join(","), scattering.join(","), pose_json.join(","));
+    std::fs::write(&path, json).expect("write the reference dump");
+}
