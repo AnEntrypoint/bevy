@@ -27,7 +27,7 @@ if [ ! -f "$cache/.complete" ]; then
   rm -rf "$cache" && mkdir -p "$cache"
   gh run download "$run_id" -n planet-wasm -D "$cache" && touch "$cache/.complete"
 fi
-mkdir -p web/wasm && cp -r "$cache"/. web/wasm/
+mkdir -p web/wasm && cp -r "$cache"/. web/wasm/ && { [ -d web/wasm/assets ] || cp -r assets web/wasm/; }
 stamp ARTIFACT_DOWNLOADED
 PORT="$port" python3 scripts/serve-wasm.py > "$out/serve-$tag.log" 2>&1 &
 srv=$!
@@ -47,7 +47,7 @@ spec, gpu, tag, port, out = sys.argv[1:6]
 runs = []
 for pose in os.environ["POSES"].split(","):
     name = f"{tag}-{gpu}-{pose}"
-    runs.append({"url": f"http://127.0.0.1:{port}/web/wasm/index.html?pose={pose}&still=1", "doneAttr": ("fixed:%d" % int(os.environ.get("FLIGHT_SECONDS", "120"))) if pose == "flight" else "poseSettled", "shot": f"{out}/shot-{name}.png", "name": name})
+    runs.append({"url": f"http://127.0.0.1:{port}/web/wasm/index.html?pose={pose}&still=1{os.environ.get('FAST_QUERY', '')}", "doneAttr": ("fixed:%d" % int(os.environ.get("FLIGHT_SECONDS", "120"))) if pose == "flight" else "poseSettled", "shot": f"{out}/shot-{name}.png", "name": name})
 json.dump(runs, open(spec, "w"))
 PY
   PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium \

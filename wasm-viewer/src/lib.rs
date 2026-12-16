@@ -125,7 +125,11 @@ pub fn start() {
     .insert_resource(ModelRequest(model))
     .insert_resource(ModelReported(false))
     .insert_resource(Still(query_value("still").as_deref() == Some("1")))
-    .insert_resource(crate::planet_sky::light::TimeOfDayClock { paused: query_value("still").as_deref() == Some("1"), ..default() })
+    .insert_resource(crate::planet_sky::light::TimeOfDayClock {
+        fraction: query_value("tod").and_then(|value| value.parse::<f64>().ok()).unwrap_or(crate::planet_sky::light::START_FRACTION),
+        paused: query_value("still").as_deref() == Some("1"),
+        ..default()
+    })
     .insert_resource(InspectorState { enabled: inspector_enabled, last_update: 0.0 })
     .add_systems(Update, (spawn_model, orbit, spin, mark_ready, report_model, publish_diagnostics));
     if planet {

@@ -32,6 +32,8 @@ jobs:
           target/tools-wasm/bin/wasm-bindgen --version
       - name: Build the planet viewer wasm
         run: bash scripts/build-wasm.sh
+      - name: Trim the artifact (assets come from the repository)
+        run: rm -rf web/wasm/assets
       - uses: actions/upload-artifact@v4
         with:
           name: planet-wasm

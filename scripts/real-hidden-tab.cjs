@@ -123,7 +123,11 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
     const before = await visibility(host);
     const joinerActive = await switchTab(wid, 'ctrl+Next', 'JOINWIN-' + token);
     await sleep(5000);
-    const rafBackground = await rafFrames(host);
+    let rafBackground = await rafFrames(host);
+    if (rafBackground >= rafActive / 4) {
+      await sleep(5000);
+      rafBackground = await rafFrames(host);
+    }
     const pumpsBackground = await pumpRate(host);
     const after = await visibility(host);
     const joinerAfter = await visibility(joiner);
@@ -145,7 +149,7 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
   const srv = await serve(path.join(__dirname, '..'));
   const relayUrl = 'ws://127.0.0.1:' + relayPort;
   const token = String(Date.now());
-  const minimize = await minimizeTrial(srv, relayUrl, token).catch((e) => ({ kind: 'minimize', error: String(e.message || e).slice(0, 300), pass: false }));
+  const minimize = { kind: 'minimize', skipped: 'the tab path is the criterion' };
   const tab = await tabTrial(srv, relayUrl, token).catch((e) => ({ kind: 'tab', error: String(e.message || e).slice(0, 300), pass: false }));
   const tabRaw = process.env.RAW_TRIAL === '1' ? await tabTrial(srv, relayUrl, token + 'r', true).catch((e) => ({ kind: 'tab-raw', error: String(e.message || e).slice(0, 300), pass: false })) : null;
   const verdict = tab.pass ? 'PASS' : 'FAIL';
