@@ -310,6 +310,7 @@ fn drive_pose_inner(world: &mut World) {
         publish_status_attribute("data-startup", &startup_report());
         publish_status_attribute("data-sched", &sched_report(60.0));
         publish_status_attribute("data-veg", &veg_entries_report(world));
+        publish_status_attribute("data-instanced", &instanced_report(world));
         publish_status_attribute("data-spikes", &spikes_report());
     }
     publish_status_attribute("data-tree-bake", &world.resource::<TreesWitness>().bake_state.lock().unwrap());
@@ -951,7 +952,7 @@ fn spikes_report() -> String {
 struct VegBatchFlag(bool);
 
 fn atlas_flag_on() -> bool {
-    query_value("atlas").as_deref() == Some("1")
+    query_value("atlas").as_deref() != Some("0")
 }
 
 fn vegbatch_flag_on() -> bool {
@@ -960,4 +961,13 @@ fn vegbatch_flag_on() -> bool {
 
 fn publish_flags_at_start() {
     publish_status_attribute("data-flags", &format!("{{\"atlas\":{},\"vegbatch\":{}}}", atlas_flag_on(), vegbatch_flag_on()));
+}
+
+fn instanced_report(world: &World) -> String {
+    let Some(table) = world.get_resource::<crate::planet_lod::atlas::InstanceTable>() else { return "null".to_string() };
+    let per_level: Vec<(u8, usize)> = (0..=u8::MAX).map(|level| (level, table.level(level).len())).filter(|(_, count)| *count > 0).collect();
+    let draws = per_level.len();
+    let instances: usize = per_level.iter().map(|(_, count)| count).sum();
+    let levels = per_level.iter().map(|(level, count)| format!("\"{}\":{}", level, count)).collect::<Vec<_>>().join(",");
+    format!("{{\"instancedDraws\":{},\"instances\":{},\"perLevel\":{{{}}}}}", draws, instances, levels)
 }

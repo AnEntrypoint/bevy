@@ -92,7 +92,7 @@ fn atlas_layout() -> BindGroupLayoutDescriptor {
 fn identity_mesh_uniform() -> MeshUniform {
     let identity = Affine3::IDENTITY;
     let (local_from_world_transpose_a, local_from_world_transpose_b) = identity.inverse_transpose_3x3();
-    let flags = MeshFlags::SHADOW_RECEIVER.bits() | MeshFlags::SIGN_DETERMINANT_MODEL_3X3.bits() | MeshFlags::LOD_INDEX_MASK.bits();
+    let flags = MeshFlags::SHADOW_RECEIVER.bits() | MeshFlags::SIGN_DETERMINANT_MODEL_3X3.bits();
     MeshUniform {
         world_from_local: identity.to_transpose(),
         previous_world_from_local: identity.to_transpose(),
@@ -493,5 +493,17 @@ impl Plugin for AtlasRenderPlugin {
             .add_render_command::<Shadow, DrawAtlasShadowWithMaterial>()
             .add_systems(ExtractSchedule, (extract_atlas, extract_rows).chain())
             .add_systems(Render, ((queue_atlas, queue_atlas_shadows).chain().in_set(RenderSystems::QueueMeshes), prepare_atlas.in_set(RenderSystems::PrepareResources)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_identity_mesh_entry_carries_no_lod_index_bits() {
+        let flags = identity_mesh_uniform().flags;
+        assert_eq!(flags & MeshFlags::LOD_INDEX_MASK.bits(), 0, "mesh[0] must read LOD index 0, not the mask");
+        assert_ne!(flags & MeshFlags::SHADOW_RECEIVER.bits(), 0);
     }
 }
