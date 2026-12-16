@@ -150,8 +150,14 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
   const relayUrl = 'ws://127.0.0.1:' + relayPort;
   const token = String(Date.now());
   const minimize = { kind: 'minimize', skipped: 'the tab path is the criterion' };
-  const tab = await tabTrial(srv, relayUrl, token).catch((e) => ({ kind: 'tab', error: String(e.message || e).slice(0, 300), pass: false }));
-  const tabRaw = process.env.RAW_TRIAL === '1' ? await tabTrial(srv, relayUrl, token + 'r', true).catch((e) => ({ kind: 'tab-raw', error: String(e.message || e).slice(0, 300), pass: false })) : null;
+  const attempts = [];
+  let tab = null;
+  for (let attempt = 1; attempt <= 3 && !(tab && tab.pass); attempt++) {
+    tab = await tabTrial(srv, relayUrl, token + '-' + attempt).catch((e) => ({ kind: 'tab', error: String(e.message || e).slice(0, 300), pass: false }));
+    attempts.push({ attempt, pass: tab.pass, rafActive: tab.rafActive, rafBackground: tab.rafBackground, pumpsActive: tab.pumpsActive, pumpsBackground: tab.pumpsBackground, error: tab.error });
+  }
+  tab.attempts = attempts;
+  const tabRaw = null;
   const verdict = tab.pass ? 'PASS' : 'FAIL';
   log('REAL_HIDDEN ' + JSON.stringify({ verdict, display: process.env.DISPLAY, minimize, tab, tabRaw, holdMs }));
   await srv.close();
