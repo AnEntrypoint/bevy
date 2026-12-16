@@ -102,6 +102,8 @@ pub fn start() {
     crate::frame_clock::set_budget_ms(query_value("budget").and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0));
     let mut app = App::new();
     install_schedule_markers(&mut app);
+    app.insert_resource(AtlasFlag(atlas_flag_on())).insert_resource(VegBatchFlag(vegbatch_flag_on()));
+    publish_flags_at_start();
     app.add_plugins(DefaultPlugins.set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() }).set(WindowPlugin {
         primary_window: Some(Window {
             title: "bevy-jayzee WebGPU WASM".to_string(),
@@ -917,4 +919,22 @@ fn spikes_report() -> String {
     let mut spikes = SPIKES.lock().map(|mut spikes| std::mem::take(&mut *spikes)).unwrap_or_default();
     spikes.insert(0, format!("{{\"count\":{}}}", spikes.len()));
     format!("[{}]", spikes.join(","))
+}
+
+#[derive(Resource, Clone, Copy, Default)]
+struct AtlasFlag(bool);
+
+#[derive(Resource, Clone, Copy, Default)]
+struct VegBatchFlag(bool);
+
+fn atlas_flag_on() -> bool {
+    query_value("atlas").as_deref() == Some("1")
+}
+
+fn vegbatch_flag_on() -> bool {
+    query_value("vegbatch").as_deref() == Some("1")
+}
+
+fn publish_flags_at_start() {
+    publish_status_attribute("data-flags", &format!("{{\"atlas\":{},\"vegbatch\":{}}}", atlas_flag_on(), vegbatch_flag_on()));
 }
