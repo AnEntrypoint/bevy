@@ -83,7 +83,7 @@ async function tabTrial(srv, relayUrl, token) {
     await sleep(holdMs);
     const after = await visibility(host);
     const joinerAfter = await visibility(joiner);
-    return { kind: 'tab', connected, visibleWindows: windows.length, before, hidden, after, joinerAfter, pass: connected && after.visibility === 'hidden' && after.peers > 0 && joinerAfter.visibility === 'visible' };
+    return { kind: 'tab', connected, windows, before, hidden, after, joinerAfter, pass: connected && after.visibility === 'hidden' && after.peers > 0 && joinerAfter.visibility === 'visible' };
   } finally {
     await Promise.race([browser.close(), sleep(10000)]);
   }
