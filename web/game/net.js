@@ -5,7 +5,7 @@ import { setBackgroundTick } from './background-clock.js';
 const params = new URLSearchParams(location.search);
 const role = params.get('role') || 'joiner';
 const BROADCAST = 0xffffffff;
-const game = (window.__game = { role, peers: 0, sent: 0, received: 0, errors: [], events: [], lobbyAction: (kind, arg = 0) => lobbyAction(kind, arg) });
+const game = (window.__game = { role, peers: 0, sent: 0, received: 0, pumps: 0, errors: [], events: [], lobbyAction: (kind, arg = 0) => lobbyAction(kind, arg) });
 
 const transport = new WireweaveTransport({ relay: params.get('relay'), room: params.get('room'), namespace: 'bevy-game', displayName: role });
 for (const name of ['connected', 'peer-open', 'peer-close', 'peer-error', 'error']) {
@@ -17,6 +17,7 @@ for (const name of ['connected', 'peer-open', 'peer-close', 'peer-error', 'error
 }
 
 const pump = () => {
+  game.pumps += 1;
   const packed = netTake();
   const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
   let at = 0;

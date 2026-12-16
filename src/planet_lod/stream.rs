@@ -175,6 +175,7 @@ fn start_tasks(source: Res<Source>, climate: Res<ClimateBake>, mut streamer: Res
 
 fn finish_tasks(
     mut commands: Commands,
+    budget: Option<Res<crate::planet_veg::stream::StreamBudget>>,
     source: Res<Source>,
     origin: Res<FloatingOrigin>,
     material: Res<TerrainMaterialHandle>,
@@ -185,8 +186,9 @@ fn finish_tasks(
 ) {
     crate::frame_clock::timed(2, || {
     let mut finished = Vec::new();
+    let spawn_limit = PATCH_SPAWNS_PER_FRAME * budget.as_ref().map_or(1, |budget| budget.scale);
     for (key, task) in streamer.pending.iter_mut() {
-        if finished.len() == PATCH_SPAWNS_PER_FRAME {
+        if finished.len() == spawn_limit {
             break;
         }
         if let Some(patch) = check_ready(task) {

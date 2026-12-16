@@ -115,7 +115,7 @@ fn refocus_now(stream: &mut VegStream, position: DVec3, store: &mut VegStore) {
     stream.kinds.iter_mut().zip(plans).for_each(|(kind, plan)| kind.replan(plan));
     while stream.kinds.iter().any(|kind| !kind.dropping.is_empty()) {
         let mut work = 0;
-        stream.drop_due(&mut work, store);
+        stream.drop_due(&mut work, store, 1);
         assert!(work <= RING_WORK_PER_FRAME);
     }
 }
@@ -174,7 +174,7 @@ fn a_refocus_spreads_its_ring_work_over_frames_under_the_cap() {
     let mut busy = Vec::new();
     while !settled(&stream) {
         assert!(std::time::Instant::now() < deadline, "the refocus did not finish");
-        busy.extend(Some(stream.advance(near, &mut store)).filter(|work| *work > 0));
+        busy.extend(Some(stream.advance(near, &mut store, 1)).filter(|work| *work > 0));
     }
     assert!(total > RING_WORK_PER_FRAME && busy.iter().all(|work| *work <= RING_WORK_PER_FRAME), "{busy:?}");
     assert_eq!((busy.iter().sum::<usize>(), busy.len()), (total, total.div_ceil(RING_WORK_PER_FRAME)));
