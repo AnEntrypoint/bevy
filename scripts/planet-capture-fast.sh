@@ -5,6 +5,7 @@ tag=${1:?usage: planet-capture-fast.sh <tag>}
 out=${FAST_OUT:-/workspace/tmp/bevy/next/planet-fast}
 refs=${PLANET_REFS:-/workspace/tmp/bevy/next/planet-match}
 port=${FAST_PORT:-9420}
+while python3 -c 'import socket,sys; s=socket.socket(); s.bind(("127.0.0.1", int(sys.argv[1])))' "$port" 2>/dev/null; [ $? -ne 0 ]; do port=$((port + 1)); done
 pw=${PLAYWRITER_BIN:-/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project}
 mkdir -p "$out"
 : > "$out/summary.txt"
