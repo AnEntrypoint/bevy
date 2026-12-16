@@ -1,3 +1,4 @@
+use super::atlas::{place, AtlasEnabled, HeightAtlas, ATLAS_LEVEL};
 use super::collider::ColliderStreamPlugin;
 use super::guard::{mark_main_thread, note_build};
 use super::origin::{FloatingOrigin, OriginRelative, rebase_system};
@@ -97,8 +98,8 @@ fn overlaps(a: NodeKey, b: NodeKey) -> bool {
     a.face == b.face && fine.x >> shift == coarse.x && fine.y >> shift == coarse.y
 }
 
-fn patch_mesh(patch: PatchMesh) -> Mesh {
-    let heights: Vec<[f32; 2]> = patch.height.iter().map(|&height| [height, 0.0]).collect();
+fn patch_mesh(patch: PatchMesh, layer: f32) -> Mesh {
+    let heights: Vec<[f32; 2]> = patch.height.iter().map(|&height| [height, layer]).collect();
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, patch.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, patch.normals)
@@ -192,6 +193,9 @@ fn finish_tasks(
     uploaded: Res<UploadedMeshes>,
     mut streamer: ResMut<Streamer>,
     mut stats: ResMut<PlanetLodStats>,
+    atlas_enabled: Option<Res<AtlasEnabled>>,
+    mut atlas: Option<ResMut<HeightAtlas>>,
+    mut images: Option<ResMut<Assets<Image>>>,
 ) {
     crate::frame_clock::timed(2, || {
     let mut finished = Vec::new();
@@ -211,7 +215,11 @@ fn finish_tasks(
         streamer.pending.remove(&key);
         let local = origin.to_local(patch.origin + source.centre);
         let (vertices, triangles, min_elevation, max_elevation) = (patch.positions.len(), patch.indices.len() / 3, patch.min_elevation, patch.max_elevation);
-        let mesh = meshes.add(patch_mesh(patch));
+        let layer = match (atlas_enabled.as_deref().is_some_and(|flag| flag.0), atlas.as_deref_mut(), images.as_deref_mut()) {
+            (true, Some(atlas), Some(images)) if key.level == ATLAS_LEVEL => place(atlas, images, key, &patch.height),
+            _ => -1.0,
+        };
+        let mesh = meshes.add(patch_mesh(patch, layer));
         let mesh_id = mesh.id();
         uploaded.watch(mesh_id);
         let entity = commands
@@ -222,7 +230,7 @@ fn finish_tasks(
 });
 }
 
-fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploaded: Res<UploadedMeshes>, mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStats>) {
+fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploaded: Res<UploadedMeshes>, mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStats>, mut atlas: Option<ResMut<HeightAtlas>>) {
     crate::frame_clock::timed(3, || {
     if !streamer.bookkeeping_due {
         return;
@@ -239,6 +247,9 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
         .collect();
     for key in replaced {
         if let Some(patch) = streamer.live.remove(&key) {
+            if let Some(atlas) = atlas.as_mut() {
+                atlas.layers.release(key);
+            }
             uploaded.forget(patch.mesh);
             commands.entity(patch.entity).despawn();
         }

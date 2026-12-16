@@ -1,7 +1,64 @@
 use std::collections::HashMap;
 
+use bevy::asset::{Assets, RenderAssetUsages};
+use bevy::image::Image;
+use bevy::prelude::{Handle, Resource};
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
 use super::patch::{corner_index, patch_indices, CORNER_COUNT, PROBES, SIDE};
 use super::quadtree::NodeKey;
+
+pub const ATLAS_LEVEL: u8 = 11;
+pub const ATLAS_LAYERS: usize = 256;
+
+#[derive(Resource, Clone, Copy, Default)]
+pub struct AtlasEnabled(pub bool);
+
+#[derive(Resource)]
+pub struct HeightAtlas {
+    pub handle: Handle<Image>,
+    pub layers: LayerAllocator,
+}
+
+impl HeightAtlas {
+    pub fn new(handle: Handle<Image>) -> Self {
+        Self { handle, layers: LayerAllocator::new(ATLAS_LAYERS) }
+    }
+}
+
+pub fn new_image() -> Image {
+    Image::new(
+        Extent3d { width: LAYER_TEXELS as u32, height: 1, depth_or_array_layers: ATLAS_LAYERS as u32 },
+        TextureDimension::D2,
+        vec![0u8; LAYER_TEXELS * ATLAS_LAYERS * 4],
+        TextureFormat::R32Float,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+pub fn corner_heights(per_vertex: &[f32]) -> Vec<f32> {
+    let mut corners = vec![0.0; CORNER_COUNT];
+    for (vertex, &height) in per_vertex.iter().enumerate() {
+        corners[corner_index(vertex % SIDE, vertex / SIDE)] = height;
+    }
+    corners
+}
+
+pub fn write_layer(image: &mut Image, layer: u32, corners: &[f32]) {
+    let data = image.data.as_mut().expect("the height atlas is a CPU-backed image");
+    let base = layer as usize * LAYER_TEXELS * 4;
+    for (texel, &height) in corners.iter().enumerate() {
+        data[base + texel * 4..base + texel * 4 + 4].copy_from_slice(&height.to_le_bytes());
+    }
+}
+
+pub fn place(atlas: &mut HeightAtlas, images: &mut Assets<Image>, key: NodeKey, per_vertex: &[f32]) -> f32 {
+    let Some(layer) = atlas.layers.allocate(key) else { return -1.0 };
+    if let Some(mut image) = images.get_mut(&atlas.handle) {
+        write_layer(&mut image, layer, &corner_heights(per_vertex));
+    }
+    layer as f32
+}
 
 pub const LAYER_TEXELS: usize = PROBES;
 pub const INSTANCE_BYTES: usize = 32;
@@ -84,6 +141,16 @@ pub fn vertex_corner_map() -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corner_heights_pick_each_corner_from_its_vertices() {
+        let per_vertex: Vec<f32> = (0..SIDE * SIDE).map(|v| corner_index(v % SIDE, v / SIDE) as f32).collect();
+        let corners = corner_heights(&per_vertex);
+        assert_eq!(corners.len(), CORNER_COUNT);
+        for (corner, height) in corners.iter().enumerate() {
+            assert_eq!(*height as usize, corner);
+        }
+    }
 
     fn key(x: u32) -> NodeKey {
         NodeKey { face: 2, level: 5, x, y: 7 }

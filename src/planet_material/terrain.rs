@@ -38,6 +38,9 @@ const TERRAIN_SHADER: Handle<Shader> = uuid_handle!("7d1c3a52-5e0b-4c58-9a57-3b6
 const TEXTURE_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/planet/textures");
 const TERRAIN_SHADER_PATH: &str = "shaders/planet/terrain_material.wesl";
 const TERRAIN_SHADER_SOURCE: &str = include_str!("../../assets/shaders/planet/terrain_material.wesl");
+const TERRAIN_VERTEX_SHADER: Handle<Shader> = uuid_handle!("9a2e5f10-3c7b-4d21-8e6a-1f0b7c4d2a93");
+const TERRAIN_VERTEX_PATH: &str = "shaders/planet/terrain_vertex.wesl";
+const TERRAIN_VERTEX_SOURCE: &str = include_str!("../../assets/shaders/planet/terrain_vertex.wesl");
 const LUT_TRANSMITTANCE_BINDING: u32 = 105;
 const LUT_SCATTERING_BINDING: u32 = 106;
 const LUT_SAMPLER_BINDING: u32 = 107;
@@ -128,6 +131,8 @@ pub struct TerrainExtension {
     pub transmittance: Handle<Image>,
     #[texture(106, dimension = "2d_array")]
     pub scattering: Handle<Image>,
+    #[texture(108, dimension = "2d_array", sample_type = "float", filterable = false)]
+    pub heights: Handle<Image>,
     #[reflect(ignore)]
     pub key: TerrainKey,
 }
@@ -141,6 +146,10 @@ impl From<&TerrainExtension> for TerrainKey {
 impl MaterialExtension for TerrainExtension {
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Handle(TERRAIN_SHADER)
+    }
+
+    fn vertex_shader() -> ShaderRef {
+        ShaderRef::Handle(TERRAIN_VERTEX_SHADER)
     }
 
     fn specialize(
@@ -171,6 +180,7 @@ pub fn terrain_material(key: TerrainKey, images: &mut Assets<Image>) -> TerrainM
         normals: images.add(placeholder_array(TextureFormat::Rgba8Unorm, PLACEHOLDER_NORMAL)),
         transmittance: images.add(placeholder_flat(PLACEHOLDER_LUT)),
         scattering: images.add(placeholder_array(TextureFormat::Rgba8Unorm, PLACEHOLDER_LUT)),
+        heights: images.add(crate::planet_lod::atlas::new_image()),
         key,
     };
     ExtendedMaterial { base, extension }
@@ -250,7 +260,9 @@ fn bind_atmosphere(luts: Res<AtmosphereLuts>, handle: Res<TerrainMaterialHandle>
 }
 
 fn insert_material(mut commands: Commands, mut materials: ResMut<Assets<TerrainMaterial>>, mut images: ResMut<Assets<Image>>) {
-    commands.insert_resource(TerrainMaterialHandle(materials.add(terrain_material(TerrainKey::default(), &mut images))));
+    let material = terrain_material(TerrainKey::default(), &mut images);
+    commands.insert_resource(crate::planet_lod::atlas::HeightAtlas::new(material.extension.heights.clone()));
+    commands.insert_resource(TerrainMaterialHandle(materials.add(material)));
 }
 
 pub struct TerrainPipelinePlugin;
@@ -261,6 +273,10 @@ impl Plugin for TerrainPipelinePlugin {
         let shader = Shader::from_wesl(source, TERRAIN_SHADER_PATH);
         if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
             let _ = shaders.insert(TERRAIN_SHADER.id(), shader);
+        }
+        let vertex = Shader::from_wesl(TERRAIN_VERTEX_SOURCE, TERRAIN_VERTEX_PATH);
+        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
+            let _ = shaders.insert(TERRAIN_VERTEX_SHADER.id(), vertex);
         }
         app.add_plugins(MaterialPlugin::<TerrainMaterial>::default())
             .add_systems(Startup, insert_material)
