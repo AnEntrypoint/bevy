@@ -1,3 +1,4 @@
+pub mod atlas;
 pub mod collider;
 pub mod guard;
 pub mod near_field;

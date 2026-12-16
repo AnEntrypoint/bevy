@@ -91,6 +91,8 @@ return 'RESULT started';
     process.stderr.write('SCHED-WINDOW ' + name + ' ' + schedWin + '\n');
     const spikesWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-spikes') : null; return v || 'none'; });`);
     process.stderr.write('SPIKES-WINDOW ' + name + ' ' + spikesWin + '\n');
+    const gcWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-gc') : null; return v || 'none'; });`);
+    process.stderr.write('GC-WINDOW ' + name + ' ' + gcWin + '\n');
     if (i === 0) {
       const tabsInFlight = exec(s, `return 'RESULT ' + await state.page.evaluate(async () => { const out = {}; for (const t of ['Terrain', 'Jobs', 'Frame Graph', 'GPU Passes', 'Memory', 'Textures', 'World', 'Fields', 'Physics', 'Vibes', 'Multiplayer']) { const b = document.querySelector('[data-tab="' + t + '"]'); if (b) { b.click(); await new Promise(r => setTimeout(r, 300)); } out[t] = document.getElementById('inspector-note')?.textContent ?? 'none'; } return JSON.stringify(out); });`);
       process.stderr.write('INSPECTOR-WINDOW ' + name + ' ' + tabsInFlight + '\n');

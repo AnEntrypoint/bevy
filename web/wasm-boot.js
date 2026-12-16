@@ -1,3 +1,23 @@
+const gcLog = { gc: 0, gcMs: 0, lastGc: null, longTasks: 0, longTaskMs: 0, longTaskStarts: [] };
+window.__gcLog = gcLog;
+for (const type of ['gc', 'longtask']) {
+  try {
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        if (entry.entryType === 'gc') {
+          gcLog.gc += 1; gcLog.gcMs += entry.duration; gcLog.lastGc = { epochStart: performance.timeOrigin + entry.startTime, durMs: entry.duration };
+        } else if (entry.entryType === 'longtask') {
+          gcLog.longTasks += 1; gcLog.longTaskMs += entry.duration;
+          if (gcLog.longTaskStarts.length < 32) gcLog.longTaskStarts.push({ epochStart: performance.timeOrigin + entry.startTime, durMs: entry.duration });
+        }
+      }
+    }).observe({ type, buffered: true });
+  } catch (error) { gcLog.error = (gcLog.error || '') + type + ':' + String(error) + ';'; }
+}
+setInterval(() => {
+  const el = document.getElementById('app-status');
+  if (el) el.setAttribute('data-gc', JSON.stringify({ ...gcLog, heapUsed: performance.memory ? performance.memory.usedJSHeapSize : null }));
+}, 1000);
 const statusEl = document.getElementById('app-status');
 const errorEl = document.getElementById('boot-error');
 const statusJson = document.getElementById('status-json');

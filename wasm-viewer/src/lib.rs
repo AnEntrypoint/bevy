@@ -903,8 +903,8 @@ fn record_spike(world: &World, dt_ms: f64) {
     let veg = world.resource::<VegStreamStats>();
     let draws = world.resource::<SharedFrameStats>().snapshot().main.draws;
     let entry = format!(
-        "{{\"frame\":{},\"dtMs\":{:.1},\"lodSpawnedThisFrame\":{},\"lodTasksInFlight\":{},\"vegTasksInFlight\":{},\"vegQueued\":{:?},\"mainDraws\":{}}}",
-        frame, dt_ms, lod.spawned_this_frame, lod.tasks_in_flight, veg.tasks_in_flight, veg.queued_chunks, draws
+        "{{\"frame\":{},\"atMs\":{:.0},\"dtMs\":{:.1},\"lodSpawnedThisFrame\":{},\"lodTasksInFlight\":{},\"vegTasksInFlight\":{},\"vegQueued\":{:?},\"mainDraws\":{}}}",
+        frame, js_sys::Date::now(), dt_ms, lod.spawned_this_frame, lod.tasks_in_flight, veg.tasks_in_flight, veg.queued_chunks, draws
     );
     if let Ok(mut spikes) = SPIKES.lock() {
         if spikes.len() < 32 {

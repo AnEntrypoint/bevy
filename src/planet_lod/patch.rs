@@ -6,14 +6,14 @@ use crate::height::climate::HpfFaces;
 use bevy::math::DVec3;
 
 pub const GRID_CELLS: usize = 9;
-const SIDE: usize = GRID_CELLS + 3;
+pub const SIDE: usize = GRID_CELLS + 3;
 const CORNERS: usize = GRID_CELLS + 1;
 const SKIRT_PATCH_FRAC: f64 = 0.06;
 const SKIRT_MIN_M: f64 = 30.0;
 const HASH_MULTIPLIER: u32 = 0x45d9f3b;
 const FLIP_BIT: u32 = 17;
-const CORNER_COUNT: usize = CORNERS * CORNERS;
-const PROBES: usize = CORNER_COUNT + 2 * CORNERS;
+pub const CORNER_COUNT: usize = CORNERS * CORNERS;
+pub const PROBES: usize = CORNER_COUNT + 2 * CORNERS;
 const PROBES_PER_SLICE: usize = 8;
 
 #[derive(Clone, Debug)]
@@ -55,7 +55,7 @@ fn diagonal_flipped(x: u32, y: u32) -> bool {
     ((hashed ^ (hashed >> 16)) >> FLIP_BIT) & 1 == 1
 }
 
-fn patch_indices() -> Vec<u32> {
+pub fn patch_indices() -> Vec<u32> {
     let cells = SIDE - 1;
     let mut indices = Vec::with_capacity(cells * cells * 6);
     for y in 0..cells {
@@ -137,7 +137,7 @@ fn shape(probes: &[Probe], radius: f64, x: usize, y: usize) -> Shape {
     Shape { dir: here.dir, height: here.height, normal }
 }
 
-fn corner_index(x: usize, y: usize) -> usize {
+pub fn corner_index(x: usize, y: usize) -> usize {
     y.saturating_sub(1).min(GRID_CELLS) * CORNERS + x.saturating_sub(1).min(GRID_CELLS)
 }
 

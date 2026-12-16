@@ -1,0 +1,147 @@
+use std::collections::HashMap;
+
+use super::patch::{corner_index, patch_indices, CORNER_COUNT, PROBES, SIDE};
+use super::quadtree::NodeKey;
+
+pub const LAYER_TEXELS: usize = PROBES;
+pub const INSTANCE_BYTES: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+pub struct InstanceRecord {
+    pub origin: [f32; 3],
+    pub layer: u32,
+    pub face: u32,
+    pub level: u32,
+    pub x: u32,
+    pub y: u32,
+}
+
+pub struct LayerAllocator {
+    capacity: usize,
+    next: u32,
+    free: Vec<u32>,
+    layers: HashMap<NodeKey, u32>,
+}
+
+impl LayerAllocator {
+    pub fn new(capacity: usize) -> Self {
+        Self { capacity, next: 0, free: Vec::new(), layers: HashMap::new() }
+    }
+
+    pub fn allocate(&mut self, key: NodeKey) -> Option<u32> {
+        if let Some(&layer) = self.layers.get(&key) {
+            return Some(layer);
+        }
+        let layer = match self.free.pop() {
+            Some(layer) => layer,
+            None if (self.next as usize) < self.capacity => {
+                self.next += 1;
+                self.next - 1
+            }
+            None => return None,
+        };
+        self.layers.insert(key, layer);
+        Some(layer)
+    }
+
+    pub fn release(&mut self, key: NodeKey) -> Option<u32> {
+        let layer = self.layers.remove(&key)?;
+        self.free.push(layer);
+        Some(layer)
+    }
+
+    pub fn layer(&self, key: NodeKey) -> Option<u32> {
+        self.layers.get(&key).copied()
+    }
+
+    pub fn resident(&self) -> usize {
+        self.layers.len()
+    }
+}
+
+pub fn pack_layer(heights: &[f64]) -> Vec<f32> {
+    assert_eq!(heights.len(), LAYER_TEXELS, "a layer holds one height per probe");
+    heights.iter().map(|&height| height as f32).collect()
+}
+
+pub fn instance(key: NodeKey, origin_local: [f32; 3], layer: u32) -> InstanceRecord {
+    InstanceRecord { origin: origin_local, layer, face: u32::from(key.face), level: u32::from(key.level), x: key.x, y: key.y }
+}
+
+pub fn grid_uv() -> Vec<[f32; 2]> {
+    (0..SIDE * SIDE).map(|n| [(n % SIDE) as f32, (n / SIDE) as f32]).collect()
+}
+
+pub fn grid_indices() -> Vec<u32> {
+    patch_indices()
+}
+
+pub fn vertex_corner_map() -> Vec<usize> {
+    (0..SIDE * SIDE).map(|n| corner_index(n % SIDE, n / SIDE)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(x: u32) -> NodeKey {
+        NodeKey { face: 2, level: 5, x, y: 7 }
+    }
+
+    #[test]
+    fn allocator_hands_out_distinct_layers_and_reuses_released_ones() {
+        let mut layers = LayerAllocator::new(3);
+        let a = layers.allocate(key(1)).unwrap();
+        let b = layers.allocate(key(2)).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(layers.allocate(key(1)), Some(a), "a resident key keeps its layer");
+        assert_eq!(layers.release(key(1)), Some(a));
+        assert_eq!(layers.layer(key(1)), None);
+        let c = layers.allocate(key(3)).unwrap();
+        assert_eq!(c, a, "the released layer is reused before a new one is taken");
+        assert_eq!(layers.resident(), 2);
+    }
+
+    #[test]
+    fn allocator_refuses_past_capacity_and_releases_nothing_for_unknown_keys() {
+        let mut layers = LayerAllocator::new(2);
+        assert!(layers.allocate(key(1)).is_some());
+        assert!(layers.allocate(key(2)).is_some());
+        assert_eq!(layers.allocate(key(3)), None);
+        assert_eq!(layers.release(key(9)), None);
+        assert_eq!(layers.resident(), 2);
+    }
+
+    #[test]
+    fn layer_packs_one_f32_per_probe_and_round_trips_the_heights() {
+        let heights: Vec<f64> = (0..LAYER_TEXELS).map(|n| n as f64 * 0.25 - 3.0).collect();
+        let packed = pack_layer(&heights);
+        assert_eq!(packed.len(), PROBES);
+        for (want, got) in heights.iter().zip(&packed) {
+            assert!((want - f64::from(*got)).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn instance_record_is_thirty_two_bytes_and_carries_the_key() {
+        assert_eq!(std::mem::size_of::<InstanceRecord>(), INSTANCE_BYTES);
+        let record = instance(key(11), [1.0, 2.0, 3.0], 4);
+        assert_eq!(record, InstanceRecord { origin: [1.0, 2.0, 3.0], layer: 4, face: 2, level: 5, x: 11, y: 7 });
+    }
+
+    #[test]
+    fn shared_grid_covers_every_corner_and_matches_the_patch_topology() {
+        let uv = grid_uv();
+        assert_eq!(uv.len(), SIDE * SIDE);
+        assert_eq!(grid_indices(), patch_indices());
+        let map = vertex_corner_map();
+        assert_eq!(map.len(), SIDE * SIDE);
+        assert!(map.iter().all(|&corner| corner < CORNER_COUNT));
+        let mut seen = vec![false; CORNER_COUNT];
+        for corner in &map {
+            seen[*corner] = true;
+        }
+        assert!(seen.iter().all(|&used| used), "every corner is reached by some vertex");
+    }
+}
