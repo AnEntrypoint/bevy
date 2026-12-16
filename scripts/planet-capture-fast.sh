@@ -10,16 +10,11 @@ mkdir -p "$out"
 : > "$out/summary.txt"
 stamp() { echo "$1 $(date +%s)" >> "$out/summary.txt"; }
 sha=$(git rev-parse HEAD)
-wait_for_artifact() {
-  local deadline=$(( $(date +%s) + ${ARTIFACT_WAIT_S:-2700} ))
-  while [ "$(date +%s)" -lt "$deadline" ]; do
-    run_id=$(gh run list --workflow planet-wasm.yml --branch main --limit 30 --json databaseId,headSha,conclusion -q ".[] | select(.headSha==\"$sha\" and .conclusion==\"success\") | .databaseId" | head -1)
-    if [ -n "$run_id" ]; then echo "$run_id"; return 0; fi
-    sleep 30
-  done
-  return 1
+artifact_run() {
+  gh run list --workflow planet-wasm.yml --branch main --limit 30 --json databaseId,headSha,conclusion -q ".[] | select(.headSha==\"$sha\" and .conclusion==\"success\") | .databaseId" | head -1
 }
-run_id=$(wait_for_artifact) || { echo "NO_ARTIFACT for $sha" >> "$out/summary.txt"; exit 3; }
+run_id=$(artifact_run)
+[ -n "$run_id" ] || { echo "NO_ARTIFACT for $sha (single check, not polling)" >> "$out/summary.txt"; exit 3; }
 stamp ARTIFACT_READY
 rm -rf web/wasm
 gh run download "$run_id" -n planet-wasm -D web/wasm
