@@ -9,6 +9,7 @@ const holdMs = Number(process.env.HIDDEN_HOLD_MS || 30000);
 const log = (s) => process.stdout.write(s + '\n');
 const xdo = (args) => execFileSync('xdotool', args, { encoding: 'utf8', timeout: 10000, env: process.env }).trim();
 const xmap = (id) => { try { return execFileSync('xwininfo', ['-id', id], { encoding: 'utf8', timeout: 10000, env: process.env }).split('\n').find((l) => l.includes('Map State')) || ''; } catch (e) { return String(e.message).slice(0, 120); } };
+const wmctrlLines = () => { try { return execFileSync('wmctrl', ['-lx'], { encoding: 'utf8', timeout: 10000, env: process.env }).trim().split('\n'); } catch { return []; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function launch() {
@@ -66,6 +67,7 @@ async function tabTrial(srv, relayUrl, token) {
     const room = 'tab-' + token;
     const relayParam = '&relay=' + encodeURIComponent(relayUrl) + '&room=' + room;
     await host.goto(srv.url + '/web/game/net.html?role=host' + relayParam, { waitUntil: 'load', timeout: 120000 });
+    await host.evaluate((t) => { document.title = 'HOSTWIN-' + t; }, token);
     await host.mouse.click(4, 4);
     const joinUrl = srv.url + '/web/game/net.html?role=joiner' + relayParam;
     const [joiner] = await Promise.all([
@@ -73,17 +75,26 @@ async function tabTrial(srv, relayUrl, token) {
       host.evaluate((url) => window.open(url, '_blank'), joinUrl),
     ]);
     await joiner.waitForLoadState('load', { timeout: 120000 });
-    await host.evaluate((t) => { document.title = 'HOSTWIN-' + t; }, token);
-    const windows = (() => { try { return execFileSync('wmctrl', ['-lx'], { encoding: 'utf8', timeout: 10000, env: process.env }).trim().split('\n'); } catch (e) { return [String(e.message).slice(0, 200)]; } })();
+    await joiner.evaluate((t) => { document.title = 'JOINWIN-' + t; }, token);
     const connected = await connect(host, joiner);
-    const before = await visibility(host);
-    await joiner.bringToFront();
+    const chromiumWindow = wmctrlLines().find((l) => l.includes('.Chromium') && l.includes('Chromium'));
+    const wid = chromiumWindow ? chromiumWindow.split(/\s+/)[0] : null;
+    if (!wid) throw new Error('no chromium window on the display');
+    xdo(['windowactivate', '--sync', wid]);
+    await sleep(1000);
+    xdo(['key', '--window', wid, 'ctrl+Prior']);
+    await sleep(2000);
+    const hostActive = wmctrlLines().some((l) => l.includes('HOSTWIN-' + token));
+    xdo(['key', '--window', wid, 'ctrl+Next']);
     await sleep(3000);
+    const joinerActive = wmctrlLines().some((l) => l.includes('JOINWIN-' + token));
+    const before = await visibility(host);
     const hidden = await visibility(host);
     await sleep(holdMs);
     const after = await visibility(host);
     const joinerAfter = await visibility(joiner);
-    return { kind: 'tab', connected, windows, before, hidden, after, joinerAfter, pass: connected && after.visibility === 'hidden' && after.peers > 0 && joinerAfter.visibility === 'visible' };
+    const pass = connected && hostActive && joinerActive && after.visibility === 'hidden' && after.peers > 0 && joinerAfter.visibility === 'visible';
+    return { kind: 'tab', connected, wid, hostActive, joinerActive, before, hidden, after, joinerAfter, pass };
   } finally {
     await Promise.race([browser.close(), sleep(10000)]);
   }
