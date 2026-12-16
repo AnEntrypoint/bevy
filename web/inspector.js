@@ -86,8 +86,17 @@ function panel(snapshot) {
     Physics: 'unsupported: Avian is native-only in this build',
     Vibes: 'unsupported: native feature state is not linked into the wasm scene',
     Parameters: JSON.stringify({source: snapshot.source, plugins: snapshot.plugins, adapter: navigator.gpu ? 'WebGPU detected' : 'unsupported: navigator.gpu is absent'}),
-    Diagnostic: JSON.stringify(snapshot, null, 2)
   };
+  const gpuMem = planetState?.gpu
+  const memText = (bytes, count) => `${(bytes / 1048576).toFixed(1)} MiB in ${count} allocations since start`
+  const r = planetState?.render
+  tabData['Frame Graph'] = frameGraphTab + (r ? `\nmain draws=${r.mainDraws} triangles=${r.mainTriangles} shadow draws=${r.shadowDraws} shadow passes=${r.shadowPasses}` : '') + (frameRender && frameSections ? `\nuntimed Update remainder (sim minus the 17 timed sections): ${fmt(frameRender.sim.avg - Object.values(frameSections).reduce((a, b) => a + b, 0))} ms` : '')
+  tabData.Textures = `images=${assets.images} CPU image bytes=${mibOf(assets.imageBytes)}\nGPU texture memory: ${gpuMem ? memText(gpuMem.textureBytes, gpuMem.textureCount) : waiting}`
+  tabData.Memory = tabData.Memory + `\nGPU buffers: ${gpuMem ? memText(gpuMem.bufferBytes, gpuMem.bufferCount) : waiting}`
+  tabData.World = planetState ? `floating origin=${planetState.origin.map(fmt).join(', ')}\ntick rate=${fmt(planetState.tickHz)} Hz` : waiting
+  tabData.Fields = 'contact field cells: not published. The contact field was reverted and is not in the wasm build, so there are no cells to read.'
+  tabData.Physics = 'native-only: Avian runs only in the native build. The wasm viewer links no physics step.'
+  tabData.Vibes = 'native-only: feature state (src/features.rs) is not linked into the wasm viewer.'
   q('inspector-tab-title').textContent = activeTab;
   q('inspector-note').textContent = tabData[activeTab] || `Bevy DiagnosticsStore snapshot ${snapshot.time ?? 'unsupported'}`;
   q('inspector-json').textContent = JSON.stringify(snapshot.diagnostics || [], null, 2);

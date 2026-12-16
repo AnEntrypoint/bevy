@@ -389,6 +389,8 @@ pub async fn initialize_renderer(
     )
 }
 
+pub mod gpu_memory;
+
 pub static PRESENT_MICROS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 pub fn last_present_ms() -> f64 {

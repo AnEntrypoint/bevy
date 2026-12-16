@@ -217,12 +217,14 @@ impl RenderDevice {
     /// Creates a [`Buffer`].
     pub fn create_buffer(&self, desc: &wgpu::BufferDescriptor) -> Buffer {
         let wgpu_buffer = self.device.create_buffer(desc);
+        super::gpu_memory::record_buffer(desc.size);
         Buffer::from(wgpu_buffer)
     }
 
     /// Creates a [`Buffer`] and initializes it with the specified data.
     pub fn create_buffer_with_data(&self, desc: &wgpu::util::BufferInitDescriptor) -> Buffer {
         let wgpu_buffer = self.device.create_buffer_init(desc);
+        super::gpu_memory::record_buffer(desc.contents.len() as u64);
         Buffer::from(wgpu_buffer)
     }
 
@@ -240,6 +242,7 @@ impl RenderDevice {
         let wgpu_texture = self
             .device
             .create_texture_with_data(render_queue, desc, order, data);
+        super::gpu_memory::record_texture(desc);
         Texture::from(wgpu_texture)
     }
 
@@ -248,6 +251,7 @@ impl RenderDevice {
     /// `desc` specifies the general format of the texture.
     pub fn create_texture(&self, desc: &wgpu::TextureDescriptor) -> Texture {
         let wgpu_texture = self.device.create_texture(desc);
+        super::gpu_memory::record_texture(desc);
         Texture::from(wgpu_texture)
     }
 

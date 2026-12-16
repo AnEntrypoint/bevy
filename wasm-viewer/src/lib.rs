@@ -298,9 +298,13 @@ fn drive_pose(world: &mut World) {
 fn planet_state_json(world: &World, reasons: &[&str]) -> String {
     let lod = world.resource::<PlanetLodStats>();
     let veg = world.resource::<VegStreamStats>();
+    let stats = world.resource::<SharedFrameStats>().snapshot();
     let budget_scale = world.get_resource::<crate::planet_veg::stream::StreamBudget>().map_or(1, |budget| budget.scale);
+    let origin = world.get_resource::<crate::planet_lod::origin::FloatingOrigin>().map_or([0.0; 3], |origin| origin.position.to_array());
+    let tick_hz = 1.0 / world.resource::<Time<Fixed>>().timestep().as_secs_f64();
+    let gpu = bevy::render::renderer::gpu_memory::snapshot();
     format!(
-        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"budgetScale\":{},\"unsettled\":{:?}}}",
+        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"mainDraws\":{},\"mainTriangles\":{},\"shadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
         lod.live_patches,
         lod.vertices,
         lod.triangles,
@@ -315,6 +319,16 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
         veg.refused_chunks,
         veg.tasks_in_flight,
         veg.ring_work,
+        stats.main.draws,
+        stats.main.triangles,
+        stats.shadow.draws,
+        stats.shadow_passes,
+        gpu[0],
+        gpu[1],
+        gpu[2],
+        gpu[3],
+        origin,
+        tick_hz,
         budget_scale,
         reasons,
     )
