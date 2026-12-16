@@ -23,7 +23,7 @@ use crate::planet_scene::{SETTLED_STREAK, unsettled};
 use crate::planet_veg::stream::VegStreamStats;
 use crate::planet_veg::trees_render::TreesWitness;
 use crate::planet_veg::context::PlacementContext;
-use crate::planet_veg::tree::{CHUNK_M, GRID, place_tree_chunk};
+use crate::planet_veg::tree::{CHUNK_M, GRID, place_tree_chunk_sliced};
 
 #[path = "../../src/pipeline_budget.rs"]
 mod pipeline_budget;
@@ -197,7 +197,7 @@ fn forest_dir(world: &World) -> DVec3 {
         CHUNK_M,
         |point| lattice.chunk_key_of_dir(point.to_array()) as u64,
         |key| DVec3::from(lattice.chunk_centre_dir(key as f64)),
-        |key| place_tree_chunk(&ctx, key).len(),
+        |key| bevy::tasks::block_on(place_tree_chunk_sliced(&ctx, key)).len(),
     )
     .expect("the forest search finds trees within 64 chunks of the anchor")
 }
