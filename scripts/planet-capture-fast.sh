@@ -39,7 +39,7 @@ run_gpu() {
 import json, sys
 spec, gpu, tag, port, out = sys.argv[1:6]
 runs = []
-for pose in ["high", "low", "shoreline"]:
+for pose in ["high", "low", "shoreline", "orbit"]:
     name = f"{tag}-{gpu}-{pose}"
     runs.append({"url": f"http://127.0.0.1:{port}/web/wasm/index.html?pose={pose}&still=1", "doneAttr": "poseSettled", "shot": f"{out}/shot-{name}.png", "name": name})
 json.dump(runs, open(spec, "w"))
@@ -53,9 +53,11 @@ PY
 run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy
 run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy
 stamp CAPTURE_END
-for gpu in nvidia amd; do for pose in high low shoreline; do
+for gpu in nvidia amd; do for pose in high low shoreline orbit; do
   shot="$out/shot-$tag-$gpu-$pose.png"
-  if [ -f "$shot" ]; then
+  if [ "$pose" = orbit ]; then
+    [ -f "$shot" ] && echo "REGION $tag $gpu $pose NO_REFERENCE (stats only)" >> "$out/summary.txt"
+  elif [ -f "$shot" ]; then
     echo "REGION $tag $gpu $pose $(python3 scripts/planet-regions.py "$shot" "$refs/spoint-m13-$gpu-$pose.png" "$out/regions-$tag-$gpu-$pose.json" 2>&1 | tail -1)" >> "$out/summary.txt"
   else
     echo "REGION $tag $gpu $pose MISSING" >> "$out/summary.txt"

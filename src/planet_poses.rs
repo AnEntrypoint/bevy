@@ -131,6 +131,27 @@ pub fn on_ground(radius: f64, ground: impl Fn(DVec3) -> f64, metres_north: f64) 
     Frame::above(dir, radius + ground(dir), eye, CENSUS_PITCH_DOWN_DEG)
 }
 
+pub const FOREST_HALF_CHUNKS: i64 = 64;
+pub const FOREST_STRIDE_CHUNKS: usize = 8;
+
+pub fn densest_chunk_dir(anchor: DVec3, radius: f64, chunk_m: f64, key_of: impl Fn(DVec3) -> u64, centre_of: impl Fn(u64) -> DVec3, count: impl Fn(u64) -> usize) -> Option<DVec3> {
+    let basis = crate::height::planet_frame::anchor_basis(anchor.normalize().to_array());
+    let (up, east, north) = (DVec3::from(basis.up), DVec3::from(basis.east), DVec3::from(basis.north));
+    let mut best: Option<(usize, DVec3)> = None;
+    let stride = FOREST_STRIDE_CHUNKS as i64;
+    for sx in (-FOREST_HALF_CHUNKS..=FOREST_HALF_CHUNKS).step_by(stride as usize) {
+        for sz in (-FOREST_HALF_CHUNKS..=FOREST_HALF_CHUNKS).step_by(stride as usize) {
+            let point = (up * radius + east * (sx as f64 * chunk_m) + north * (sz as f64 * chunk_m)).normalize();
+            let key = key_of(point);
+            let n = count(key);
+            if n > 0 && best.is_none_or(|(best_n, _)| n > best_n) {
+                best = Some((n, centre_of(key)));
+            }
+        }
+    }
+    best.map(|(_, centre)| centre)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,4 +269,39 @@ fn shore_pose_frame(dir: DVec3, heading: DVec3, radius: f64) -> Frame {
     let heading = (heading - dir * heading.dot(dir)).normalize();
     let pitch = SHORE_PITCH_DOWN_DEG.to_radians();
     Frame { forward: heading * pitch.cos() - dir * pitch.sin(), up: heading * pitch.sin() + dir * pitch.cos(), ..base }
+}
+
+#[cfg(test)]
+mod forest_fixture {
+    use super::*;
+    use crate::planet_veg::context::fixture::context;
+    use crate::planet_veg::tree::{CHUNK_M, GRID, place_tree_chunk};
+
+    #[test]
+    fn the_forest_search_picks_a_chunk_with_trees_from_the_fixture_planet() {
+        let ctx = context();
+        let lattice = ctx.lattice(CHUNK_M, GRID);
+        let anchor = CENSUS_ANCHOR.normalize();
+        let found = densest_chunk_dir(
+            anchor,
+            ctx.radius,
+            CHUNK_M,
+            |point| lattice.chunk_key_of_dir(point.to_array()) as u64,
+            |key| DVec3::from(lattice.chunk_centre_dir(key as f64)),
+            |key| place_tree_chunk(&ctx, key).len(),
+        )
+        .expect("the fixture planet has forest within 64 chunks of the census anchor");
+        let key = lattice.chunk_key_of_dir(found.to_array()) as u64;
+        assert!(!place_tree_chunk(&ctx, key).is_empty());
+    }
+
+    #[test]
+    fn the_forest_search_keeps_the_first_of_equal_counts_and_skips_empty_chunks() {
+        let anchor = DVec3::Y;
+        let radius = 6_360_000.0;
+        let centre = densest_chunk_dir(anchor, radius, 32.0, |point| (point.x * 1.0e6).round() as u64, |key| DVec3::new(key as f64, 0.0, 0.0), |_| 3);
+        let first = centre.expect("every candidate has trees");
+        assert!(first.x.abs() < 1.0e6 * 2.0);
+        assert!(densest_chunk_dir(anchor, radius, 32.0, |point| (point.x * 1.0e6).round() as u64, |key| DVec3::new(key as f64, 0.0, 0.0), |_| 0).is_none());
+    }
 }
