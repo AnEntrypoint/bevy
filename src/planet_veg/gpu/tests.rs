@@ -69,6 +69,7 @@ fn veg_chunk_table_is_fixed_size_rebased_and_generation_checked() {
     let origin = FloatingOrigin { position: DVec3::new(6_360_000.0, 120.0, -40.0) };
     let anchor = origin.position + DVec3::new(123.456, 7.0, -80.25);
     let chunk = table.load(anchor, Quat::from_rotation_y(0.5)).unwrap();
+    table.publish_chunk(chunk);
     assert!(table.is_live(chunk));
     let record = table.record(usize::from(chunk.slot), &origin);
     assert!((record.origin.as_dvec3() - DVec3::new(123.456, 7.0, -80.25)).length() < 1e-4);
@@ -89,6 +90,7 @@ fn veg_chunk_generation_never_repeats_zero_after_many_reloads() {
     let mut table = ChunkTable::default();
     for _ in 0..70_000 {
         let chunk = table.load(DVec3::ZERO, Quat::IDENTITY).unwrap();
+        table.publish_chunk(chunk);
         assert_ne!(chunk.generation, 0);
         table.unload(chunk);
     }
@@ -322,6 +324,7 @@ struct Probe {
 fn probe() -> Probe {
     let mut table = ChunkTable::default();
     let chunk = table.load(DVec3::ZERO, Quat::IDENTITY).unwrap();
+    table.publish_chunk(chunk);
     let origin = FloatingOrigin::default();
     let view_from_world = Transform::IDENTITY.looking_to(Vec3::X, Vec3::Y).to_matrix().inverse();
     Probe {

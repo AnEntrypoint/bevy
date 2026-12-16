@@ -33,6 +33,7 @@ struct ChunkEntry {
 pub struct ChunkTable {
     entries: Vec<Option<ChunkEntry>>,
     generations: Vec<u16>,
+    published: Vec<bool>,
     free: Vec<u16>,
 }
 
@@ -45,7 +46,7 @@ fn next_generation(generation: u16) -> u16 {
 
 impl Default for ChunkTable {
     fn default() -> Self {
-        Self { entries: vec![None; CHUNK_SLOTS], generations: vec![1; CHUNK_SLOTS], free: (0..CHUNK_SLOTS as u16).rev().collect() }
+        Self { entries: vec![None; CHUNK_SLOTS], generations: vec![1; CHUNK_SLOTS], published: vec![false; CHUNK_SLOTS], free: (0..CHUNK_SLOTS as u16).rev().collect() }
     }
 }
 
@@ -53,6 +54,7 @@ impl ChunkTable {
     pub fn load(&mut self, anchor: DVec3, rotation: Quat) -> Option<ChunkRef> {
         let slot = self.free.pop()?;
         self.entries[usize::from(slot)] = Some(ChunkEntry { anchor, rotation });
+        self.published[usize::from(slot)] = false;
         Some(ChunkRef { slot, generation: self.generations[usize::from(slot)] })
     }
 
@@ -66,6 +68,7 @@ impl ChunkTable {
         }
         let slot = usize::from(chunk.slot);
         self.entries[slot] = None;
+        self.published[slot] = false;
         self.generations[slot] = next_generation(self.generations[slot]);
         self.free.insert(0, chunk.slot);
         true
@@ -76,9 +79,16 @@ impl ChunkTable {
         self.generations[usize::from(slot)]
     }
 
+    pub fn publish_chunk(&mut self, chunk: ChunkRef) {
+        if self.is_live(chunk) {
+            self.published[usize::from(chunk.slot)] = true;
+        }
+    }
+
     pub fn record(&self, slot: usize, origin: &FloatingOrigin) -> ChunkRecord {
         match self.entries[slot] {
-            Some(entry) => ChunkRecord { origin: origin.to_local(entry.anchor), generation: u32::from(self.generations[slot]), rotation: entry.rotation },
+            Some(entry) if self.published[slot] => ChunkRecord { origin: origin.to_local(entry.anchor), generation: u32::from(self.generations[slot]), rotation: entry.rotation },
+            Some(entry) => ChunkRecord { origin: origin.to_local(entry.anchor), generation: FREE_SLOT_GENERATION, rotation: entry.rotation },
             None => ChunkRecord { origin: Vec3::ZERO, generation: FREE_SLOT_GENERATION, rotation: Quat::IDENTITY },
         }
     }
@@ -157,17 +167,22 @@ pub struct UploadQueue {
     budget_bytes: usize,
     pending: BTreeMap<(u32, u64), PendingUpload>,
     next_sequence: u64,
+    completed: Vec<ChunkRef>,
 }
 
 impl UploadQueue {
     pub fn new(kind: VegKind, budget_bytes: usize) -> Self {
-        Self { kind, budget_bytes, pending: BTreeMap::new(), next_sequence: 0 }
+        Self { kind, budget_bytes, pending: BTreeMap::new(), next_sequence: 0, completed: Vec::new() }
     }
 
     pub fn push(&mut self, chunk: ChunkRef, distance_m: f32, first_record: u32, bytes: Vec<u8>) {
         let key = (distance_m.max(0.0).to_bits(), self.next_sequence);
         self.next_sequence += 1;
         self.pending.insert(key, PendingUpload { chunk, first_record, bytes, sent: 0 });
+    }
+
+    pub fn take_completed(&mut self) -> Vec<ChunkRef> {
+        std::mem::take(&mut self.completed)
     }
 
     pub fn drop_chunk(&mut self, chunk: ChunkRef) {
@@ -195,7 +210,9 @@ impl UploadQueue {
             upload.sent += take;
             remaining -= take;
             if upload.sent == upload.bytes.len() {
+                let chunk = upload.chunk;
                 entry.remove();
+                self.completed.push(chunk);
             }
         }
         writes
@@ -301,9 +318,20 @@ impl VegStore {
         &self.table
     }
 
-    pub fn publish(&mut self, origin: &FloatingOrigin) -> Option<VegFrame> {
-        let table = self.table_dirty || self.encoded_origin != Some(origin.position);
+    fn drain_uploads(&mut self) -> [Vec<UploadWrite>; 3] {
         let writes = VegKind::ALL.map(|kind| self.kinds[kind.index()].queue.drain());
+        for kind in VegKind::ALL {
+            for chunk in self.kinds[kind.index()].queue.take_completed() {
+                self.table.publish_chunk(chunk);
+                self.table_dirty = true;
+            }
+        }
+        writes
+    }
+
+    pub fn publish(&mut self, origin: &FloatingOrigin) -> Option<VegFrame> {
+        let writes = self.drain_uploads();
+        let table = self.table_dirty || self.encoded_origin != Some(origin.position);
         let instance_counts = VegKind::ALL.map(|kind| self.kinds[kind.index()].allocator.used_end());
         if !table && instance_counts == self.published_counts && writes.iter().all(Vec::is_empty) {
             return None;
@@ -318,9 +346,10 @@ impl VegStore {
 
     #[cfg(test)]
     pub fn frame(&mut self, origin: &FloatingOrigin) -> VegFrame {
+        let writes = self.drain_uploads();
         VegFrame {
             chunk_table: self.table.encode(origin),
-            writes: VegKind::ALL.map(|kind| self.kinds[kind.index()].queue.drain()),
+            writes,
             instance_counts: VegKind::ALL.map(|kind| self.kinds[kind.index()].allocator.used_end()),
         }
     }
