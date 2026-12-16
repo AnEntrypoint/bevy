@@ -1,4 +1,5 @@
 pub mod context;
+pub mod contact_field;
 pub mod gpu;
 pub mod grass;
 pub mod rock;
