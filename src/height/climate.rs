@@ -260,3 +260,24 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod bookmark_probe {
+    use super::*;
+
+    #[test]
+    fn the_bookmark_climate_dump() {
+        let Ok(dir) = std::env::var("BEVY_CLIMATE_DIR") else { return };
+        let dir: [f64; 3] = serde_json_array(&dir);
+        let norm = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+        let unit = [dir[0] / norm, dir[1] / norm, dir[2] / norm];
+        let (face, fu, fv) = dir_to_face_uv(unit);
+        let c = sample_uv(1337, face, fu, fv, Some(7));
+        eprintln!("CLIMATE_DUMP {{\"face\":{face},\"fu\":{fu},\"fv\":{fv},\"temp\":{},\"humidity\":{},\"seaBias\":{},\"elevAmp\":{}}}", c.temp, c.humidity, c.sea_bias, c.elev_amp);
+    }
+
+    fn serde_json_array(text: &str) -> [f64; 3] {
+        let parts: Vec<f64> = text.trim_matches(|c| c == '[' || c == ']').split(',').map(|v| v.trim().parse().unwrap()).collect();
+        [parts[0], parts[1], parts[2]]
+    }
+}
