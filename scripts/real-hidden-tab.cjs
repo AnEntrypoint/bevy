@@ -10,13 +10,19 @@ const log = (s) => process.stdout.write(s + '\n');
 const xdo = (args) => execFileSync('xdotool', args, { encoding: 'utf8', timeout: 10000, env: process.env }).trim();
 const xmap = (id) => { try { return execFileSync('xwininfo', ['-id', id], { encoding: 'utf8', timeout: 10000, env: process.env }).split('\n').find((l) => l.includes('Map State')) || ''; } catch (e) { return String(e.message).slice(0, 120); } };
 const wmctrlLines = () => { try { return execFileSync('wmctrl', ['-lx'], { encoding: 'utf8', timeout: 10000, env: process.env }).trim().split('\n'); } catch { return []; } };
+const focusedName = () => { try { return xdo(['getwindowfocus', 'getwindowname']); } catch (e) { return 'none'; } };
 const switchTab = async (wid, key, title) => {
   for (let attempt = 0; attempt < 5; attempt++) {
     xdo(['windowactivate', '--sync', wid]);
     await new Promise((r) => setTimeout(r, 500));
+    xdo(['windowfocus', '--sync', wid]);
+    await new Promise((r) => setTimeout(r, 500));
+    const focus = focusedName();
     xdo(['key', key]);
     await new Promise((r) => setTimeout(r, 2000));
-    if (wmctrlLines().some((l) => l.includes(title))) return true;
+    const seen = wmctrlLines().some((l) => l.includes(title));
+    log('SWITCH ' + JSON.stringify({ key, title, attempt, focus, seen }));
+    if (seen) return true;
   }
   return false;
 };
