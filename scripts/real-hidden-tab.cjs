@@ -74,7 +74,7 @@ async function tabTrial(srv, relayUrl, token) {
     ]);
     await joiner.waitForLoadState('load', { timeout: 120000 });
     await host.evaluate((t) => { document.title = 'HOSTWIN-' + t; }, token);
-    const windows = (() => { try { return xdo(['search', '--name', 'WINDOWS-' + token]).split('\n').filter(Boolean); } catch { return []; } })();
+    const windows = (() => { try { return execFileSync('wmctrl', ['-lx'], { encoding: 'utf8', timeout: 10000, env: process.env }).trim().split('\n'); } catch (e) { return [String(e.message).slice(0, 200)]; } })();
     const connected = await connect(host, joiner);
     const before = await visibility(host);
     await joiner.bringToFront();
