@@ -193,6 +193,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_instanced_atlas_shader_parses_and_validates() {
+        let module = naga::front::wgsl::parse_str(include_str!("../../assets/shaders/planet/atlas_instanced.wgsl")).expect("the instanced atlas shader parses");
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("the instanced atlas shader validates");
+        assert!(module.entry_points.iter().any(|entry| entry.name == "vertex"));
+        assert!(module.entry_points.iter().any(|entry| entry.name == "fragment"));
+    }
+
+    #[test]
     fn instance_bytes_are_the_thirty_two_byte_records_in_order() {
         let mut table = InstanceTable::default();
         table.insert(NodeKey { face: 1, level: 12, x: 7, y: 2 }, [1.5, -2.0, 3.25], 9);
