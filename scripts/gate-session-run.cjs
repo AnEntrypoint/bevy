@@ -83,6 +83,12 @@ return 'RESULT started';
     process.stderr.write('SECTIONS ' + name + ' ' + (Date.now() - started) + 'ms ' + sections + '\n');
     const render = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-frame-render') : null; return v || 'none'; });`);
     process.stderr.write('RENDER ' + name + ' ' + (Date.now() - started) + 'ms ' + render + '\n');
+    const planetInFlight = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-planet-state') : null; return v || 'none'; });`);
+    process.stderr.write('PLANET-WINDOW ' + name + ' ' + (Date.now() - started) + 'ms ' + planetInFlight + '\n');
+    if (i === 0) {
+      const tabsInFlight = exec(s, `return 'RESULT ' + await state.page.evaluate(async () => { const out = {}; for (const t of ['Terrain', 'Jobs', 'Frame Graph', 'GPU Passes', 'Memory', 'Textures', 'World', 'Fields', 'Physics', 'Vibes', 'Multiplayer']) { const b = document.querySelector('[data-tab="' + t + '"]'); if (b) { b.click(); await new Promise(r => setTimeout(r, 300)); } out[t] = document.getElementById('inspector-note')?.textContent ?? 'none'; } return JSON.stringify(out); });`);
+      process.stderr.write('INSPECTOR-WINDOW ' + name + ' ' + tabsInFlight + '\n');
+    }
   }
   phase('settled');
   const planetAtSettle = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-planet-state') : null; return v || 'none'; });`);
