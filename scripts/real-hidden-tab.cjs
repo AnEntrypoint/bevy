@@ -114,6 +114,7 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
     const pumpsActive = await pumpRate(host);
     const before = await visibility(host);
     const joinerActive = await activateTab(joiner, 'JOINWIN-' + token);
+    await sleep(5000);
     const rafBackground = await rafFrames(host);
     const pumpsBackground = await pumpRate(host);
     const after = await visibility(host);
