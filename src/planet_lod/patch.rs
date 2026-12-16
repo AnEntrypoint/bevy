@@ -276,6 +276,27 @@ mod tests {
     }
 
     #[test]
+    fn an_atlas_row_read_the_way_the_instanced_shader_reads_it_gives_back_every_vertex_exactly() {
+        use crate::planet_lod::atlas::{pack_row, ROW_TEXELS, TEXELS_PER_CORNER};
+        let fixture = parse(FIXTURE);
+        for case in cases(&fixture, "cases") {
+            let mesh = built(case);
+            let row = pack_row(&mesh);
+            assert_eq!(row.len(), ROW_TEXELS);
+            for n in 0..SIDE * SIDE {
+                let (x, y) = (n % SIDE, n / SIDE);
+                let column = corner_index(x, y) * TEXELS_PER_CORNER;
+                let (surface, skirt, facing) = (row[column], row[column + 1], row[column + 2]);
+                let position = if is_ring(x) || is_ring(y) { &skirt[..3] } else { &surface[..3] };
+                assert_eq!(position, mesh.positions[n].as_slice(), "position of vertex {n}");
+                assert_eq!(&facing[..3], mesh.normals[n].as_slice(), "normal of vertex {n}");
+                assert_eq!([skirt[3], facing[3]], mesh.climate[n], "climate of vertex {n}");
+                assert_eq!(surface[3], mesh.height[n], "height of vertex {n}");
+            }
+        }
+    }
+
+    #[test]
     fn index_buffer_and_grid_layout_match_spoint() {
         let fixture = parse(FIXTURE);
         let want: Vec<u32> = numbers(&fixture["indices"]).iter().map(|&i| i as u32).collect();

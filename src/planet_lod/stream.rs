@@ -1,4 +1,4 @@
-use super::atlas::{place, AtlasEnabled, HeightAtlas, InstanceTable};
+use super::atlas::{place, AtlasEnabled, HeightAtlas, InstanceTable, NO_LAYER};
 use super::collider::ColliderStreamPlugin;
 use super::guard::{mark_main_thread, note_build};
 use super::origin::{FloatingOrigin, OriginRelative, rebase_system};
@@ -75,8 +75,7 @@ fn bake_climate(seed: i32) -> Arc<HpfFaces> {
 }
 
 struct LivePatch {
-    entity: Entity,
-    mesh: AssetId<Mesh>,
+    drawn: Option<(Entity, AssetId<Mesh>)>,
     vertices: usize,
     triangles: usize,
     min_elevation: f32,
@@ -98,8 +97,8 @@ fn overlaps(a: NodeKey, b: NodeKey) -> bool {
     a.face == b.face && fine.x >> shift == coarse.x && fine.y >> shift == coarse.y
 }
 
-fn patch_mesh(patch: PatchMesh, layer: f32) -> Mesh {
-    let heights: Vec<[f32; 2]> = patch.height.iter().map(|&height| [height, layer]).collect();
+fn patch_mesh(patch: PatchMesh) -> Mesh {
+    let heights: Vec<[f32; 2]> = patch.height.iter().map(|&height| [height, NO_LAYER]).collect();
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, patch.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, patch.normals)
@@ -195,7 +194,6 @@ fn finish_tasks(
     mut stats: ResMut<PlanetLodStats>,
     atlas_enabled: Option<Res<AtlasEnabled>>,
     mut atlas: Option<ResMut<HeightAtlas>>,
-    mut images: Option<ResMut<Assets<Image>>>,
     mut instances: Option<ResMut<InstanceTable>>,
 ) {
     crate::frame_clock::timed(2, || {
@@ -216,22 +214,23 @@ fn finish_tasks(
         streamer.pending.remove(&key);
         let local = origin.to_local(patch.origin + source.centre);
         let (vertices, triangles, min_elevation, max_elevation) = (patch.positions.len(), patch.indices.len() / 3, patch.min_elevation, patch.max_elevation);
-        let layer = match (atlas_enabled.as_deref().is_some_and(|flag| flag.0), atlas.as_deref_mut(), images.as_deref_mut()) {
-            (true, Some(atlas), Some(images)) => place(atlas, images, key, &patch.height),
-            _ => -1.0,
+        let atlas_on = atlas_enabled.as_deref().is_some_and(|flag| flag.0);
+        let placed = match (atlas_on, atlas.as_deref_mut(), instances.as_deref_mut()) {
+            (true, Some(atlas), Some(instances)) => place(atlas, key, &patch).map(|layer| instances.insert(key, local.to_array(), layer)).is_some(),
+            _ => false,
         };
-        let mesh = meshes.add(patch_mesh(patch, layer));
-        let mesh_id = mesh.id();
-        uploaded.watch(mesh_id);
-        let entity = commands
-            .spawn((Mesh3d(mesh), MeshMaterial3d(material.0.clone()), Transform::from_translation(local), OriginRelative, PatchKey(key)))
-            .id();
-        if let (Some(instances), true) = (instances.as_mut(), layer >= 0.0) {
-            instances.insert(key, local.to_array(), layer as u32);
-        }
-        if let Some(old) = streamer.live.insert(key, LivePatch { entity, mesh: mesh_id, vertices, triangles, min_elevation, max_elevation }) {
-            uploaded.forget(old.mesh);
-            commands.entity(old.entity).despawn();
+        let drawn = (!placed).then(|| {
+            let mesh = meshes.add(patch_mesh(patch));
+            let mesh_id = mesh.id();
+            uploaded.watch(mesh_id);
+            let entity = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material.0.clone()), Transform::from_translation(local), OriginRelative, PatchKey(key))).id();
+            (entity, mesh_id)
+        });
+        if let Some(old) = streamer.live.insert(key, LivePatch { drawn, vertices, triangles, min_elevation, max_elevation }) {
+            if let Some((entity, mesh)) = old.drawn {
+                uploaded.forget(mesh);
+                commands.entity(entity).despawn();
+            }
         }
     }
 });
@@ -244,7 +243,7 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     }
     stats.bookkeeping_passes += 1;
     let streamer = &mut *streamer;
-    let unready: Vec<NodeKey> = selected.keys.iter().filter(|leaf| !streamer.live.get(*leaf).is_some_and(|child| uploaded.is_uploaded(child.mesh))).copied().collect();
+    let unready: Vec<NodeKey> = selected.keys.iter().filter(|leaf| !streamer.live.get(*leaf).is_some_and(|child| child.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)))).copied().collect();
     let replaced: Vec<NodeKey> = streamer
         .live
         .keys()
@@ -260,8 +259,10 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
             if let Some(instances) = instances.as_mut() {
                 instances.remove(key);
             }
-            uploaded.forget(patch.mesh);
-            commands.entity(patch.entity).despawn();
+            if let Some((entity, mesh)) = patch.drawn {
+                uploaded.forget(mesh);
+                commands.entity(entity).despawn();
+            }
         }
     }
 });
@@ -610,6 +611,33 @@ mod tests {
     #[test]
     fn reference_planet_streams_exactly_the_selected_leaves_at_every_altitude() {
         witness(6_360_000.0, 11);
+    }
+
+    #[test]
+    fn with_the_atlas_on_every_live_patch_is_an_instance_record_with_a_staged_row_and_no_mesh_entity() {
+        let radius = 63_600.0;
+        let mut app = app_at(radius, 13, surface_direction() * (radius * 1.1));
+        app.insert_resource(AtlasEnabled(true)).init_resource::<HeightAtlas>().init_resource::<InstanceTable>();
+        let expected = expected_leaves(&mut app);
+        for _ in 0..SETTLE_FRAME_LIMIT {
+            std::thread::sleep(FRAME_PAUSE);
+            wait_for_started_patches(&app);
+            app.update();
+            let streamer = app.world().resource::<Streamer>();
+            if streamer.pending.is_empty() && streamer.live.keys().copied().collect::<HashSet<_>>() == expected {
+                break;
+            }
+        }
+        assert_eq!(app.world().resource::<Streamer>().live.len(), expected.len(), "the atlas patch set settles on the selection");
+        assert_eq!(app.world_mut().query::<&Mesh3d>().iter(app.world()).count(), 0, "no per-patch mesh entity");
+        let table = app.world().resource::<InstanceTable>();
+        assert_eq!(table.len(), expected.len());
+        assert_eq!(table.packed().levels.iter().map(|(_, range)| range.len()).sum::<usize>(), expected.len());
+        let mut atlas = app.world_mut().resource_mut::<HeightAtlas>();
+        assert_eq!(atlas.layers.resident(), expected.len());
+        let rows = atlas.take_rows();
+        assert_eq!(rows.len(), expected.len(), "one staged row per placed patch");
+        assert!(rows.iter().all(|(_, row)| row.len() == crate::planet_lod::atlas::ROW_TEXELS));
     }
 
     #[test]

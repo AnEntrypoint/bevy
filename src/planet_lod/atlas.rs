@@ -1,31 +1,39 @@
 use std::collections::HashMap;
+use std::ops::Range;
 
-use bevy::asset::{Assets, RenderAssetUsages};
+use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
-use bevy::prelude::{Handle, Resource};
+use bevy::math::Vec3;
+use bevy::prelude::Resource;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
-use super::patch::{corner_index, patch_indices, CORNER_COUNT, PROBES, SIDE};
+use super::patch::{corner_index, patch_indices, PatchMesh, CORNER_COUNT, GRID_CELLS, PROBES, SIDE};
 use super::quadtree::NodeKey;
 
 pub const ATLAS_LEVEL: u8 = 11;
 pub const ATLAS_LAYERS: usize = 2048;
+pub const TEXELS_PER_CORNER: usize = 3;
+pub const ROW_TEXELS: usize = CORNER_COUNT * TEXELS_PER_CORNER;
+pub const NO_LAYER: f32 = -1.0;
+const CORNERS: usize = GRID_CELLS + 1;
 
 #[derive(Resource, Clone, Copy, Default)]
 pub struct AtlasEnabled(pub bool);
 
 #[derive(Resource)]
 pub struct HeightAtlas {
-    pub handle: Handle<Image>,
     pub layers: LayerAllocator,
     dirty: Vec<u32>,
+    rows: HashMap<u32, Vec<[f32; 4]>>,
+}
+
+impl Default for HeightAtlas {
+    fn default() -> Self {
+        Self { layers: LayerAllocator::new(ATLAS_LAYERS), dirty: Vec::new(), rows: HashMap::new() }
+    }
 }
 
 impl HeightAtlas {
-    pub fn new(handle: Handle<Image>) -> Self {
-        Self { handle, layers: LayerAllocator::new(ATLAS_LAYERS), dirty: Vec::new() }
-    }
-
     pub fn mark_dirty(&mut self, layer: u32) {
         if !self.dirty.contains(&layer) {
             self.dirty.push(layer);
@@ -34,6 +42,16 @@ impl HeightAtlas {
 
     pub fn take_dirty(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.dirty)
+    }
+
+    pub fn stage_row(&mut self, layer: u32, row: Vec<[f32; 4]>) {
+        self.rows.insert(layer, row);
+        self.mark_dirty(layer);
+    }
+
+    pub fn take_rows(&mut self) -> Vec<(u32, Vec<[f32; 4]>)> {
+        let dirty = self.take_dirty();
+        dirty.into_iter().filter_map(|layer| self.rows.remove(&layer).map(|row| (layer, row))).collect()
     }
 }
 
@@ -47,29 +65,35 @@ pub fn new_image() -> Image {
     )
 }
 
-pub fn corner_heights(per_vertex: &[f32]) -> Vec<f32> {
-    let mut corners = vec![0.0; CORNER_COUNT];
-    for (vertex, &height) in per_vertex.iter().enumerate() {
-        corners[corner_index(vertex % SIDE, vertex / SIDE)] = height;
-    }
-    corners
+fn skirted_vertex(cx: usize, cy: usize) -> usize {
+    let (x, y) = match (cx, cy) {
+        (0, _) => (0, cy + 1),
+        (GRID_CELLS, _) => (SIDE - 1, cy + 1),
+        (_, 0) => (cx + 1, 0),
+        (_, GRID_CELLS) => (cx + 1, SIDE - 1),
+        _ => (cx + 1, cy + 1),
+    };
+    y * SIDE + x
 }
 
-pub fn write_layer(image: &mut Image, layer: u32, corners: &[f32]) {
-    let Some(data) = image.data.as_mut() else { return };
-    let base = layer as usize * LAYER_TEXELS * 4;
-    for (texel, &height) in corners.iter().enumerate() {
-        data[base + texel * 4..base + texel * 4 + 4].copy_from_slice(&height.to_le_bytes());
+pub fn pack_row(patch: &PatchMesh) -> Vec<[f32; 4]> {
+    let mut row = Vec::with_capacity(ROW_TEXELS);
+    for corner in 0..CORNER_COUNT {
+        let (cx, cy) = (corner % CORNERS, corner / CORNERS);
+        let inner = (cy + 1) * SIDE + cx + 1;
+        let [px, py, pz] = patch.positions[inner];
+        let [sx, sy, sz] = patch.positions[skirted_vertex(cx, cy)];
+        let [nx, ny, nz] = patch.normals[inner];
+        let [temperature, humidity] = patch.climate[inner];
+        row.extend([[px, py, pz, patch.height[inner]], [sx, sy, sz, temperature], [nx, ny, nz, humidity]]);
     }
+    row
 }
 
-pub fn place(atlas: &mut HeightAtlas, images: &mut Assets<Image>, key: NodeKey, per_vertex: &[f32]) -> f32 {
-    let Some(layer) = atlas.layers.allocate(key) else { return -1.0 };
-    if let Some(mut image) = images.get_mut(&atlas.handle) {
-        write_layer(&mut image, layer, &corner_heights(per_vertex));
-        atlas.mark_dirty(layer);
-    }
-    layer as f32
+pub fn place(atlas: &mut HeightAtlas, key: NodeKey, patch: &PatchMesh) -> Option<u32> {
+    let layer = atlas.layers.allocate(key)?;
+    atlas.stage_row(layer, pack_row(patch));
+    Some(layer)
 }
 
 pub const LAYER_TEXELS: usize = PROBES;
@@ -89,6 +113,12 @@ pub struct InstanceRecord {
 #[derive(Resource, Default)]
 pub struct InstanceTable {
     records: HashMap<NodeKey, InstanceRecord>,
+    generation: u64,
+}
+
+pub struct PackedInstances {
+    pub bytes: Vec<u8>,
+    pub levels: Vec<(u8, Range<u32>)>,
 }
 
 impl InstanceTable {
@@ -107,10 +137,37 @@ impl InstanceTable {
 
     pub fn insert(&mut self, key: NodeKey, origin_local: [f32; 3], layer: u32) {
         self.records.insert(key, instance(key, origin_local, layer));
+        self.generation += 1;
     }
 
     pub fn remove(&mut self, key: NodeKey) -> Option<InstanceRecord> {
-        self.records.remove(&key)
+        let removed = self.records.remove(&key);
+        self.generation += u64::from(removed.is_some());
+        removed
+    }
+
+    pub fn shift(&mut self, by: Vec3) {
+        for record in self.records.values_mut() {
+            record.origin = (Vec3::from_array(record.origin) - by).to_array();
+        }
+        self.generation += 1;
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn packed(&self) -> PackedInstances {
+        let mut levels: Vec<u8> = self.records.values().map(|record| record.level as u8).collect();
+        levels.sort_unstable();
+        levels.dedup();
+        let mut packed = PackedInstances { bytes: Vec::with_capacity(INSTANCE_BYTES * self.records.len()), levels: Vec::with_capacity(levels.len()) };
+        for level in levels {
+            let start = (packed.bytes.len() / INSTANCE_BYTES) as u32;
+            packed.bytes.extend(self.bytes(level));
+            packed.levels.push((level, start..(packed.bytes.len() / INSTANCE_BYTES) as u32));
+        }
+        packed
     }
 
     pub fn level(&self, level: u8) -> Vec<InstanceRecord> {
@@ -192,14 +249,56 @@ pub fn vertex_corner_map() -> Vec<usize> {
 mod tests {
     use super::*;
 
+    fn vertex_output_locations(module: &naga::Module, entry: &str) -> Vec<u32> {
+        let entry = module.entry_points.iter().find(|point| point.name == entry).expect("the entry point exists");
+        let result = entry.function.result.as_ref().expect("the entry point returns its output");
+        let naga::TypeInner::Struct { members, .. } = &module.types[result.ty].inner else { panic!("the output is a struct") };
+        members.iter().filter_map(|member| match member.binding {
+            Some(naga::Binding::Location { location, .. }) => Some(location),
+            _ => None,
+        }).collect()
+    }
+
     #[test]
     fn the_instanced_atlas_shader_parses_and_validates() {
         let module = naga::front::wgsl::parse_str(include_str!("../../assets/shaders/planet/atlas_instanced.wgsl")).expect("the instanced atlas shader parses");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .expect("the instanced atlas shader validates");
-        assert!(module.entry_points.iter().any(|entry| entry.name == "vertex"));
-        assert!(module.entry_points.iter().any(|entry| entry.name == "fragment"));
+        for (name, stage) in [("vertex", naga::ShaderStage::Vertex), ("shadow_vertex", naga::ShaderStage::Vertex), ("shadow_vertex_clamped", naga::ShaderStage::Vertex), ("shadow_fragment", naga::ShaderStage::Fragment)] {
+            assert!(module.entry_points.iter().any(|entry| entry.name == name && entry.stage == stage), "{name}");
+        }
+        assert_eq!(vertex_output_locations(&module, "vertex"), vec![0, 1, 2, 3, 6], "world position, world normal, uv, uv_b and the instance index, as the terrain fragment reads them");
+        assert_eq!(vertex_output_locations(&module, "shadow_vertex"), vec![0]);
+        let bindings: Vec<(u32, u32)> = module.global_variables.iter().filter_map(|(_, global)| global.binding.as_ref().map(|binding| (binding.group, binding.binding))).collect();
+        assert_eq!(bindings, vec![(0, 0), (2, super::super::atlas_render::RECORDS_BINDING), (2, super::super::atlas_render::ROWS_BINDING)]);
+    }
+
+    #[test]
+    fn staged_rows_are_taken_once_and_the_latest_row_for_a_layer_wins() {
+        let mut atlas = HeightAtlas::default();
+        atlas.stage_row(3, vec![[1.0; 4]]);
+        atlas.stage_row(5, vec![[2.0; 4]]);
+        atlas.stage_row(3, vec![[4.0; 4]]);
+        assert_eq!(atlas.take_rows(), vec![(3, vec![[4.0; 4]]), (5, vec![[2.0; 4]])]);
+        assert!(atlas.take_rows().is_empty());
+    }
+
+    #[test]
+    fn packed_instances_run_level_by_level_and_follow_a_rebase() {
+        let mut table = InstanceTable::default();
+        table.insert(NodeKey { face: 0, level: 13, x: 1, y: 1 }, [1.0, 2.0, 3.0], 5);
+        table.insert(NodeKey { face: 0, level: 12, x: 3, y: 1 }, [0.0; 3], 4);
+        table.insert(NodeKey { face: 2, level: 12, x: 0, y: 9 }, [2.0; 3], 6);
+        let packed = table.packed();
+        assert_eq!(packed.bytes.len(), 3 * INSTANCE_BYTES);
+        assert_eq!(packed.levels, vec![(12, 0..2), (13, 2..3)]);
+        assert_eq!(&packed.bytes[2 * INSTANCE_BYTES..3 * INSTANCE_BYTES], table.bytes(13).as_slice());
+        let before = table.generation();
+        table.shift(Vec3::new(1.0, 0.5, -1.0));
+        assert!(table.generation() > before);
+        assert_eq!(table.level(13)[0].origin, [0.0, 1.5, 4.0]);
+        assert!(table.remove(NodeKey { face: 9, level: 1, x: 0, y: 0 }).is_none());
     }
 
     #[test]
@@ -220,7 +319,7 @@ mod tests {
 
     #[test]
     fn dirty_rows_are_reported_once_until_taken() {
-        let mut atlas = HeightAtlas::new(Handle::default());
+        let mut atlas = HeightAtlas::default();
         atlas.mark_dirty(4);
         atlas.mark_dirty(4);
         atlas.mark_dirty(9);
@@ -242,16 +341,6 @@ mod tests {
         assert!(table.remove(NodeKey { face: 0, level: 13, x: 1, y: 1 }).is_some());
         assert!(table.level(13).is_empty());
         assert_eq!(table.len(), 2);
-    }
-
-    #[test]
-    fn corner_heights_pick_each_corner_from_its_vertices() {
-        let per_vertex: Vec<f32> = (0..SIDE * SIDE).map(|v| corner_index(v % SIDE, v / SIDE) as f32).collect();
-        let corners = corner_heights(&per_vertex);
-        assert_eq!(corners.len(), CORNER_COUNT);
-        for (corner, height) in corners.iter().enumerate() {
-            assert_eq!(*height as usize, corner);
-        }
     }
 
     fn key(x: u32) -> NodeKey {

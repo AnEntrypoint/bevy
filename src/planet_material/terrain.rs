@@ -261,7 +261,7 @@ fn bind_atmosphere(luts: Res<AtmosphereLuts>, handle: Res<TerrainMaterialHandle>
 
 fn insert_material(mut commands: Commands, mut materials: ResMut<Assets<TerrainMaterial>>, mut images: ResMut<Assets<Image>>) {
     let material = terrain_material(TerrainKey::default(), &mut images);
-    commands.insert_resource(crate::planet_lod::atlas::HeightAtlas::new(material.extension.heights.clone()));
+    commands.insert_resource(crate::planet_lod::atlas::HeightAtlas::default());
     commands.insert_resource(TerrainMaterialHandle(materials.add(material)));
 }
 
@@ -341,7 +341,7 @@ pub struct TerrainMaterialPlugin;
 
 impl Plugin for TerrainMaterialPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((TerrainPipelinePlugin, TerrainLayersPlugin));
+        app.add_plugins((TerrainPipelinePlugin, TerrainLayersPlugin, crate::planet_lod::atlas_render::AtlasRenderPlugin));
     }
 }
 
