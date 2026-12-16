@@ -12,9 +12,11 @@ const xmap = (id) => { try { return execFileSync('xwininfo', ['-id', id], { enco
 const wmctrlLines = () => { try { return execFileSync('wmctrl', ['-lx'], { encoding: 'utf8', timeout: 10000, env: process.env }).trim().split('\n'); } catch { return []; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function launch() {
+async function launch(raw = false) {
+  const executablePath = process.env.CHROMIUM || '/data/cache/bin/chromium';
+  if (raw) return chromium.launch({ executablePath, headless: false, ignoreDefaultArgs: true, args: ['--no-sandbox'] });
   return chromium.launch({
-    executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium',
+    executablePath,
     headless: false,
     ignoreDefaultArgs: ['--disable-backgrounding-occluded-windows'],
     args: ['--no-proxy-server', '--no-sandbox', '--enable-features=CalculateNativeWinOcclusion'],
@@ -59,8 +61,8 @@ async function minimizeTrial(srv, relayUrl, token) {
   }
 }
 
-async function tabTrial(srv, relayUrl, token) {
-  const browser = await launch();
+async function tabTrial(srv, relayUrl, token, raw = false) {
+  const browser = await launch(raw);
   try {
     const context = await browser.newContext();
     const host = await context.newPage();
@@ -94,7 +96,7 @@ async function tabTrial(srv, relayUrl, token) {
     const after = await visibility(host);
     const joinerAfter = await visibility(joiner);
     const pass = connected && hostActive && joinerActive && after.visibility === 'hidden' && after.peers > 0 && joinerAfter.visibility === 'visible';
-    return { kind: 'tab', connected, wid, hostActive, joinerActive, before, hidden, after, joinerAfter, pass };
+    return { kind: raw ? 'tab-raw' : 'tab', connected, wid, hostActive, joinerActive, before, hidden, after, joinerAfter, pass };
   } finally {
     await Promise.race([browser.close(), sleep(10000)]);
   }
@@ -109,8 +111,9 @@ async function tabTrial(srv, relayUrl, token) {
   const token = String(Date.now());
   const minimize = await minimizeTrial(srv, relayUrl, token).catch((e) => ({ kind: 'minimize', error: String(e.message || e).slice(0, 300), pass: false }));
   const tab = await tabTrial(srv, relayUrl, token).catch((e) => ({ kind: 'tab', error: String(e.message || e).slice(0, 300), pass: false }));
+  const tabRaw = process.env.RAW_TRIAL === '1' ? await tabTrial(srv, relayUrl, token + 'r', true).catch((e) => ({ kind: 'tab-raw', error: String(e.message || e).slice(0, 300), pass: false })) : null;
   const verdict = tab.pass ? 'PASS' : 'FAIL';
-  log('REAL_HIDDEN ' + JSON.stringify({ verdict, display: process.env.DISPLAY, minimize, tab, holdMs }));
+  log('REAL_HIDDEN ' + JSON.stringify({ verdict, display: process.env.DISPLAY, minimize, tab, tabRaw, holdMs }));
   await srv.close();
   relay.kill();
   process.exit(verdict === 'PASS' ? 0 : 1);
