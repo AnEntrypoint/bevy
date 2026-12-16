@@ -49,6 +49,8 @@ PY
   sleep 3
   timeout 420 node scripts/gate-session-run.cjs planet-batch "$gate" "$spec" > "$out/batch-$tag-$gpu.txt" 2>&1 || echo "BATCH_FAILED $gpu" >> "$out/summary.txt"
   { grep -c GATE_RUN "$out/batch-$tag-$gpu.txt" || true; } | sed "s/^/GATE_RUNS $gpu /" >> "$out/summary.txt"
+  pkill -f /usr/lib/chromium/chromium 2>/dev/null || true
+  sleep 2
 }
 run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy
 run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy

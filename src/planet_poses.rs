@@ -46,20 +46,21 @@ pub enum Pose {
     Ground,
     Shoreline,
     ShorelineSearch,
+    Forest,
 }
 
 impl Pose {
     pub fn altitude_m(self) -> Option<f64> {
         match self {
             Self::Orbit => Some(100_000.0),
-            Self::High | Self::Low | Self::Ground | Self::Shoreline | Self::ShorelineSearch => None,
+            Self::High | Self::Low | Self::Ground | Self::Shoreline | Self::ShorelineSearch | Self::Forest => None,
         }
     }
 
     pub fn matched_fov_deg(self) -> Option<f32> {
         match self {
             Self::High | Self::Low | Self::Shoreline => Some(MATCHED_FOV_DEG),
-            Self::Orbit | Self::Ground | Self::ShorelineSearch => None,
+            Self::Orbit | Self::Ground | Self::ShorelineSearch | Self::Forest => None,
         }
     }
 
@@ -71,6 +72,7 @@ impl Pose {
             Self::Orbit => Frame::above(CENSUS_ANCHOR.normalize(), radius, 100_000.0, STRAIGHT_DOWN_DEG),
             Self::ShorelineSearch => shoreline_frame(radius, &ground),
             Self::Ground => on_ground(radius, ground, 0.0),
+            Self::Forest => panic!("the forest pose is positioned by the driver's chunk search, not by a frame of its own"),
         }
     }
 }
@@ -120,6 +122,10 @@ fn shoreline_frame(radius: f64, ground: &impl Fn(DVec3) -> f64) -> Frame {
 
 pub fn mix(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
+}
+
+pub fn forest_frame(dir: DVec3, radius: f64, ground: impl Fn(DVec3) -> f64) -> Frame {
+    Frame::above(dir, radius + ground(dir), TELEPORT_CLEARANCE_M, CENSUS_PITCH_DOWN_DEG)
 }
 
 pub fn on_ground(radius: f64, ground: impl Fn(DVec3) -> f64, metres_north: f64) -> Frame {

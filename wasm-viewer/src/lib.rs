@@ -22,6 +22,8 @@ use crate::planet_poses::{CENSUS_ANCHOR, Pose, STRAIGHT_DOWN_DEG, TELEPORT_CLEAR
 use crate::planet_scene::{SETTLED_STREAK, unsettled};
 use crate::planet_veg::stream::VegStreamStats;
 use crate::planet_veg::trees_render::TreesWitness;
+use crate::planet_veg::context::PlacementContext;
+use crate::planet_veg::tree::{CHUNK_M, GRID, place_tree_chunk};
 
 #[path = "../../src/pipeline_budget.rs"]
 mod pipeline_budget;
@@ -158,6 +160,7 @@ fn pose_request() -> Option<Pose> {
         "ground" => Some(Pose::Ground),
         "shoreline" => Some(Pose::Shoreline),
         "shoreline-search" => Some(Pose::ShorelineSearch),
+        "forest" => Some(Pose::Forest),
         "flight" => Some(Pose::Ground),
         _ => None,
     }
@@ -182,6 +185,23 @@ fn flight_frame(radius: f64, landing_m: f64, step: u32) -> Frame {
     Frame::above(CENSUS_ANCHOR.normalize(), radius, altitude, STRAIGHT_DOWN_DEG)
 }
 
+fn forest_dir(world: &World) -> DVec3 {
+    let globe = world.resource::<GlobeWorld>();
+    let radius = f64::from(globe.radius);
+    let ctx = PlacementContext::new(globe.planet.as_ref(), globe.seed as u32, radius, globe.hash_version);
+    let lattice = ctx.lattice(CHUNK_M, GRID);
+    let anchor = DVec3::from(globe.anchor_dir);
+    planet_poses::densest_chunk_dir(
+        anchor,
+        radius,
+        CHUNK_M,
+        |point| lattice.chunk_key_of_dir(point.to_array()) as u64,
+        |key| DVec3::from(lattice.chunk_centre_dir(key as f64)),
+        |key| place_tree_chunk(&ctx, key).len(),
+    )
+    .expect("the forest search finds trees within 64 chunks of the anchor")
+}
+
 fn drive_pose(world: &mut World) {
     let radius = f64::from(world.resource::<GlobeWorld>().radius);
     let flight = world.resource::<PoseDriver>().flight;
@@ -201,6 +221,11 @@ fn drive_pose(world: &mut World) {
                     let search = driver.shore.get_or_insert_with(|| planet_poses::ShoreSearch::new(radius));
                     let Some(frame) = search.step(&ground, SHORE_SAMPLES_PER_FRAME) else { return };
                     driver.frame = Some(frame.clone());
+                    frame
+                } else if pose == Pose::Forest {
+                    let dir = forest_dir(world);
+                    let frame = planet_poses::forest_frame(dir, radius, &ground);
+                    world.resource_mut::<PoseDriver>().frame = Some(frame.clone());
                     frame
                 } else {
                     let frame = pose.frame(radius, ground);

@@ -5,12 +5,20 @@ out=/workspace/tmp/bevy/next/gpu-round
 mkdir -p "$out"
 : > "$out/summary.txt"
 start=$(date +%s)
-FAST_POSES="${FAST_POSES:-flight,orbit,high,low,shoreline}" FAST_OUT="$out" timeout 1000 bash scripts/peak-mem.sh bash scripts/planet-capture-fast.sh round > "$out/fast-peak.txt" 2>&1
+poses=${FAST_POSES:-flight,orbit,high,low,shoreline}
+FAST_POSES="$poses" FAST_OUT="$out" timeout 1000 bash scripts/peak-mem.sh bash scripts/planet-capture-fast.sh round > "$out/fast-peak.txt" 2>&1
 echo "FAST_RC $? $(tail -1 "$out/fast-peak.txt")" >> "$out/summary.txt"
+pkill -f /usr/lib/chromium/chromium 2>/dev/null
+sleep 2
 node scripts/hitch-ceiling.cjs "$out"/batch-round-nvidia.txt "$out"/batch-round-amd.txt > "$out/hitch.json" 2>"$out/hitch.err"
 echo "HITCH_RC $?" >> "$out/summary.txt"
 export DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth
 RELAY_PORT=9988 timeout 240 bash scripts/peak-mem.sh node scripts/real-hidden-tab.cjs > "$out/hidden.txt" 2>&1
 echo "HIDDEN_RC $? $(grep -o 'REAL_HIDDEN .*' "$out/hidden.txt" | cut -c1-200)" >> "$out/summary.txt"
+pkill -f /usr/lib/chromium/chromium 2>/dev/null
 echo "ROUND_SECONDS $(( $(date +%s) - start ))" >> "$out/summary.txt"
+node scripts/gpu-round-verdict.cjs "$out" "$poses" > "$out/verdict.json" 2>&1
+verdict=$?
+echo "VERDICT_RC $verdict" >> "$out/summary.txt"
 echo ROUND_DONE >> "$out/summary.txt"
+exit $verdict

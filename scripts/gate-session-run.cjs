@@ -79,7 +79,7 @@ return 'RESULT started';
   exec(s, `await new Promise(r => setTimeout(r, 9000)); return 'RESULT held';`);
   phase('held');
   let res = 'RESULT_TIMEOUT';
-  for (let t = 0; t < 30 && res === 'RESULT_TIMEOUT' && live(); t++) res = exec(s, `
+  for (let t = 0; t < 30 && res === 'RESULT_TIMEOUT'; t++) res = exec(s, `
 const stats = await state.page.evaluate(${JSON.stringify('(' + probe.STATS + ')()')});
 const gaps = await state.page.evaluate(${JSON.stringify('(' + probe.GAPS + ')()')});
 const adapter = await state.page.evaluate(async () => { const a = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); const i = a && a.info ? a.info : {}; return { vendor: i.vendor || '', architecture: i.architecture || '', device: i.device || '' }; }).catch(e => ({ error: e.message }));
@@ -89,7 +89,7 @@ return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stat
 `);
   exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
   phase('stats');
-  if (res === 'RESULT_TIMEOUT') return { name, error: live() ? 'RESULT_TIMEOUT' : 'POSE_DEADLINE', raw: lastRaw.slice(-800) };
+  if (res === 'RESULT_TIMEOUT') return { name, error: 'RESULT_TIMEOUT', raw: lastRaw.slice(-800) };
   return JSON.parse(res);
 }
 
