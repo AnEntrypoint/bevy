@@ -32,7 +32,7 @@ pub fn new_image() -> Image {
         TextureDimension::D2,
         vec![0u8; LAYER_TEXELS * ATLAS_LAYERS * 4],
         TextureFormat::R32Float,
-        RenderAssetUsages::RENDER_WORLD,
+        RenderAssetUsages::default(),
     )
 }
 
@@ -45,7 +45,7 @@ pub fn corner_heights(per_vertex: &[f32]) -> Vec<f32> {
 }
 
 pub fn write_layer(image: &mut Image, layer: u32, corners: &[f32]) {
-    let data = image.data.as_mut().expect("the height atlas is a CPU-backed image");
+    let Some(data) = image.data.as_mut() else { return };
     let base = layer as usize * LAYER_TEXELS * 4;
     for (texel, &height) in corners.iter().enumerate() {
         data[base + texel * 4..base + texel * 4 + 4].copy_from_slice(&height.to_le_bytes());
