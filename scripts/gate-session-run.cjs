@@ -85,6 +85,8 @@ return 'RESULT started';
     process.stderr.write('RENDER ' + name + ' ' + (Date.now() - started) + 'ms ' + render + '\n');
   }
   phase('settled');
+  const planetAtSettle = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-planet-state') : null; return v || 'none'; });`);
+  process.stderr.write('PLANET ' + name + ' settled ' + planetAtSettle + '\n');
   exec(s, `await new Promise(r => setTimeout(r, 9000)); return 'RESULT held';`);
   phase('held');
   let res = 'RESULT_TIMEOUT';

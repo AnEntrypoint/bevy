@@ -50,16 +50,36 @@ function panel(snapshot) {
   const gpuNote = gpu.timestampQueries
     ? (render.length ? render.map(x => `${x.path}: ${fmt(x.value)} ms`).join('\n') : 'unsupported: timestamp queries are enabled but no elapsed_gpu spans were recorded')
     : `unsupported: ${gpu.reason || 'TIMESTAMP_QUERY is not enabled on this device'}\ndevice features: ${gpu.deviceFeatures || 'unknown'}`;
+  const attr = (name) => { try { return JSON.parse(document.getElementById('app-status')?.getAttribute(name) ?? 'null') } catch { return null } }
+  const planetState = attr('data-planet-state'), frameSections = attr('data-frame-sections'), frameRender = attr('data-frame-render')
+  const waiting = 'waiting for the first window (60 frames)'
+  const lodTab = !planetState ? waiting : [
+    `live patches=${planetState.lod.livePatches} highest level=${planetState.lod.highestLevel}`,
+    `vertices=${planetState.lod.vertices} triangles=${planetState.lod.triangles}`,
+    `vegetation resident chunks (grass,rock,tree): ${planetState.veg.residentChunks.join(', ')} refused=${planetState.veg.refusedChunks}`,
+    `settled: ${planetState.unsettled.length === 0 ? 'yes' : 'no, waiting on ' + planetState.unsettled.join(', ')}`
+  ].join('\n')
+  const jobsTab = !planetState ? waiting : [
+    `LOD tasks in flight: ${planetState.lod.tasksInFlight}`,
+    `LOD waiting on climate: ${planetState.lod.waitingOnClimate}`,
+    `LOD spawned this frame: ${planetState.lod.spawnedThisFrame} (max ${planetState.lod.maxSpawnedInFrame})`,
+    `vegetation tasks in flight: ${planetState.veg.tasksInFlight}`,
+    `vegetation queued chunks (grass,rock,tree): ${planetState.veg.queuedChunks.join(', ')}`,
+    `vegetation ring work: ${planetState.veg.ringWork}`,
+    `stillness budget scale: ${planetState.budgetScale}`
+  ].join('\n')
+  const frameGraphTab = !frameSections ? waiting : Object.entries(frameSections).map(([name, ms]) => `${name}: ${fmt(ms)} ms`).concat(frameRender ? Object.entries(frameRender).map(([name, v]) => `${name}: avg ${fmt(v.avg)} ms, max ${fmt(v.max)} ms`) : []).join('\n')
+  const renderTab = frameRender ? Object.entries(frameRender).map(([name, v]) => `${name}: avg ${fmt(v.avg)} ms, max ${fmt(v.max)} ms`).join('\n') : waiting
   const tabData = {
-    'GPU Passes': gpuNote,
-    'Frame Graph': 'unsupported: Bevy 0.20 does not expose a browser-readable graph through DiagnosticsStore',
+    'GPU Passes': gpuNote + '\nper window (ms):\n' + renderTab,
+    'Frame Graph': frameGraphTab,
     Scene: `cameras=${ecs.cameras} lights=${ecs.lights} meshEntities=${ecs.meshEntities} sprites=${ecs.sprites} uiNodes=${ecs.uiNodes}`,
     Memory: `wasm linear memory=${mibOf(memory.wasmBytes)}\nJS heap=${mibOf(memory.jsHeapBytes)}${memory.jsHeapBytes == null ? ' (performance.memory is Chromium-only)' : ''}`,
     Textures: `images=${assets.images} CPU image bytes=${mibOf(assets.imageBytes)}\nGPU texture memory: unsupported, Bevy exposes no GPU texture byte counter`,
     Multiplayer: 'unsupported: wasm viewer intentionally excludes Lightyear networking',
     Log: 'Bevy LogDiagnosticsPlugin is enabled; see browser console for diagnostic logs',
-    Jobs: 'unsupported: no browser job diagnostics exposed by this wasm scene',
-    Terrain: 'unsupported: no terrain plugin in the wasm scene',
+    Jobs: jobsTab,
+    Terrain: lodTab,
     Fields: 'unsupported: no field diagnostics registered',
     World: 'unsupported: filesystem world runtime is native-only',
     ECS: JSON.stringify(ecs),

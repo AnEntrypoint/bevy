@@ -278,6 +278,7 @@ fn drive_pose(world: &mut World) {
     if let Some(report) = crate::frame_clock::window_report(60) {
         publish_status_attribute("data-frame-sections", &report);
         publish_status_attribute("data-frame-render", &crate::frame_clock::render_report());
+        publish_status_attribute("data-planet-state", &planet_state_json(world, &reasons));
     }
     publish_status_attribute("data-tree-bake", &world.resource::<TreesWitness>().bake_state.lock().unwrap());
     if let Some(refusal) = world.resource::<TreesWitness>().refusal.lock().unwrap().as_ref() {
@@ -292,6 +293,31 @@ fn drive_pose(world: &mut World) {
         publish_status_attribute("data-veg-chunks", &world.resource::<VegStreamStats>().resident_chunks.iter().sum::<usize>().to_string());
         publish_status_attribute("data-pose-settled", "true");
     }
+}
+
+fn planet_state_json(world: &World, reasons: &[&str]) -> String {
+    let lod = world.resource::<PlanetLodStats>();
+    let veg = world.resource::<VegStreamStats>();
+    let budget_scale = world.get_resource::<crate::planet_veg::stream::StreamBudget>().map_or(1, |budget| budget.scale);
+    format!(
+        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"budgetScale\":{},\"unsettled\":{:?}}}",
+        lod.live_patches,
+        lod.vertices,
+        lod.triangles,
+        lod.tasks_in_flight,
+        lod.waiting_on_climate,
+        lod.spawned_this_frame,
+        lod.max_spawned_in_frame,
+        lod.highest_level,
+        lod.bookkeeping_passes,
+        veg.resident_chunks,
+        veg.queued_chunks,
+        veg.refused_chunks,
+        veg.tasks_in_flight,
+        veg.ring_work,
+        budget_scale,
+        reasons,
+    )
 }
 
 fn spawn_planet_camera(mut commands: Commands) {
