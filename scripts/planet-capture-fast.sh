@@ -23,9 +23,9 @@ echo "ARTIFACT run=$run_id built=${found##* } head=$sha" >> "$out/summary.txt"
 stamp ARTIFACT_READY
 cache="${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}/$run_id"
 rm -rf web/wasm
-if [ ! -f "$cache/bevy-jayzee-wasm_bg.wasm" ]; then
+if [ ! -f "$cache/.complete" ]; then
   rm -rf "$cache" && mkdir -p "$cache"
-  gh run download "$run_id" -n planet-wasm -D "$cache"
+  gh run download "$run_id" -n planet-wasm -D "$cache" && touch "$cache/.complete"
 fi
 mkdir -p web/wasm && cp -r "$cache"/. web/wasm/
 stamp ARTIFACT_DOWNLOADED
