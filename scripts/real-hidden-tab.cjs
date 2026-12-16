@@ -10,6 +10,16 @@ const log = (s) => process.stdout.write(s + '\n');
 const xdo = (args) => execFileSync('xdotool', args, { encoding: 'utf8', timeout: 10000, env: process.env }).trim();
 const xmap = (id) => { try { return execFileSync('xwininfo', ['-id', id], { encoding: 'utf8', timeout: 10000, env: process.env }).split('\n').find((l) => l.includes('Map State')) || ''; } catch (e) { return String(e.message).slice(0, 120); } };
 const wmctrlLines = () => { try { return execFileSync('wmctrl', ['-lx'], { encoding: 'utf8', timeout: 10000, env: process.env }).trim().split('\n'); } catch { return []; } };
+const switchTab = async (wid, key, title) => {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    xdo(['windowactivate', '--sync', wid]);
+    await new Promise((r) => setTimeout(r, 500));
+    xdo(['key', '--window', wid, key]);
+    await new Promise((r) => setTimeout(r, 2000));
+    if (wmctrlLines().some((l) => l.includes(title))) return true;
+  }
+  return false;
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function launch(raw = false) {
@@ -91,15 +101,11 @@ async function tabTrial(srv, relayUrl, token, raw = false) {
     if (!wid) throw new Error('no chromium window on the display');
     xdo(['windowactivate', '--sync', wid]);
     await sleep(1000);
-    xdo(['key', '--window', wid, 'ctrl+Prior']);
-    await sleep(2000);
-    const hostActive = wmctrlLines().some((l) => l.includes('HOSTWIN-' + token));
+    const hostActive = await switchTab(wid, 'ctrl+Prior', 'HOSTWIN-' + token);
     const rafActive = await rafFrames(host);
     const pumpsActive = await pumpRate(host);
     const before = await visibility(host);
-    xdo(['key', '--window', wid, 'ctrl+Next']);
-    await sleep(3000);
-    const joinerActive = wmctrlLines().some((l) => l.includes('JOINWIN-' + token));
+    const joinerActive = await switchTab(wid, 'ctrl+Next', 'JOINWIN-' + token);
     const rafBackground = await rafFrames(host);
     const pumpsBackground = await pumpRate(host);
     const after = await visibility(host);

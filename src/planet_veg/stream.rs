@@ -127,7 +127,7 @@ impl Default for StreamBudget {
 }
 
 const STILL_FRAMES: u32 = 30;
-const STILL_SCALE: usize = 8;
+const STILL_SCALE: usize = 1;
 
 pub fn update_stream_budget(camera: Query<&Transform, With<VegCamera>>, mut budget: ResMut<StreamBudget>, mut last: Local<Option<(Vec3, Quat, u32)>>) {
     let Ok(transform) = camera.single() else { return };
