@@ -36,7 +36,7 @@ async function launch(raw = false) {
   return chromium.launch({
     executablePath,
     headless: false,
-    ignoreDefaultArgs: ['--disable-backgrounding-occluded-windows'],
+    ignoreDefaultArgs: ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'],
     args: ['--no-proxy-server', '--no-sandbox', '--enable-features=CalculateNativeWinOcclusion'],
   });
 }
