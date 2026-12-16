@@ -1153,3 +1153,28 @@ mod tests {
         assert_eq!(colliders, BODY_SPOTS.len());
     }
 }
+
+#[cfg(test)]
+mod geometry_probe {
+    use super::GlobeWorld;
+
+    #[test]
+    fn the_bookmark_height_dump() {
+        let Ok(text) = std::env::var("BEVY_GEO_DIRS") else { return };
+        let dirs: Vec<[f64; 3]> = serde_json_dirs(&text);
+        let world = GlobeWorld::default();
+        let radius = f64::from(world.radius);
+        let heights: Vec<f64> = dirs.iter().map(|d| world.planet.height(*d, radius)).collect();
+        eprintln!("GEO_DUMP {}", heights.iter().map(|h| format!("{h:.9}")).collect::<Vec<_>>().join(","));
+    }
+
+    fn serde_json_dirs(text: &str) -> Vec<[f64; 3]> {
+        text.trim().trim_start_matches('[').trim_end_matches(']').split("],[")
+            .map(|chunk| {
+                let cleaned = chunk.trim_matches(|c| c == '[' || c == ']');
+                let parts: Vec<f64> = cleaned.split(',').map(|v| v.trim().parse().unwrap()).collect();
+                [parts[0], parts[1], parts[2]]
+            })
+            .collect()
+    }
+}
