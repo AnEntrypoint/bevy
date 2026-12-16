@@ -48,7 +48,7 @@ PY
     DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth "$pw" start >/dev/null 2>&1 || true
   sleep 3
   timeout 1500 node scripts/gate-session-run.cjs planet-batch "$gate" "$spec" > "$out/batch-$tag-$gpu.txt" 2>&1 || echo "BATCH_FAILED $gpu" >> "$out/summary.txt"
-  grep -c GATE_RUN "$out/batch-$tag-$gpu.txt" | sed "s/^/GATE_RUNS $gpu /" >> "$out/summary.txt"
+  { grep -c GATE_RUN "$out/batch-$tag-$gpu.txt" || true; } | sed "s/^/GATE_RUNS $gpu /" >> "$out/summary.txt"
 }
 run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy
 run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy

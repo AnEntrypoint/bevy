@@ -15,9 +15,12 @@ function session(projectDir) {
   return { id: m[1], env };
 }
 
+let lastRaw = '';
+
 function exec(s, code) {
   const r = sh(['playwriter', '-s', s.id, '-e', code], s.env);
   const out = (r.stdout || '') + (r.stderr || '');
+  lastRaw = out.slice(-2000);
   const line = out.split('\n').find(l => l.includes('RESULT ')) || '';
   const at = line.indexOf('RESULT ');
   if (at < 0) return 'RESULT_TIMEOUT';
@@ -78,6 +81,7 @@ const idle = await state.page.evaluate(() => { const raf = (window.__idleTs || [
 return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, idle, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
 `);
   exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
+  if (res === 'RESULT_TIMEOUT') return { name, error: 'RESULT_TIMEOUT', raw: lastRaw.slice(-800) };
   return JSON.parse(res);
 }
 
