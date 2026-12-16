@@ -21,7 +21,7 @@ const switchTab = async (wid, key, title) => {
     xdo(['key', key]);
     await new Promise((r) => setTimeout(r, 2000));
     const seen = wmctrlLines().some((l) => l.includes(title));
-    log('SWITCH ' + JSON.stringify({ key, title, attempt, focus, seen }));
+    log('SWITCH ' + JSON.stringify({ key, title, attempt, focus, seen, chromiumWindows: wmctrlLines().filter((l) => l.includes('Chromium')).map((l) => l.split(/\s+/).slice(0, 2).join(' ')) }));
     if (seen) return true;
   }
   return false;
