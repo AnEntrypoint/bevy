@@ -74,6 +74,31 @@ pub struct InstanceRecord {
     pub y: u32,
 }
 
+#[derive(Resource, Default)]
+pub struct InstanceTable {
+    records: HashMap<NodeKey, InstanceRecord>,
+}
+
+impl InstanceTable {
+    pub fn insert(&mut self, key: NodeKey, origin_local: [f32; 3], layer: u32) {
+        self.records.insert(key, instance(key, origin_local, layer));
+    }
+
+    pub fn remove(&mut self, key: NodeKey) -> Option<InstanceRecord> {
+        self.records.remove(&key)
+    }
+
+    pub fn level(&self, level: u8) -> Vec<InstanceRecord> {
+        let mut records: Vec<InstanceRecord> = self.records.values().copied().filter(|record| record.level == u32::from(level)).collect();
+        records.sort_by_key(|record| (record.face, record.x, record.y));
+        records
+    }
+
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+}
+
 pub struct LayerAllocator {
     capacity: usize,
     next: u32,
@@ -141,6 +166,22 @@ pub fn vertex_corner_map() -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn instance_table_groups_records_by_level_and_forgets_removed_patches() {
+        let mut table = InstanceTable::default();
+        table.insert(NodeKey { face: 0, level: 12, x: 3, y: 1 }, [0.0; 3], 4);
+        table.insert(NodeKey { face: 0, level: 13, x: 1, y: 1 }, [1.0; 3], 5);
+        table.insert(NodeKey { face: 2, level: 12, x: 0, y: 9 }, [2.0; 3], 6);
+        assert_eq!(table.len(), 3);
+        let level12 = table.level(12);
+        assert_eq!(level12.len(), 2);
+        assert_eq!((level12[0].face, level12[0].x), (0, 3), "records sort by face then grid position");
+        assert_eq!(table.level(13).len(), 1);
+        assert!(table.remove(NodeKey { face: 0, level: 13, x: 1, y: 1 }).is_some());
+        assert!(table.level(13).is_empty());
+        assert_eq!(table.len(), 2);
+    }
 
     #[test]
     fn corner_heights_pick_each_corner_from_its_vertices() {

@@ -1,5 +1,6 @@
 import bevy_pbr::render::{
     forward_io::{Vertex, VertexOutput},
+    mesh_bindings::mesh,
     mesh_functions,
     view_transformations::position_world_to_clip,
 };
@@ -25,7 +26,8 @@ fn vertex(vertex_in: Vertex, @builtin(vertex_index) vertex_index: u32) -> Vertex
     var local_position = vertex_in.position;
     let layer = vertex_in.uv_b.y;
     if (layer >= 0.0) {
-        let atlas_height = textureLoad(heights, vec2<i32>(i32(corner_texel(vertex_index)), i32(layer)), 0).r;
+        let mesh_vertex = vertex_index - mesh[vertex_in.instance_index].first_vertex_index;
+        let atlas_height = textureLoad(heights, vec2<i32>(i32(corner_texel(mesh_vertex)), i32(layer)), 0).r;
         local_position = local_position + vertex_in.normal * (atlas_height - vertex_in.uv_b.x);
     }
     out.world_position = mesh_functions::mesh_position_local_to_world(world_from_local, vec4<f32>(local_position, 1.0));

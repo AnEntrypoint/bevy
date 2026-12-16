@@ -102,7 +102,7 @@ pub fn start() {
     crate::frame_clock::set_budget_ms(query_value("budget").and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0));
     let mut app = App::new();
     install_schedule_markers(&mut app);
-    app.insert_resource(crate::planet_lod::atlas::AtlasEnabled(atlas_flag_on())).insert_resource(VegBatchFlag(vegbatch_flag_on()));
+    app.insert_resource(crate::planet_lod::atlas::AtlasEnabled(atlas_flag_on())).insert_resource(VegBatchFlag(vegbatch_flag_on())).init_resource::<crate::planet_lod::atlas::InstanceTable>();
     publish_flags_at_start();
     app.add_plugins(DefaultPlugins.set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() }).set(WindowPlugin {
         primary_window: Some(Window {

@@ -1,4 +1,4 @@
-use super::atlas::{place, AtlasEnabled, HeightAtlas};
+use super::atlas::{place, AtlasEnabled, HeightAtlas, InstanceTable};
 use super::collider::ColliderStreamPlugin;
 use super::guard::{mark_main_thread, note_build};
 use super::origin::{FloatingOrigin, OriginRelative, rebase_system};
@@ -196,6 +196,7 @@ fn finish_tasks(
     atlas_enabled: Option<Res<AtlasEnabled>>,
     mut atlas: Option<ResMut<HeightAtlas>>,
     mut images: Option<ResMut<Assets<Image>>>,
+    mut instances: Option<ResMut<InstanceTable>>,
 ) {
     crate::frame_clock::timed(2, || {
     let mut finished = Vec::new();
@@ -225,6 +226,9 @@ fn finish_tasks(
         let entity = commands
             .spawn((Mesh3d(mesh), MeshMaterial3d(material.0.clone()), Transform::from_translation(local), OriginRelative, PatchKey(key)))
             .id();
+        if let (Some(instances), true) = (instances.as_mut(), layer >= 0.0) {
+            instances.insert(key, local.to_array(), layer as u32);
+        }
         if let Some(old) = streamer.live.insert(key, LivePatch { entity, mesh: mesh_id, vertices, triangles, min_elevation, max_elevation }) {
             uploaded.forget(old.mesh);
             commands.entity(old.entity).despawn();
@@ -233,7 +237,7 @@ fn finish_tasks(
 });
 }
 
-fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploaded: Res<UploadedMeshes>, mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStats>, mut atlas: Option<ResMut<HeightAtlas>>) {
+fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploaded: Res<UploadedMeshes>, mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStats>, mut atlas: Option<ResMut<HeightAtlas>>, mut instances: Option<ResMut<InstanceTable>>) {
     crate::frame_clock::timed(3, || {
     if !streamer.bookkeeping_due {
         return;
@@ -252,6 +256,9 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
         if let Some(patch) = streamer.live.remove(&key) {
             if let Some(atlas) = atlas.as_mut() {
                 atlas.layers.release(key);
+            }
+            if let Some(instances) = instances.as_mut() {
+                instances.remove(key);
             }
             uploaded.forget(patch.mesh);
             commands.entity(patch.entity).despawn();
