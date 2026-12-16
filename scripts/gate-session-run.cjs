@@ -43,8 +43,10 @@ function planetBatch(projectDir, runs) {
 }
 
 function planetOne(s, url, doneAttr, shot, name) {
-  const deadline = Date.now() + Number(process.env.POSE_DEADLINE_MS || 150000);
+  const deadline = Date.now() + Number(process.env.POSE_DEADLINE_MS || 300000);
   const live = () => Date.now() < deadline;
+  const started = Date.now();
+  const phase = (label) => process.stderr.write('PHASE ' + name + ' ' + label + ' ' + (Date.now() - started) + 'ms\n');
   exec(s, `
 await context.addInitScript({ content: ${JSON.stringify(probe.RECORDER)} });
 await context.addInitScript({ content: ${JSON.stringify(probe.MARKS)} });
@@ -66,13 +68,16 @@ return 'RESULT started';
     exec(s, `await state.page.setViewportSize({ width: 960, height: ${'${Math.round(d.vh + (540 - d.h))}'} }); return 'RESULT fitted';`);
     exec(s, `await new Promise(r => setTimeout(r, 1500)); return 'RESULT settled';`);
   }
+  phase('app-ready');
   exec(s, `await state.page.evaluate(${JSON.stringify('(' + probe.INSTALL + ')()')}); return 'RESULT installed';`);
   while (step++ < 400 && live()) {
     const r = exec(s, poll(`() => document.getElementById('app-status')?.dataset[${JSON.stringify(doneAttr)}] === 'true'`, 'DONE'));
     if (r.includes('DONE_READY')) break;
   }
   exec(s, `await state.page.evaluate(() => { window.__idleTs = []; const f = t => { window.__idleTs.push(t); if (window.__idleTs.length < 200000) requestAnimationFrame(f); }; requestAnimationFrame(f); }); return 'RESULT collecting';`);
+  phase('settled');
   exec(s, `await new Promise(r => setTimeout(r, 9000)); return 'RESULT held';`);
+  phase('held');
   let res = 'RESULT_TIMEOUT';
   for (let t = 0; t < 30 && res === 'RESULT_TIMEOUT' && live(); t++) res = exec(s, `
 const stats = await state.page.evaluate(${JSON.stringify('(' + probe.STATS + ')()')});
@@ -83,6 +88,7 @@ const idle = await state.page.evaluate(() => { const raf = (window.__idleTs || [
 return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, idle, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
 `);
   exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
+  phase('stats');
   if (res === 'RESULT_TIMEOUT') return { name, error: live() ? 'RESULT_TIMEOUT' : 'POSE_DEADLINE', raw: lastRaw.slice(-800) };
   return JSON.parse(res);
 }

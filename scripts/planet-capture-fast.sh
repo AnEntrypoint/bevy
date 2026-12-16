@@ -36,10 +36,10 @@ run_gpu() {
   local gpu=$1 icd=$2 gate=$3
   local spec="$out/spec-$tag-$gpu.json"
   python3 - "$spec" "$gpu" "$tag" "$port" "$out" > /dev/null <<'PY'
-import json, sys
+import json, os, sys
 spec, gpu, tag, port, out = sys.argv[1:6]
 runs = []
-for pose in ["high", "low", "shoreline", "orbit", "flight"]:
+for pose in os.environ.get("FAST_POSES", "high,low,shoreline,orbit,flight").split(","):
     name = f"{tag}-{gpu}-{pose}"
     runs.append({"url": f"http://127.0.0.1:{port}/web/wasm/index.html?pose={pose}&still=1", "doneAttr": "poseSettled", "shot": f"{out}/shot-{name}.png", "name": name})
 json.dump(runs, open(spec, "w"))
@@ -53,7 +53,7 @@ PY
 run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy
 run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy
 stamp CAPTURE_END
-for gpu in nvidia amd; do for pose in high low shoreline orbit flight; do
+for gpu in nvidia amd; do for pose in $(echo "${FAST_POSES:-high,low,shoreline,orbit,flight}" | tr , ' '); do
   shot="$out/shot-$tag-$gpu-$pose.png"
   if [ "$pose" = orbit ] || [ "$pose" = flight ]; then
     [ -f "$shot" ] && echo "REGION $tag $gpu $pose NO_REFERENCE (stats only)" >> "$out/summary.txt"

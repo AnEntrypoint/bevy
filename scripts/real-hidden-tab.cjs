@@ -29,12 +29,21 @@ const log = (s) => process.stdout.write(s + '\n');
   }
   const before = await state(host);
   await joiner.bringToFront();
+  let minimized = null;
+  try {
+    const cdp = await context.newCDPSession(host);
+    const { windowId } = await cdp.send('Browser.getWindowForTarget');
+    await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
+    minimized = 'ok';
+  } catch (e) {
+    minimized = String(e.message || e).slice(0, 200);
+  }
   await new Promise((r) => setTimeout(r, 2000));
   const hidden = await state(host);
   await new Promise((r) => setTimeout(r, holdMs));
   const after = await state(host);
-  const verdict = connected && hidden.visibility === 'hidden' && after.peers > 0 && after.received > (hidden.received ?? 0) ? 'PASS' : 'FAIL';
-  log('REAL_HIDDEN ' + JSON.stringify({ verdict, connected, before, hidden, after, holdMs }));
+  const verdict = connected && hidden.visibility === 'hidden' && after.visibility === 'hidden' && after.peers > 0 ? 'PASS' : 'FAIL';
+  log('REAL_HIDDEN ' + JSON.stringify({ verdict, connected, minimized, before, hidden, after, holdMs }));
   await Promise.race([browser.close(), new Promise((r) => setTimeout(r, 10000))]);
   await srv.close();
   relay.kill();

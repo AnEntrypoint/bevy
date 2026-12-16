@@ -5,7 +5,7 @@ out=/workspace/tmp/bevy/next/gpu-round
 mkdir -p "$out"
 : > "$out/summary.txt"
 start=$(date +%s)
-FAST_OUT="$out" timeout 1000 bash scripts/peak-mem.sh bash scripts/planet-capture-fast.sh round > "$out/fast-peak.txt" 2>&1
+FAST_POSES="${FAST_POSES:-flight,orbit,high,low,shoreline}" FAST_OUT="$out" timeout 1000 bash scripts/peak-mem.sh bash scripts/planet-capture-fast.sh round > "$out/fast-peak.txt" 2>&1
 echo "FAST_RC $? $(tail -1 "$out/fast-peak.txt")" >> "$out/summary.txt"
 node scripts/hitch-ceiling.cjs "$out"/batch-round-nvidia.txt "$out"/batch-round-amd.txt > "$out/hitch.json" 2>"$out/hitch.err"
 echo "HITCH_RC $?" >> "$out/summary.txt"
