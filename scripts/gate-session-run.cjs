@@ -81,6 +81,8 @@ return 'RESULT started';
     exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT waited';`);
     const sections = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-frame-sections') : null; return v || 'none'; });`);
     process.stderr.write('SECTIONS ' + name + ' ' + (Date.now() - started) + 'ms ' + sections + '\n');
+    const render = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-frame-render') : null; return v || 'none'; });`);
+    process.stderr.write('RENDER ' + name + ' ' + (Date.now() - started) + 'ms ' + render + '\n');
   }
   phase('settled');
   exec(s, `await new Promise(r => setTimeout(r, 9000)); return 'RESULT held';`);

@@ -209,6 +209,12 @@ fn forest_dir(world: &World) -> DVec3 {
 }
 
 fn drive_pose(world: &mut World) {
+    if query_value("albedo").as_deref() == Some("white") {
+        let handle = world.resource::<crate::planet_material::terrain::TerrainMaterialHandle>().0.clone();
+        if let Some(mut material) = world.resource_mut::<Assets<crate::planet_material::terrain::TerrainMaterial>>().get_mut(&handle) {
+            material.extension.params.albedo_override = Vec4::new(1.0, 1.0, 1.0, 1.0);
+        }
+    }
     let radius = f64::from(world.resource::<GlobeWorld>().radius);
     let flight = world.resource::<PoseDriver>().flight;
     let frame = match flight.filter(|&step| step < FLIGHT_FRAMES) {
