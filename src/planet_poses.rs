@@ -47,20 +47,21 @@ pub enum Pose {
     Shoreline,
     ShorelineSearch,
     Forest,
+    HighAnchorUp,
 }
 
 impl Pose {
     pub fn altitude_m(self) -> Option<f64> {
         match self {
             Self::Orbit => Some(100_000.0),
-            Self::High | Self::Low | Self::Ground | Self::Shoreline | Self::ShorelineSearch | Self::Forest => None,
+            Self::High | Self::Low | Self::Ground | Self::Shoreline | Self::ShorelineSearch | Self::Forest | Self::HighAnchorUp => None,
         }
     }
 
     pub fn matched_fov_deg(self) -> Option<f32> {
         match self {
-            Self::High | Self::Low | Self::Shoreline => Some(MATCHED_FOV_DEG),
-            Self::Orbit | Self::Ground | Self::ShorelineSearch | Self::Forest => None,
+            Self::High | Self::Low | Self::Shoreline | Self::HighAnchorUp => Some(MATCHED_FOV_DEG),
+            Self::Orbit | Self::Ground | Self::ShorelineSearch | Self::Forest | Self::HighAnchorUp => None,
         }
     }
 
@@ -72,8 +73,18 @@ impl Pose {
             Self::Orbit => Frame::above(CENSUS_ANCHOR.normalize(), radius, 100_000.0, STRAIGHT_DOWN_DEG),
             Self::ShorelineSearch => shoreline_frame(radius, &ground),
             Self::Ground => on_ground(radius, ground, 0.0),
+            Self::HighAnchorUp => bookmark_frame_anchor_up(&OUT_20KM),
             Self::Forest => panic!("the forest pose is positioned by the driver's chunk search, not by a frame of its own"),
         }
+    }
+}
+
+fn bookmark_frame_anchor_up(camera: &BookmarkCamera) -> Frame {
+    Frame {
+        position: camera.position,
+        forward: camera.forward,
+        up: CENSUS_ANCHOR.normalize(),
+        sun_to: (camera.up * 0.7 + camera.forward * 0.2).normalize(),
     }
 }
 

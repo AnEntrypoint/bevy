@@ -165,6 +165,7 @@ fn pose_request() -> Option<Pose> {
         "shoreline" => Some(Pose::Shoreline),
         "shoreline-search" => Some(Pose::ShorelineSearch),
         "forest" => Some(Pose::Forest),
+        "high-anchorup" => Some(Pose::HighAnchorUp),
         "flight" => Some(Pose::Ground),
         _ => None,
     }
