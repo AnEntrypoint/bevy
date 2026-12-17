@@ -78,7 +78,7 @@ for gpu in nvidia amd; do if [ "$gpu" = nvidia ]; then plist="${FAST_POSES_NVIDI
 done; done
 window_lines="$out/inspector-window.log"
 : > "$window_lines"
-for f in "$out"/batch-*.txt; do grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^INSPECTOR-TAB\|^INSPECTOR-SHOT" "$f" >> "$window_lines" || true; done
+for f in "$out"/batch-*.txt; do grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^INSPECTOR-TAB\|^INSPECTOR-SHOT\|^STARTUP-READ" "$f" >> "$window_lines" || true; done
 if grep -q "^INSPECTOR-TAB" "$window_lines"; then
   rc=0; node scripts/check-inspector-figures.cjs "$window_lines" > "$out/inspector-check.txt" 2>&1 || rc=$?
   echo "INSPECTOR_FIGURES_RC $rc" >> "$out/summary.txt"

@@ -27,6 +27,23 @@ function exec(s, code, timeoutMs) {
   return line.slice(at + 7).trim();
 }
 
+function readJsonVia(s, prepareCode, label) {
+  let len = 'RESULT_TIMEOUT';
+  for (let attempt = 0; attempt < 3 && !/^\d+$/.test(len); attempt++) len = exec(s, prepareCode, 240000);
+  if (!/^\d+$/.test(len)) return { error: 'no RESULT line for ' + label + ' after 3 attempts (exec output cap or page evaluate failed)', raw: String(lastRaw).slice(-200) };
+  const total = Number(len);
+  let enc = '';
+  for (let at = 0; at < total; at += 1200) {
+    let piece = 'RESULT_TIMEOUT';
+    for (let attempt = 0; attempt < 3 && piece === 'RESULT_TIMEOUT'; attempt++) piece = exec(s, 'return "RESULT " + window.__chunkEnc.slice(' + at + ', ' + (at + 1200) + ');', 120000);
+    if (piece === 'RESULT_TIMEOUT') return { error: 'chunk at ' + at + ' of ' + label + ' got no RESULT line', raw: String(lastRaw).slice(-200) };
+    enc += piece;
+  }
+  if (enc.length !== total) return { error: 'chunked length ' + enc.length + ' differs from ' + total + ' for ' + label };
+  try { return JSON.parse(decodeURIComponent(enc)); } catch (e) { return { error: 'decode failed for ' + label + ': ' + String(e).slice(0, 120) }; }
+}
+const prepTab = (t) => `return 'RESULT ' + await state.page.evaluate(async (tab) => { const waitStart = Date.now(); while (!window.__gpuCallsSnapshot && Date.now() - waitStart < 30000) await new Promise(r => setTimeout(r, 250)); const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; const gc0 = window.__gpuCallsSnapshot ?? null; const veg0 = read('data-veg'); const atlas0 = read('data-atlas-cull'); const b = document.querySelector('[data-tab="' + tab + '"]'); if (b) b.click(); const metrics = [...document.querySelectorAll('#inspector-metrics [data-metric], #inspector-strip [data-metric], #inspector-bars [data-bar]')].map(el => ({ name: el.dataset.metric || el.dataset.bar, text: el.textContent.trim() })); const json = JSON.stringify({ tab, title: document.getElementById('inspector-tab-title')?.textContent ?? null, note: document.getElementById('inspector-note')?.textContent ?? null, metrics, gc: gc0, veg: veg0, atlas: atlas0 }); window.__chunkEnc = encodeURIComponent(json); return String(window.__chunkEnc.length); }, ${JSON.stringify(t)});`;
+const prepStartup = `return 'RESULT ' + await state.page.evaluate(() => { const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; window.__chunkEnc = encodeURIComponent(JSON.stringify({ startup: read('data-startup'), frames: read('data-startup-frames') })); return String(window.__chunkEnc.length); });`;
 const poll = (cond, label) => `
 let ok = false;
 for (let i = 0; i < 16 && !ok; i++) { ok = await state.page.evaluate(${cond}).catch(() => false); if (!ok) await new Promise(r => setTimeout(r, 500)); }
@@ -103,13 +120,11 @@ return 'RESULT started';
     if (i === 0) {
       const INSPECTOR_TABS = ['Performance', 'GPU Passes', 'Frame Graph', 'Scene', 'Memory', 'Textures', 'Multiplayer', 'Log', 'Jobs', 'Terrain', 'Fields', 'World', 'ECS', 'Physics', 'Vibes', 'Parameters', 'Diagnostic'];
       for (const t of INSPECTOR_TABS) {
-        let text = 'RESULT_TIMEOUT';
-        for (let attempt = 0; attempt < 3 && !text.startsWith('{'); attempt++) {
-          text = exec(s, `return 'RESULT ' + await state.page.evaluate((tab) => { const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; const gc0 = window.__gpuCallsSnapshot ?? null; const veg0 = read('data-veg'); const atlas0 = read('data-atlas-cull'); const b = document.querySelector('[data-tab="' + tab + '"]'); if (b) b.click(); const metrics = [...document.querySelectorAll('#inspector-metrics [data-metric], #inspector-strip [data-metric], #inspector-bars [data-bar]')].map(el => ({ name: el.dataset.metric || el.dataset.bar, text: el.textContent.trim() })); return JSON.stringify({ tab, title: document.getElementById('inspector-tab-title')?.textContent ?? null, note: document.getElementById('inspector-note')?.textContent ?? null, metrics, gc: gc0, veg: veg0, atlas: atlas0 }); }, ${JSON.stringify(t)});`, 240000);
-        }
-        if (text.startsWith('{')) process.stderr.write('INSPECTOR-TAB ' + name + ' ' + text + '\n');
-        else process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify({ tab: t, error: 'RESULT_TIMEOUT', raw: String(lastRaw).slice(-300) }) + '\n');
+        const rec = readJsonVia(s, prepTab(t), 'tab ' + t);
+        if (rec.error) process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify({ tab: t, error: rec.error, raw: rec.raw ?? null }) + '\n');
+        else process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify(rec) + '\n');
       }
+      process.stderr.write('STARTUP-READ ' + name + ' ' + JSON.stringify(readJsonVia(s, prepStartup, 'startup')) + '\n');
       if (process.env.INSPECTOR_SHOT) {
         let shot = 'RESULT_TIMEOUT';
         for (let attempt = 0; attempt < 3 && shot === 'RESULT_TIMEOUT'; attempt++) {
