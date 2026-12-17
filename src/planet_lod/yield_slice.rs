@@ -8,6 +8,19 @@ pub async fn yield_slice() {
     browser::next_task().await;
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn timed_bake<T>(_name: &'static str, work: impl std::future::Future<Output = T>) -> T {
+    work.await
+}
+
+#[cfg(target_arch = "wasm32")]
+pub async fn timed_bake<T>(name: &'static str, work: impl std::future::Future<Output = T>) -> T {
+    let started = js_sys::Date::now();
+    let value = work.await;
+    browser::record_bake(name, started, js_sys::Date::now());
+    value
+}
+
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use std::cell::RefCell;
@@ -49,6 +62,16 @@ mod browser {
 
     fn with_channel<T>(use_channel: impl FnOnce(&mut Channel) -> T) -> T {
         CHANNEL.with_borrow_mut(|slot| use_channel(slot.get_or_insert_with(Channel::open)))
+    }
+
+    pub fn record_bake(name: &str, started_ms: f64, ended_ms: f64) {
+        let Ok(list) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("__startupBakes")) else { return };
+        let Ok(list) = list.dyn_into::<js_sys::Array>() else { return };
+        let record = js_sys::Object::new();
+        for (key, value) in [("name", JsValue::from_str(name)), ("startMs", JsValue::from_f64(started_ms)), ("endMs", JsValue::from_f64(ended_ms))] {
+            let _ = js_sys::Reflect::set(&record, &JsValue::from_str(key), &value);
+        }
+        list.push(&record);
     }
 
     pub async fn next_task() {

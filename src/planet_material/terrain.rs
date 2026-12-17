@@ -1,3 +1,5 @@
+use super::layers::{build_images_sliced, decode_layers_sliced};
+#[cfg(test)]
 use super::layers::{build_images, decode_layers};
 use crate::planet_lod::origin::FloatingOrigin;
 use crate::planet_sky::lut::{AtmosphereLuts, sampling_source};
@@ -14,6 +16,7 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::{Shader, ShaderDefVal, ShaderRef};
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
+use crate::planet_lod::yield_slice::timed_bake;
 use std::path::Path;
 
 pub const PLANET_RADIUS_M: f64 = 6_360_000.0;
@@ -295,14 +298,14 @@ struct DecodedLayers {
 #[derive(Resource)]
 struct LayerDecode(Task<Result<DecodedLayers, Refusal>>);
 
-fn decode_all() -> Result<DecodedLayers, Refusal> {
-    let layers = decode_layers(&crate::globe::texture_dir().unwrap_or_else(|| Path::new(TEXTURE_DIR).to_path_buf()))?;
-    let (albedo, normals) = build_images(&layers);
+async fn decode_all() -> Result<DecodedLayers, Refusal> {
+    let layers = decode_layers_sliced(&crate::globe::texture_dir().unwrap_or_else(|| Path::new(TEXTURE_DIR).to_path_buf())).await?;
+    let (albedo, normals) = build_images_sliced(&layers).await;
     Ok(DecodedLayers { albedo, normals, rock_mean: layers.rock_mean, mean_l: layers.mean_l })
 }
 
 fn start_decode(mut commands: Commands) {
-    commands.insert_resource(LayerDecode(AsyncComputeTaskPool::get().spawn(async { decode_all() })));
+    commands.insert_resource(LayerDecode(AsyncComputeTaskPool::get().spawn(timed_bake("terrainLayers", decode_all()))));
 }
 
 fn finish_decode(

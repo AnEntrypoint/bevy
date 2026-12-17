@@ -115,7 +115,12 @@ mod twin {
 #[cfg(test)]
 pub use twin::*;
 
+#[cfg(test)]
 pub fn sea_height_mean(choppy: f64, amplitude: f64) -> f64 {
+    bevy::tasks::block_on(sea_height_mean_sliced(choppy, amplitude))
+}
+
+pub async fn sea_height_mean_sliced(choppy: f64, amplitude: f64) -> f64 {
     let mut unit_mean = 0.0;
     let (mut amp, mut choppy) = (SEA_AMP_M, choppy);
     for i in 0..SEA_OCTAVES {
@@ -124,6 +129,7 @@ pub fn sea_height_mean(choppy: f64, amplitude: f64) -> f64 {
         unit_mean += amp * (sum / (MEAN_GRID * MEAN_GRID) as f64);
         amp *= AMP_GAIN;
         choppy += (1.0 - choppy) * CHOPPY_TO_ONE;
+        crate::planet_lod::yield_slice::yield_slice().await;
     }
     unit_mean * amplitude
 }

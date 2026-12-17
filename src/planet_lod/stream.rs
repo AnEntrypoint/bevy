@@ -5,6 +5,7 @@ use super::origin::{FloatingOrigin, OriginRelative, rebase_system};
 use super::patch::{PatchMesh, build_patch_sliced};
 use super::quadtree::{NodeKey, QuadtreeConfig, select_leaves};
 use super::uploaded::{UploadedMeshes, UploadedMeshesPlugin};
+use super::yield_slice::timed_bake;
 use crate::height::Planet;
 use crate::height::climate::HpfFaces;
 use crate::planet_material::terrain::TerrainMaterialHandle;
@@ -69,9 +70,9 @@ impl ClimateBake {
     }
 }
 
-fn bake_climate(seed: i32) -> Arc<HpfFaces> {
+async fn bake_climate(seed: i32) -> Arc<HpfFaces> {
     note_build();
-    Arc::new(HpfFaces::bake(i64::from(seed), CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL))
+    Arc::new(HpfFaces::bake_sliced(i64::from(seed), CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL).await)
 }
 
 struct LivePatch {
@@ -295,7 +296,7 @@ impl Plugin for PlanetLodPlugin {
     fn build(&self, app: &mut App) {
         mark_main_thread();
         let seed = self.seed;
-        let baking = AsyncComputeTaskPool::get().spawn(async move { bake_climate(seed) });
+        let baking = AsyncComputeTaskPool::get().spawn(timed_bake("climate", bake_climate(seed)));
         app.insert_resource(Source { planet: self.planet.clone(), config: self.config.clone(), centre: self.centre })
             .init_resource::<FloatingOrigin>()
             .insert_resource(ClimateBake { baking: Some(baking), ready: None })
@@ -510,7 +511,7 @@ mod tests {
         assert_eq!(app.world().resource::<PlanetLodStats>().waiting_on_climate, wanted);
         assert_eq!(app.world().resource::<PlanetLodStats>().tasks_in_flight, 0);
         assert!(live_keys(&mut app).is_empty());
-        let baked = bake_climate(TEST_SEED);
+        let baked = bevy::tasks::block_on(bake_climate(TEST_SEED));
         app.insert_resource(ClimateBake { baking: None, ready: Some(baked) });
         settle(&mut app, &HashSet::new());
         assert_eq!(app.world().resource::<PlanetLodStats>().waiting_on_climate, 0);

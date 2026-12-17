@@ -5,7 +5,8 @@ window.requestAnimationFrame = (callback) => nativeRequestAnimationFrame((time) 
   try {
     return callback(time);
   } finally {
-    if (window.__rafCalls.length < 12) window.__rafCalls.push({ startMs, endMs: Date.now() });
+    const endMs = Date.now();
+    if (endMs - startMs > 20 && window.__rafCalls.length < 16) window.__rafCalls.push({ startMs, endMs });
   }
 });
 const rafLog = { frames: 0, gaps: [], last: null };
@@ -108,6 +109,9 @@ window.addEventListener('unhandledrejection', (event) => {
 
 window.__pipelineStats = { shader: { count: 0, ms: 0, max: 0 }, render: { count: 0, ms: 0, max: 0 }, compute: { count: 0, ms: 0, max: 0 }, renderAsync: { count: 0, ms: 0, max: 0 }, computeAsync: { count: 0, ms: 0, max: 0 }, submits: { count: 0, cpuMaxMs: 0, firstDoneMs: [] } };
 window.__pipelineStats.rafCalls = window.__rafCalls;
+window.__startupBakes = [];
+window.__pipelineStats.bakes = window.__startupBakes;
+window.__pipelineStats.longTasks = gcLog.longTaskStarts;
 window.__pipelineSlow = [];
 const recordCreation = (kind, args, ms) => {
   const stats = window.__pipelineStats[kind];

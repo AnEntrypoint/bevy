@@ -1,8 +1,9 @@
 use super::atmosphere::{
     ATMOSPHERE, SCATTERING_HEIGHT, SCATTERING_LAYERS, SCATTERING_STEPS, SCATTERING_WIDTH, ScatteringLut, TRANSMITTANCE_HEIGHT, TRANSMITTANCE_STEPS,
-    TRANSMITTANCE_WIDTH, TransmittanceLut, bake_scattering, bake_transmittance,
+    TRANSMITTANCE_WIDTH, TransmittanceLut, bake_scattering_sliced, bake_transmittance_sliced,
 };
 use crate::planet_lod::guard::note_build;
+use crate::planet_lod::yield_slice::timed_bake;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
@@ -30,10 +31,15 @@ pub struct BakedLuts {
     pub scattering: ScatteringLut,
 }
 
+#[cfg(test)]
 pub fn bake() -> BakedLuts {
+    bevy::tasks::block_on(bake_sliced())
+}
+
+pub async fn bake_sliced() -> BakedLuts {
     note_build();
-    let transmittance = bake_transmittance(&ATMOSPHERE, TRANSMITTANCE_WIDTH, TRANSMITTANCE_HEIGHT, TRANSMITTANCE_STEPS);
-    let scattering = bake_scattering(&ATMOSPHERE, SCATTERING_WIDTH, SCATTERING_HEIGHT, SCATTERING_LAYERS, SCATTERING_STEPS, &transmittance);
+    let transmittance = bake_transmittance_sliced(&ATMOSPHERE, TRANSMITTANCE_WIDTH, TRANSMITTANCE_HEIGHT, TRANSMITTANCE_STEPS).await;
+    let scattering = bake_scattering_sliced(&ATMOSPHERE, SCATTERING_WIDTH, SCATTERING_HEIGHT, SCATTERING_LAYERS, SCATTERING_STEPS, &transmittance).await;
     BakedLuts { transmittance, scattering }
 }
 
@@ -97,7 +103,7 @@ impl BakedLuts {
 struct LutBake(Task<(Image, Image)>);
 
 fn start_bake(mut commands: Commands) {
-    commands.insert_resource(LutBake(AsyncComputeTaskPool::get().spawn(async { bake().images() })));
+    commands.insert_resource(LutBake(AsyncComputeTaskPool::get().spawn(timed_bake("atmosphereLuts", async { bake_sliced().await.images() }))));
 }
 
 fn finish_bake(mut commands: Commands, mut bake: ResMut<LutBake>, mut images: ResMut<Assets<Image>>) {

@@ -1,3 +1,5 @@
+use crate::planet_lod::yield_slice::yield_slice;
+
 #[derive(Clone, Copy, Debug)]
 pub struct AtmosphereParams {
     pub bottom: f64,
@@ -144,15 +146,25 @@ pub fn layer_from_mu_s(mu_s: f64, layers: usize) -> usize {
     ((w * layers as f64).floor().clamp(0.0, layers as f64 - 1.0)) as usize
 }
 
+fn transmittance_row(p: &AtmosphereParams, width: usize, height: usize, steps: usize, y: usize, data: &mut Vec<f32>) {
+    let v = texel_centre(y, height);
+    for x in 0..width {
+        let r = r_from_u(p, texel_centre(x, width));
+        let mu = mu_from_v(p, v, r);
+        data.extend(transmittance_at(p, r, mu, steps).map(|t| t as f32));
+    }
+}
+
+#[cfg(test)]
 pub fn bake_transmittance(p: &AtmosphereParams, width: usize, height: usize, steps: usize) -> TransmittanceLut {
+    bevy::tasks::block_on(bake_transmittance_sliced(p, width, height, steps))
+}
+
+pub async fn bake_transmittance_sliced(p: &AtmosphereParams, width: usize, height: usize, steps: usize) -> TransmittanceLut {
     let mut data = Vec::with_capacity(width * height * 3);
     for y in 0..height {
-        let v = texel_centre(y, height);
-        for x in 0..width {
-            let r = r_from_u(p, texel_centre(x, width));
-            let mu = mu_from_v(p, v, r);
-            data.extend(transmittance_at(p, r, mu, steps).map(|t| t as f32));
-        }
+        transmittance_row(p, width, height, steps, y, &mut data);
+        yield_slice().await;
     }
     TransmittanceLut { width, height, data }
 }
@@ -215,7 +227,19 @@ pub fn inscatter_at(
     (rayleigh_sum, mie_sum)
 }
 
+#[cfg(test)]
 pub fn bake_scattering(
+    p: &AtmosphereParams,
+    width: usize,
+    height: usize,
+    layers: usize,
+    steps: usize,
+    transmittance: &TransmittanceLut,
+) -> ScatteringLut {
+    bevy::tasks::block_on(bake_scattering_sliced(p, width, height, layers, steps, transmittance))
+}
+
+pub async fn bake_scattering_sliced(
     p: &AtmosphereParams,
     width: usize,
     height: usize,
@@ -235,6 +259,7 @@ pub fn bake_scattering(
                 data.extend(rayleigh.map(|c| c as f32));
                 data.push(mie as f32);
             }
+            yield_slice().await;
         }
     }
     ScatteringLut { width, height, layers, data }

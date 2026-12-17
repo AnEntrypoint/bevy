@@ -1,5 +1,6 @@
 use super::anchor::{band_fractal, cycles_per_sphere, face_unit, hash3, BANDS, FACE_FRAME};
 use super::ops_jsgen::V3;
+use crate::planet_lod::yield_slice::yield_slice;
 use crate::vec3::dot;
 
 const RAD_TO_DEG: f64 = 57.29577951;
@@ -120,18 +121,25 @@ pub struct HpfFaces {
 }
 
 impl HpfFaces {
+    #[cfg(test)]
     pub fn bake(seed: i64, res: usize, max_level: u32) -> Self {
+        bevy::tasks::block_on(Self::bake_sliced(seed, res, max_level))
+    }
+
+    pub async fn bake_sliced(seed: i64, res: usize, max_level: u32) -> Self {
         let denom = (res - 1) as f64;
-        let faces = (0..FACE_COUNT)
-            .map(|face| {
-                (0..res * res)
-                    .flat_map(|i| {
-                        let s = sample_uv(seed, face, (i % res) as f64 / denom, (i / res) as f64 / denom, Some(max_level));
-                        [s.sea_bias, s.elev_amp, s.temp, s.humidity].map(|c| c as f32)
-                    })
-                    .collect()
-            })
-            .collect();
+        let mut faces = Vec::with_capacity(FACE_COUNT);
+        for face in 0..FACE_COUNT {
+            let mut texels = Vec::with_capacity(res * res * HPF_CHANNELS);
+            for y in 0..res {
+                for x in 0..res {
+                    let s = sample_uv(seed, face, x as f64 / denom, y as f64 / denom, Some(max_level));
+                    texels.extend([s.sea_bias, s.elev_amp, s.temp, s.humidity].map(|c| c as f32));
+                }
+                yield_slice().await;
+            }
+            faces.push(texels);
+        }
         Self { res, faces }
     }
 

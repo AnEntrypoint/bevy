@@ -11,6 +11,7 @@ use bevy::render::render_resource::{
 };
 
 use crate::js_math::round_half_up;
+use crate::planet_lod::yield_slice::yield_slice;
 use crate::refusal::Refusal;
 
 pub const SIZE: usize = 1024;
@@ -26,6 +27,7 @@ const GAIN_MIN: f64 = 0.4;
 const GAIN_MAX: f64 = 2.5;
 const BLUR_FLOOR: f64 = 1e-4;
 const CONTRAST_STRETCH: f64 = 1.35;
+const DESHADE_ROWS_PER_SLICE: usize = 128;
 const ROCK_LAYER: usize = 1;
 const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
 const MATERIALS: [&str; LAYER_COUNT] = ["grass", "rock", "sand", "snow"];
@@ -88,7 +90,7 @@ fn grid_taps() -> Vec<(usize, usize, f64)> {
         .collect()
 }
 
-fn deshade(colour: &mut [u8], linear: &[f32; 256]) {
+async fn deshade(colour: &mut [u8], linear: &[f32; 256]) {
     let mut grid = vec![0f32; GRID * GRID * 3];
     for y in 0..SIZE {
         for x in 0..SIZE {
@@ -111,6 +113,9 @@ fn deshade(colour: &mut [u8], linear: &[f32; 256]) {
     mean.iter_mut().for_each(|m| *m /= (GRID * GRID) as f64);
     let taps = grid_taps();
     for y in 0..SIZE {
+        if y % DESHADE_ROWS_PER_SLICE == 0 {
+            yield_slice().await;
+        }
         let (y0, y1, fy) = taps[y];
         for x in 0..SIZE {
             let (x0, x1, fx) = taps[x];
@@ -150,16 +155,23 @@ fn mean_l(albedo: &[u8], linear: &[f32; 256]) -> [f32; 4] {
     })
 }
 
+#[cfg(test)]
 pub fn decode_layers(dir: &Path) -> Result<Layers, Refusal> {
+    bevy::tasks::block_on(decode_layers_sliced(dir))
+}
+
+pub async fn decode_layers_sliced(dir: &Path) -> Result<Layers, Refusal> {
     crate::planet_lod::guard::note_build();
     let linear = linear_table();
     let mut albedo = vec![0u8; LAYER_BYTES * LAYER_COUNT];
     let mut normal = vec![0u8; LAYER_BYTES * LAYER_COUNT];
     for layer in 0..LAYER_COUNT {
         let mut colour = decode_rgba(&dir.join(format!("{}-color.jpg", MATERIALS[layer])))?;
+        yield_slice().await;
         let displacement = decode_rgba(&dir.join(format!("{}-displacement.jpg", MATERIALS[layer])))?;
+        yield_slice().await;
         let normals = decode_rgba(&dir.join(NORMAL_FILES[layer]))?;
-        deshade(&mut colour, &linear);
+        deshade(&mut colour, &linear).await;
         let base = layer * LAYER_BYTES;
         for t in 0..SIZE * SIZE {
             let (o, i) = (base + t * 4, t * 4);
@@ -169,10 +181,15 @@ pub fn decode_layers(dir: &Path) -> Result<Layers, Refusal> {
             normal[o + 2] = displacement[i];
             normal[o + 3] = 255;
         }
+        yield_slice().await;
     }
+    let rock_mean = rock_mean(&albedo);
+    yield_slice().await;
+    let mean_l = mean_l(&albedo, &linear);
+    yield_slice().await;
     Ok(Layers {
-        rock_mean: rock_mean(&albedo),
-        mean_l: mean_l(&albedo, &linear),
+        rock_mean,
+        mean_l,
         albedo,
         normal,
     })
@@ -207,7 +224,7 @@ fn next_mip(src: &[u8], size: usize, average_in_linear_light: bool, table: &[f32
     out
 }
 
-fn array_image(packed: &[u8], format: TextureFormat, average_in_linear_light: bool) -> Image {
+async fn array_image(packed: &[u8], format: TextureFormat, average_in_linear_light: bool) -> Image {
     let table: [f32; 256] = std::array::from_fn(|v| srgb_to_linear(v as u8));
     let mut data = Vec::new();
     for layer in packed.chunks_exact(LAYER_BYTES) {
@@ -216,6 +233,7 @@ fn array_image(packed: &[u8], format: TextureFormat, average_in_linear_light: bo
         for size in (1..MIP_LEVELS).map(|l| SIZE >> (l - 1)) {
             level = next_mip(&level, size, average_in_linear_light, &table);
             data.extend_from_slice(&level);
+            yield_slice().await;
         }
     }
     let mut image = Image::new_uninit(
@@ -243,11 +261,15 @@ fn array_image(packed: &[u8], format: TextureFormat, average_in_linear_light: bo
     image
 }
 
+#[cfg(test)]
 pub fn build_images(layers: &Layers) -> (Image, Image) {
-    (
-        array_image(&layers.albedo, TextureFormat::Rgba8UnormSrgb, true),
-        array_image(&layers.normal, TextureFormat::Rgba8Unorm, false),
-    )
+    bevy::tasks::block_on(build_images_sliced(layers))
+}
+
+pub async fn build_images_sliced(layers: &Layers) -> (Image, Image) {
+    let albedo = array_image(&layers.albedo, TextureFormat::Rgba8UnormSrgb, true).await;
+    let normals = array_image(&layers.normal, TextureFormat::Rgba8Unorm, false).await;
+    (albedo, normals)
 }
 
 #[cfg(test)]

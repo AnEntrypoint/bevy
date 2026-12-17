@@ -1,11 +1,12 @@
 use super::leaves::{LandCache, water_instances_sliced};
 use super::mesh::{WaterMesh, build_water_mesh};
-use super::waves::{DEFAULT_AMPLITUDE, DEFAULT_CHOPPINESS, DEFAULT_FOAM, sea_height_mean, wave_tile_offset};
+use super::waves::{DEFAULT_AMPLITUDE, DEFAULT_CHOPPINESS, DEFAULT_FOAM, sea_height_mean_sliced, wave_tile_offset};
 use crate::height::Planet;
 use crate::planet_lod::guard::note_build;
 use crate::planet_lod::origin::{FloatingOrigin, rebase_system};
 use crate::planet_lod::quadtree::{NodeKey, QuadtreeConfig};
 use crate::planet_lod::stream::SelectedLeaves;
+use crate::planet_lod::yield_slice::timed_bake;
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::math::DVec3;
@@ -335,10 +336,10 @@ pub struct WaterPlugin {
 impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         let ocean = WaterOcean::default();
-        let baking = AsyncComputeTaskPool::get().spawn(async move {
+        let baking = AsyncComputeTaskPool::get().spawn(timed_bake("seaMean", async move {
             note_build();
-            sea_height_mean(ocean.choppiness, ocean.amplitude)
-        });
+            sea_height_mean_sliced(ocean.choppiness, ocean.amplitude).await
+        }));
         app.add_plugins(WaterPipelinePlugin)
             .insert_resource(WaterFrame { centre: self.centre, radius: self.config.radius })
             .insert_resource(Source { planet: self.planet.clone(), radius: self.config.radius })
