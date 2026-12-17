@@ -118,9 +118,14 @@ if (!hasWebGpu) {
   } else {
     statusEl.textContent = 'WebGPU detected; loading Bevy WASM…';
     try {
+      window.__pipelineStats.builds.push({ label: 'bootImportBegin', phase: 'call', t: Date.now() });
       const module = await import('./bevy-jayzee-wasm.js');
+      window.__pipelineStats.builds.push({ label: 'bootImportEnd', phase: 'call', t: Date.now() });
+      window.__pipelineStats.builds.push({ label: 'bootModuleInitBegin', phase: 'call', t: Date.now() });
       await module.default();
+      window.__pipelineStats.builds.push({ label: 'bootModuleInitEnd', phase: 'call', t: Date.now() });
       if (typeof module.start !== 'function') throw new Error('wasm-bindgen glue did not export start()');
+      window.__pipelineStats.builds.push({ label: 'bootStartCall', phase: 'call', t: Date.now() });
       module.start();
       console.log('[bevy-wasm] start() returned');
     } catch (error) {

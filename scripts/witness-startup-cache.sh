@@ -18,8 +18,21 @@ stop_browser() {
   sleep 2
 }
 capture() {
-  FAST_OUT="$1" FAST_POSES_NVIDIA=flight FAST_POSES_AMD= FAST_QUERY='&inspector=1&atlas=1' FLIGHT_SECONDS=20 timeout 900 bash scripts/planet-capture-fast.sh "$2" > "$1/run.txt" 2>&1
+  setsid timeout 900 env FAST_OUT="$1" FAST_POSES_NVIDIA=flight FAST_POSES_AMD= FAST_QUERY='&inspector=1&atlas=1' FLIGHT_SECONDS=20 bash scripts/planet-capture-fast.sh "$2" > "$1/run.txt" 2>&1 &
+  cap=$!
+  while kill -0 "$cap" 2>/dev/null; do
+    if grep -qs "PAGE ERROR\|panicked\|RuntimeError\|unreachable" "$1/run.txt" "$1"/batch-*.txt 2>/dev/null; then
+      echo "PAGE_PANIC: the page reported an error; capture stopped early" >> "$1/summary.txt"
+      kill -- -"$cap" 2>/dev/null || true
+      sleep 2
+      kill -9 -- -"$cap" 2>/dev/null || true
+      return 1
+    fi
+    sleep 5
+  done
+  wait "$cap"
 }
+
 collect() {
   : > "$1/window.log"
   for f in $(find "$1" -maxdepth 1 -name 'batch-*.txt' 2>/dev/null); do
