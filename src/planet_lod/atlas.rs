@@ -1,13 +1,13 @@
 use std::collections::HashMap;
-use std::ops::Range;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
-use bevy::math::{Vec3, Vec4};
+use bevy::math::{DVec3, Vec3, Vec4};
 use bevy::prelude::Resource;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bytemuck::{Pod, Zeroable};
 
-use super::patch::{corner_index, patch_indices, PatchMesh, CORNER_COUNT, GRID_CELLS, PROBES, SIDE};
+use super::patch::{corner_index, patch_indices, CORNER_COUNT, SIDE};
 use super::quadtree::NodeKey;
 
 pub const ATLAS_LEVEL: u8 = 11;
@@ -17,7 +17,21 @@ pub const ATLAS_LAYERS: usize = 2048;
 pub const TEXELS_PER_CORNER: usize = 3;
 pub const ROW_TEXELS: usize = CORNER_COUNT * TEXELS_PER_CORNER;
 pub const NO_LAYER: f32 = -1.0;
-const CORNERS: usize = GRID_CELLS + 1;
+pub const INSTANCE_BYTES: usize = 32;
+pub const EPOCHS: usize = 64;
+pub const EPOCH_WORDS: usize = EPOCHS * 4;
+pub const RECORD_WORDS: usize = INSTANCE_BYTES / 4;
+pub const VISIBLE_BASE_WORDS: usize = EPOCH_WORDS + ATLAS_LAYERS * RECORD_WORDS;
+
+pub type Row = Vec<[f32; 4]>;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EpochShifts(pub [[f32; 4]; EPOCHS]);
+
+impl Default for EpochShifts {
+    fn default() -> Self {
+        Self([[0.0; 4]; EPOCHS])
+    }
+}
 
 #[derive(Resource, Clone, Copy, Default)]
 pub struct AtlasEnabled(pub bool);
@@ -25,97 +39,72 @@ pub struct AtlasEnabled(pub bool);
 #[derive(Resource)]
 pub struct HeightAtlas {
     pub layers: LayerAllocator,
-    dirty: Vec<u32>,
-    rows: HashMap<u32, Vec<[f32; 4]>>,
+    staged: Vec<(u32, Row)>,
 }
 
 impl Default for HeightAtlas {
     fn default() -> Self {
-        Self { layers: LayerAllocator::new(ATLAS_LAYERS), dirty: Vec::new(), rows: HashMap::new() }
+        Self { layers: LayerAllocator::new(ATLAS_LAYERS), staged: Vec::new() }
     }
 }
 
 impl HeightAtlas {
-    pub fn mark_dirty(&mut self, layer: u32) {
-        if !self.dirty.contains(&layer) {
-            self.dirty.push(layer);
+    pub fn stage_row(&mut self, layer: u32, row: Row) {
+        match self.staged.iter_mut().find(|(staged, _)| *staged == layer) {
+            Some(entry) => entry.1 = row,
+            None => self.staged.push((layer, row)),
         }
     }
 
-    pub fn take_dirty(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.dirty)
-    }
-
-    pub fn stage_row(&mut self, layer: u32, row: Vec<[f32; 4]>) {
-        self.rows.insert(layer, row);
-        self.mark_dirty(layer);
-    }
-
-    pub fn take_rows(&mut self) -> Vec<(u32, Vec<[f32; 4]>)> {
-        let dirty = self.take_dirty();
-        dirty.into_iter().filter_map(|layer| self.rows.remove(&layer).map(|row| (layer, row))).collect()
+    pub fn take_rows(&mut self) -> Vec<(u32, Row)> {
+        std::mem::take(&mut self.staged)
     }
 }
 
-pub fn new_image() -> Image {
+pub fn placeholder_image() -> Image {
     Image::new(
-        Extent3d { width: LAYER_TEXELS as u32, height: ATLAS_LAYERS as u32, depth_or_array_layers: 1 },
+        Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
         TextureDimension::D2,
-        vec![0u8; LAYER_TEXELS * ATLAS_LAYERS * 4],
+        vec![0u8; 4],
         TextureFormat::R32Float,
         RenderAssetUsages::default(),
     )
 }
 
-fn skirted_vertex(cx: usize, cy: usize) -> usize {
-    let (x, y) = match (cx, cy) {
-        (0, _) => (0, cy + 1),
-        (GRID_CELLS, _) => (SIDE - 1, cy + 1),
-        (_, 0) => (cx + 1, 0),
-        (_, GRID_CELLS) => (cx + 1, SIDE - 1),
-        _ => (cx + 1, cy + 1),
-    };
-    y * SIDE + x
-}
-
-pub fn pack_row(patch: &PatchMesh) -> Vec<[f32; 4]> {
-    let mut row = Vec::with_capacity(ROW_TEXELS);
-    for corner in 0..CORNER_COUNT {
-        let (cx, cy) = (corner % CORNERS, corner / CORNERS);
-        let inner = (cy + 1) * SIDE + cx + 1;
-        let [px, py, pz] = patch.positions[inner];
-        let [sx, sy, sz] = patch.positions[skirted_vertex(cx, cy)];
-        let [nx, ny, nz] = patch.normals[inner];
-        let [temperature, humidity] = patch.climate[inner];
-        row.extend([[px, py, pz, patch.height[inner]], [sx, sy, sz, temperature], [nx, ny, nz, humidity]]);
-    }
-    row
-}
-
-pub fn place(atlas: &mut HeightAtlas, key: NodeKey, patch: &PatchMesh) -> Option<u32> {
+pub fn place(atlas: &mut HeightAtlas, key: NodeKey, row: Row) -> Option<u32> {
     let layer = atlas.layers.allocate(key)?;
-    atlas.stage_row(layer, pack_row(patch));
+    atlas.stage_row(layer, row);
     Some(layer)
 }
 
-pub const LAYER_TEXELS: usize = PROBES;
-pub const INSTANCE_BYTES: usize = 32;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct InstanceRecord {
     pub origin: [f32; 3],
     pub layer: u32,
-    pub face: u32,
-    pub level: u32,
+    pub epoch: u32,
+    pub face_level: u32,
     pub x: u32,
     pub y: u32,
 }
 
-#[derive(Resource, Default)]
-pub struct InstanceTable {
-    records: HashMap<NodeKey, InstanceRecord>,
-    generation: u64,
+impl InstanceRecord {
+    pub fn face(&self) -> u8 {
+        (self.face_level >> 8) as u8
+    }
+
+    pub fn level(&self) -> u8 {
+        self.face_level as u8
+    }
+
+    pub fn centre(&self, shifts: &EpochShifts) -> Vec3 {
+        let shift = shifts.0[self.epoch as usize];
+        Vec3::from_array(self.origin) + Vec3::new(shift[0], shift[1], shift[2])
+    }
+
+    fn order(&self) -> (u8, u32, u32) {
+        (self.face(), self.x, self.y)
+    }
 }
 
 pub fn patch_radius(level: u8) -> f32 {
@@ -126,95 +115,199 @@ pub fn sphere_in_frustum(planes: &[Vec4; 6], center: Vec3, radius: f32) -> bool 
     planes.iter().all(|plane| plane.truncate().dot(center) + plane.w >= -radius)
 }
 
-fn record_origin(record: &[u8]) -> Vec3 {
-    Vec3::new(
-        f32::from_le_bytes(record[0..4].try_into().unwrap()),
-        f32::from_le_bytes(record[4..8].try_into().unwrap()),
-        f32::from_le_bytes(record[8..12].try_into().unwrap()),
-    )
+pub type LevelOrder = Vec<(u8, Vec<u32>)>;
+
+pub struct InstanceChanges {
+    pub records: Vec<(u32, InstanceRecord)>,
+    pub order: Option<LevelOrder>,
+    pub shifts: Option<EpochShifts>,
 }
 
-pub fn cull_packed(bytes: &[u8], levels: &[(u8, Range<u32>)], planes: &[Vec4; 6]) -> (Vec<u8>, Vec<(u8, Range<u32>)>) {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut visible = Vec::new();
-    for (level, range) in levels {
-        let start = (out.len() / INSTANCE_BYTES) as u32;
-        for index in range.start as usize..range.end as usize {
-            let record = &bytes[index * INSTANCE_BYTES..(index + 1) * INSTANCE_BYTES];
-            if sphere_in_frustum(planes, record_origin(record), patch_radius(*level)) {
-                out.extend_from_slice(record);
-            }
-        }
-        let end = (out.len() / INSTANCE_BYTES) as u32;
-        if end > start {
-            visible.push((*level, start..end));
+#[derive(Resource)]
+pub struct InstanceTable {
+    records: Vec<InstanceRecord>,
+    keys: Vec<Option<NodeKey>>,
+    slot_of: HashMap<NodeKey, u32>,
+    levels: Vec<Vec<u32>>,
+    epoch_origins: [DVec3; EPOCHS],
+    epoch_live: [u32; EPOCHS],
+    epoch: u32,
+    dirty: Vec<u32>,
+    dirty_mark: Vec<bool>,
+    order_changed: bool,
+    shifts_changed: bool,
+    generation: u64,
+}
+
+impl Default for InstanceTable {
+    fn default() -> Self {
+        Self {
+            records: vec![InstanceRecord::default(); ATLAS_LAYERS],
+            keys: vec![None; ATLAS_LAYERS],
+            slot_of: HashMap::new(),
+            levels: Vec::new(),
+            epoch_origins: [DVec3::ZERO; EPOCHS],
+            epoch_live: [0; EPOCHS],
+            epoch: 0,
+            dirty: Vec::new(),
+            dirty_mark: vec![false; ATLAS_LAYERS],
+            order_changed: true,
+            shifts_changed: true,
+            generation: 0,
         }
     }
-    (out, visible)
 }
 
-pub struct PackedInstances {
-    pub bytes: Vec<u8>,
-    pub levels: Vec<(u8, Range<u32>)>,
+pub fn select_visible(records: &[InstanceRecord], order: &[(u8, Vec<u32>)], shifts: &EpochShifts, planes: &[Vec4; 6], out: &mut Vec<u32>) -> u32 {
+    let mut levels = 0;
+    for (level, slots) in order {
+        let radius = patch_radius(*level);
+        let before = out.len();
+        out.extend(slots.iter().copied().filter(|&slot| sphere_in_frustum(planes, records[slot as usize].centre(shifts), radius)));
+        levels += u32::from(out.len() > before);
+    }
+    levels
 }
 
 impl InstanceTable {
-    pub fn bytes(&self, level: u8) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(INSTANCE_BYTES * self.level(level).len());
-        for record in self.level(level) {
-            for value in record.origin {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
-            for value in [record.layer, record.face, record.level, record.x, record.y] {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
+    fn mark(&mut self, slot: u32) {
+        if !std::mem::replace(&mut self.dirty_mark[slot as usize], true) {
+            self.dirty.push(slot);
         }
-        bytes
+    }
+
+    fn level_slots(&mut self, level: u8) -> &mut Vec<u32> {
+        if self.levels.len() <= level as usize {
+            self.levels.resize_with(level as usize + 1, Vec::new);
+        }
+        &mut self.levels[level as usize]
+    }
+
+    fn unlist(&mut self, slot: u32) {
+        let record = self.records[slot as usize];
+        let order = record.order();
+        let records = std::mem::take(&mut self.records);
+        let slots = self.level_slots(record.level());
+        if let Ok(at) = slots.binary_search_by_key(&order, |other| records[*other as usize].order()) {
+            slots.remove(at);
+        }
+        self.records = records;
     }
 
     pub fn insert(&mut self, key: NodeKey, origin_local: [f32; 3], layer: u32) {
-        self.records.insert(key, instance(key, origin_local, layer));
+        self.remove(key);
+        if let Some(previous) = self.keys[layer as usize] {
+            self.remove(previous);
+        }
+        let record = InstanceRecord { origin: origin_local, layer, epoch: self.epoch, face_level: (u32::from(key.face) << 8) | u32::from(key.level), x: key.x, y: key.y };
+        self.records[layer as usize] = record;
+        self.keys[layer as usize] = Some(key);
+        self.slot_of.insert(key, layer);
+        self.epoch_live[self.epoch as usize] += 1;
+        let records = std::mem::take(&mut self.records);
+        let slots = self.level_slots(key.level);
+        let at = slots.binary_search_by_key(&record.order(), |other| records[*other as usize].order()).unwrap_or_else(|at| at);
+        slots.insert(at, layer);
+        self.records = records;
+        self.mark(layer);
+        self.order_changed = true;
         self.generation += 1;
     }
 
     pub fn remove(&mut self, key: NodeKey) -> Option<InstanceRecord> {
-        let removed = self.records.remove(&key);
-        self.generation += u64::from(removed.is_some());
-        removed
+        let slot = self.slot_of.remove(&key)?;
+        self.unlist(slot);
+        self.keys[slot as usize] = None;
+        let record = self.records[slot as usize];
+        self.epoch_live[record.epoch as usize] -= 1;
+        self.order_changed = true;
+        self.generation += 1;
+        Some(record)
     }
 
     pub fn shift(&mut self, by: Vec3) {
-        for record in self.records.values_mut() {
-            record.origin = (Vec3::from_array(record.origin) - by).to_array();
+        let next = self.epoch_origins[self.epoch as usize] + by.as_dvec3();
+        match (0..EPOCHS as u32).find(|&epoch| epoch != self.epoch && self.epoch_live[epoch as usize] == 0) {
+            Some(free) => {
+                self.epoch_origins[free as usize] = next;
+                self.epoch = free;
+            }
+            None => self.rehome(next),
         }
+        self.shifts_changed = true;
         self.generation += 1;
+    }
+
+    fn rehome(&mut self, origin: DVec3) {
+        let slots: Vec<u32> = self.slot_of.values().copied().collect();
+        for slot in slots {
+            let record = &mut self.records[slot as usize];
+            record.origin = (Vec3::from_array(record.origin) + (self.epoch_origins[record.epoch as usize] - origin).as_vec3()).to_array();
+            record.epoch = 0;
+            self.mark(slot);
+        }
+        self.epoch_live = [0; EPOCHS];
+        self.epoch_live[0] = self.slot_of.len() as u32;
+        self.epoch_origins = [DVec3::ZERO; EPOCHS];
+        self.epoch_origins[0] = origin;
+        self.epoch = 0;
+    }
+
+    pub fn shifts(&self) -> EpochShifts {
+        let current = self.epoch_origins[self.epoch as usize];
+        EpochShifts(std::array::from_fn(|epoch| {
+            let shift = (self.epoch_origins[epoch] - current).as_vec3();
+            [shift.x, shift.y, shift.z, 0.0]
+        }))
+    }
+
+    pub fn take_changes(&mut self) -> InstanceChanges {
+        let dirty = std::mem::take(&mut self.dirty);
+        for &slot in &dirty {
+            self.dirty_mark[slot as usize] = false;
+        }
+        let records = dirty.into_iter().map(|slot| (slot, self.records[slot as usize])).collect();
+        let order = std::mem::take(&mut self.order_changed).then(|| self.order());
+        let shifts = std::mem::take(&mut self.shifts_changed).then(|| self.shifts());
+        InstanceChanges { records, order, shifts }
+    }
+
+    pub fn order(&self) -> LevelOrder {
+        self.levels.iter().enumerate().filter(|(_, slots)| !slots.is_empty()).map(|(level, slots)| (level as u8, slots.clone())).collect()
+    }
+
+    pub fn records(&self) -> &[InstanceRecord] {
+        &self.records
     }
 
     pub fn generation(&self) -> u64 {
         self.generation
     }
 
-    pub fn packed(&self) -> PackedInstances {
-        let mut levels: Vec<u8> = self.records.values().map(|record| record.level as u8).collect();
-        levels.sort_unstable();
-        levels.dedup();
-        let mut packed = PackedInstances { bytes: Vec::with_capacity(INSTANCE_BYTES * self.records.len()), levels: Vec::with_capacity(levels.len()) };
-        for level in levels {
-            let start = (packed.bytes.len() / INSTANCE_BYTES) as u32;
-            packed.bytes.extend(self.bytes(level));
-            packed.levels.push((level, start..(packed.bytes.len() / INSTANCE_BYTES) as u32));
-        }
-        packed
+    pub fn level_count(&self, level: u8) -> usize {
+        self.levels.get(level as usize).map_or(0, Vec::len)
+    }
+
+    pub fn level_counts(&self) -> impl Iterator<Item = (u8, usize)> + '_ {
+        self.levels.iter().enumerate().filter(|(_, slots)| !slots.is_empty()).map(|(level, slots)| (level as u8, slots.len()))
     }
 
     pub fn level(&self, level: u8) -> Vec<InstanceRecord> {
-        let mut records: Vec<InstanceRecord> = self.records.values().copied().filter(|record| record.level == u32::from(level)).collect();
-        records.sort_by_key(|record| (record.face, record.x, record.y));
-        records
+        let shifts = self.shifts();
+        self.levels.get(level as usize).map_or_else(Vec::new, |slots| {
+            slots.iter().map(|&slot| {
+                let record = self.records[slot as usize];
+                InstanceRecord { origin: record.centre(&shifts).to_array(), ..record }
+            }).collect()
+        })
     }
 
     pub fn len(&self) -> usize {
-        self.records.len()
+        self.slot_of.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slot_of.is_empty()
     }
 }
 
@@ -261,15 +354,6 @@ impl LayerAllocator {
     }
 }
 
-pub fn pack_layer(heights: &[f64]) -> Vec<f32> {
-    assert_eq!(heights.len(), LAYER_TEXELS, "a layer holds one height per probe");
-    heights.iter().map(|&height| height as f32).collect()
-}
-
-pub fn instance(key: NodeKey, origin_local: [f32; 3], layer: u32) -> InstanceRecord {
-    InstanceRecord { origin: origin_local, layer, face: u32::from(key.face), level: u32::from(key.level), x: key.x, y: key.y }
-}
-
 pub fn grid_uv() -> Vec<[f32; 2]> {
     (0..SIDE * SIDE).map(|n| [(n % SIDE) as f32, (n / SIDE) as f32]).collect()
 }
@@ -288,19 +372,22 @@ mod tests {
     use crate::planet_veg::gpu::cull::frustum_planes;
     use bevy::math::Mat4;
 
+    fn culled(table: &mut InstanceTable, planes: &[Vec4; 6]) -> (Vec<u32>, u32) {
+        let mut out = Vec::new();
+        let levels = select_visible(table.records(), &table.order(), &table.shifts(), planes, &mut out);
+        (out, levels)
+    }
+
     #[test]
-    fn culling_keeps_only_the_records_in_view_and_renumbers_their_levels() {
+    fn culling_keeps_only_the_records_in_view_in_level_order() {
         let planes = frustum_planes(Mat4::perspective_rh(1.0, 1.0, 0.1, 100_000.0));
         let mut table = InstanceTable::default();
         table.insert(NodeKey { face: 0, level: 13, x: 0, y: 0 }, [0.0, 0.0, -5_000.0], 0);
         table.insert(NodeKey { face: 0, level: 13, x: 1, y: 0 }, [0.0, 0.0, 10_000.0], 1);
         table.insert(NodeKey { face: 0, level: 12, x: 0, y: 0 }, [0.0, 0.0, -20_000.0], 2);
-        let packed = table.packed();
-        let (bytes, levels) = cull_packed(&packed.bytes, &packed.levels, &planes);
-        assert_eq!(bytes.len(), 2 * INSTANCE_BYTES, "the record behind the camera is culled");
-        assert_eq!(levels.len(), 2);
-        assert_eq!(levels[0].1, 0..1);
-        assert_eq!(levels[1].1, 1..2);
+        let (visible, levels) = culled(&mut table, &planes);
+        assert_eq!(visible, vec![2, 0], "the record behind the camera is culled and level 12 comes first");
+        assert_eq!(levels, 2);
     }
 
     #[test]
@@ -323,7 +410,8 @@ mod tests {
 
     #[test]
     fn the_instanced_atlas_shader_parses_and_validates() {
-        let module = naga::front::wgsl::parse_str(include_str!("../../assets/shaders/planet/atlas_instanced.wgsl")).expect("the instanced atlas shader parses");
+        let source = include_str!("../../assets/shaders/planet/atlas_instanced.wgsl");
+        let module = naga::front::wgsl::parse_str(source).expect("the instanced atlas shader parses");
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
             .expect("the instanced atlas shader validates");
@@ -334,6 +422,9 @@ mod tests {
         assert_eq!(vertex_output_locations(&module, "shadow_vertex"), vec![0]);
         let bindings: Vec<(u32, u32)> = module.global_variables.iter().filter_map(|(_, global)| global.binding.as_ref().map(|binding| (binding.group, binding.binding))).collect();
         assert_eq!(bindings, vec![(0, 0), (2, super::super::atlas_render::RECORDS_BINDING), (2, super::super::atlas_render::ROWS_BINDING)]);
+        for (name, value) in [("EPOCH_WORDS", EPOCH_WORDS), ("RECORD_WORDS", RECORD_WORDS), ("VISIBLE_BASE", VISIBLE_BASE_WORDS)] {
+            assert!(source.contains(&format!("const {name}: u32 = {value}u;")), "{name} matches the Rust layout");
+        }
     }
 
     #[test]
@@ -347,46 +438,81 @@ mod tests {
     }
 
     #[test]
-    fn packed_instances_run_level_by_level_and_follow_a_rebase() {
+    fn a_rebase_moves_records_by_one_epoch_shift_without_rewriting_them() {
         let mut table = InstanceTable::default();
         table.insert(NodeKey { face: 0, level: 13, x: 1, y: 1 }, [1.0, 2.0, 3.0], 5);
         table.insert(NodeKey { face: 0, level: 12, x: 3, y: 1 }, [0.0; 3], 4);
-        table.insert(NodeKey { face: 2, level: 12, x: 0, y: 9 }, [2.0; 3], 6);
-        let packed = table.packed();
-        assert_eq!(packed.bytes.len(), 3 * INSTANCE_BYTES);
-        assert_eq!(packed.levels, vec![(12, 0..2), (13, 2..3)]);
-        assert_eq!(&packed.bytes[2 * INSTANCE_BYTES..3 * INSTANCE_BYTES], table.bytes(13).as_slice());
+        let changes = table.take_changes();
+        assert_eq!(changes.records.len(), 2);
+        assert!(changes.order.is_some() && changes.shifts.is_some());
         let before = table.generation();
         table.shift(Vec3::new(1.0, 0.5, -1.0));
         assert!(table.generation() > before);
         assert_eq!(table.level(13)[0].origin, [0.0, 1.5, 4.0]);
+        let changes = table.take_changes();
+        assert!(changes.records.is_empty(), "a rebase rewrites no record");
+        assert!(changes.order.is_none());
+        let shifts = changes.shifts.expect("a rebase publishes the epoch shifts");
+        assert_eq!(shifts.0[table.records()[5].epoch as usize], [-1.0, -0.5, 1.0, 0.0]);
+        table.insert(NodeKey { face: 2, level: 12, x: 0, y: 9 }, [2.0; 3], 6);
+        assert_eq!(table.records()[6].centre(&table.shifts()), Vec3::splat(2.0), "a record placed after the rebase is in the current epoch");
         assert!(table.remove(NodeKey { face: 9, level: 1, x: 0, y: 0 }).is_none());
     }
 
     #[test]
-    fn instance_bytes_are_the_thirty_two_byte_records_in_order() {
+    fn a_single_rebase_gives_the_same_f32_origin_as_shifting_the_record() {
+        let mut table = InstanceTable::default();
+        let origin = [12_345.678f32, -9_876.543, 31_415.926];
+        let by = Vec3::new(1_234.567, -765.432, 999.001);
+        table.insert(NodeKey { face: 1, level: 14, x: 2, y: 3 }, origin, 7);
+        table.shift(by);
+        assert_eq!(table.records()[7].centre(&table.shifts()), Vec3::from_array(origin) - by);
+    }
+
+    #[test]
+    fn running_out_of_epochs_rehomes_every_record_and_keeps_its_position() {
+        let mut table = InstanceTable::default();
+        table.insert(NodeKey { face: 0, level: 12, x: 0, y: 0 }, [100.0, 0.0, 0.0], 0);
+        let mut expected = Vec3::new(100.0, 0.0, 0.0);
+        for step in 0..(2 * EPOCHS) {
+            let key = NodeKey { face: 1, level: 12, x: step as u32, y: 0 };
+            table.insert(key, [0.0; 3], 1 + step as u32);
+            let by = Vec3::new(1.0, 0.0, 0.0);
+            table.shift(by);
+            expected -= by;
+            assert!(table.records()[0].centre(&table.shifts()).distance(expected) < 1e-3);
+        }
+        assert_eq!(table.len(), 1 + 2 * EPOCHS);
+    }
+
+    #[test]
+    fn instance_records_are_the_thirty_two_byte_layout_the_shader_reads() {
         let mut table = InstanceTable::default();
         table.insert(NodeKey { face: 1, level: 12, x: 7, y: 2 }, [1.5, -2.0, 3.25], 9);
-        let bytes = table.bytes(12);
+        let bytes = bytemuck::bytes_of(&table.records()[9]);
         assert_eq!(bytes.len(), INSTANCE_BYTES);
         assert_eq!(f32::from_le_bytes(bytes[0..4].try_into().unwrap()), 1.5);
         assert_eq!(f32::from_le_bytes(bytes[8..12].try_into().unwrap()), 3.25);
         assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 9, "layer");
-        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1, "face");
-        assert_eq!(u32::from_le_bytes(bytes[20..24].try_into().unwrap()), 12, "level");
+        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 0, "epoch");
+        assert_eq!(u32::from_le_bytes(bytes[20..24].try_into().unwrap()), (1 << 8) | 12, "face and level");
         assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 7, "x");
         assert_eq!(u32::from_le_bytes(bytes[28..32].try_into().unwrap()), 2, "y");
-        assert!(table.bytes(13).is_empty());
     }
 
     #[test]
-    fn dirty_rows_are_reported_once_until_taken() {
-        let mut atlas = HeightAtlas::default();
-        atlas.mark_dirty(4);
-        atlas.mark_dirty(4);
-        atlas.mark_dirty(9);
-        assert_eq!(atlas.take_dirty(), vec![4, 9]);
-        assert!(atlas.take_dirty().is_empty());
+    fn changed_slots_are_reported_once_until_taken() {
+        let mut table = InstanceTable::default();
+        table.take_changes();
+        table.insert(NodeKey { face: 0, level: 12, x: 0, y: 0 }, [0.0; 3], 4);
+        table.insert(NodeKey { face: 0, level: 12, x: 0, y: 0 }, [1.0; 3], 4);
+        table.insert(NodeKey { face: 0, level: 12, x: 1, y: 0 }, [0.0; 3], 9);
+        let changes = table.take_changes();
+        assert_eq!(changes.records.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(), vec![4, 9]);
+        assert_eq!(changes.records[0].1.origin, [1.0; 3]);
+        assert_eq!(changes.order, Some(vec![(12, vec![4, 9])]));
+        let quiet = table.take_changes();
+        assert!(quiet.records.is_empty() && quiet.order.is_none() && quiet.shifts.is_none());
     }
 
     #[test]
@@ -398,11 +524,22 @@ mod tests {
         assert_eq!(table.len(), 3);
         let level12 = table.level(12);
         assert_eq!(level12.len(), 2);
-        assert_eq!((level12[0].face, level12[0].x), (0, 3), "records sort by face then grid position");
+        assert_eq!((level12[0].face(), level12[0].x), (0, 3), "records sort by face then grid position");
         assert_eq!(table.level(13).len(), 1);
+        assert_eq!(table.level_counts().collect::<Vec<_>>(), vec![(12, 2), (13, 1)]);
         assert!(table.remove(NodeKey { face: 0, level: 13, x: 1, y: 1 }).is_some());
         assert!(table.level(13).is_empty());
+        assert_eq!(table.level_count(13), 0);
         assert_eq!(table.len(), 2);
+    }
+
+    #[test]
+    fn a_slot_taken_by_a_new_key_drops_the_old_one() {
+        let mut table = InstanceTable::default();
+        table.insert(NodeKey { face: 0, level: 12, x: 3, y: 1 }, [0.0; 3], 4);
+        table.insert(NodeKey { face: 1, level: 12, x: 0, y: 0 }, [0.0; 3], 4);
+        assert_eq!(table.len(), 1);
+        assert_eq!(table.order(), vec![(12, vec![4])]);
     }
 
     fn key(x: u32) -> NodeKey {
@@ -431,23 +568,6 @@ mod tests {
         assert_eq!(layers.allocate(key(3)), None);
         assert_eq!(layers.release(key(9)), None);
         assert_eq!(layers.resident(), 2);
-    }
-
-    #[test]
-    fn layer_packs_one_f32_per_probe_and_round_trips_the_heights() {
-        let heights: Vec<f64> = (0..LAYER_TEXELS).map(|n| n as f64 * 0.25 - 3.0).collect();
-        let packed = pack_layer(&heights);
-        assert_eq!(packed.len(), PROBES);
-        for (want, got) in heights.iter().zip(&packed) {
-            assert!((want - f64::from(*got)).abs() < 1e-5);
-        }
-    }
-
-    #[test]
-    fn instance_record_is_thirty_two_bytes_and_carries_the_key() {
-        assert_eq!(std::mem::size_of::<InstanceRecord>(), INSTANCE_BYTES);
-        let record = instance(key(11), [1.0, 2.0, 3.0], 4);
-        assert_eq!(record, InstanceRecord { origin: [1.0, 2.0, 3.0], layer: 4, face: 2, level: 5, x: 11, y: 7 });
     }
 
     #[test]

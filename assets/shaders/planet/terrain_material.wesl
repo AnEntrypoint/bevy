@@ -32,6 +32,24 @@ struct TerrainParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(103) var surf_nrm: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(104) var surf_nrm_sampler: sampler;
 
+struct FrameTerms {
+    planet_center: vec3<f32>,
+    tex_cam_frac: vec3<f32>,
+    sun_dir: vec3<f32>,
+}
+
+@if(ATLAS_FRAME)
+@group(2) @binding(102) var<uniform> atlas_frame: FrameTerms;
+
+@if(ATLAS_FRAME)
+fn frame_terms() -> FrameTerms {
+    return atlas_frame;
+}
+@else
+fn frame_terms() -> FrameTerms {
+    return FrameTerms(terrain.planet_center, terrain.tex_cam_frac, terrain.sun_dir);
+}
+
 const PLANET_RADIUS_M = 6360000.0;
 const ATM_BOTTOM_KM = 6360.0;
 
@@ -389,7 +407,7 @@ const AMBIENT_FLOOR_ALBEDO_LEGACY: f32 = 0.14;
 const AMBIENT_FLOOR_ADD_LEGACY: vec3<f32> = vec3<f32>(0.020, 0.026, 0.038);
 
 fn legacy_lit(albedo: vec3<f32>, n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
-    let sun = terrain.sun_dir;
+    let sun = frame_terms().sun_dir;
     let mu_s = dot(up, sun);
     let nl = clamp(dot(n, sun), 0.0, 1.0);
     let direct = albedo * SOLAR_LEGACY * atm_transmittance_to_sun_at_ground(up, sun) * nl * SUN_IRRADIANCE_GAIN_LEGACY / PI_LEGACY;
@@ -408,8 +426,8 @@ fn aerial_perspective(rel: vec3<f32>, d_km: f32) -> AerialPerspective {
     if (terrain.atm_ready < 0.5 || d_km <= AP_GATE_KM.x) {
         return AerialPerspective(vec3<f32>(1.0), vec3<f32>(0.0));
     }
-    let camera = (view.world_position - terrain.planet_center) * (ATM_BOTTOM_KM / terrain.def_radius);
-    let marched = atm_march_radiance(camera, rel / max(length(rel), 1e-4), terrain.sun_dir, max(d_km, 1e-3));
+    let camera = (view.world_position - frame_terms().planet_center) * (ATM_BOTTOM_KM / terrain.def_radius);
+    let marched = atm_march_radiance(camera, rel / max(length(rel), 1e-4), frame_terms().sun_dir, max(d_km, 1e-3));
     return AerialPerspective(marched.trans, marched.radiance);
 }
 
@@ -418,7 +436,7 @@ fn grade_output(lit: vec3<f32>, up: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let ap_gate = smoothstep(AP_GATE_KM.x, AP_GATE_KM.y, d_km);
     let ap = aerial_perspective(rel, d_km);
     let ap_inscat = max(ap.radiance, SKY_FILL * SKY_HAZE_TINT * (vec3<f32>(1.0) - ap.trans));
-    let nw_sun = dot(up, terrain.sun_dir);
+    let nw_sun = dot(up, frame_terms().sun_dir);
     let graze = smoothstep(0.55, 1.0, 1.0 - abs(nw_sun));
     let glow = TERMINATOR_GLOW * graze * graze * smoothstep(-0.02, 0.18, nw_sun) * smoothstep(0.0, TERMINATOR_FADE_SIN, nw_sun) * ap_gate;
     let hazed = lit * ap.trans + ap_inscat + TERMINATOR_TINT * glow;
@@ -439,7 +457,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let rel = in.world_position.xyz - view.world_position;
     let px_world = max(length(fwidth(rel)), 0.001);
     let cam_dist = length(rel);
-    let dir0 = normalize(in.world_position.xyz - terrain.planet_center);
+    let dir0 = normalize(in.world_position.xyz - frame_terms().planet_center);
     let h = in.uv_b.x;
     let temp = in.uv.x;
     let humid = in.uv.y;
@@ -452,7 +470,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let warp_base = dir0 * TEX_WARP_FREQ;
     let warp = vec3<f32>(snoise3(warp_base), snoise3(warp_base + vec3<f32>(7.3)), snoise3(warp_base + vec3<f32>(23.9))) * TEX_WARP_AMP;
     let tex_tile_m = terrain.def_radius / PLANET_RADIUS_M * TEX_TILE_M;
-    let wt = (rel + terrain.tex_cam_frac) / tex_tile_m + warp * TEX_WARP;
+    let wt = (rel + frame_terms().tex_cam_frac) / tex_tile_m + warp * TEX_WARP;
     let wt_dx = dpdx(wt);
     let wt_dy = dpdy(wt);
 

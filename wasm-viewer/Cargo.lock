@@ -444,6 +444,7 @@ version = "0.1.0"
 dependencies = [
  "avian3d",
  "bevy",
+ "bytemuck",
  "getrandom 0.3.4",
  "js-sys",
  "serde",

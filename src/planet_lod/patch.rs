@@ -1,3 +1,4 @@
+use super::atlas::{Row, ROW_TEXELS, TEXELS_PER_CORNER};
 use super::guard::note_build;
 use super::yield_slice::yield_slice;
 use super::quadtree::{NodeKey, QuadtreeConfig};
@@ -14,7 +15,10 @@ const HASH_MULTIPLIER: u32 = 0x45d9f3b;
 const FLIP_BIT: u32 = 17;
 pub const CORNER_COUNT: usize = CORNERS * CORNERS;
 pub const PROBES: usize = CORNER_COUNT + 2 * CORNERS;
+pub const PATCH_VERTICES: usize = SIDE * SIDE;
+pub const PATCH_INDICES: usize = (SIDE - 1) * (SIDE - 1) * 6;
 const PROBES_PER_SLICE: usize = 8;
+const CORNERS_PER_SLICE: usize = 50;
 
 #[derive(Clone, Debug)]
 pub struct PatchMesh {
@@ -28,6 +32,13 @@ pub struct PatchMesh {
     pub max_elevation: f32,
 }
 
+#[derive(Clone, Debug)]
+pub struct PatchRow {
+    pub origin: DVec3,
+    pub row: Row,
+    pub min_elevation: f32,
+    pub max_elevation: f32,
+}
 
 #[derive(Clone, Copy)]
 struct Probe {
@@ -107,7 +118,7 @@ pub fn build_patch(planet: &Planet, source: &HpfFaces, config: &QuadtreeConfig, 
     assemble(planet, source, config, key, &probes)
 }
 
-pub async fn build_patch_sliced(planet: &Planet, source: &HpfFaces, config: &QuadtreeConfig, key: NodeKey) -> PatchMesh {
+pub async fn build_patch_sliced(planet: &Planet, source: &HpfFaces, config: &QuadtreeConfig, key: NodeKey) -> PatchRow {
     note_build();
     let mut probes = Vec::with_capacity(PROBES);
     for index in 0..PROBES {
@@ -116,7 +127,61 @@ pub async fn build_patch_sliced(planet: &Planet, source: &HpfFaces, config: &Qua
             yield_slice().await;
         }
     }
-    assemble(planet, source, config, key, &probes)
+    let radius = config.radius;
+    let mut shapes = Vec::with_capacity(CORNER_COUNT);
+    let mut climate = Vec::with_capacity(CORNER_COUNT);
+    for n in 0..CORNER_COUNT {
+        let corner = shape(&probes, radius, n % CORNERS, n / CORNERS);
+        climate.push(climate_at(source, corner.dir));
+        shapes.push(corner);
+        if (n + 1) % CORNERS_PER_SLICE == 0 {
+            yield_slice().await;
+        }
+    }
+    patch_row(key, radius, planet.relief(radius), &shapes, &climate)
+}
+
+fn patch_row(key: NodeKey, radius: f64, relief: f64, shapes: &[Shape], climate: &[[f32; 2]]) -> PatchRow {
+    let origin = key.centre_dir() * radius;
+    let drop = skirt_drop(key.size_m(radius), relief);
+    let mut row = Vec::with_capacity(ROW_TEXELS);
+    let (mut lowest, mut highest) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (corner, (s, [temperature, humidity])) in shapes.iter().zip(climate).enumerate() {
+        let (cx, cy) = (corner % CORNERS, corner / CORNERS);
+        let edge = cx == 0 || cy == 0 || cx == GRID_CELLS || cy == GRID_CELLS;
+        let [px, py, pz] = to_f32(s.dir * (radius + s.height) - origin);
+        let [sx, sy, sz] = if edge { to_f32(s.dir * (radius + s.height - drop) - origin) } else { [px, py, pz] };
+        let [nx, ny, nz] = to_f32(s.normal);
+        row.extend([[px, py, pz, s.height as f32], [sx, sy, sz, *temperature], [nx, ny, nz, *humidity]]);
+        lowest = lowest.min(s.height);
+        highest = highest.max(s.height);
+    }
+    PatchRow { origin, row, min_elevation: lowest as f32, max_elevation: highest as f32 }
+}
+
+pub fn mesh_from_row(patch: &PatchRow) -> PatchMesh {
+    let mut mesh = PatchMesh {
+        origin: patch.origin,
+        positions: Vec::with_capacity(PATCH_VERTICES),
+        normals: Vec::with_capacity(PATCH_VERTICES),
+        indices: patch_indices(),
+        climate: Vec::with_capacity(PATCH_VERTICES),
+        height: Vec::with_capacity(PATCH_VERTICES),
+        min_elevation: patch.min_elevation,
+        max_elevation: patch.max_elevation,
+    };
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let column = corner_index(x, y) * TEXELS_PER_CORNER;
+            let (surface, skirt, facing) = (patch.row[column], patch.row[column + 1], patch.row[column + 2]);
+            let position = if is_ring(x) || is_ring(y) { skirt } else { surface };
+            mesh.positions.push([position[0], position[1], position[2]]);
+            mesh.normals.push([facing[0], facing[1], facing[2]]);
+            mesh.climate.push([skirt[3], facing[3]]);
+            mesh.height.push(surface[3]);
+        }
+    }
+    mesh
 }
 
 #[derive(Clone, Copy)]
@@ -155,6 +220,7 @@ fn vertices(origin: DVec3, radius: f64, drop: f64, shapes: &[Shape]) -> (Vec<[f3
     (positions, normals)
 }
 
+#[cfg(test)]
 fn assemble(planet: &Planet, source: &HpfFaces, config: &QuadtreeConfig, key: NodeKey, probes: &[Probe]) -> PatchMesh {
     let radius = config.radius;
     let origin = key.centre_dir() * radius;
@@ -276,23 +342,26 @@ mod tests {
     }
 
     #[test]
-    fn an_atlas_row_read_the_way_the_instanced_shader_reads_it_gives_back_every_vertex_exactly() {
-        use crate::planet_lod::atlas::{pack_row, ROW_TEXELS, TEXELS_PER_CORNER};
+    fn the_sliced_row_rebuilds_the_reference_patch_bit_for_bit() {
         let fixture = parse(FIXTURE);
         for case in cases(&fixture, "cases") {
-            let mesh = built(case);
-            let row = pack_row(&mesh);
-            assert_eq!(row.len(), ROW_TEXELS);
-            for n in 0..SIDE * SIDE {
-                let (x, y) = (n % SIDE, n / SIDE);
-                let column = corner_index(x, y) * TEXELS_PER_CORNER;
-                let (surface, skirt, facing) = (row[column], row[column + 1], row[column + 2]);
-                let position = if is_ring(x) || is_ring(y) { &skirt[..3] } else { &surface[..3] };
-                assert_eq!(position, mesh.positions[n].as_slice(), "position of vertex {n}");
-                assert_eq!(&facing[..3], mesh.normals[n].as_slice(), "normal of vertex {n}");
-                assert_eq!([skirt[3], facing[3]], mesh.climate[n], "climate of vertex {n}");
-                assert_eq!(surface[3], mesh.height[n], "height of vertex {n}");
-            }
+            let radius = case["radius"].as_f64().unwrap();
+            let planet = planet_of(radius);
+            let config = QuadtreeConfig::reference(radius, 1080.0, FRAC_PI_3);
+            let key = key_of(case);
+            let reference = build_patch(&planet, baked(), &config, key);
+            let patch = bevy::tasks::block_on(build_patch_sliced(&planet, baked(), &config, key));
+            assert_eq!(patch.row.len(), ROW_TEXELS);
+            assert_eq!((patch.min_elevation, patch.max_elevation), (reference.min_elevation, reference.max_elevation));
+            let mesh = mesh_from_row(&patch);
+            assert_eq!(mesh.origin, reference.origin);
+            assert_eq!(mesh.positions, reference.positions, "{key:?} positions");
+            assert_eq!(mesh.normals, reference.normals, "{key:?} normals");
+            assert_eq!(mesh.climate, reference.climate, "{key:?} climate");
+            assert_eq!(mesh.height, reference.height, "{key:?} height");
+            assert_eq!(mesh.indices, reference.indices);
+            assert_eq!(mesh.positions.len(), PATCH_VERTICES);
+            assert_eq!(mesh.indices.len(), PATCH_INDICES);
         }
     }
 

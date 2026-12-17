@@ -1,11 +1,11 @@
-use super::atlas::{place, AtlasEnabled, HeightAtlas, InstanceTable, NO_LAYER};
+use super::atlas::{AtlasEnabled, HeightAtlas, InstanceTable, NO_LAYER};
 use super::collider::ColliderStreamPlugin;
 use super::guard::{mark_main_thread, note_build};
 use super::origin::{FloatingOrigin, OriginRelative, rebase_system};
-use super::patch::{PatchMesh, build_patch_sliced};
+use super::patch::{PatchMesh, PatchRow, PATCH_INDICES, PATCH_VERTICES, build_patch_sliced, mesh_from_row};
 use super::quadtree::{NodeKey, QuadtreeConfig, select_leaves};
 use super::uploaded::{UploadedMeshes, UploadedMeshesPlugin};
-use super::yield_slice::timed_bake;
+use super::yield_slice::{sliced, timed_bake};
 use crate::height::Planet;
 use crate::height::climate::HpfFaces;
 use crate::planet_material::terrain::TerrainMaterialHandle;
@@ -18,9 +18,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const PATCH_SPAWNS_PER_FRAME: usize = 2;
-pub const MAX_TASKS_IN_FLIGHT: usize = 64;
+pub const MAX_TASKS_IN_FLIGHT: usize = 8;
 const CLIMATE_BAKE_RES: usize = 128;
 const CLIMATE_BAKE_MAX_LEVEL: u32 = 7;
+const LEVEL_SLOTS: usize = 32;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PatchKey(pub NodeKey);
@@ -77,25 +78,62 @@ async fn bake_climate(seed: i32) -> Arc<HpfFaces> {
 
 struct LivePatch {
     drawn: Option<(Entity, AssetId<Mesh>)>,
-    vertices: usize,
-    triangles: usize,
     min_elevation: f32,
     max_elevation: f32,
 }
 
+#[derive(Default)]
+struct LiveSet {
+    patches: HashMap<NodeKey, LivePatch>,
+    per_level: [u32; LEVEL_SLOTS],
+}
+
+impl LiveSet {
+    fn insert(&mut self, key: NodeKey, patch: LivePatch) -> Option<LivePatch> {
+        let old = self.patches.insert(key, patch);
+        if old.is_none() {
+            self.per_level[key.level as usize % LEVEL_SLOTS] += 1;
+        }
+        old
+    }
+
+    fn remove(&mut self, key: &NodeKey) -> Option<LivePatch> {
+        let old = self.patches.remove(key);
+        if old.is_some() {
+            self.per_level[key.level as usize % LEVEL_SLOTS] -= 1;
+        }
+        old
+    }
+
+    fn highest_level(&self) -> u8 {
+        self.per_level.iter().rposition(|&count| count > 0).unwrap_or(0) as u8
+    }
+}
+
 #[derive(Resource, Default)]
 struct Streamer {
-    live: HashMap<NodeKey, LivePatch>,
-    pending: HashMap<NodeKey, Task<PatchMesh>>,
+    live: LiveSet,
+    pending: Vec<(NodeKey, Task<PatchRow>)>,
     nearest_last: Vec<NodeKey>,
     camera: Option<DVec3>,
+    leaves: Vec<NodeKey>,
     bookkeeping_due: bool,
+}
+
+impl Streamer {
+    fn is_pending(&self, key: &NodeKey) -> bool {
+        self.pending.iter().any(|(pending, _)| pending == key)
+    }
 }
 
 fn overlaps(a: NodeKey, b: NodeKey) -> bool {
     let (coarse, fine) = if a.level <= b.level { (a, b) } else { (b, a) };
     let shift = fine.level - coarse.level;
     a.face == b.face && fine.x >> shift == coarse.x && fine.y >> shift == coarse.y
+}
+
+fn parent(key: NodeKey) -> Option<NodeKey> {
+    (key.level > 0).then(|| NodeKey { face: key.face, level: key.level - 1, x: key.x >> 1, y: key.y >> 1 })
 }
 
 fn patch_mesh(patch: PatchMesh) -> Mesh {
@@ -130,16 +168,21 @@ fn plan_leaves(
     }
     streamer.camera = Some(position);
     stats.selections += 1;
-    let keys: HashSet<NodeKey> = leaves_at(&source, position).into_iter().collect();
+    let leaves = leaves_at(&source, position);
+    if leaves == streamer.leaves && selected.generation > 0 {
+        return;
+    }
+    let keys: HashSet<NodeKey> = leaves.iter().copied().collect();
+    streamer.leaves = leaves;
     if keys == selected.keys {
         return;
     }
     stats.bookkeeping_passes += 1;
     let streamer = &mut *streamer;
-    streamer.pending.retain(|key, _| keys.contains(key));
+    streamer.pending.retain(|(key, _)| keys.contains(key));
     let mut missing: Vec<(f64, NodeKey)> = keys
         .iter()
-        .filter(|key| !streamer.live.contains_key(key) && !streamer.pending.contains_key(key))
+        .filter(|key| !streamer.live.patches.contains_key(key) && !streamer.is_pending(key))
         .map(|key| ((key.centre_dir() * source.config.radius - position).length_squared(), *key))
         .collect();
     missing.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -175,22 +218,18 @@ fn start_tasks(source: Res<Source>, climate: Res<ClimateBake>, mut streamer: Res
         return;
     };
     stats.waiting_on_climate = 0;
-    let room = MAX_TASKS_IN_FLIGHT.saturating_sub(streamer.pending.len());
-    let first_started = streamer.nearest_last.len().saturating_sub(room);
     let time_budget = crate::frame_clock::budget_start();
-    let mut todo = streamer.nearest_last.split_off(first_started).into_iter().peekable();
     let mut started = 0usize;
-    while let Some(&key) = todo.peek() {
+    while streamer.pending.len() < MAX_TASKS_IN_FLIGHT {
         if started > 0 && !crate::frame_clock::within_budget(time_budget) {
             break;
         }
-        todo.next();
+        let Some(key) = streamer.nearest_last.pop() else { break };
         let (planet, config, baked) = (source.planet.clone(), source.config.clone(), baked.clone());
-        let task = AsyncComputeTaskPool::get().spawn(async move { build_patch_sliced(&planet, &baked, &config, key).await });
-        streamer.pending.insert(key, task);
+        let task = AsyncComputeTaskPool::get().spawn(sliced(async move { build_patch_sliced(&planet, &baked, &config, key).await }));
+        streamer.pending.push((key, task));
         started += 1;
     }
-    streamer.nearest_last.extend(todo);
 });
 }
 
@@ -209,36 +248,41 @@ fn finish_tasks(
     mut instances: Option<ResMut<InstanceTable>>,
 ) {
     crate::frame_clock::timed(2, || {
-    let mut finished = Vec::new();
     let spawn_limit = PATCH_SPAWNS_PER_FRAME * budget.as_ref().map_or(1, |budget| budget.scale);
-    for (key, task) in streamer.pending.iter_mut() {
-        if finished.len() == spawn_limit {
-            break;
-        }
-        if let Some(patch) = check_ready(task) {
-            finished.push((*key, patch));
+    let mut finished = Vec::new();
+    let mut index = 0;
+    while index < streamer.pending.len() && finished.len() < spawn_limit {
+        match check_ready(&mut streamer.pending[index].1) {
+            Some(patch) => finished.push((streamer.pending.remove(index).0, patch)),
+            None => index += 1,
         }
     }
     stats.spawned_this_frame = finished.len();
     stats.max_spawned_in_frame = stats.max_spawned_in_frame.max(finished.len());
     streamer.bookkeeping_due |= !finished.is_empty() || uploaded.take_news();
+    let atlas_on = atlas_enabled.as_deref().is_some_and(|flag| flag.0);
     for (key, patch) in finished {
-        streamer.pending.remove(&key);
         let local = origin.to_local(patch.origin + source.centre);
-        let (vertices, triangles, min_elevation, max_elevation) = (patch.positions.len(), patch.indices.len() / 3, patch.min_elevation, patch.max_elevation);
-        let atlas_on = atlas_enabled.as_deref().is_some_and(|flag| flag.0);
-        let placed = match (atlas_on, atlas.as_deref_mut(), instances.as_deref_mut()) {
-            (true, Some(atlas), Some(instances)) => place(atlas, key, &patch).map(|layer| instances.insert(key, local.to_array(), layer)).is_some(),
-            _ => false,
+        let (min_elevation, max_elevation) = (patch.min_elevation, patch.max_elevation);
+        let (patch, placed) = match (atlas_on, atlas.as_deref_mut(), instances.as_deref_mut()) {
+            (true, Some(atlas), Some(instances)) => match atlas.layers.allocate(key) {
+                Some(layer) => {
+                    atlas.stage_row(layer, patch.row);
+                    instances.insert(key, local.to_array(), layer);
+                    (None, true)
+                }
+                None => (Some(patch), false),
+            },
+            _ => (Some(patch), false),
         };
-        let drawn = (!placed).then(|| {
-            let mesh = meshes.add(patch_mesh(patch));
+        let drawn = patch.filter(|_| !placed).map(|patch| {
+            let mesh = meshes.add(patch_mesh(mesh_from_row(&patch)));
             let mesh_id = mesh.id();
             uploaded.watch(mesh_id);
             let entity = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material.0.clone()), Transform::from_translation(local), OriginRelative, PatchKey(key))).id();
             (entity, mesh_id)
         });
-        if let Some(old) = streamer.live.insert(key, LivePatch { drawn, vertices, triangles, min_elevation, max_elevation }) {
+        if let Some(old) = streamer.live.insert(key, LivePatch { drawn, min_elevation, max_elevation }) {
             if let Some((entity, mesh)) = old.drawn {
                 uploaded.forget(mesh);
                 commands.entity(entity).despawn();
@@ -255,14 +299,29 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     }
     stats.bookkeeping_passes += 1;
     let streamer = &mut *streamer;
-    let unready: Vec<NodeKey> = selected.keys.iter().filter(|leaf| !streamer.live.get(*leaf).is_some_and(|child| child.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)))).copied().collect();
-    let replaced: Vec<NodeKey> = streamer
-        .live
-        .keys()
-        .filter(|key| !selected.keys.contains(key))
-        .filter(|key| !unready.iter().any(|leaf| overlaps(*leaf, **key)))
-        .copied()
-        .collect();
+    let live = &streamer.live.patches;
+    let unready: HashSet<NodeKey> = selected.keys.iter().filter(|leaf| !live.get(*leaf).is_some_and(|child| child.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)))).copied().collect();
+    let mut covering: HashSet<NodeKey> = HashSet::new();
+    for leaf in &unready {
+        let mut key = Some(*leaf);
+        while let Some(ancestor) = key.filter(|ancestor| covering.insert(*ancestor)) {
+            key = parent(ancestor);
+        }
+    }
+    let shields = |key: &NodeKey| {
+        if covering.contains(key) {
+            return true;
+        }
+        let mut ancestor = parent(*key);
+        while let Some(up) = ancestor {
+            if unready.contains(&up) {
+                return true;
+            }
+            ancestor = parent(up);
+        }
+        false
+    };
+    let replaced: Vec<NodeKey> = live.keys().filter(|key| !selected.keys.contains(key) && !shields(key)).copied().collect();
     for key in replaced {
         if let Some(patch) = streamer.live.remove(&key) {
             if let Some(atlas) = atlas.as_mut() {
@@ -287,12 +346,16 @@ fn publish_stats(mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStat
         return;
     }
     stats.bookkeeping_passes += 1;
-    stats.live_patches = streamer.live.len();
-    stats.vertices = streamer.live.values().map(|patch| patch.vertices).sum();
-    stats.triangles = streamer.live.values().map(|patch| patch.triangles).sum();
-    stats.highest_level = streamer.live.keys().map(|key| key.level).max().unwrap_or(0);
-    stats.min_elevation = streamer.live.values().map(|patch| patch.min_elevation).reduce(f32::min).unwrap_or(0.0);
-    stats.max_elevation = streamer.live.values().map(|patch| patch.max_elevation).fold(0.0, f32::max);
+    let live = &streamer.live;
+    stats.live_patches = live.patches.len();
+    stats.vertices = live.patches.len() * PATCH_VERTICES;
+    stats.triangles = live.patches.len() * PATCH_INDICES / 3;
+    stats.highest_level = live.highest_level();
+    let (lowest, highest) = live.patches.values().fold((None, 0.0f32), |(lowest, highest), patch| {
+        (Some(lowest.map_or(patch.min_elevation, |low: f32| low.min(patch.min_elevation))), highest.max(patch.max_elevation))
+    });
+    stats.min_elevation = lowest.unwrap_or(0.0);
+    stats.max_elevation = highest;
 });
 }
 
@@ -407,7 +470,7 @@ mod tests {
     }
 
     fn wait_for_started_patches(app: &App) {
-        while app.world().resource::<Streamer>().pending.values().any(|task| !task.is_finished()) {
+        while app.world().resource::<Streamer>().pending.iter().any(|(_, task)| !task.is_finished()) {
             std::thread::sleep(FRAME_PAUSE);
         }
     }
@@ -637,15 +700,15 @@ mod tests {
             wait_for_started_patches(&app);
             app.update();
             let streamer = app.world().resource::<Streamer>();
-            if streamer.pending.is_empty() && streamer.live.keys().copied().collect::<HashSet<_>>() == expected {
+            if streamer.pending.is_empty() && streamer.live.patches.keys().copied().collect::<HashSet<_>>() == expected {
                 break;
             }
         }
-        assert_eq!(app.world().resource::<Streamer>().live.len(), expected.len(), "the atlas patch set settles on the selection");
+        assert_eq!(app.world().resource::<Streamer>().live.patches.len(), expected.len(), "the atlas patch set settles on the selection");
         assert_eq!(app.world_mut().query::<&Mesh3d>().iter(app.world()).count(), 0, "no per-patch mesh entity");
         let table = app.world().resource::<InstanceTable>();
         assert_eq!(table.len(), expected.len());
-        assert_eq!(table.packed().levels.iter().map(|(_, range)| range.len()).sum::<usize>(), expected.len());
+        assert_eq!(table.level_counts().map(|(_, count)| count).sum::<usize>(), expected.len());
         let mut atlas = app.world_mut().resource_mut::<HeightAtlas>();
         assert_eq!(atlas.layers.resident(), expected.len());
         let rows = atlas.take_rows();

@@ -2,24 +2,18 @@ struct View {
     clip_from_world: mat4x4<f32>,
 }
 
-struct Record {
-    origin: vec3<f32>,
-    layer: u32,
-    face: u32,
-    level: u32,
-    x: u32,
-    y: u32,
-}
-
 const GRID_SIDE: u32 = 12u;
 const CORNER_SIDE: u32 = 10u;
 const LAST_CELL: u32 = 9u;
 const LAST_RING: u32 = 11u;
 const TEXELS_PER_CORNER: u32 = 3u;
 const NO_LAYER: f32 = -1.0;
+const EPOCH_WORDS: u32 = 256u;
+const RECORD_WORDS: u32 = 8u;
+const VISIBLE_BASE: u32 = 16640u;
 
 @group(0) @binding(0) var<uniform> view: View;
-@group(2) @binding(100) var<storage, read> records: array<Record>;
+@group(2) @binding(100) var<storage, read> words: array<u32>;
 @group(2) @binding(101) var rows: texture_2d<f32>;
 
 struct VertexOutput {
@@ -51,8 +45,24 @@ fn corner_of(grid: u32) -> u32 {
     return min(max(grid, 1u) - 1u, LAST_CELL);
 }
 
+struct Placement {
+    origin: vec3<f32>,
+    shift: vec3<f32>,
+    layer: u32,
+}
+
+fn word_vec3(at: u32) -> vec3<f32> {
+    return vec3<f32>(bitcast<f32>(words[at]), bitcast<f32>(words[at + 1u]), bitcast<f32>(words[at + 2u]));
+}
+
+fn placement(instance_index: u32) -> Placement {
+    let base = EPOCH_WORDS + words[VISIBLE_BASE + instance_index] * RECORD_WORDS;
+    let epoch = words[base + 4u];
+    return Placement(word_vec3(base), word_vec3(epoch * 4u), words[base + 3u]);
+}
+
 fn patch_vertex(vertex_index: u32, instance_index: u32) -> PatchVertex {
-    let record = records[instance_index];
+    let record = placement(instance_index);
     let gx = vertex_index % GRID_SIDE;
     let gy = vertex_index / GRID_SIDE;
     let corner = corner_of(gy) * CORNER_SIDE + corner_of(gx);
@@ -63,7 +73,7 @@ fn patch_vertex(vertex_index: u32, instance_index: u32) -> PatchVertex {
     let facing = textureLoad(rows, vec2<i32>(column + 2, row), 0);
     let local = select(surface.xyz, skirt.xyz, is_ring(gx) || is_ring(gy));
     var out: PatchVertex;
-    out.world = record.origin + local;
+    out.world = (record.origin + record.shift) + local;
     out.normal = facing.xyz;
     if (any(facing.xyz != vec3<f32>(0.0))) {
         out.normal = normalize(facing.xyz);

@@ -1,8 +1,8 @@
-use super::atlas::{cull_packed, AtlasEnabled, HeightAtlas, InstanceTable, PackedInstances, ATLAS_LAYERS, INSTANCE_BYTES, ROW_TEXELS};
+use super::atlas::{select_visible, AtlasEnabled, EpochShifts, HeightAtlas, InstanceRecord, InstanceTable, LevelOrder, Row, ATLAS_LAYERS, EPOCH_WORDS, RECORD_WORDS, ROW_TEXELS, VISIBLE_BASE_WORDS};
 use crate::planet_veg::gpu::cull::frustum_planes;
 use bevy::render::camera::ExtractedCamera;
-use super::patch::{patch_indices, SIDE};
-use crate::planet_material::terrain::TerrainMaterialHandle;
+use super::patch::{patch_indices, PATCH_INDICES, SIDE};
+use crate::planet_material::terrain::{TerrainFrameTerms, TerrainMaterialHandle};
 use bevy::asset::{uuid_handle, RenderAssetUsages, UntypedAssetId};
 use bevy::core_pipeline::core_3d::{Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey};
 use bevy::ecs::system::{lifetimeless::{Read, SRes}, SystemParamItem};
@@ -23,7 +23,7 @@ use bevy::render::render_phase::{
     AddRenderCommand, BinnedRenderPhaseType, DrawFunctions, InputUniformIndex, PhaseItem, RenderCommand, RenderCommandResult, SetItemPipeline, TrackedRenderPass,
     ViewBinnedRenderPhases,
 };
-use bevy::render::render_resource::binding_types::{storage_buffer_read_only, storage_buffer_read_only_sized, texture_2d};
+use bevy::render::render_resource::binding_types::{storage_buffer_read_only, storage_buffer_read_only_sized, texture_2d, uniform_buffer_sized};
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer, BufferDescriptor, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId,
     Extent3d, IndexFormat, Origin3d, PipelineCache, RenderPipelineDescriptor, ShaderStages, SpecializedMeshPipeline, SpecializedMeshPipelineError, StorageBuffer,
@@ -43,6 +43,9 @@ use std::ops::Range;
 
 pub const RECORDS_BINDING: u32 = 100;
 pub const ROWS_BINDING: u32 = 101;
+pub const FRAME_BINDING: u32 = 102;
+pub const ATLAS_FRAME_DEF: &str = "ATLAS_FRAME";
+const FRAME_TERMS_BYTES: u64 = 48;
 const MESH_BINDING: u32 = 0;
 const ROW_BYTES: u32 = (ROW_TEXELS * 16) as u32;
 const ATLAS_SHADER: Handle<Shader> = uuid_handle!("4be2a7c1-0d3f-4e86-b1a5-6c9e2f7d8a40");
@@ -57,9 +60,13 @@ struct AtlasFrame {
     enabled: bool,
     material: Option<UntypedAssetId>,
     item: Option<(Entity, MainEntity)>,
-    rows: Vec<(u32, Vec<[f32; 4]>)>,
-    instances: Option<PackedInstances>,
-    generation: Option<u64>,
+    rows: Vec<(u32, Row)>,
+    records: Vec<InstanceRecord>,
+    order: LevelOrder,
+    shifts: EpochShifts,
+    dirty_records: Vec<u32>,
+    shifts_dirty: bool,
+    terms: Option<TerrainFrameTerms>,
 }
 
 #[derive(Resource, Default)]
@@ -67,11 +74,13 @@ struct AtlasGpu {
     rows: Option<(Texture, TextureView)>,
     mesh: Option<StorageBuffer<MeshUniform>>,
     indices: Option<Buffer>,
-    packed: Option<PackedInstances>,
-    levels_all: Vec<(u8, Range<u32>)>,
-    views: Option<Buffer>,
-    view_capacity: usize,
+    terms: Option<Buffer>,
+    uploaded_terms: Option<TerrainFrameTerms>,
+    words: Option<Buffer>,
+    visible_capacity: usize,
     bind_group: Option<BindGroup>,
+    visible: Vec<u32>,
+    uploaded_visible: Vec<u32>,
     ranges: HashMap<RetainedViewEntity, Range<u32>>,
 }
 
@@ -88,17 +97,35 @@ pub fn caster_planes(mut planes: [Vec4; 6]) -> [Vec4; 6] {
     planes
 }
 
-pub fn pack_views(records: &[u8], levels: &[(u8, Range<u32>)], views: &[[Vec4; 6]]) -> (Vec<u8>, Vec<Range<u32>>) {
-    let mut bytes = Vec::with_capacity(records.len());
-    let ranges = views
+pub struct ViewCull {
+    pub range: Range<u32>,
+    pub levels: u32,
+}
+
+pub fn cull_views(records: &[InstanceRecord], order: &[(u8, Vec<u32>)], shifts: &EpochShifts, views: &[[Vec4; 6]], visible: &mut Vec<u32>) -> Vec<ViewCull> {
+    visible.clear();
+    views
         .iter()
         .map(|planes| {
-            let start = (bytes.len() / INSTANCE_BYTES) as u32;
-            bytes.extend(cull_packed(records, levels, planes).0);
-            start..(bytes.len() / INSTANCE_BYTES) as u32
+            let start = visible.len() as u32;
+            let levels = select_visible(records, order, shifts, planes, visible);
+            ViewCull { range: start..visible.len() as u32, levels }
         })
-        .collect();
-    (bytes, ranges)
+        .collect()
+}
+
+pub fn record_runs(dirty: &mut Vec<u32>) -> Vec<Range<u32>> {
+    dirty.sort_unstable();
+    dirty.dedup();
+    let mut runs: Vec<Range<u32>> = Vec::new();
+    for &slot in dirty.iter() {
+        match runs.last_mut() {
+            Some(run) if run.end == slot => run.end += 1,
+            _ => runs.push(slot..slot + 1),
+        }
+    }
+    dirty.clear();
+    runs
 }
 
 #[derive(Resource, Default)]
@@ -118,6 +145,7 @@ fn atlas_layout() -> BindGroupLayoutDescriptor {
                 (MESH_BINDING, storage_buffer_read_only::<MeshUniform>(false)),
                 (RECORDS_BINDING, storage_buffer_read_only_sized(false, None)),
                 (ROWS_BINDING, texture_2d(TextureSampleType::Float { filterable: false })),
+                (FRAME_BINDING, uniform_buffer_sized(false, std::num::NonZeroU64::new(FRAME_TERMS_BYTES))),
             ),
         ),
     )
@@ -177,6 +205,7 @@ fn main_descriptor(
     descriptor.vertex.shader_defs.push(material_group.clone());
     if let Some(fragment) = descriptor.fragment.as_mut() {
         fragment.shader_defs.push(material_group);
+        fragment.shader_defs.push(ATLAS_FRAME_DEF.into());
         if let Some(shader) = properties.get_shader(MaterialFragmentShader) {
             fragment.shader = shader;
         }
@@ -232,7 +261,7 @@ fn extract_atlas(
     mut frame: ResMut<AtlasFrame>,
     enabled: Extract<Option<Res<AtlasEnabled>>>,
     material: Extract<Option<Res<TerrainMaterialHandle>>>,
-    instances: Extract<Option<Res<InstanceTable>>>,
+    terms: Extract<Option<Res<TerrainFrameTerms>>>,
     draws: Extract<Query<(Entity, &RenderEntity), With<AtlasTerrain>>>,
 ) {
     frame.enabled = enabled.as_deref().is_some_and(|flag| flag.0);
@@ -241,15 +270,10 @@ fn extract_atlas(
     }
     frame.material = material.as_deref().map(|handle| handle.0.id().untyped());
     frame.item = draws.iter().next().map(|(main, render)| (render.id(), MainEntity::from(main)));
-    if let Some(instances) = instances.as_deref() {
-        if frame.generation != Some(instances.generation()) {
-            frame.generation = Some(instances.generation());
-            frame.instances = Some(instances.packed());
-        }
-    }
+    frame.terms = terms.as_deref().copied();
 }
 
-fn extract_rows(mut frame: ResMut<AtlasFrame>, mut main_world: ResMut<MainWorld>) {
+fn extract_main(mut frame: ResMut<AtlasFrame>, mut main_world: ResMut<MainWorld>) {
     if !frame.enabled {
         return;
     }
@@ -257,11 +281,58 @@ fn extract_rows(mut frame: ResMut<AtlasFrame>, mut main_world: ResMut<MainWorld>
         let rows = atlas.take_rows();
         frame.rows.extend(rows);
     }
+    let Some(mut table) = main_world.get_resource_mut::<InstanceTable>() else { return };
+    let changes = table.take_changes();
+    let frame = &mut *frame;
+    if frame.records.is_empty() {
+        frame.records = vec![InstanceRecord::default(); ATLAS_LAYERS];
+    }
+    for (slot, record) in changes.records {
+        frame.records[slot as usize] = record;
+        frame.dirty_records.push(slot);
+    }
+    if let Some(order) = changes.order {
+        frame.order = order;
+    }
+    if let Some(shifts) = changes.shifts {
+        frame.shifts = shifts;
+        frame.shifts_dirty = true;
+    }
 }
 
-fn row_bytes(row: &[[f32; 4]]) -> Vec<u8> {
-    row.iter().flatten().flat_map(|value| value.to_le_bytes()).collect()
+fn upload_rows(queue: &RenderQueue, texture: &Texture, rows: &mut Vec<(u32, Row)>) {
+    rows.retain(|(layer, row)| (*layer as usize) < ATLAS_LAYERS && row.len() == ROW_TEXELS);
+    rows.sort_by_key(|(layer, _)| *layer);
+    let mut start = 0;
+    while start < rows.len() {
+        let mut end = start + 1;
+        while end < rows.len() && rows[end].0 == rows[end - 1].0 + 1 {
+            end += 1;
+        }
+        let joined: Vec<[f32; 4]>;
+        let texels: &[[f32; 4]] = if end - start == 1 {
+            &rows[start].1
+        } else {
+            joined = rows[start..end].iter().flat_map(|(_, row)| row.iter().copied()).collect();
+            &joined
+        };
+        queue.write_texture(
+            TexelCopyTextureInfo { texture, mip_level: 0, origin: Origin3d { x: 0, y: rows[start].0, z: 0 }, aspect: TextureAspect::All },
+            bytemuck::cast_slice(texels),
+            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(ROW_BYTES), rows_per_image: None },
+            Extent3d { width: ROW_TEXELS as u32, height: (end - start) as u32, depth_or_array_layers: 1 },
+        );
+        start = end;
+    }
+    rows.clear();
 }
+
+fn terms_words(terms: &TerrainFrameTerms) -> [f32; 12] {
+    let [c, t, s] = [terms.planet_center, terms.tex_cam_frac, terms.sun_dir];
+    [c.x, c.y, c.z, 0.0, t.x, t.y, t.z, 0.0, s.x, s.y, s.z, 0.0]
+}
+
+const WORD_BYTES: u64 = 4;
 
 fn prepare_atlas(
     mut frame: ResMut<AtlasFrame>,
@@ -276,6 +347,7 @@ fn prepare_atlas(
     if !frame.enabled {
         return;
     }
+    let (frame, gpu) = (&mut *frame, &mut *gpu);
     if gpu.rows.is_none() {
         let texture = device.create_texture(&TextureDescriptor {
             label: Some("atlas_terrain_rows"),
@@ -288,75 +360,81 @@ fn prepare_atlas(
             view_formats: &[],
         });
         let view = texture.create_view(&TextureViewDescriptor::default());
-        let index_bytes: Vec<u8> = patch_indices().iter().flat_map(|index| index.to_le_bytes()).collect();
-        let indices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("atlas_terrain_grid_indices"), contents: &index_bytes, usage: BufferUsages::INDEX });
+        let indices = device.create_buffer_with_data(&BufferInitDescriptor { label: Some("atlas_terrain_grid_indices"), contents: bytemuck::cast_slice(&patch_indices()), usage: BufferUsages::INDEX });
+        let terms = device.create_buffer(&BufferDescriptor { label: Some("atlas_terrain_frame_terms"), size: FRAME_TERMS_BYTES, usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST, mapped_at_creation: false });
         let mut mesh = StorageBuffer::from(identity_mesh_uniform());
         mesh.write_buffer(&device, &queue);
-        *gpu = AtlasGpu { rows: Some((texture, view)), mesh: Some(mesh), indices: Some(indices), ..default() };
+        *gpu = AtlasGpu { rows: Some((texture, view)), mesh: Some(mesh), indices: Some(indices), terms: Some(terms), ..default() };
     }
     if let Some((texture, _)) = gpu.rows.as_ref() {
-        for (layer, row) in frame.rows.drain(..) {
-            if layer as usize >= ATLAS_LAYERS || row.len() != ROW_TEXELS {
-                continue;
-            }
-            queue.write_texture(
-                TexelCopyTextureInfo { texture, mip_level: 0, origin: Origin3d { x: 0, y: layer, z: 0 }, aspect: TextureAspect::All },
-                &row_bytes(&row),
-                TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(ROW_BYTES), rows_per_image: None },
-                Extent3d { width: ROW_TEXELS as u32, height: 1, depth_or_array_layers: 1 },
-            );
+        upload_rows(&queue, texture, &mut frame.rows);
+    }
+    if let (Some(buffer), Some(terms)) = (gpu.terms.as_ref(), frame.terms) {
+        if gpu.uploaded_terms != Some(terms) {
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&terms_words(&terms)));
+            gpu.uploaded_terms = Some(terms);
         }
     }
-    if let Some(packed) = frame.instances.take() {
-        let capacity = (packed.bytes.len().min(ATLAS_LAYERS * INSTANCE_BYTES) / INSTANCE_BYTES) as u32;
-        gpu.levels_all = packed.levels.iter().cloned().map(|(level, range)| (level, range.start.min(capacity)..range.end.min(capacity))).filter(|(_, range)| !range.is_empty()).collect();
-        gpu.packed = Some(packed);
-    }
-    let total: u32 = gpu.levels_all.iter().map(|(_, range)| range.len() as u32).sum();
+    let total: u32 = frame.order.iter().map(|(_, slots)| slots.len() as u32).sum();
     if let Some(stats) = cull_stats.as_deref() {
         stats.has_view.store(!cameras.is_empty(), std::sync::atomic::Ordering::SeqCst);
         stats.total.store(total, std::sync::atomic::Ordering::SeqCst);
     }
-    let Some(packed) = gpu.packed.as_ref() else { return };
-    let records = &packed.bytes[..total as usize * INSTANCE_BYTES];
+    if frame.records.is_empty() {
+        return;
+    }
     let camera_count = cameras.iter().count();
     let keys: Vec<RetainedViewEntity> = cameras.iter().chain(lights.iter()).map(|view| view.retained_view_entity).collect();
     let planes: Vec<[Vec4; 6]> = cameras.iter().map(view_planes).chain(lights.iter().map(|view| caster_planes(view_planes(view)))).collect();
-    let (bytes, ranges) = pack_views(records, &gpu.levels_all, &planes);
+    let culls = cull_views(&frame.records, &frame.order, &frame.shifts, &planes, &mut gpu.visible);
     if let Some(stats) = cull_stats.as_deref() {
-        let main_levels = cameras.iter().next().map(|view| cull_packed(records, &gpu.levels_all, &view_planes(view)).1.len() as u32);
-        stats.visible.store(ranges.first().filter(|_| camera_count > 0).map_or(total, |range| range.len() as u32), std::sync::atomic::Ordering::SeqCst);
-        widen_range(&stats.main_levels, main_levels.unwrap_or(gpu.levels_all.len() as u32));
-        widen_range(&stats.cascade_levels, gpu.levels_all.len() as u32);
-        for (index, range) in ranges.iter().enumerate() {
+        let main = culls.first().filter(|_| camera_count > 0);
+        stats.visible.store(main.map_or(total, |cull| cull.range.len() as u32), std::sync::atomic::Ordering::SeqCst);
+        widen_range(&stats.main_levels, main.map_or(frame.order.len() as u32, |cull| cull.levels));
+        widen_range(&stats.cascade_levels, frame.order.len() as u32);
+        for (index, cull) in culls.iter().enumerate() {
             let (draws, visible) = if index < camera_count { (&stats.main_draws, None) } else { (&stats.cascade_draws, Some(&stats.cascade_visible)) };
-            widen_range(draws, u32::from(!range.is_empty()));
+            widen_range(draws, u32::from(!cull.range.is_empty()));
             if let Some(visible) = visible {
-                widen_range(visible, range.len() as u32);
+                widen_range(visible, cull.range.len() as u32);
             }
         }
     }
-    let needed = bytes.len().max(VIEW_SLOTS_AT_START * ATLAS_LAYERS * INSTANCE_BYTES);
-    if gpu.views.is_none() || gpu.view_capacity < needed {
+    let needed = gpu.visible.len().max(VIEW_SLOTS_AT_START * ATLAS_LAYERS);
+    if gpu.words.is_none() || gpu.visible_capacity < needed {
         let capacity = needed.next_power_of_two();
-        let views = device.create_buffer(&BufferDescriptor { label: Some("atlas_terrain_view_records"), size: capacity as u64, usage: BufferUsages::STORAGE | BufferUsages::COPY_DST, mapped_at_creation: false });
-        let (Some((_, rows)), Some(mesh_binding)) = (gpu.rows.as_ref(), gpu.mesh.as_ref().and_then(|mesh| mesh.binding())) else { return };
+        let size = ((VISIBLE_BASE_WORDS + capacity) as u64) * WORD_BYTES;
+        let words = device.create_buffer(&BufferDescriptor { label: Some("atlas_terrain_records"), size, usage: BufferUsages::STORAGE | BufferUsages::COPY_DST, mapped_at_creation: false });
+        let (Some((_, rows)), Some(mesh_binding), Some(terms)) = (gpu.rows.as_ref(), gpu.mesh.as_ref().and_then(|mesh| mesh.binding()), gpu.terms.as_ref()) else { return };
         let layout = pipeline_cache.get_bind_group_layout(&atlas_layout());
         let bind_group = device.create_bind_group(
             "atlas_terrain_bind_group",
             &layout,
-            &BindGroupEntries::with_indices(((MESH_BINDING, mesh_binding), (RECORDS_BINDING, views.as_entire_binding()), (ROWS_BINDING, rows))),
+            &BindGroupEntries::with_indices(((MESH_BINDING, mesh_binding), (RECORDS_BINDING, words.as_entire_binding()), (ROWS_BINDING, rows), (FRAME_BINDING, terms.as_entire_binding()))),
         );
         gpu.bind_group = Some(bind_group);
-        gpu.views = Some(views);
-        gpu.view_capacity = capacity;
+        gpu.words = Some(words);
+        gpu.visible_capacity = capacity;
+        frame.shifts_dirty = true;
+        frame.dirty_records = (0..ATLAS_LAYERS as u32).collect();
+        gpu.uploaded_visible.clear();
+        gpu.uploaded_visible.push(u32::MAX);
     }
-    if let Some(views) = gpu.views.as_ref() {
-        if !bytes.is_empty() {
-            queue.write_buffer(views, 0, &bytes);
+    let Some(words) = gpu.words.as_ref() else { return };
+    if std::mem::take(&mut frame.shifts_dirty) {
+        queue.write_buffer(words, 0, bytemuck::cast_slice(&frame.shifts.0));
+    }
+    for run in record_runs(&mut frame.dirty_records) {
+        let offset = (EPOCH_WORDS + run.start as usize * RECORD_WORDS) as u64 * WORD_BYTES;
+        queue.write_buffer(words, offset, bytemuck::cast_slice(&frame.records[run.start as usize..run.end as usize]));
+    }
+    if gpu.visible != gpu.uploaded_visible {
+        if !gpu.visible.is_empty() {
+            queue.write_buffer(words, VISIBLE_BASE_WORDS as u64 * WORD_BYTES, bytemuck::cast_slice(&gpu.visible));
         }
+        gpu.uploaded_visible.clone_from(&gpu.visible);
     }
-    gpu.ranges = keys.into_iter().zip(ranges).collect();
+    gpu.ranges = keys.into_iter().zip(culls.into_iter().map(|cull| cull.range)).collect();
 }
 
 fn reset_on_material_change(frame: &AtlasFrame, pipelines: &mut AtlasPipelines) {
@@ -381,7 +459,7 @@ fn queue_atlas(
     views: Query<&ExtractedView>,
 ) {
     let (Some(item), Some(material_id)) = (frame.item, frame.material) else { return };
-    let drawable = frame.enabled && gpu.bind_group.is_some() && !gpu.levels_all.is_empty();
+    let drawable = frame.enabled && gpu.bind_group.is_some() && !frame.order.is_empty();
     let material = materials.get(material_id);
     reset_on_material_change(&frame, &mut pipelines);
     let layout = pipelines.grid_layout.get_or_insert_with(|| grid_layout(&mut layouts)).clone();
@@ -427,7 +505,7 @@ fn queue_atlas_shadows(
 ) {
     let (Some(item), Some(material_id)) = (frame.item, frame.material) else { return };
     let material = materials.get(material_id).filter(|material| material.properties.shadows_enabled);
-    let drawable = frame.enabled && gpu.bind_group.is_some() && !gpu.levels_all.is_empty();
+    let drawable = frame.enabled && gpu.bind_group.is_some() && !frame.order.is_empty();
     reset_on_material_change(&frame, &mut pipelines);
     let layout = pipelines.grid_layout.get_or_insert_with(|| grid_layout(&mut layouts)).clone();
     let (depth_only, with_material) = {
@@ -514,7 +592,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawAtlasView {
         let Some(indices) = gpu.indices.as_ref() else { return RenderCommandResult::Skip };
         let Some(instances) = gpu.ranges.get(&view.retained_view_entity).filter(|range| !range.is_empty()) else { return RenderCommandResult::Success };
         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-        pass.draw_indexed(0..patch_indices().len() as u32, 0, instances.clone());
+        pass.draw_indexed(0..PATCH_INDICES as u32, 0, instances.clone());
         RenderCommandResult::Success
     }
 }
@@ -577,7 +655,7 @@ pub fn take_range(range: &std::sync::Mutex<Option<(u32, u32)>>) -> Option<(u32, 
 impl Plugin for AtlasRenderPlugin {
     fn build(&self, app: &mut App) {
         let cull_stats = AtlasCullStats::default();
-        cull_stats.grid_indices.store(patch_indices().len() as u32, std::sync::atomic::Ordering::SeqCst);
+        cull_stats.grid_indices.store(PATCH_INDICES as u32, std::sync::atomic::Ordering::SeqCst);
         app.insert_resource(cull_stats.clone());
         if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
             let _ = shaders.insert(ATLAS_SHADER.id(), Shader::from_wgsl(ATLAS_SHADER_SOURCE, ATLAS_SHADER_PATH));
@@ -592,7 +670,7 @@ impl Plugin for AtlasRenderPlugin {
             .add_render_command::<Opaque3d, DrawAtlasTerrain>()
             .add_render_command::<Shadow, DrawAtlasShadow>()
             .add_render_command::<Shadow, DrawAtlasShadowWithMaterial>()
-            .add_systems(ExtractSchedule, (extract_atlas, extract_rows).chain())
+            .add_systems(ExtractSchedule, (extract_atlas, extract_main).chain())
             .add_systems(Render, ((queue_atlas, queue_atlas_shadows).chain().in_set(RenderSystems::QueueMeshes), prepare_atlas.in_set(RenderSystems::PrepareResources)));
     }
 }
@@ -601,8 +679,8 @@ impl Plugin for AtlasRenderPlugin {
 mod tests {
     use super::*;
 
-    fn record(origin: [f32; 3], layer: u32) -> Vec<u8> {
-        origin.iter().flat_map(|value| value.to_le_bytes()).chain([layer, 0, 12, 0, 0].iter().flat_map(|word| word.to_le_bytes())).collect()
+    fn records(origins: &[[f32; 3]]) -> Vec<InstanceRecord> {
+        origins.iter().enumerate().map(|(slot, origin)| InstanceRecord { origin: *origin, layer: slot as u32, face_level: 12, ..Default::default() }).collect()
     }
 
     fn cascade_clip_from_world(diameter: f32, depth: f32) -> Mat4 {
@@ -610,28 +688,53 @@ mod tests {
     }
 
     #[test]
-    fn every_view_draws_its_culled_records_as_one_contiguous_range_in_level_order() {
-        let inside_near = record([0.0, 0.0, -20_000.0], 1);
-        let inside_far = record([1_000.0, 0.0, -30_000.0], 2);
-        let toward_light = record([0.0, 0.0, 30_000.0], 3);
-        let beside = record([200_000.0, 0.0, -20_000.0], 4);
-        let beyond_far = record([0.0, 0.0, -300_000.0], 5);
-        let records = [inside_near.clone(), toward_light.clone(), beside, inside_far.clone(), beyond_far].concat();
-        let levels = vec![(12, 0..3), (13, 3..5)];
+    fn every_view_draws_its_culled_slots_as_one_contiguous_range_in_level_order() {
+        let records = records(&[[0.0, 0.0, -20_000.0], [0.0, 0.0, 30_000.0], [200_000.0, 0.0, -20_000.0], [1_000.0, 0.0, -30_000.0], [0.0, 0.0, -300_000.0]]);
+        let order = vec![(12, vec![0, 1, 2]), (13, vec![3, 4])];
         let planes = frustum_planes(cascade_clip_from_world(100_000.0, 100_000.0));
-        let (bytes, ranges) = pack_views(&records, &levels, &[planes, caster_planes(planes)]);
-        assert_eq!(ranges, vec![0..2, 2..5], "one range per view, back to back");
-        let expected = [inside_near.clone(), inside_far.clone(), inside_near, toward_light, inside_far].concat();
-        assert_eq!(bytes, expected, "a camera drops records past its near plane; a shadow caster toward the light is kept; records beside or beyond the far plane are dropped; order is the level order");
+        let mut visible = Vec::new();
+        let culls = cull_views(&records, &order, &EpochShifts::default(), &[planes, caster_planes(planes)], &mut visible);
+        assert_eq!(culls.iter().map(|cull| cull.range.clone()).collect::<Vec<_>>(), vec![0..2, 2..5], "one range per view, back to back");
+        assert_eq!(culls.iter().map(|cull| cull.levels).collect::<Vec<_>>(), vec![2, 2]);
+        assert_eq!(visible, vec![0, 3, 0, 1, 3], "a camera drops records past its near plane; a shadow caster toward the light is kept; records beside or beyond the far plane are dropped; order is the level order");
     }
 
     #[test]
     fn a_view_with_nothing_visible_gets_an_empty_range() {
-        let records = record([0.0, 0.0, 500_000.0], 1);
+        let records = records(&[[0.0, 0.0, 500_000.0]]);
         let planes = frustum_planes(cascade_clip_from_world(10_000.0, 10_000.0));
-        let (bytes, ranges) = pack_views(&records, &[(12, 0..1)], &[planes]);
-        assert!(bytes.is_empty());
-        assert_eq!(ranges, vec![0..0]);
+        let mut visible = vec![7];
+        let culls = cull_views(&records, &[(12, vec![0])], &EpochShifts::default(), &[planes], &mut visible);
+        assert!(visible.is_empty());
+        assert_eq!(culls[0].range, 0..0);
+        assert_eq!(culls[0].levels, 0);
+    }
+
+    #[test]
+    fn the_cull_places_each_record_by_its_epoch_shift() {
+        let mut records = records(&[[0.0, 0.0, 600_000.0]]);
+        records[0].epoch = 3;
+        let mut shifts = EpochShifts::default();
+        shifts.0[3] = [0.0, 0.0, -620_000.0, 0.0];
+        let planes = frustum_planes(cascade_clip_from_world(100_000.0, 100_000.0));
+        let mut visible = Vec::new();
+        cull_views(&records, &[(12, vec![0])], &shifts, &[planes], &mut visible);
+        assert_eq!(visible, vec![0]);
+    }
+
+    #[test]
+    fn dirty_slots_coalesce_into_sorted_contiguous_runs() {
+        let mut dirty = vec![9, 3, 4, 4, 5, 20, 8];
+        assert_eq!(record_runs(&mut dirty), vec![3..6, 8..10, 20..21]);
+        assert!(dirty.is_empty());
+    }
+
+    #[test]
+    fn the_frame_terms_follow_the_uniform_layout() {
+        let terms = TerrainFrameTerms { planet_center: Vec3::new(1.0, 2.0, 3.0), tex_cam_frac: Vec3::new(4.0, 5.0, 6.0), sun_dir: Vec3::new(7.0, 8.0, 9.0) };
+        let words = terms_words(&terms);
+        assert_eq!(words.len() as u64 * WORD_BYTES, FRAME_TERMS_BYTES);
+        assert_eq!(words, [1.0, 2.0, 3.0, 0.0, 4.0, 5.0, 6.0, 0.0, 7.0, 8.0, 9.0, 0.0]);
     }
 
     #[test]

@@ -565,6 +565,7 @@ dependencies = [
  "avian3d",
  "bcdec_rs",
  "bevy",
+ "bytemuck",
  "cc",
  "jayzee-engine",
  "meshopt",

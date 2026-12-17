@@ -183,7 +183,7 @@ pub fn terrain_material(key: TerrainKey, images: &mut Assets<Image>) -> TerrainM
         normals: images.add(placeholder_array(TextureFormat::Rgba8Unorm, PLACEHOLDER_NORMAL)),
         transmittance: images.add(placeholder_flat(PLACEHOLDER_LUT)),
         scattering: images.add(placeholder_array(TextureFormat::Rgba8Unorm, PLACEHOLDER_LUT)),
-        heights: images.add(crate::planet_lod::atlas::new_image()),
+        heights: images.add(crate::planet_lod::atlas::placeholder_image()),
         key,
     };
     ExtendedMaterial { base, extension }
@@ -224,6 +224,26 @@ pub fn tex_cam_frac(camera_from_centre: DVec3, radius: f64) -> Vec3 {
     DVec3::new(wrapped(period, camera_from_centre.x), wrapped(period, camera_from_centre.y), wrapped(period, camera_from_centre.z)).as_vec3()
 }
 
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct TerrainFrameTerms {
+    pub planet_center: Vec3,
+    pub tex_cam_frac: Vec3,
+    pub sun_dir: Vec3,
+}
+
+impl TerrainFrameTerms {
+    pub fn of(params: &TerrainParams) -> Self {
+        Self { planet_center: params.planet_center, tex_cam_frac: params.tex_cam_frac, sun_dir: params.sun_dir }
+    }
+
+    pub fn applied(self, mut params: TerrainParams) -> TerrainParams {
+        params.planet_center = self.planet_center;
+        params.tex_cam_frac = self.tex_cam_frac;
+        params.sun_dir = self.sun_dir;
+        params
+    }
+}
+
 pub fn framed(mut params: TerrainParams, frame: &TerrainFrame, origin: &FloatingOrigin, camera_local: Vec3, sun_forward: Vec3) -> TerrainParams {
     params.planet_center = origin.to_local(frame.centre);
     params.def_radius = frame.radius as f32;
@@ -240,10 +260,22 @@ fn update_frame(
     sun: Query<&GlobalTransform, (With<DirectionalLight>, With<crate::planet_sky::light::Sun>)>,
     handle: Res<TerrainMaterialHandle>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
+    atlas: Option<Res<crate::planet_lod::atlas::AtlasEnabled>>,
+    mesh_patches: Query<(), With<crate::planet_lod::stream::PatchKey>>,
+    terms: Option<ResMut<TerrainFrameTerms>>,
 ) {
     let (Ok(camera), Ok(sun), Some(material)) = (camera.single(), sun.single(), materials.get(&handle.0)) else { return };
-    let params = framed(material.extension.params, &frame, &origin, camera.translation, sun.forward().as_vec3());
-    if params != material.extension.params {
+    let current = material.extension.params;
+    let framed_params = framed(current, &frame, &origin, camera.translation, sun.forward().as_vec3());
+    let per_frame_in_uniform = atlas.is_some_and(|flag| flag.0) && mesh_patches.is_empty();
+    let params = match terms {
+        Some(mut terms) if per_frame_in_uniform => {
+            terms.set_if_neq(TerrainFrameTerms::of(&framed_params));
+            TerrainFrameTerms::of(&current).applied(framed_params)
+        }
+        _ => framed_params,
+    };
+    if params != current {
         if let Some(mut material) = materials.get_mut(&handle.0) {
             material.extension.params = params;
         }
@@ -265,6 +297,7 @@ fn bind_atmosphere(luts: Res<AtmosphereLuts>, handle: Res<TerrainMaterialHandle>
 fn insert_material(mut commands: Commands, mut materials: ResMut<Assets<TerrainMaterial>>, mut images: ResMut<Assets<Image>>) {
     let material = terrain_material(TerrainKey::default(), &mut images);
     commands.insert_resource(crate::planet_lod::atlas::HeightAtlas::default());
+    commands.init_resource::<TerrainFrameTerms>();
     commands.insert_resource(TerrainMaterialHandle(materials.add(material)));
 }
 
