@@ -348,6 +348,7 @@ pub fn render_vegetation(
         pass.set_camera_viewport(&viewport);
     }
     let mut issued = 0;
+    let mut issued_slots: Vec<(usize, u32)> = Vec::new();
     for draw in &draws.0 {
         let Some(pipeline) = cache.get_render_pipeline(draw.pipeline) else { continue };
         let (Some(vertices), Some(indices)) = (allocator.mesh_vertex_slice(&draw.mesh), allocator.mesh_index_slice(&draw.mesh)) else { continue };
@@ -360,8 +361,16 @@ pub fn render_vegetation(
         pass.set_index_buffer(indices.buffer.slice(..), draw.index_format);
         pass.draw_indexed_indirect(&gpu.draws[draw.kind.index()], u64::from(draw.slot) * DRAW_ARGS_BYTES);
         issued += 1;
+        issued_slots.push((draw.kind.index(), u32::from(draw.slot)));
     }
     witness.draws.store(issued, Ordering::SeqCst);
+    let frame = witness.frame_seq.load(Ordering::SeqCst);
+    if let Ok(mut history) = witness.issued.lock() {
+        history.push((frame, issued_slots));
+        if history.len() > 8 {
+            history.remove(0);
+        }
+    }
     for kind in VegKind::ALL {
         let queued = draws.0.iter().filter(|draw| draw.kind == kind).count();
         witness.entries[kind.index()].store(queued as u32, Ordering::SeqCst);

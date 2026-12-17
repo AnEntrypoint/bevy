@@ -218,6 +218,8 @@ pub struct VegWitness {
     pub stats: Arc<Mutex<Option<CullStats>>>,
     pub view: Arc<Mutex<Option<CullView>>>,
     pub readback: Arc<AtomicBool>,
+    pub frame_seq: Arc<AtomicU64>,
+    pub issued: Arc<Mutex<Vec<(u64, Vec<(usize, u32)>)>>>,
 }
 
 #[cfg(test)]
@@ -250,6 +252,22 @@ pub struct DrawsStaging {
     buffers: [Buffer; 3],
     sizes: [u64; 3],
     phase: Arc<AtomicU8>,
+    copied: Arc<AtomicU64>,
+}
+
+pub fn issued_triangles(bytes: &[u8], slots: &[u32]) -> u64 {
+    let stride = DRAW_ARGS_BYTES as usize;
+    slots
+        .iter()
+        .map(|&slot| match bytes.get(slot as usize * stride..slot as usize * stride + stride) {
+            Some(args) => {
+                let index_count = u32::from_le_bytes(args[0..4].try_into().unwrap());
+                let instance_count = u32::from_le_bytes(args[4..8].try_into().unwrap());
+                u64::from(index_count / 3) * u64::from(instance_count)
+            }
+            None => 0,
+        })
+        .sum()
 }
 
 pub fn draws_summary(bytes: &[u8]) -> (u32, u32, u64) {
@@ -345,7 +363,7 @@ pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<P
     commands.insert_resource(StatsStaging { buffer: staging, phase: Arc::new(AtomicU8::new(STAGING_IDLE)) });
     let sizes = VegKind::ALL.map(|kind| u64::from(config.slot_count(kind)) * DRAW_ARGS_BYTES);
     let buffers = VegKind::ALL.map(|kind| device.create_buffer(&BufferDescriptor { label: Some("veg_draws_staging"), size: sizes[kind.index()], usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST, mapped_at_creation: false }));
-    commands.insert_resource(DrawsStaging { buffers, sizes, phase: Arc::new(AtomicU8::new(STAGING_IDLE)) });
+    commands.insert_resource(DrawsStaging { buffers, sizes, phase: Arc::new(AtomicU8::new(STAGING_IDLE)), copied: Arc::new(AtomicU64::new(0)) });
     commands.insert_resource(VegCullPipelines { ids, groups });
     commands.insert_resource(gpu);
 }
@@ -374,17 +392,23 @@ pub fn poll_draws(staging: Option<Res<DrawsStaging>>, witness: Res<VegWitness>) 
     if staging.phase.compare_exchange(STAGING_COPIED, STAGING_MAPPING, Ordering::SeqCst, Ordering::SeqCst).is_err() {
         return;
     }
+    let copied = staging.copied.load(Ordering::SeqCst);
     let remaining = Arc::new(AtomicU8::new(3));
     for kind in VegKind::ALL {
         let index = kind.index();
         let buffer = staging.buffers[index].clone();
-        let (phase, remaining, nonempty, instances, triangle_counts) = (staging.phase.clone(), remaining.clone(), witness.nonempty[index].clone(), witness.slot_instances[index].clone(), witness.slot_triangles[index].clone());
+        let (phase, remaining, nonempty, instances, triangle_counts, issued) = (staging.phase.clone(), remaining.clone(), witness.nonempty[index].clone(), witness.slot_instances[index].clone(), witness.slot_triangles[index].clone(), witness.issued.clone());
         staging.buffers[index].slice(..).map_async(MapMode::Read, move |result| {
             if result.is_ok() {
-                let (count, total, triangles) = draws_summary(&buffer.slice(..).get_mapped_range().unwrap());
+                let view = buffer.slice(..).get_mapped_range().unwrap();
+                let (count, total, _) = draws_summary(&view);
                 nonempty.store(count, Ordering::SeqCst);
                 instances.store(total, Ordering::SeqCst);
-                triangle_counts.store(triangles, Ordering::SeqCst);
+                let slots: Option<Vec<u32>> = issued.lock().ok().and_then(|history| history.iter().find(|(frame, _)| *frame == copied).map(|(_, draws)| draws.iter().filter(|(k, _)| *k == index).map(|(_, slot)| *slot).collect()));
+                if let Some(slots) = slots {
+                    triangle_counts.store(issued_triangles(&view, &slots), Ordering::SeqCst);
+                }
+                drop(view);
                 buffer.unmap();
             }
             if remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
@@ -419,6 +443,7 @@ pub fn run_cull(mut ctx: RenderContext, gpu: Option<Res<VegGpu>>, pipelines: Opt
     if !gpu.view_ready {
         return;
     }
+    witness.frame_seq.fetch_add(1, Ordering::SeqCst);
     let compute: Vec<_> = pipelines.ids.iter().flatten().filter_map(|id| cache.get_compute_pipeline(*id)).collect();
     if compute.len() != 9 {
         return;
@@ -444,6 +469,7 @@ pub fn run_cull(mut ctx: RenderContext, gpu: Option<Res<VegGpu>>, pipelines: Opt
     witness.dispatches.fetch_add(1, Ordering::SeqCst);
     if let Some(draws) = draws_staging.as_deref() {
         if draws.phase.compare_exchange(STAGING_IDLE, STAGING_COPIED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            draws.copied.store(witness.frame_seq.load(Ordering::SeqCst), Ordering::SeqCst);
             for kind in VegKind::ALL {
                 encoder.copy_buffer_to_buffer(&gpu.draws[kind.index()], 0, &draws.buffers[kind.index()], 0, draws.sizes[kind.index()]);
             }
