@@ -654,7 +654,7 @@ fn publish_diagnostics(
     .and_then(|value| value.as_bool())
     .unwrap_or(state.enabled);
     state.enabled = enabled;
-    if !enabled || time.elapsed_secs_f64() - state.last_update < 0.12 {
+    if !enabled || time.elapsed_secs_f64() - state.last_update < 0.5 {
         return;
     }
     state.last_update = time.elapsed_secs_f64();
@@ -944,7 +944,9 @@ fn veg_entries_report(world: &World) -> String {
         kinds.iter().enumerate().map(|(i, name)| format!("\"{}\":{}", name, witness.entries[i].load(std::sync::atomic::Ordering::SeqCst))).collect::<Vec<_>>().join(",")
     }).unwrap_or_default();
     let instances = world.get_resource::<crate::planet_veg::gpu::store::VegFrame>().map(|frame| format!("{:?}", frame.instance_counts)).unwrap_or_else(|| "null".to_string());
-    format!("{{{},\"instances\":{}}}", entries, instances)
+    let nonempty = world.get_resource::<crate::planet_veg::gpu::cull::VegWitness>().map(|witness| (0..3).map(|i| witness.nonempty[i].load(std::sync::atomic::Ordering::SeqCst).to_string()).collect::<Vec<_>>().join(",")).unwrap_or_default();
+    let slot_instances = world.get_resource::<crate::planet_veg::gpu::cull::VegWitness>().map(|witness| (0..3).map(|i| witness.slot_instances[i].load(std::sync::atomic::Ordering::SeqCst).to_string()).collect::<Vec<_>>().join(",")).unwrap_or_default();
+    format!("{{{},\"instances\":{},\"nonEmpty\":[{}],\"slotInstances\":[{}]}}", entries, instances, nonempty, slot_instances)
 }
 
 fn spikes_report() -> String {

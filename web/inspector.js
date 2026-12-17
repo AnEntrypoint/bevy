@@ -117,12 +117,17 @@ q('inspector-collapse').onclick = () => { root.dataset.collapsed = root.dataset.
 window.addEventListener('keydown', (e) => { if (e.key.toLowerCase() === 'i' && !/input|textarea/i.test(document.activeElement.tagName)) setOpen(!open); });
 window.addEventListener('bevy-inspector', (e) => render(e.detail || {}));
 setOpen(open);
+let lastSnapshotText = null;
 setInterval(() => {
-  let snapshot = window.__BEVY_INSPECTOR_SNAPSHOT;
+  if (!open || document.hidden) return;
+  const raw = window.__BEVY_INSPECTOR_SNAPSHOT;
+  if (raw === lastSnapshotText) return;
+  lastSnapshotText = raw;
+  let snapshot = raw;
   if (typeof snapshot === 'string') { try { snapshot = JSON.parse(snapshot); } catch (_) { snapshot = {}; } }
   window.__BEVY_INSPECTOR_SNAPSHOT = snapshot || {};
-  if (open) render(window.__BEVY_INSPECTOR_SNAPSHOT);
-}, 250);
+  render(window.__BEVY_INSPECTOR_SNAPSHOT);
+}, 500);
 window.__BEVY_INSPECTOR_CHECK = () => {
   let snapshot = window.__BEVY_INSPECTOR_SNAPSHOT;
   if (typeof snapshot === 'string') { try { snapshot = JSON.parse(snapshot); } catch (_) { snapshot = null; } }

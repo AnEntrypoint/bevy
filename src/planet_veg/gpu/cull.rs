@@ -1,4 +1,4 @@
-use super::buffers::{GRASS_PARAMS_BYTES, Packer, ROCK_PARAMS_BYTES, STATS_BYTES, TREE_PARAMS_BYTES, VegGpu, VegGpuConfig, VegKind};
+use super::buffers::{DRAW_ARGS_BYTES, GRASS_PARAMS_BYTES, Packer, ROCK_PARAMS_BYTES, STATS_BYTES, TREE_PARAMS_BYTES, VegGpu, VegGpuConfig, VegKind};
 use super::draw::VegCamera;
 use bevy::asset::uuid_handle;
 use bevy::prelude::*;
@@ -212,6 +212,8 @@ pub struct VegWitness {
     pub dispatches: Arc<AtomicU32>,
     pub draws: Arc<AtomicU32>,
     pub entries: [Arc<AtomicU32>; 3],
+    pub nonempty: [Arc<AtomicU32>; 3],
+    pub slot_instances: [Arc<AtomicU32>; 3],
     pub stats: Arc<Mutex<Option<CullStats>>>,
     pub view: Arc<Mutex<Option<CullView>>>,
     pub readback: Arc<AtomicBool>,
@@ -240,6 +242,27 @@ impl VegWitness {
 pub struct StatsStaging {
     buffer: Buffer,
     phase: Arc<AtomicU8>,
+}
+
+#[derive(Resource)]
+pub struct DrawsStaging {
+    buffers: [Buffer; 3],
+    sizes: [u64; 3],
+    phase: Arc<AtomicU8>,
+}
+
+pub fn draws_summary(bytes: &[u8]) -> (u32, u32) {
+    let mut nonempty = 0;
+    let mut instances = 0;
+    for args in bytes.chunks_exact(DRAW_ARGS_BYTES as usize) {
+        let index_count = u32::from_le_bytes(args[0..4].try_into().unwrap());
+        let instance_count = u32::from_le_bytes(args[4..8].try_into().unwrap());
+        if index_count > 0 && instance_count > 0 {
+            nonempty += 1;
+        }
+        instances += instance_count;
+    }
+    (nonempty, instances)
 }
 
 #[derive(Resource)]
@@ -317,6 +340,9 @@ pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<P
     });
     let staging = device.create_buffer(&BufferDescriptor { label: Some("veg_stats_staging"), size: STATS_BYTES, usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST, mapped_at_creation: false });
     commands.insert_resource(StatsStaging { buffer: staging, phase: Arc::new(AtomicU8::new(STAGING_IDLE)) });
+    let sizes = VegKind::ALL.map(|kind| u64::from(config.slot_count(kind)) * DRAW_ARGS_BYTES);
+    let buffers = VegKind::ALL.map(|kind| device.create_buffer(&BufferDescriptor { label: Some("veg_draws_staging"), size: sizes[kind.index()], usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST, mapped_at_creation: false }));
+    commands.insert_resource(DrawsStaging { buffers, sizes, phase: Arc::new(AtomicU8::new(STAGING_IDLE)) });
     commands.insert_resource(VegCullPipelines { ids, groups });
     commands.insert_resource(gpu);
 }
@@ -340,6 +366,30 @@ pub fn prepare_cull(
     *witness.view.lock().unwrap() = Some(view);
 }
 
+pub fn poll_draws(staging: Option<Res<DrawsStaging>>, witness: Res<VegWitness>) {
+    let Some(staging) = staging else { return };
+    if staging.phase.compare_exchange(STAGING_COPIED, STAGING_MAPPING, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return;
+    }
+    let remaining = Arc::new(AtomicU8::new(3));
+    for kind in VegKind::ALL {
+        let index = kind.index();
+        let buffer = staging.buffers[index].clone();
+        let (phase, remaining, nonempty, instances) = (staging.phase.clone(), remaining.clone(), witness.nonempty[index].clone(), witness.slot_instances[index].clone());
+        staging.buffers[index].slice(..).map_async(MapMode::Read, move |result| {
+            if result.is_ok() {
+                let (count, total) = draws_summary(&buffer.slice(..).get_mapped_range().unwrap());
+                nonempty.store(count, Ordering::SeqCst);
+                instances.store(total, Ordering::SeqCst);
+                buffer.unmap();
+            }
+            if remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
+                phase.store(STAGING_IDLE, Ordering::SeqCst);
+            }
+        });
+    }
+}
+
 pub fn poll_stats(staging: Option<Res<StatsStaging>>, witness: Res<VegWitness>) {
     let Some(staging) = staging else { return };
     if staging.phase.compare_exchange(STAGING_COPIED, STAGING_MAPPING, Ordering::SeqCst, Ordering::SeqCst).is_err() {
@@ -360,7 +410,7 @@ fn groups_for(count: u32) -> u32 {
     count.div_ceil(WORKGROUP_SIZE)
 }
 
-pub fn run_cull(mut ctx: RenderContext, gpu: Option<Res<VegGpu>>, pipelines: Option<Res<VegCullPipelines>>, config: Res<VegGpuConfig>, cache: Res<PipelineCache>, witness: Res<VegWitness>, staging: Option<Res<StatsStaging>>) {
+pub fn run_cull(mut ctx: RenderContext, gpu: Option<Res<VegGpu>>, pipelines: Option<Res<VegCullPipelines>>, config: Res<VegGpuConfig>, cache: Res<PipelineCache>, witness: Res<VegWitness>, staging: Option<Res<StatsStaging>>, draws_staging: Option<Res<DrawsStaging>>) {
     let (Some(gpu), Some(pipelines)) = (gpu, pipelines) else { return };
     if !gpu.view_ready {
         return;
@@ -388,6 +438,13 @@ pub fn run_cull(mut ctx: RenderContext, gpu: Option<Res<VegGpu>>, pipelines: Opt
         }
     }
     witness.dispatches.fetch_add(1, Ordering::SeqCst);
+    if let Some(draws) = draws_staging.as_deref() {
+        if draws.phase.compare_exchange(STAGING_IDLE, STAGING_COPIED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            for kind in VegKind::ALL {
+                encoder.copy_buffer_to_buffer(&gpu.draws[kind.index()], 0, &draws.buffers[kind.index()], 0, draws.sizes[kind.index()]);
+            }
+        }
+    }
     if let Some(staging) = staging
         && witness.readback.load(Ordering::SeqCst)
         && staging.phase.compare_exchange(STAGING_IDLE, STAGING_COPIED, Ordering::SeqCst, Ordering::SeqCst).is_ok()

@@ -14,7 +14,7 @@ use bevy::render::renderer::RenderGraph;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 
 use buffers::{VegBounds, VegGpuConfig, apply_bounds, apply_frame};
-use cull::{CULL_SHADER, CULL_SHADER_PATH, CULL_SOURCE, VegCullSettings, VegWitness, init_cull, poll_stats, prepare_cull, run_cull};
+use cull::{CULL_SHADER, CULL_SHADER_PATH, CULL_SOURCE, VegCullSettings, VegWitness, init_cull, poll_draws, poll_stats, prepare_cull, run_cull};
 use draw::{VegCamera, VegDrawPipeline, VegDrawSet, VegEnvironment, VegMaterialGroups, init_draw, prepare_draws, render_vegetation};
 use store::{VegFrame, VegStore, publish_frame};
 
@@ -50,7 +50,7 @@ impl Plugin for VegGpuPlugin {
             .init_resource::<VegMaterialGroups>()
             .init_gpu_resource::<SpecializedMeshPipelines<VegDrawPipeline>>()
             .add_systems(RenderStartup, (init_cull, init_draw).chain())
-            .add_systems(Render, (apply_frame, apply_bounds, poll_stats).in_set(RenderSystems::Prepare))
+            .add_systems(Render, (apply_frame, apply_bounds, poll_stats, poll_draws).in_set(RenderSystems::Prepare))
             .add_systems(Render, prepare_cull.in_set(RenderSystems::PrepareResources))
             .add_systems(Render, prepare_draws.in_set(RenderSystems::PrepareBindGroups))
             .add_systems(RenderGraph, run_cull.before(camera_driver))
