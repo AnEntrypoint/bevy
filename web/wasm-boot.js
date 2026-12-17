@@ -125,6 +125,9 @@ if (new URLSearchParams(location.search).get('inspector') === '1' && typeof GPUR
     bump(current.render, label, 'calls', 1);
     bump(current.render, label, 'instances', args[1] ?? 1);
     bump(current.render, label, 'triangles', Math.floor((args[0] ?? 0) / 3) * (args[1] ?? 1));
+    const row = current.render[label];
+    row.byCount = row.byCount || {};
+    row.byCount[args[0]] = (row.byCount[args[0]] || 0) + 1;
   };
   const indirectRender = (label) => {
     bump(current.render, label, 'calls', 1);

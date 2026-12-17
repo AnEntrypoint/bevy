@@ -5,46 +5,121 @@ const fs = require('fs');
 const logPath = process.argv[2];
 const lines = fs.readFileSync(logPath, 'utf8').split('\n');
 
-const byName = (prefix) => {
+const byName = (prefix, open) => {
   const out = new Map();
   for (const line of lines) {
     if (!line.startsWith(prefix + ' ')) continue;
-    const brace = line.indexOf('{');
-    if (brace < 0) continue;
-    const name = line.slice(prefix.length + 1, brace).trim();
-    try { out.set(name, JSON.parse(line.slice(brace))); } catch (_) { /* unreadable window line */ }
+    const at = line.indexOf(open);
+    if (at < 0) continue;
+    const name = line.slice(prefix.length + 1, at).trim();
+    try { out.set(name, JSON.parse(line.slice(at))); } catch (_) { /* unreadable window line */ }
   }
   return out;
 };
 
-const gc = byName('GC-WINDOW');
-const veg = byName('VEG-WINDOW');
-const rows = [];
-const labelsSeen = new Set();
+const gc = byName('GC-WINDOW', '{');
+const veg = byName('VEG-WINDOW', '{');
+const atlas = byName('ATLAS-CULL-WINDOW', '{');
+const spikeWindows = byName('SPIKES-WINDOW', '[');
+
+const GRID = (atlasWindow) => (atlasWindow && typeof atlasWindow.gridIndices === 'number' ? atlasWindow.gridIndices : null);
+const rangeOf = (value) => (Array.isArray(value) && value.length === 2 ? value : null);
+const within = (value, range) => value >= range[0] - 0.5 && value <= range[1] + 0.5;
+
+const checks = [];
 let failures = 0;
+let unknowns = 0;
 
 for (const [name, gcWindow] of gc) {
   const calls = gcWindow.gpuCalls;
   if (!calls || !calls.frames || !calls.render) continue;
   const frames = calls.frames;
-  const vegEntry = veg.get(name);
-  const issued = vegEntry && typeof vegEntry.issued === 'number' ? vegEntry.issued : null;
-  for (const label of Object.keys(calls.render)) labelsSeen.add(label);
+  const atlasWindow = atlas.get(name) || null;
+  const gridIndices = GRID(atlasWindow);
+
+  console.log('PASS-TABLE ' + name + ' frames=' + frames);
+  console.log('label | draws/frame | indirect/frame | atlas-draws/frame | dispatches/frame');
+  for (const [label, row] of Object.entries(calls.render)) {
+    const indirect = row.indirect / frames;
+    const drawsPerFrame = (row.calls - row.indirect) / frames;
+    const atlasPerFrame = gridIndices !== null && row.byCount ? (row.byCount[gridIndices] || 0) / frames : null;
+    console.log(label + ' | ' + drawsPerFrame.toFixed(2) + ' | ' + indirect.toFixed(2) + ' | ' + (atlasPerFrame === null ? 'unknown' : atlasPerFrame.toFixed(2)) + ' | -');
+  }
+  for (const [label, row] of Object.entries(calls.compute || {})) {
+    console.log(label + ' | - | ' + (row.indirect / frames).toFixed(2) + ' | - | ' + (row.calls / frames).toFixed(2));
+  }
+
   const vegLabels = Object.keys(calls.render).filter((label) => /veg/i.test(label));
-  const hookedVeg = vegLabels.reduce((sum, label) => sum + calls.render[label].calls, 0) / frames;
-  const ok = issued !== null && vegLabels.length > 0 && Math.abs(hookedVeg - issued) < 0.5;
-  if (issued !== null && vegLabels.length > 0 && !ok) failures += 1;
-  rows.push({ window: name, frames, hookedVegCallsPerFrame: +hookedVeg.toFixed(2), bevyVegIssued: issued, vegLabels, ok: vegLabels.length === 0 ? 'unknown' : ok });
+  const issued = veg.get(name) && typeof veg.get(name).issued === 'number' ? veg.get(name).issued : null;
+  if (vegLabels.length === 0 || issued === null) {
+    checks.push({ window: name, check: 'vegetation', verdict: 'unknown', reason: vegLabels.length === 0 ? 'no pass label names the vegetation draws' : 'no issued count' });
+    unknowns += 1;
+  } else {
+    const hooked = vegLabels.reduce((sum, label) => sum + calls.render[label].calls, 0) / frames;
+    const ok = Math.abs(hooked - issued) < 0.5;
+    if (!ok) failures += 1;
+    checks.push({ window: name, check: 'vegetation', hooked: +hooked.toFixed(2), bevy: issued, verdict: ok ? 'pass' : 'FAIL' });
+  }
+
+  if (gridIndices === null || !atlasWindow) {
+    checks.push({ window: name, check: 'atlas', verdict: 'unknown', reason: 'no ATLAS-CULL-WINDOW' });
+    unknowns += 1;
+    continue;
+  }
+  const atlasCalls = (label) => (calls.render[label] && calls.render[label].byCount ? (calls.render[label].byCount[gridIndices] || 0) / frames : 0);
+  const mainLabel = Object.keys(calls.render).find((label) => /main_opaque/.test(label));
+  const mainRange = rangeOf(atlasWindow.mainLevels);
+  if (!mainLabel || !mainRange) {
+    checks.push({ window: name, check: 'atlas main', verdict: 'unknown', reason: !mainLabel ? 'no main_opaque label' : 'no published main level range' });
+    unknowns += 1;
+  } else {
+    const hooked = atlasCalls(mainLabel);
+    const ok = within(hooked, mainRange);
+    if (!ok) failures += 1;
+    checks.push({ window: name, check: 'atlas main', label: mainLabel, hooked: +hooked.toFixed(2), levels: mainRange, verdict: ok ? 'pass' : 'FAIL' });
+  }
+  const cascadeRange = rangeOf(atlasWindow.cascadeLevels);
+  const cascadeLabels = Object.keys(calls.render).filter((label) => /cascade/.test(label));
+  if (cascadeLabels.length === 0 || !cascadeRange) {
+    checks.push({ window: name, check: 'atlas cascades', verdict: 'unknown', reason: cascadeLabels.length === 0 ? 'no cascade labels' : 'no published cascade level range' });
+    unknowns += 1;
+  } else {
+    for (const label of cascadeLabels) {
+      const hooked = atlasCalls(label);
+      const ok = within(hooked, cascadeRange);
+      if (!ok) failures += 1;
+      checks.push({ window: name, check: 'atlas cascade', label, hooked: +hooked.toFixed(2), levels: cascadeRange, verdict: ok ? 'pass' : 'FAIL' });
+    }
+  }
 }
 
-console.log('DRAW-COUNT-CHECK ' + JSON.stringify({ windows: rows.length, failures, labelsSeen: [...labelsSeen], rows }));
-if (rows.length === 0) {
-  console.log('DRAW-COUNT-CHECK-RESULT unknown: no hooked windows in the log');
+const spikes = [];
+for (const [, list] of spikeWindows) {
+  if (!Array.isArray(list)) continue;
+  for (const entry of list) if (entry && typeof entry.frame === 'number') spikes.push(entry);
+}
+const seen = new Map();
+for (const entry of spikes) seen.set(entry.frame, entry);
+const longest = [...seen.values()].sort((a, b) => b.dtMs - a.dtMs).slice(0, 5).map((entry) => ({
+  frame: entry.frame,
+  dtMs: entry.dtMs,
+  topSections: Object.entries(entry.sectionsMs || {}).sort((a, b) => b[1] - a[1]).slice(0, 3),
+  sched: entry.schedMs,
+}));
+console.log('SPIKES-TOP ' + JSON.stringify(longest));
+console.log('DRAW-COUNT-CHECK ' + JSON.stringify(checks));
+
+if (checks.length === 0) {
+  console.log('DRAW-COUNT-RESULT unknown: no hooked window in the log');
   process.exit(2);
 }
-if (rows.every((row) => row.ok === 'unknown')) {
-  console.log('DRAW-COUNT-CHECK-RESULT unknown: no pass label names the vegetation draws, so the hooked count cannot be matched to bevy');
+if (failures > 0) {
+  console.log('DRAW-COUNT-RESULT FAIL (' + failures + ' mismatches)');
+  process.exit(1);
+}
+if (unknowns > 0) {
+  console.log('DRAW-COUNT-RESULT unknown (' + unknowns + ' checks had no data)');
   process.exit(2);
 }
-console.log('DRAW-COUNT-CHECK-RESULT ' + (failures === 0 ? 'PASS' : 'FAIL'));
-process.exit(failures === 0 ? 0 : 1);
+console.log('DRAW-COUNT-RESULT PASS');
+process.exit(0);

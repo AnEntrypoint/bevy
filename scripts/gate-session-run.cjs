@@ -101,7 +101,7 @@ return 'RESULT started';
     const gcWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-gc') : null; return v || 'none'; });`);
     process.stderr.write('GC-WINDOW ' + name + ' ' + gcWin + '\n');
     if (i === 0) {
-      const tabsInFlight = exec(s, `return 'RESULT ' + await state.page.evaluate(async () => { const out = {}; for (const t of ['Terrain', 'Jobs', 'Frame Graph', 'GPU Passes', 'Memory', 'Textures', 'World', 'Fields', 'Physics', 'Vibes', 'Multiplayer']) { const b = document.querySelector('[data-tab="' + t + '"]'); if (b) { b.click(); await new Promise(r => setTimeout(r, 300)); } out[t] = document.getElementById('inspector-note')?.textContent ?? 'none'; } return JSON.stringify(out); });`);
+      const tabsInFlight = exec(s, `return 'RESULT ' + await state.page.evaluate(async () => { const b = document.querySelector('[data-tab="GPU Passes"]'); if (b) { b.click(); await new Promise(r => setTimeout(r, 300)); } return document.getElementById('inspector-note')?.textContent ?? 'none'; });`);
       process.stderr.write('INSPECTOR-WINDOW ' + name + ' ' + tabsInFlight + '\n');
     }
   }

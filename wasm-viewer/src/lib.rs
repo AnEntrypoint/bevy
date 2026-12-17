@@ -314,7 +314,10 @@ fn drive_pose_inner(world: &mut World) {
         publish_status_attribute("data-veg", &veg_entries_report(world));
         publish_status_attribute("data-instanced", &instanced_report(world));
         if let Some(stats) = world.get_resource::<crate::planet_lod::atlas_render::AtlasCullStats>() {
-            publish_status_attribute("data-atlas-cull", &format!("{{\"hasView\":{},\"total\":{},\"visible\":{}}}", stats.has_view.load(std::sync::atomic::Ordering::SeqCst), stats.total.load(std::sync::atomic::Ordering::SeqCst), stats.visible.load(std::sync::atomic::Ordering::SeqCst)));
+            let range_json = |range: Option<(u32, u32)>| range.map_or("null".to_string(), |(lo, hi)| format!("[{lo},{hi}]"));
+            let main_range = range_json(crate::planet_lod::atlas_render::take_range(&stats.main_levels));
+            let cascade_range = range_json(crate::planet_lod::atlas_render::take_range(&stats.cascade_levels));
+            publish_status_attribute("data-atlas-cull", &format!("{{\"hasView\":{},\"total\":{},\"visible\":{},\"mainLevels\":{},\"cascadeLevels\":{},\"gridIndices\":{}}}", stats.has_view.load(std::sync::atomic::Ordering::SeqCst), stats.total.load(std::sync::atomic::Ordering::SeqCst), stats.visible.load(std::sync::atomic::Ordering::SeqCst), main_range, cascade_range, stats.grid_indices.load(std::sync::atomic::Ordering::SeqCst)));
         }
         publish_status_attribute("data-spikes", &spikes_report());
     }
@@ -944,9 +947,10 @@ fn record_spike(world: &World, dt_ms: f64, sections: &[f64], sched: &[f64; 5]) {
         frame, js_sys::Date::now(), dt_ms, lod.spawned_this_frame, lod.tasks_in_flight, veg.tasks_in_flight, veg.queued_chunks, draws, named.join(","), sched_named.join(",")
     );
     if let Ok(mut spikes) = SPIKES.lock() {
-        if spikes.len() < 32 {
-            spikes.push(entry);
+        if spikes.len() >= 32 {
+            spikes.remove(16);
         }
+        spikes.push(entry);
     }
 }
 
@@ -967,7 +971,7 @@ fn veg_entries_report(world: &World) -> String {
 }
 
 fn spikes_report() -> String {
-    let mut spikes = SPIKES.lock().map(|mut spikes| std::mem::take(&mut *spikes)).unwrap_or_default();
+    let mut spikes = SPIKES.lock().map(|spikes| spikes.clone()).unwrap_or_default();
     spikes.insert(0, format!("{{\"count\":{}}}", spikes.len()));
     format!("[{}]", spikes.join(","))
 }

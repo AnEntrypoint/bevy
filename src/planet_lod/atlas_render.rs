@@ -347,6 +347,10 @@ fn prepare_atlas(
     if let Some(stats) = cull_stats.as_deref() {
         stats.visible.store(levels.iter().map(|(_, range)| range.len() as u32).sum(), std::sync::atomic::Ordering::SeqCst);
     }
+    if let Some(stats) = cull_stats.as_deref() {
+        widen_range(&stats.main_levels, levels.len() as u32);
+        widen_range(&stats.cascade_levels, gpu.levels_all.len() as u32);
+    }
     gpu.levels = levels;
 }
 
@@ -579,11 +583,28 @@ pub struct AtlasCullStats {
     pub has_view: Arc<AtomicBool>,
     pub total: Arc<AtomicU32>,
     pub visible: Arc<AtomicU32>,
+    pub main_levels: Arc<std::sync::Mutex<Option<(u32, u32)>>>,
+    pub cascade_levels: Arc<std::sync::Mutex<Option<(u32, u32)>>>,
+    pub grid_indices: Arc<AtomicU32>,
+}
+
+pub fn widen_range(range: &std::sync::Mutex<Option<(u32, u32)>>, value: u32) {
+    if let Ok(mut range) = range.lock() {
+        *range = Some(match *range {
+            Some((lo, hi)) => (lo.min(value), hi.max(value)),
+            None => (value, value),
+        });
+    }
+}
+
+pub fn take_range(range: &std::sync::Mutex<Option<(u32, u32)>>) -> Option<(u32, u32)> {
+    range.lock().ok().and_then(|mut range| range.take())
 }
 
 impl Plugin for AtlasRenderPlugin {
     fn build(&self, app: &mut App) {
         let cull_stats = AtlasCullStats::default();
+        cull_stats.grid_indices.store(patch_indices().len() as u32, std::sync::atomic::Ordering::SeqCst);
         app.insert_resource(cull_stats.clone());
         if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
             let _ = shaders.insert(ATLAS_SHADER.id(), Shader::from_wgsl(ATLAS_SHADER_SOURCE, ATLAS_SHADER_PATH));
