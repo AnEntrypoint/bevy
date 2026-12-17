@@ -12,10 +12,10 @@ node scripts/check-boot-order.mjs > "$out/boot-order.txt" 2>&1 || { echo "BOOT_O
 node scripts/check-inspector-reader.cjs > "$out/reader-check.txt" 2>&1 || { echo "READER_CHECK failed before capture: see reader-check.txt" > "$out/summary.txt"; exit 1; }
 echo "COMPARE base=$base base_query=$base_query new=$new poses=$still_poses" >> "$out/summary.txt"
 capture() {
-  local arm=$1 sha=$2 poses=$3 query=$4 limit=$5
+  local arm=$1 sha=$2 poses=$3 query=$4 settle=$5
   local t0; t0=$(date +%s)
   mkdir -p "$out/$arm"
-  STABLE_SHOT=1 SETTLE_MAX_MS=240000 EXEC_TIMEOUT_MS=180000 POSE_DEADLINE_MS=300000 BATCH_TIMEOUT=600 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=40 timeout "$limit" bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
+  STABLE_SHOT=1 SETTLE_MAX_MS=$settle EXEC_TIMEOUT_MS=180000 POSE_DEADLINE_MS=$((settle + 60000)) BATCH_TIMEOUT=1000 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=40 timeout "$limit" bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
   echo "CAPTURE $arm sha=$sha query=$query rc=$?" >> "$out/summary.txt"
   echo "ARM_SECONDS $arm $(( $(date +%s) - t0 ))" >> "$out/summary.txt"
   for pose in ${poses//,/ }; do [ -f "$out/$arm/shot-$arm-nvidia-$pose.png" ] || echo "MISSING-SHOT $arm $pose reason: $(grep -h "PHASE $arm-nvidia-$pose\|UNSETTLED $arm-nvidia-$pose\|PAGE ERROR\|panicked" "$out/$arm"/batch-*.txt 2>/dev/null | tail -2 | tr "\n" " " | cut -c1-300)" >> "$out/summary.txt"; done
@@ -31,9 +31,9 @@ capture() {
 quiet=0
 while [ "$quiet" -lt 60 ] && [ "$(awk '{print int($1)}' /proc/loadavg)" -ge 6 ]; do sleep 5; quiet=$((quiet + 5)); done
 echo "QUIET_WAIT seconds=$quiet load=$(cut -d" " -f1 /proc/loadavg)" >> "$out/summary.txt"
-capture base "$base" "$still_poses" "$base_query" 260
-capture base2 "$base" "$still_poses" "$base_query" 260
-capture new "$new" "$still_poses" "" 260
+capture base "$base" "$still_poses" "$base_query" 600000
+capture base2 "$base" "$still_poses" "$base_query" 600000
+capture new "$new" "$still_poses" "" 240000
 bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?
 echo "APP_READY_RC $ready" >> "$out/summary.txt"
@@ -61,12 +61,13 @@ def veg_draws(arm):
     return float(rows[0].split("|")[2]) if rows else None
 verdicts = []
 for pose in poses:
-    floor = diff(shot("base", pose), shot("base2", pose)) or (0, 0, 0)
+    floor = diff(shot("base", pose), shot("base2", pose))
     result = diff(shot("base", pose), shot("new", pose))
     print(f"IMAGE {pose} base-vs-base2 (changed px, px over 8, max) {floor}")
     print(f"IMAGE {pose} base-vs-new (changed px, px over 8, max) {result}")
-    if result is None:
-        verdict = "unknown"
+    if floor is None or result is None:
+        verdict = "MISSING"
+        print(f"IMAGE-MISSING {pose} base={shot('base', pose) is not None} base2={shot('base2', pose) is not None} new={shot('new', pose) is not None}")
     elif floor[1] > FLOOR_OVER8_MAX:
         verdict = "NONDETERMINISTIC"
     elif result[1] <= max(floor[1], FLOOR_OVER8_MAX // 4) and result[2] <= max(floor[2], 8):

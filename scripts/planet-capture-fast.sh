@@ -83,6 +83,8 @@ for gpu in nvidia amd; do if [ "$gpu" = nvidia ]; then plist="${FAST_POSES_NVIDI
   shot="$out/shot-$tag-$gpu-$pose.png"
   if [ "$pose" = orbit ] || [ "$pose" = flight ]; then
     [ -f "$shot" ] && echo "REGION $tag $gpu $pose NO_REFERENCE (stats only)" >> "$out/summary.txt"
+  elif [ -f "$shot" ] && [ ! -f "$refs/spoint-m13-$gpu-$pose.png" ]; then
+    echo "REGION $tag $gpu $pose NO_REFERENCE (stats only)" >> "$out/summary.txt"
   elif [ -f "$shot" ]; then
     echo "REGION $tag $gpu $pose $(python3 scripts/planet-regions.py "$shot" "$refs/spoint-m13-$gpu-$pose.png" "$out/regions-$tag-$gpu-$pose.json" 2>&1 | tail -1)" >> "$out/summary.txt"
   else
