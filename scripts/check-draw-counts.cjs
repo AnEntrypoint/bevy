@@ -87,7 +87,8 @@ for (const [name, gcWindow] of gc) {
   }
   const atlasCalls = (label) => (calls.render[label] && calls.render[label].byCount ? (calls.render[label].byCount[gridIndices] || 0) / frames : 0);
   const mainLabel = Object.keys(calls.render).find((label) => /main_opaque/.test(label));
-  const mainRange = rangeOf(atlasWindow.mainLevels);
+  const perView = rangeOf(atlasWindow.mainDraws) !== null;
+  const mainRange = perView ? rangeOf(atlasWindow.mainDraws) : rangeOf(atlasWindow.mainLevels);
   if (!mainLabel || !mainRange) {
     checks.push({ window: name, check: 'atlas main', verdict: 'unknown', reason: !mainLabel ? 'no main_opaque label' : 'no published main level range' });
     unknowns += 1;
@@ -95,9 +96,9 @@ for (const [name, gcWindow] of gc) {
     const hooked = atlasCalls(mainLabel);
     const ok = within(hooked, mainRange);
     if (!ok) failures += 1;
-    checks.push({ window: name, check: 'atlas main', label: mainLabel, hooked: +hooked.toFixed(2), levels: mainRange, verdict: ok ? 'pass' : 'FAIL' });
+    checks.push({ window: name, check: 'atlas main', label: mainLabel, hooked: +hooked.toFixed(2), [perView ? 'draws' : 'levels']: mainRange, verdict: ok ? 'pass' : 'FAIL' });
   }
-  const cascadeRange = rangeOf(atlasWindow.cascadeLevels);
+  const cascadeRange = perView ? rangeOf(atlasWindow.cascadeDraws) : rangeOf(atlasWindow.cascadeLevels);
   const cascadeLabels = Object.keys(calls.render).filter((label) => /cascade/.test(label));
   if (cascadeLabels.length === 0 || !cascadeRange) {
     checks.push({ window: name, check: 'atlas cascades', verdict: 'unknown', reason: cascadeLabels.length === 0 ? 'no cascade labels' : 'no published cascade level range' });
@@ -107,7 +108,7 @@ for (const [name, gcWindow] of gc) {
       const hooked = atlasCalls(label);
       const ok = within(hooked, cascadeRange);
       if (!ok) failures += 1;
-      checks.push({ window: name, check: 'atlas cascade', label, hooked: +hooked.toFixed(2), levels: cascadeRange, verdict: ok ? 'pass' : 'FAIL' });
+      checks.push({ window: name, check: 'atlas cascade', label, hooked: +hooked.toFixed(2), [perView ? 'draws' : 'levels']: cascadeRange, cascadeVisible: rangeOf(atlasWindow.cascadeVisible), verdict: ok ? 'pass' : 'FAIL' });
     }
   }
 }

@@ -159,12 +159,13 @@ function panel(snapshot) {
     return lines.join('\n');
   })();
   const drawnMain = atlas && atlas.hasView && atlas.gridIndices ? atlas.visible * atlas.gridIndices / 3 : null;
-  const drawnCascade = atlas && atlas.hasView && atlas.gridIndices ? atlas.total * atlas.gridIndices / 3 : null;
+  const cascadeCounts = atlas && atlas.gridIndices ? (Array.isArray(atlas.cascadeVisible) ? atlas.cascadeVisible : atlas.hasView && !('cascadeVisible' in atlas) ? [atlas.total, atlas.total] : null) : null;
+  const drawnCascade = cascadeCounts ? cascadeCounts.map(n => Math.round(n * atlas.gridIndices / 3)) : null;
   const cascades = snapshot.gpuTotals ? snapshot.gpuTotals.cascades : null;
   const terrain = !planet ? waiting : [
     `live patches=${planet.lod.livePatches} highest level=${planet.lod.highestLevel}`,
     `drawn triangles, main view (${TIME.atlas}): ${drawnMain === null ? 'unknown' : Math.round(drawnMain)}`,
-    `drawn triangles per shadow cascade (${TIME.atlas}): ${drawnCascade === null ? 'unknown' : Math.round(drawnCascade)}, cascades: ${cascades === null ? 'unknown' : cascades}`,
+    `drawn triangles per shadow cascade (${TIME.atlas}): ${drawnCascade === null ? 'unknown' : drawnCascade[0] === drawnCascade[1] ? drawnCascade[0] : `${drawnCascade[0]} to ${drawnCascade[1]}`}, cascades: ${cascades === null ? 'unknown' : cascades}`,
     `resident triangles of live patches (not drawn): ${planet.lod.triangles}`,
     `resident vertices of live patches (not drawn): ${planet.lod.vertices}`,
     `vegetation resident chunks (grass,rock,tree): ${planet.veg.residentChunks.join(', ')} refused=${planet.veg.refusedChunks}`,

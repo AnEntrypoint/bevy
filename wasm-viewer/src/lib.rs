@@ -1099,7 +1099,10 @@ fn publish_planet_status(world: &mut World) {
             let range_json = |range: Option<(u32, u32)>| range.map_or("null".to_string(), |(lo, hi)| format!("[{lo},{hi}]"));
             let main_range = range_json(crate::planet_lod::atlas_render::take_range(&stats.main_levels));
             let cascade_range = range_json(crate::planet_lod::atlas_render::take_range(&stats.cascade_levels));
-            publish_status_attribute("data-atlas-cull", &format!("{{\"hasView\":{},\"total\":{},\"visible\":{},\"mainLevels\":{},\"cascadeLevels\":{},\"gridIndices\":{}}}", stats.has_view.load(std::sync::atomic::Ordering::SeqCst), stats.total.load(std::sync::atomic::Ordering::SeqCst), stats.visible.load(std::sync::atomic::Ordering::SeqCst), main_range, cascade_range, stats.grid_indices.load(std::sync::atomic::Ordering::SeqCst)));
+            let main_draws = range_json(crate::planet_lod::atlas_render::take_range(&stats.main_draws));
+            let cascade_draws = range_json(crate::planet_lod::atlas_render::take_range(&stats.cascade_draws));
+            let cascade_visible = range_json(crate::planet_lod::atlas_render::take_range(&stats.cascade_visible));
+            publish_status_attribute("data-atlas-cull", &format!("{{\"hasView\":{},\"total\":{},\"visible\":{},\"mainLevels\":{},\"cascadeLevels\":{},\"mainDraws\":{},\"cascadeDraws\":{},\"cascadeVisible\":{},\"gridIndices\":{}}}", stats.has_view.load(std::sync::atomic::Ordering::SeqCst), stats.total.load(std::sync::atomic::Ordering::SeqCst), stats.visible.load(std::sync::atomic::Ordering::SeqCst), main_range, cascade_range, main_draws, cascade_draws, cascade_visible, stats.grid_indices.load(std::sync::atomic::Ordering::SeqCst)));
         }
         publish_status_attribute("data-spikes", &spikes_report());
     }
