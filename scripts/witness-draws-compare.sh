@@ -5,7 +5,7 @@ new=${FAST_SHA:?FAST_SHA is the build under test}
 base=${BASE_SHA:-$new}
 base_query=${BASE_QUERY-&vegreach=0}
 still_poses=${COMPARE_POSES:-forest,high}
-out=${COMPARE_OUT:-/workspace/tmp/bevy/next/witness-draws-compare}
+out=${COMPARE_OUT:-/workspace/tmp/bevy/next/witness-draws-compare-$new}
 rm -rf "$out"
 mkdir -p "$out"
 node scripts/check-boot-order.mjs > "$out/boot-order.txt" 2>&1 || { echo "BOOT_ORDER failed before capture: see boot-order.txt" > "$out/summary.txt"; exit 1; }
@@ -26,9 +26,12 @@ capture() {
   node scripts/check-draw-counts.cjs "$out/$arm/window.log" > "$out/$arm/draw-check.txt" 2>&1
   echo "DRAW_RC $arm $?" >> "$out/summary.txt"
 }
-capture base "$base" "flight,$still_poses" "$base_query" 180
-capture new "$new" "flight,$still_poses" "" 180
-capture base2 "$base" "$still_poses" "$base_query" 160
+quiet=0
+while [ "$quiet" -lt 120 ] && [ "$(awk '{print int($1)}' /proc/loadavg)" -ge 6 ]; do sleep 5; quiet=$((quiet + 5)); done
+echo "QUIET_WAIT seconds=$quiet load=$(cut -d" " -f1 /proc/loadavg)" >> "$out/summary.txt"
+capture base "$base" "flight,$still_poses" "$base_query" 220
+capture new "$new" "flight,$still_poses" "" 220
+capture base2 "$base" "$still_poses" "$base_query" 120
 bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?
 echo "APP_READY_RC $ready" >> "$out/summary.txt"
