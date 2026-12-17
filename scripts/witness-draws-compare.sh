@@ -42,30 +42,50 @@ bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?
 echo "APP_READY_RC $ready" >> "$out/summary.txt"
 python3 - "$out" "$still_poses" >> "$out/summary.txt" <<'PY'
-import os, sys
+import os, re, sys
 import numpy as np
 from PIL import Image
 out, poses = sys.argv[1], sys.argv[2].split(",")
 bases = {"forest": "base_forest", "high": "base_high"}
+UNIFORM_STD = 8.0
+def settled(arm, pose):
+    text = ""
+    d = os.path.join(out, arm)
+    for name in os.listdir(d):
+        if name.startswith("batch-") and name.endswith(".txt"):
+            text += open(os.path.join(d, name), errors="replace").read()
+    return re.search(r'SETTLE ' + re.escape(f"{arm}-nvidia-{pose}") + r' \{"settled":true', text) is not None
 def load(arm, pose):
     path = os.path.join(out, arm, f"shot-{arm}-nvidia-{pose}.png")
     return np.asarray(Image.open(path).convert("RGB")).astype(np.int16) if os.path.exists(path) else None
 verdicts = []
 for pose in poses:
-    base_img, new_img = load(bases[pose], pose), load("new", pose)
+    base_arm = bases[pose]
+    base_img, new_img = load(base_arm, pose), load("new", pose)
     if base_img is None or new_img is None:
-        print(f"IMAGE-MISSING {pose} {bases[pose]}={base_img is not None} new={new_img is not None}")
+        print(f"IMAGE-MISSING {pose} {base_arm}={base_img is not None} new={new_img is not None}")
         print(f"IMAGE-POSE {pose} MISSING")
         verdicts.append("MISSING")
         continue
+    invalid = []
+    for arm, img in ((base_arm, base_img), ("new", new_img)):
+        if not settled(arm, pose):
+            invalid.append(f"{arm}:not-settled")
+        if float(img.std()) < UNIFORM_STD:
+            invalid.append(f"{arm}:uniform(mean {img.mean():.1f} std {img.std():.1f})")
+    if invalid:
+        print(f"IMAGE-INVALID {pose} " + "; ".join(invalid))
+        print(f"IMAGE-POSE {pose} INVALID-CAPTURE")
+        verdicts.append("INVALID-CAPTURE")
+        continue
     if base_img.shape != new_img.shape:
-        print(f"IMAGE-SIZE-MISMATCH {pose} {bases[pose]}={base_img.shape[1]}x{base_img.shape[0]} new={new_img.shape[1]}x{new_img.shape[0]}")
+        print(f"IMAGE-SIZE-MISMATCH {pose} {base_arm}={base_img.shape[1]}x{base_img.shape[0]} new={new_img.shape[1]}x{new_img.shape[0]}")
         print(f"IMAGE-POSE {pose} SIZE-MISMATCH")
         verdicts.append("SIZE-MISMATCH")
         continue
     d = np.abs(base_img - new_img).max(axis=2)
     changed, over8, mx = int((d > 0).sum()), int((d > 8).sum()), int(d.max())
-    print(f"IMAGE {pose} {bases[pose]}-vs-new (changed px, px over 8, max) ({changed}, {over8}, {mx}) of {d.size}")
+    print(f"IMAGE {pose} {base_arm}-vs-new (changed px, px over 8, max) ({changed}, {over8}, {mx}) of {d.size}")
     verdict = "pass" if over8 <= 16 and mx <= 8 else "FAIL"
     print(f"IMAGE-POSE {pose} {verdict}")
     verdicts.append(verdict)
