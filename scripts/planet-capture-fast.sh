@@ -63,13 +63,13 @@ PY
   if [ -n "${FAST_PROFILE:-}" ]; then
     names="$cache-names/bevy-jayzee-wasm.names"
     [ -f "$names" ] || gh run download "$run_id" -n planet-wasm-names -D "$cache-names" > /dev/null 2>&1 || echo "PROFILE_NO_NAMES run=$run_id" >> "$out/summary.txt"
+    gate_port=$(cat "$gate/.playwriter/debug-port" 2>/dev/null)
     for _ in $(seq 1 90); do
-      lock_pid=$(readlink "$gate/chrome-profile/SingletonLock" 2>/dev/null | sed 's/.*-//')
-      if [ -n "$lock_pid" ] && tr '\0' '\n' < "/proc/$lock_pid/cmdline" 2>/dev/null | grep -q '^--remote-debugging-port='; then break; fi
+      [ -n "$gate_port" ] && curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$gate_port/json/version" | grep -q 200 && break
       sleep 1
     done
     url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["url"])' "$spec")
-    timeout 180 node scripts/profile-startup.cjs --gate="$gate" --url="$url" --names="$names" --seconds=60 --out="$out/profile-$tag-$gpu" > "$out/profile-$tag-$gpu.txt" 2>&1 || echo "PROFILE_FAILED $gpu" >> "$out/summary.txt"
+    timeout 180 node scripts/profile-startup.cjs --gate="$gate" --port="$gate_port" --url="$url" --names="$names" --seconds=60 --out="$out/profile-$tag-$gpu" > "$out/profile-$tag-$gpu.txt" 2>&1 || echo "PROFILE_FAILED $gpu" >> "$out/summary.txt"
   fi
   if [ "${FAST_PROFILE:-}" = only ]; then return 0; fi
   timeout "${BATCH_TIMEOUT:-480}" node scripts/gate-session-run.cjs planet-batch "$gate" "$spec" > "$out/batch-$tag-$gpu.txt" 2>&1 || echo "BATCH_FAILED $gpu" >> "$out/summary.txt"
