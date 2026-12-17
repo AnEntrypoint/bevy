@@ -1,8 +1,6 @@
 use super::*;
 use crate::planet_lod::guard::{builds_on_main_thread, mark_main_thread};
 
-const BAKE_WAIT_MS: u64 = 50;
-const BAKE_WAIT_LIMIT: usize = 4800;
 const HALF_RELATIVE_ERROR: f32 = 1.0 / 2048.0;
 
 #[test]
@@ -65,26 +63,35 @@ fn the_sampling_source_binds_the_requested_slots_and_leaves_no_token() {
 }
 
 #[test]
-fn the_plugin_bakes_off_the_main_thread_and_reports_readiness_when_the_tables_are_uploaded() {
+fn the_shipped_tables_are_the_computed_half_float_tables() {
+    let (transmittance, scattering) = baked().half_bytes();
+    let computed = [transmittance, scattering].concat();
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/planet_sky/atmosphere_luts_half.bin");
+    if std::env::var_os("BAKE_ATMOSPHERE_LUTS").is_some() {
+        std::fs::write(path, &computed).unwrap();
+    }
+    assert_eq!(computed.len(), TRANSMITTANCE_BYTES + SCATTERING_BYTES);
+    assert!(SHIPPED_LUTS == computed.as_slice(), "the shipped atmosphere tables are stale; rerun with BAKE_ATMOSPHERE_LUTS=1");
+}
+
+#[test]
+fn the_plugin_inserts_the_shipped_tables_at_startup_without_a_bake() {
     mark_main_thread();
+    let builds = builds_on_main_thread();
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
     app.init_asset::<Image>().add_plugins(AtmosphereLutPlugin);
     assert!(!app.world_mut().run_system_cached(luts_ready).unwrap());
     app.update();
-    assert!(app.world().get_resource::<AtmosphereLuts>().is_none(), "ready before the bake could have finished");
-    let mut ticks = 0;
-    while app.world().get_resource::<AtmosphereLuts>().is_none() {
-        assert!(ticks < BAKE_WAIT_LIMIT, "bake did not finish");
-        std::thread::sleep(std::time::Duration::from_millis(BAKE_WAIT_MS));
-        app.update();
-        ticks += 1;
-    }
     let luts = app.world().resource::<AtmosphereLuts>().clone();
     let images = app.world().resource::<Assets<Image>>();
-    assert_eq!(images.get(&luts.transmittance).unwrap().width(), 256);
-    assert_eq!(images.get(&luts.scattering).unwrap().texture_descriptor.size.depth_or_array_layers, 24);
-    assert_eq!(builds_on_main_thread(), 0, "the bake ran on the main thread");
-    assert!(app.world().get_resource::<LutBake>().is_none());
+    let (transmittance, scattering) = (images.get(&luts.transmittance).unwrap(), images.get(&luts.scattering).unwrap());
+    assert_eq!(transmittance.width(), 256);
+    assert_eq!(scattering.texture_descriptor.size.depth_or_array_layers, 24);
+    assert_eq!(builds_on_main_thread(), builds, "no table is computed at startup");
+    let (transmittance, scattering) = (transmittance.data.clone(), scattering.data.clone());
     assert!(app.world_mut().run_system_cached(luts_ready).unwrap());
+    let (want_transmittance, want_scattering) = baked().images();
+    assert_eq!(transmittance, want_transmittance.data);
+    assert_eq!(scattering, want_scattering.data);
 }

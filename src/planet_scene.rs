@@ -62,8 +62,10 @@ fn warn_missing_textures() {
 
 pub(crate) const RENDER_ASSET_BYTES_PER_FRAME: usize = 4 << 20;
 
-fn cap_render_asset_uploads(mut commands: Commands) {
-    commands.insert_resource(RenderAssetBytesPerFrame::new(RENDER_ASSET_BYTES_PER_FRAME));
+fn cap_render_asset_uploads(mut commands: Commands, mut luts_uploaded_uncapped: Local<bool>) {
+    if std::mem::replace(&mut *luts_uploaded_uncapped, true) {
+        commands.insert_resource(RenderAssetBytesPerFrame::new(RENDER_ASSET_BYTES_PER_FRAME));
+    }
 }
 
 

@@ -1,16 +1,14 @@
-use super::atmosphere::{
-    ATMOSPHERE, SCATTERING_HEIGHT, SCATTERING_LAYERS, SCATTERING_STEPS, SCATTERING_WIDTH, ScatteringLut, TRANSMITTANCE_HEIGHT, TRANSMITTANCE_STEPS,
-    TRANSMITTANCE_WIDTH, TransmittanceLut, bake_scattering_sliced, bake_transmittance_sliced,
-};
+use super::atmosphere::{SCATTERING_HEIGHT, SCATTERING_LAYERS, SCATTERING_WIDTH, ScatteringLut, TRANSMITTANCE_HEIGHT, TRANSMITTANCE_WIDTH, TransmittanceLut};
+#[cfg(test)]
+use super::atmosphere::{ATMOSPHERE, SCATTERING_STEPS, TRANSMITTANCE_STEPS, bake_scattering_sliced, bake_transmittance_sliced};
+#[cfg(test)]
 use crate::planet_lod::guard::note_build;
-use crate::planet_lod::yield_slice::timed_bake;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_resource::ExtractResource;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
-use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 
 const ATMOSPHERE_CORE: &str = include_str!("../../assets/shaders/planet/atmosphere_core.wgsl");
 const ATMOSPHERE_LUT_SAMPLE: &str = include_str!("../../assets/shaders/planet/atmosphere_lut_sample.wgsl");
@@ -18,6 +16,10 @@ const HALF_EXPONENT_BIAS: i32 = 15;
 const HALF_INFINITY: u16 = 0x7c00;
 const HALF_MANTISSA_BITS: u32 = 10;
 const SINGLE_MANTISSA_BITS: u32 = 23;
+const SHIPPED_LUTS: &[u8] = include_bytes!("atmosphere_luts_half.bin");
+const HALF_RGBA_BYTES: usize = 8;
+const TRANSMITTANCE_BYTES: usize = TRANSMITTANCE_WIDTH * TRANSMITTANCE_HEIGHT * HALF_RGBA_BYTES;
+const SCATTERING_BYTES: usize = SCATTERING_WIDTH * SCATTERING_HEIGHT * SCATTERING_LAYERS * HALF_RGBA_BYTES;
 
 #[derive(Resource, ExtractResource, Clone, Debug)]
 #[extract_app(RenderApp)]
@@ -36,6 +38,7 @@ pub fn bake() -> BakedLuts {
     bevy::tasks::block_on(bake_sliced())
 }
 
+#[cfg(test)]
 pub async fn bake_sliced() -> BakedLuts {
     note_build();
     let transmittance = bake_transmittance_sliced(&ATMOSPHERE, TRANSMITTANCE_WIDTH, TRANSMITTANCE_HEIGHT, TRANSMITTANCE_STEPS).await;
@@ -82,33 +85,39 @@ fn with_alpha_one(rgb: &[f32]) -> impl Iterator<Item = f32> + '_ {
     rgb.chunks_exact(3).flat_map(|texel| [texel[0], texel[1], texel[2], 1.0])
 }
 
-fn half_image(width: usize, height: usize, layers: usize, texels: impl Iterator<Item = f32>) -> Image {
+fn half_image(width: usize, height: usize, layers: usize, bytes: Vec<u8>) -> Image {
     let size = Extent3d { width: width as u32, height: height as u32, depth_or_array_layers: layers as u32 };
-    let mut image = Image::new(size, TextureDimension::D2, half_bytes(texels), TextureFormat::Rgba16Float, RenderAssetUsages::RENDER_WORLD);
+    let mut image = Image::new(size, TextureDimension::D2, bytes, TextureFormat::Rgba16Float, RenderAssetUsages::RENDER_WORLD);
     image.sampler = ImageSampler::linear();
     image
 }
 
+fn lut_images(transmittance: Vec<u8>, scattering: Vec<u8>) -> (Image, Image) {
+    let transmittance = half_image(TRANSMITTANCE_WIDTH, TRANSMITTANCE_HEIGHT, 1, transmittance);
+    let mut scattering = half_image(SCATTERING_WIDTH, SCATTERING_HEIGHT, SCATTERING_LAYERS, scattering);
+    scattering.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
+    (transmittance, scattering)
+}
+
 impl BakedLuts {
+    pub fn half_bytes(&self) -> (Vec<u8>, Vec<u8>) {
+        (half_bytes(with_alpha_one(&self.transmittance.data)), half_bytes(self.scattering.data.iter().copied()))
+    }
+
     pub fn images(&self) -> (Image, Image) {
-        let (t, s) = (&self.transmittance, &self.scattering);
-        let transmittance = half_image(t.width, t.height, 1, with_alpha_one(&t.data));
-        let mut scattering = half_image(s.width, s.height, s.layers, s.data.iter().copied());
-        scattering.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
-        (transmittance, scattering)
+        let (transmittance, scattering) = self.half_bytes();
+        lut_images(transmittance, scattering)
     }
 }
 
-#[derive(Resource)]
-struct LutBake(Task<(Image, Image)>);
-
-fn start_bake(mut commands: Commands) {
-    commands.insert_resource(LutBake(AsyncComputeTaskPool::get().spawn(timed_bake("atmosphereLuts", async { bake_sliced().await.images() }))));
+pub fn shipped_images() -> (Image, Image) {
+    let (transmittance, scattering) = SHIPPED_LUTS.split_at(TRANSMITTANCE_BYTES);
+    assert_eq!(scattering.len(), SCATTERING_BYTES, "the shipped atmosphere tables have the reference sizes");
+    lut_images(transmittance.to_vec(), scattering.to_vec())
 }
 
-fn finish_bake(mut commands: Commands, mut bake: ResMut<LutBake>, mut images: ResMut<Assets<Image>>) {
-    let Some((transmittance, scattering)) = check_ready(&mut bake.0) else { return };
-    commands.remove_resource::<LutBake>();
+fn insert_luts(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    let (transmittance, scattering) = shipped_images();
     commands.insert_resource(AtmosphereLuts { transmittance: images.add(transmittance), scattering: images.add(scattering) });
 }
 
@@ -120,7 +129,7 @@ pub struct AtmosphereLutPlugin;
 
 impl Plugin for AtmosphereLutPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, start_bake).add_systems(Update, finish_bake.run_if(resource_exists::<LutBake>));
+        app.add_systems(Startup, insert_luts);
     }
 }
 
