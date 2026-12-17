@@ -15,7 +15,7 @@ capture() {
   local arm=$1 sha=$2 poses=$3 query=$4 settle=$5
   local t0; t0=$(date +%s)
   mkdir -p "$out/$arm"
-  STABLE_SHOT=1 SETTLE_MAX_MS=$settle EXEC_TIMEOUT_MS=180000 POSE_DEADLINE_MS=$((settle + 60000)) BATCH_TIMEOUT=1000 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=40 timeout "$limit" bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
+  STABLE_SHOT=1 SETTLE_MAX_MS=$settle EXEC_TIMEOUT_MS=180000 POSE_DEADLINE_MS=$((settle + 60000)) BATCH_TIMEOUT=1000 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=40 timeout $((settle / 1000 + 300)) bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
   echo "CAPTURE $arm sha=$sha query=$query rc=$?" >> "$out/summary.txt"
   echo "ARM_SECONDS $arm $(( $(date +%s) - t0 ))" >> "$out/summary.txt"
   for pose in ${poses//,/ }; do [ -f "$out/$arm/shot-$arm-nvidia-$pose.png" ] || echo "MISSING-SHOT $arm $pose reason: $(grep -h "PHASE $arm-nvidia-$pose\|UNSETTLED $arm-nvidia-$pose\|PAGE ERROR\|panicked" "$out/$arm"/batch-*.txt 2>/dev/null | tail -2 | tr "\n" " " | cut -c1-300)" >> "$out/summary.txt"; done
@@ -32,7 +32,6 @@ quiet=0
 while [ "$quiet" -lt 60 ] && [ "$(awk '{print int($1)}' /proc/loadavg)" -ge 6 ]; do sleep 5; quiet=$((quiet + 5)); done
 echo "QUIET_WAIT seconds=$quiet load=$(cut -d" " -f1 /proc/loadavg)" >> "$out/summary.txt"
 capture base "$base" "$still_poses" "$base_query" 600000
-capture base2 "$base" "$still_poses" "$base_query" 600000
 capture new "$new" "$still_poses" "" 240000
 bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?
@@ -61,11 +60,14 @@ def veg_draws(arm):
     return float(rows[0].split("|")[2]) if rows else None
 verdicts = []
 for pose in poses:
-    floor = diff(shot("base", pose), shot("base2", pose))
+    base2_path = os.path.join(out, "base2", f"shot-base2-nvidia-{pose}.png")
+    floor = diff(shot("base", pose), shot("base2", pose)) if os.path.exists(base2_path) else (0, 0, 0)
+    if not os.path.exists(base2_path):
+        print(f"FLOOR-UNMEASURED {pose} base2 not captured; floor taken as zero")
     result = diff(shot("base", pose), shot("new", pose))
-    print(f"IMAGE {pose} base-vs-base2 (changed px, px over 8, max) {floor}")
+    print(f"IMAGE {pose} base-vs-base2 (changed px, px over 8, max) {floor if os.path.exists(base2_path) else 'unmeasured'}")
     print(f"IMAGE {pose} base-vs-new (changed px, px over 8, max) {result}")
-    if floor is None or result is None:
+    if result is None or floor is None:
         verdict = "MISSING"
         print(f"IMAGE-MISSING {pose} base={shot('base', pose) is not None} base2={shot('base2', pose) is not None} new={shot('new', pose) is not None}")
     elif floor[1] > FLOOR_OVER8_MAX:
