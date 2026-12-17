@@ -71,7 +71,7 @@ function panel(snapshot) {
   const frameGraphTab = !frameSections ? waiting : Object.entries(frameSections).map(([name, ms]) => `${name}: ${fmt(ms)} ms`).concat(frameRender ? Object.entries(frameRender).map(([name, v]) => `${name}: avg ${fmt(v.avg)} ms, max ${fmt(v.max)} ms`) : []).join('\n')
   const renderTab = frameRender ? Object.entries(frameRender).map(([name, v]) => `${name}: avg ${fmt(v.avg)} ms, max ${fmt(v.max)} ms`).join('\n') : waiting
   const tabData = {
-    'GPU Passes': gpuNote + '\nper window (ms):\n' + renderTab,
+    'GPU Passes': gpuNote + '\nper window (ms):\n' + renderTab + '\nGPU calls per frame (hooked, authoritative):\n' + ((snapshot && snapshot.gpuPassText) || 'unknown'),
     'Frame Graph': frameGraphTab,
     Scene: `cameras=${ecs.cameras} lights=${ecs.lights} meshEntities=${ecs.meshEntities} sprites=${ecs.sprites} uiNodes=${ecs.uiNodes}`,
     Memory: `wasm linear memory=${mibOf(memory.wasmBytes)}\nJS heap=${mibOf(memory.jsHeapBytes)}${memory.jsHeapBytes == null ? ' (performance.memory is Chromium-only)' : ''}`,
@@ -103,7 +103,52 @@ function panel(snapshot) {
   q('inspector-source').textContent = `Source: ${snapshot.source || 'unsupported'} • Plugins: ${(snapshot.plugins || []).join(', ')} • Browser: ${navigator.gpu ? 'navigator.gpu available' : 'navigator.gpu unavailable'}`;
   bars(snapshot);
 }
+function applyGpuCalls(snapshot) {
+  const shownList = (snapshot && snapshot.shown) || [];
+  const setMetric = (name, value, source, reason) => {
+    let metric = shownList.find((m) => m.name === name);
+    if (!metric) { metric = { name, group: 'metric', value: null, unit: '', source: '', reason: null }; shownList.push(metric); }
+    metric.value = value; metric.source = source; metric.reason = reason ?? null;
+  };
+  const gc = window.__gpuCallsSnapshot;
+  const names = ['DRAWS', 'SHADOW-MAP DRAWS', 'TRIANGLES', 'SHADOW TRIS', 'DISPATCHES'];
+  if (!gc || !gc.frames) {
+    for (const name of names) setMetric(name, null, 'hooked GPU calls', 'unknown: the GPU call hooks report once inspector=1 has run for a second');
+    if (snapshot) snapshot.gpuPassText = 'unknown: no hooked window yet';
+    return;
+  }
+  const frames = gc.frames;
+  const sum = (table, keep) => Object.entries(table).filter(([label]) => keep(label)).reduce((acc, [, row]) => {
+    acc.calls += row.calls; acc.indirect += row.indirect; acc.instances += row.instances; acc.triangles += row.triangles; return acc;
+  }, { calls: 0, indirect: 0, instances: 0, triangles: 0 });
+  const isShadow = (label) => /shadow|prepass/i.test(label);
+  const isVeg = (label) => /veg/i.test(label);
+  const main = sum(gc.render, (label) => !isShadow(label));
+  const shadow = sum(gc.render, isShadow);
+  const compute = sum(gc.compute, () => true);
+  const veg = (() => { try { return JSON.parse(document.getElementById('app-status')?.getAttribute('data-veg') ?? 'null'); } catch (_) { return null; } })();
+  const vegTriangles = veg && Array.isArray(veg.slotTriangles) ? veg.slotTriangles.reduce((a, b) => a + Number(b), 0) : null;
+  const nonVegIndirect = Object.entries(gc.render).filter(([label]) => !isVeg(label)).reduce((a, [, row]) => a + row.indirect, 0);
+  const source = 'hooked GPU calls (boot hooks, per frame)';
+  setMetric('DRAWS', main.calls / frames, source, null);
+  setMetric('SHADOW-MAP DRAWS', shadow.calls / frames, source, null);
+  if (nonVegIndirect > 0 || vegTriangles === null) {
+    setMetric('TRIANGLES', null, source, 'unknown: indirect draws outside the vegetation readback have no readable vertex counts');
+  } else {
+    setMetric('TRIANGLES', (main.triangles / frames) + vegTriangles, source + ' + vegetation readback', null);
+  }
+  if (shadow.indirect > 0) {
+    setMetric('SHADOW TRIS', null, source, 'unknown: shadow indirect draws have no readable vertex counts');
+  } else {
+    setMetric('SHADOW TRIS', shadow.triangles / frames, source, null);
+  }
+  setMetric('DISPATCHES', compute.calls / frames, source, null);
+  const rows = (table, kind) => Object.entries(table).map(([label, row]) => `${kind} ${label}: calls/frame ${(row.calls / frames).toFixed(2)} (indirect ${(row.indirect / frames).toFixed(2)}), instances/frame ${(row.instances / frames).toFixed(1)}, triangles/frame ${(row.triangles / frames).toFixed(0)}`);
+  if (snapshot) snapshot.gpuPassText = [...rows(gc.render, 'render'), ...rows(gc.compute, 'compute')].join('\n') || 'no passes recorded in the last window';
+}
+
 function render(snapshot) {
+  applyGpuCalls(snapshot);
   strip(snapshot); metrics(snapshot); panel(snapshot);
   q('inspector-tabs').innerHTML = tabs.map(t => `<button role="tab" data-tab="${esc(t)}" aria-selected="${t === activeTab}">${esc(t)}</button>`).join('');
   q('inspector-tabs').querySelectorAll('button').forEach(b => b.onclick = () => { activeTab = b.dataset.tab; render(window.__BEVY_INSPECTOR_SNAPSHOT || {}); });

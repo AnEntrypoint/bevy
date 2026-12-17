@@ -29,7 +29,7 @@ for (const type of ['gc', 'longtask']) {
 }
 setInterval(() => {
   const el = document.getElementById('app-status');
-  if (el) el.setAttribute('data-gc', JSON.stringify({ ...gcLog, raf: rafLog, timestampQuery: window.__timestampQuery ?? null, heapUsed: performance.memory ? performance.memory.usedJSHeapSize : null }));
+  if (el) el.setAttribute('data-gc', JSON.stringify({ ...gcLog, raf: rafLog, timestampQuery: window.__timestampQuery ?? null, gpuCalls: window.__gpuCallsSnapshot ?? null, heapUsed: performance.memory ? performance.memory.usedJSHeapSize : null }));
 }, 1000);
 const statusEl = document.getElementById('app-status');
 const errorEl = document.getElementById('boot-error');
@@ -94,3 +94,57 @@ window.addEventListener('unhandledrejection', (event) => {
   if (statusEl.dataset.appReady === 'true') return;
   showError('headless WebGPU runtime failed', `${event.reason || 'unknown rejection'}; use a normal browser with a working WebGPU surface`);
 });
+
+if (new URLSearchParams(location.search).get('inspector') === '1' && typeof GPURenderPassEncoder !== 'undefined' && typeof GPUCommandEncoder !== 'undefined') {
+  const current = { render: {}, compute: {} };
+  const bump = (table, key, field, n) => {
+    const row = table[key] || (table[key] = { calls: 0, indirect: 0, instances: 0, triangles: 0 });
+    row[field] += n;
+  };
+  const labelOf = (desc) => (desc && desc.label) || 'unlabeled';
+  const beginRender = GPUCommandEncoder.prototype.beginRenderPass;
+  GPUCommandEncoder.prototype.beginRenderPass = function (desc) {
+    const pass = beginRender.call(this, desc);
+    pass.__hookLabel = labelOf(desc);
+    return pass;
+  };
+  const beginCompute = GPUCommandEncoder.prototype.beginComputePass;
+  GPUCommandEncoder.prototype.beginComputePass = function (desc) {
+    const pass = beginCompute.call(this, desc);
+    pass.__hookLabel = labelOf(desc);
+    return pass;
+  };
+  const hook = (proto, name, record) => {
+    const original = proto[name];
+    proto[name] = function (...args) {
+      record(this.__hookLabel || 'unlabeled', args);
+      return original.apply(this, args);
+    };
+  };
+  const direct = (field) => (label, args) => {
+    bump(current.render, label, 'calls', 1);
+    bump(current.render, label, 'instances', args[1] ?? 1);
+    bump(current.render, label, 'triangles', Math.floor((args[0] ?? 0) / 3) * (args[1] ?? 1));
+  };
+  const indirectRender = (label) => {
+    bump(current.render, label, 'calls', 1);
+    bump(current.render, label, 'indirect', 1);
+  };
+  hook(GPURenderPassEncoder.prototype, 'draw', direct('draw'));
+  hook(GPURenderPassEncoder.prototype, 'drawIndexed', direct('drawIndexed'));
+  hook(GPURenderPassEncoder.prototype, 'drawIndirect', indirectRender);
+  hook(GPURenderPassEncoder.prototype, 'drawIndexedIndirect', indirectRender);
+  hook(GPUComputePassEncoder.prototype, 'dispatchWorkgroups', (label) => bump(current.compute, label, 'calls', 1));
+  hook(GPUComputePassEncoder.prototype, 'dispatchWorkgroupsIndirect', (label) => {
+    bump(current.compute, label, 'calls', 1);
+    bump(current.compute, label, 'indirect', 1);
+  });
+  let framesAtStart = 0;
+  setInterval(() => {
+    const frames = rafLog.frames - framesAtStart;
+    framesAtStart = rafLog.frames;
+    window.__gpuCallsSnapshot = { frames, render: current.render, compute: current.compute };
+    current.render = {};
+    current.compute = {};
+  }, 1000);
+}

@@ -214,6 +214,7 @@ pub struct VegWitness {
     pub entries: [Arc<AtomicU32>; 3],
     pub nonempty: [Arc<AtomicU32>; 3],
     pub slot_instances: [Arc<AtomicU32>; 3],
+    pub slot_triangles: [Arc<AtomicU32>; 3],
     pub stats: Arc<Mutex<Option<CullStats>>>,
     pub view: Arc<Mutex<Option<CullView>>>,
     pub readback: Arc<AtomicBool>,
@@ -251,9 +252,10 @@ pub struct DrawsStaging {
     phase: Arc<AtomicU8>,
 }
 
-pub fn draws_summary(bytes: &[u8]) -> (u32, u32) {
+pub fn draws_summary(bytes: &[u8]) -> (u32, u32, u32) {
     let mut nonempty = 0;
     let mut instances = 0;
+    let mut triangles = 0;
     for args in bytes.chunks_exact(DRAW_ARGS_BYTES as usize) {
         let index_count = u32::from_le_bytes(args[0..4].try_into().unwrap());
         let instance_count = u32::from_le_bytes(args[4..8].try_into().unwrap());
@@ -261,8 +263,9 @@ pub fn draws_summary(bytes: &[u8]) -> (u32, u32) {
             nonempty += 1;
         }
         instances += instance_count;
+        triangles += index_count / 3 * instance_count;
     }
-    (nonempty, instances)
+    (nonempty, instances, triangles)
 }
 
 #[derive(Resource)]
@@ -375,12 +378,13 @@ pub fn poll_draws(staging: Option<Res<DrawsStaging>>, witness: Res<VegWitness>) 
     for kind in VegKind::ALL {
         let index = kind.index();
         let buffer = staging.buffers[index].clone();
-        let (phase, remaining, nonempty, instances) = (staging.phase.clone(), remaining.clone(), witness.nonempty[index].clone(), witness.slot_instances[index].clone());
+        let (phase, remaining, nonempty, instances, triangle_counts) = (staging.phase.clone(), remaining.clone(), witness.nonempty[index].clone(), witness.slot_instances[index].clone(), witness.slot_triangles[index].clone());
         staging.buffers[index].slice(..).map_async(MapMode::Read, move |result| {
             if result.is_ok() {
-                let (count, total) = draws_summary(&buffer.slice(..).get_mapped_range().unwrap());
+                let (count, total, triangles) = draws_summary(&buffer.slice(..).get_mapped_range().unwrap());
                 nonempty.store(count, Ordering::SeqCst);
                 instances.store(total, Ordering::SeqCst);
+                triangle_counts.store(triangles, Ordering::SeqCst);
                 buffer.unmap();
             }
             if remaining.fetch_sub(1, Ordering::SeqCst) == 1 {

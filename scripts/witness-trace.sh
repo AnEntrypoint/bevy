@@ -16,6 +16,8 @@ echo "TRACE0_RC $?" >> "$root/summary.txt"
 wait "$tpid"
 for d in insp1 insp0; do
   if [ -f "$root/$d/trace.json" ]; then node scripts/trace-summarize.cjs "$root/$d/trace.json" > "$root/$d/analysis.txt" 2>&1; fi
+  grep -h "^PLANET-WINDOW\|^GC-WINDOW\|^VEG-WINDOW\|^INSTANCED-WINDOW" "$root/$d"/batch-*.txt > "$root/$d.draws.log" 2>/dev/null || true
+  node scripts/check-draw-counts.cjs "$root/$d.draws.log" > "$root/$d.draw-check.txt" 2>&1 || true
   grep -h "^GATE_RUN\|^INSTANCED-WINDOW\|^ATLAS-CULL-WINDOW\|^GC-WINDOW\|^VEG-WINDOW\|^SPIKES-WINDOW" "$root/$d"/batch-*.txt > "$root/$d.log" 2>/dev/null || true
 done
 exit 0

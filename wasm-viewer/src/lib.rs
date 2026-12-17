@@ -961,7 +961,9 @@ fn veg_entries_report(world: &World) -> String {
     let instances = world.get_resource::<crate::planet_veg::gpu::store::VegFrame>().map(|frame| format!("{:?}", frame.instance_counts)).unwrap_or_else(|| "null".to_string());
     let nonempty = world.get_resource::<crate::planet_veg::gpu::cull::VegWitness>().map(|witness| (0..3).map(|i| witness.nonempty[i].load(std::sync::atomic::Ordering::SeqCst).to_string()).collect::<Vec<_>>().join(",")).unwrap_or_default();
     let slot_instances = world.get_resource::<crate::planet_veg::gpu::cull::VegWitness>().map(|witness| (0..3).map(|i| witness.slot_instances[i].load(std::sync::atomic::Ordering::SeqCst).to_string()).collect::<Vec<_>>().join(",")).unwrap_or_default();
-    format!("{{{},\"instances\":{},\"nonEmpty\":[{}],\"slotInstances\":[{}]}}", entries, instances, nonempty, slot_instances)
+    let slot_triangles = world.get_resource::<crate::planet_veg::gpu::cull::VegWitness>().map(|witness| (0..3).map(|i| witness.slot_triangles[i].load(std::sync::atomic::Ordering::SeqCst).to_string()).collect::<Vec<_>>().join(",")).unwrap_or_default();
+    let issued = world.get_resource::<crate::planet_veg::gpu::cull::VegWitness>().map(|witness| witness.draws.load(std::sync::atomic::Ordering::SeqCst)).unwrap_or(0);
+    format!("{{{},\"instances\":{},\"nonEmpty\":[{}],\"slotInstances\":[{}],\"slotTriangles\":[{}],\"issued\":{}}}", entries, instances, nonempty, slot_instances, slot_triangles, issued)
 }
 
 fn spikes_report() -> String {
