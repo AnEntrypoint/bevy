@@ -148,6 +148,7 @@ return 'RESULT started';
     exec(s, `await state.page.setViewportSize({ width: 960, height: ${'${Math.round(d.vh + (540 - d.h))}'} }); return 'RESULT fitted';`);
     exec(s, `await new Promise(r => setTimeout(r, 1500)); return 'RESULT settled';`);
   }
+  if (process.env.STABLE_SHOT === '1') exec(s, "await state.page.evaluate(() => { document.documentElement.style.overflow = 'hidden'; document.body.style.overflow = 'hidden'; }); return 'RESULT hidden';");
   phase('app-ready');
   exec(s, `await state.page.evaluate(${JSON.stringify('(' + probe.INSTALL + ')()')}); return 'RESULT installed';`);
   const fixedSeconds = doneAttr.startsWith('fixed:') ? Number(doneAttr.slice(6)) : 0;
@@ -157,7 +158,7 @@ return 'RESULT started';
     if (step % 6 === 0) process.stderr.write('UNSETTLED ' + name + ' ' + (Date.now() - started) + 'ms ' + exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-unsettled') : null; return v || 'none'; });`) + '\n');
   }
   exec(s, `await state.page.evaluate(() => { window.__idleTs = []; const f = t => { window.__idleTs.push(t); if (window.__idleTs.length < 200000) requestAnimationFrame(f); }; requestAnimationFrame(f); }); return 'RESULT collecting';`);
-  for (let i = 0; i < Math.ceil(fixedSeconds / 7.5); i++) {
+  for (let i = 0; i < (fixedSeconds ? Math.ceil(fixedSeconds / 7.5) : (process.env.STABLE_SHOT === '1' ? 1 : 0)); i++) {
     exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT waited';`);
     const sections = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-frame-sections') : null; return v || 'none'; });`);
     process.stderr.write('SECTIONS ' + name + ' ' + (Date.now() - started) + 'ms ' + sections + '\n');
@@ -245,8 +246,9 @@ const stats = await state.page.evaluate(${JSON.stringify('(' + probe.STATS + ')(
 const gaps = await state.page.evaluate(${JSON.stringify('(' + probe.GAPS + ')()')});
 const adapter = await state.page.evaluate(async () => { const a = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); const i = a && a.info ? a.info : {}; return { vendor: i.vendor || '', architecture: i.architecture || '', device: i.device || '' }; }).catch(e => ({ error: e.message }));
 await state.page.locator('canvas').first().screenshot({ path: ${JSON.stringify(shot)}, timeout: 120000 });
+const cvs = await state.page.evaluate(() => { const c = document.querySelector('canvas'); return c ? { w: c.width, h: c.height, cw: c.clientWidth, ch: c.clientHeight } : null; });
 const idle = await state.page.evaluate(() => { const raf = (window.__idleTs || []).slice(5); const d = []; for (let i = 1; i < raf.length; i++) d.push(raf[i] - raf[i - 1]); d.sort((a, b) => a - b); const p = q => d.length ? d[Math.min(d.length - 1, Math.floor(q * d.length))] : null; return { n: d.length, p50: p(0.5), p99: p(0.99), max: d.length ? d[d.length - 1] : null }; });
-return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, idle, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
+return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, idle, canvas: cvs, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
 `);
   exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
   phase('stats');

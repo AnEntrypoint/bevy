@@ -22,6 +22,8 @@ capture() {
   for pose in ${poses//,/ }; do
     [ -f "$out/$arm/shot-$arm-nvidia-$pose.png" ] || echo "MISSING-SHOT $arm $pose reason: $(grep -h "PHASE $arm-nvidia-$pose\|SETTLE $arm-nvidia-$pose\|PAGE ERROR\|panicked" "$out/$arm"/batch-*.txt 2>/dev/null | tail -3 | tr '\n' ' ' | cut -c1-400)" >> "$out/summary.txt"
   done
+  grep -ho 'GATE_RUN {"name":"[^"]*"' "$out/$arm"/batch-*.txt 2>/dev/null | sed "s/^/CANVAS-RUN $arm /" >> "$out/summary.txt"
+  grep -ho '"canvas":{[^}]*}' "$out/$arm"/batch-*.txt 2>/dev/null | sed "s/^/CANVAS $arm /" >> "$out/summary.txt"
   echo "HOST_LOAD $arm $(cut -d' ' -f1 /proc/loadavg)" >> "$out/summary.txt"
   : > "$out/$arm/window.log"
   for f in "$out/$arm"/batch-*.txt; do
@@ -33,38 +35,38 @@ capture() {
 quiet=0
 while [ "$quiet" -lt 60 ] && [ "$(awk '{print int($1)}' /proc/loadavg)" -ge 6 ]; do sleep 5; quiet=$((quiet + 5)); done
 echo "QUIET_WAIT seconds=$quiet load=$(cut -d' ' -f1 /proc/loadavg)" >> "$out/summary.txt"
-capture base_forest "$base_forest" forest "$base_query" 600000
-capture base_high "$base" high "$base_query" 600000
+case ",$still_poses," in *,forest,*) capture base_forest "$base_forest" forest "$base_query" 600000 ;; esac
+case ",$still_poses," in *,high,*) capture base_high "$base" high "$base_query" 600000 ;; esac
 capture new "$new" "$still_poses" "" 240000
 bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?
 echo "APP_READY_RC $ready" >> "$out/summary.txt"
-python3 - "$out" >> "$out/summary.txt" <<'PY'
+python3 - "$out" "$still_poses" >> "$out/summary.txt" <<'PY'
 import os, sys
 import numpy as np
 from PIL import Image
-out = sys.argv[1]
-def shot(arm, pose):
+out, poses = sys.argv[1], sys.argv[2].split(",")
+bases = {"forest": "base_forest", "high": "base_high"}
+def load(arm, pose):
     path = os.path.join(out, arm, f"shot-{arm}-nvidia-{pose}.png")
     return np.asarray(Image.open(path).convert("RGB")).astype(np.int16) if os.path.exists(path) else None
-def diff(a, b):
-    if a is None or b is None or a.shape != b.shape:
-        return None
-    d = np.abs(a - b).max(axis=2)
-    return int((d > 0).sum()), int((d > 8).sum()), int(d.max())
 verdicts = []
-for pose, base_arm in (("forest", "base_forest"), ("high", "base_high")):
-    base_img = shot(base_arm, pose)
-    new_img = shot("new", pose)
-    result = diff(base_img, new_img)
-    print(f"IMAGE {pose} {base_arm}-vs-new (changed px, px over 8, max) {result}")
+for pose in poses:
+    base_img, new_img = load(bases[pose], pose), load("new", pose)
     if base_img is None or new_img is None:
-        verdict = "MISSING"
-        print(f"IMAGE-MISSING {pose} {base_arm}={base_img is not None} new={new_img is not None}")
-    elif result[1] <= 16 and result[2] <= 8:
-        verdict = "pass"
-    else:
-        verdict = "FAIL"
+        print(f"IMAGE-MISSING {pose} {bases[pose]}={base_img is not None} new={new_img is not None}")
+        print(f"IMAGE-POSE {pose} MISSING")
+        verdicts.append("MISSING")
+        continue
+    if base_img.shape != new_img.shape:
+        print(f"IMAGE-SIZE-MISMATCH {pose} {bases[pose]}={base_img.shape[1]}x{base_img.shape[0]} new={new_img.shape[1]}x{new_img.shape[0]}")
+        print(f"IMAGE-POSE {pose} SIZE-MISMATCH")
+        verdicts.append("SIZE-MISMATCH")
+        continue
+    d = np.abs(base_img - new_img).max(axis=2)
+    changed, over8, mx = int((d > 0).sum()), int((d > 8).sum()), int(d.max())
+    print(f"IMAGE {pose} {bases[pose]}-vs-new (changed px, px over 8, max) ({changed}, {over8}, {mx}) of {d.size}")
+    verdict = "pass" if over8 <= 16 and mx <= 8 else "FAIL"
     print(f"IMAGE-POSE {pose} {verdict}")
     verdicts.append(verdict)
 print("IMAGE-RESULT " + ("pass" if all(v == "pass" for v in verdicts) else "FAIL " + ",".join(verdicts)))
