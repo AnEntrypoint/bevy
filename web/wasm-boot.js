@@ -96,29 +96,58 @@ window.addEventListener('unhandledrejection', (event) => {
   showError('headless WebGPU runtime failed', `${event.reason || 'unknown rejection'}; use a normal browser with a working WebGPU surface`);
 });
 
-window.__pipelineStats = { shader: { count: 0, ms: 0, max: 0 }, render: { count: 0, ms: 0, max: 0 }, compute: { count: 0, ms: 0, max: 0 } };
+window.__pipelineStats = { shader: { count: 0, ms: 0, max: 0 }, render: { count: 0, ms: 0, max: 0 }, compute: { count: 0, ms: 0, max: 0 }, renderAsync: { count: 0, ms: 0, max: 0 }, computeAsync: { count: 0, ms: 0, max: 0 }, submits: { count: 0, cpuMaxMs: 0, firstDoneMs: [] } };
 window.__pipelineSlow = [];
+const recordCreation = (kind, args, ms) => {
+  const stats = window.__pipelineStats[kind];
+  stats.count += 1;
+  stats.ms += ms;
+  stats.max = Math.max(stats.max, ms);
+  const list = window.__pipelineSlow;
+  list.push({ kind, label: (args[0] && args[0].label) || null, ms: Math.round(ms * 100) / 100, atMs: Date.now() });
+  list.sort((x, y) => y.ms - x.ms);
+  if (list.length > 10) list.length = 10;
+};
 if (typeof GPUDevice !== 'undefined') {
-  const timed = (name, key) => {
+  const timed = (name, kind, isAsync) => {
     const original = GPUDevice.prototype[name];
     if (!original) return;
     GPUDevice.prototype[name] = function (...args) {
       const t0 = performance.now();
+      if (isAsync) {
+        return original.apply(this, args).then((value) => {
+          recordCreation(kind, args, performance.now() - t0);
+          return value;
+        });
+      }
       try {
         return original.apply(this, args);
       } finally {
-        const ms = performance.now() - t0;
-        const stats = window.__pipelineStats[key];
-        stats.count += 1;
-        stats.ms += ms;
-        stats.max = Math.max(stats.max, ms);
-        if (ms > 20 && window.__pipelineSlow.length < 40) window.__pipelineSlow.push({ kind: key, label: (args[0] && args[0].label) || null, ms: Math.round(ms), atMs: Date.now() });
+        recordCreation(kind, args, performance.now() - t0);
       }
     };
   };
-  timed('createShaderModule', 'shader');
-  timed('createRenderPipeline', 'render');
-  timed('createComputePipeline', 'compute');
+  timed('createShaderModule', 'shader', false);
+  timed('createRenderPipeline', 'render', false);
+  timed('createComputePipeline', 'compute', false);
+  timed('createRenderPipelineAsync', 'renderAsync', true);
+  timed('createComputePipelineAsync', 'computeAsync', true);
+}
+if (typeof GPUQueue !== 'undefined') {
+  const submit = GPUQueue.prototype.submit;
+  GPUQueue.prototype.submit = function (...args) {
+    const submits = window.__pipelineStats.submits;
+    const t0 = performance.now();
+    const result = submit.apply(this, args);
+    submits.count += 1;
+    submits.cpuMaxMs = Math.max(submits.cpuMaxMs, performance.now() - t0);
+    if (submits.firstDoneMs.length < 8) {
+      this.onSubmittedWorkDone().then(() => {
+        submits.firstDoneMs.push(Math.round(performance.now() - t0));
+      });
+    }
+    return result;
+  };
 }
 if (typeof GPUAdapter !== 'undefined' && GPUAdapter.prototype.requestDevice) {
   const requestDevice = GPUAdapter.prototype.requestDevice;
