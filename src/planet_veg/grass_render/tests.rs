@@ -92,7 +92,7 @@ fn the_params_block_keeps_the_wgsl_layout() {
 #[test]
 fn the_clump_and_meshes_are_built_off_the_main_thread() {
     guard::mark_main_thread();
-    let built = bevy::tasks::block_on(AsyncComputeTaskPool::get_or_init(Default::default).spawn(async { build_assets().clump.data.map(|data| data.len()) }));
+    let built = bevy::tasks::block_on(AsyncComputeTaskPool::get_or_init(Default::default).spawn(async { build_assets().await.clump.data.map(|data| data.len()) }));
     assert!(built.is_some());
     assert_eq!(guard::builds_on_main_thread(), 0);
 }

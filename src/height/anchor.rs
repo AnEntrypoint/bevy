@@ -37,7 +37,7 @@ pub(crate) const BANDS: [Band; 5] = [
 ];
 
 fn to_u32(value: f64) -> u32 {
-    value.rem_euclid(4294967296.0) as u32
+    value as i64 as u32
 }
 
 pub(crate) fn hash3(a: f64, b: f64, c: f64) -> f64 {
@@ -125,7 +125,21 @@ pub fn sea_bias_at(seed: i64, face: usize, fu: f64, fv: f64, max_level: u32) -> 
     acc
 }
 
+const BAKED_SEA_BIAS_SEED: i64 = 1337;
+const BAKED_SEA_BIAS_RES: usize = 128;
+static BAKED_SEA_BIAS: &[u8] = include_bytes!("sea_bias_1337_128.bin");
+
 pub fn sea_bias_faces(seed: i64, res: usize) -> Vec<Vec<f32>> {
+    if seed == BAKED_SEA_BIAS_SEED && res == BAKED_SEA_BIAS_RES {
+        return BAKED_SEA_BIAS
+            .chunks_exact(res * res * 4)
+            .map(|face| face.chunks_exact(4).map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])).collect())
+            .collect();
+    }
+    computed_sea_bias_faces(seed, res)
+}
+
+pub(crate) fn computed_sea_bias_faces(seed: i64, res: usize) -> Vec<Vec<f32>> {
     let denom = (res - 1) as f64;
     let max_level = (res as f64).log2().round() as u32;
     (0..6)
@@ -135,4 +149,33 @@ pub fn sea_bias_faces(seed: i64, res: usize) -> Vec<Vec<f32>> {
                 .collect()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BAKED_SEA_BIAS, BAKED_SEA_BIAS_RES, BAKED_SEA_BIAS_SEED, computed_sea_bias_faces, to_u32};
+
+    #[test]
+    fn baked_sea_bias_table_is_the_computed_one() {
+        let bytes: Vec<u8> = computed_sea_bias_faces(BAKED_SEA_BIAS_SEED, BAKED_SEA_BIAS_RES).iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+        if std::env::var_os("BAKE_SEA_BIAS").is_some() {
+            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/height/sea_bias_1337_128.bin"), &bytes).expect("write the sea bias table");
+        }
+        assert!(bytes == BAKED_SEA_BIAS, "src/height/sea_bias_1337_128.bin is stale: rerun this test with BAKE_SEA_BIAS=1");
+    }
+
+    #[test]
+    fn to_u32_is_the_euclidean_remainder_over_the_hash_input_range() {
+        let ends = [f64::from(i32::MIN), -1.0, 0.0, 1.0, f64::from(i32::MAX)];
+        for a in ends {
+            for b in ends {
+                for c in ends {
+                    let sum = a * 374761393.0 + b * 668265263.0 + c * 2246822519.0;
+                    assert_eq!(to_u32(sum), sum.rem_euclid(4294967296.0) as u32, "{a} {b} {c}");
+                    let h = f64::from(to_u32(sum));
+                    assert_eq!(to_u32(h * 1274126177.0), (h * 1274126177.0).rem_euclid(4294967296.0) as u32);
+                }
+            }
+        }
+    }
 }

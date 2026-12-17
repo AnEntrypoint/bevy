@@ -1,5 +1,6 @@
 use super::budget::{TextureBudget, halved_to_budget, mip_chain, mip_levels};
 use crate::planet_assets;
+use crate::planet_lod::yield_slice::yield_slice;
 use crate::planet_veg::species::{PartGeometry, SpeciesGeometry, TierGeometry, TIER_COUNT, load_species};
 use crate::refusal::Refusal;
 use bevy::asset::RenderAssetUsages;
@@ -101,11 +102,13 @@ fn decode_rgba(path: &Path) -> Result<(Vec<u8>, u32), Refusal> {
     }
 }
 
-fn layer_stack(dir: &Path, files: &[PathBuf], max_px: u32) -> Result<LayerStack, Refusal> {
+async fn layer_stack(dir: &Path, files: &[PathBuf], max_px: u32) -> Result<LayerStack, Refusal> {
     let mut size_px = 0;
     let mut data = Vec::new();
     for file in files {
+        yield_slice().await;
         let (rgba, source_px) = decode_rgba(&dir.join(file))?;
+        yield_slice().await;
         let (rgba, budgeted_px) = halved_to_budget(rgba, source_px, max_px)?;
         if size_px != 0 && size_px != budgeted_px {
             return Err(refuse("tree-texture-sizes-differ", format!("{} is {budgeted_px} px beside {size_px} px", file.display())));
@@ -140,17 +143,19 @@ fn materials_and_files(species: &[SpeciesGeometry]) -> (Vec<SpeciesMaterial>, Ve
     (materials, bark_files, leaf_files)
 }
 
+#[cfg(test)]
 pub fn build_tree_assets(dir: &Path, budget: TextureBudget, look: TreeLook) -> Result<TreeAssets, Refusal> {
+    bevy::tasks::block_on(build_tree_assets_sliced(dir, budget, look))
+}
+
+pub async fn build_tree_assets_sliced(dir: &Path, budget: TextureBudget, look: TreeLook) -> Result<TreeAssets, Refusal> {
     let species = load_species(dir)?;
     let (materials, bark_files, leaf_files) = materials_and_files(&species);
-    Ok(TreeAssets {
-        tiers: species.iter().map(|geometry| geometry.tiers.each_ref().map(merge_tier)).collect(),
-        spheres: species.iter().map(|geometry| [geometry.sphere_centre[0], geometry.sphere_centre[1], geometry.sphere_centre[2], geometry.sphere_radius]).collect(),
-        bark: layer_stack(dir, &bark_files, budget.bark_max_px)?,
-        leaf: layer_stack(dir, &leaf_files, budget.leaf_max_px)?,
-        materials,
-        look,
-    })
+    let tiers = species.iter().map(|geometry| geometry.tiers.each_ref().map(merge_tier)).collect();
+    let spheres = species.iter().map(|geometry| [geometry.sphere_centre[0], geometry.sphere_centre[1], geometry.sphere_centre[2], geometry.sphere_radius]).collect();
+    let bark = layer_stack(dir, &bark_files, budget.bark_max_px).await?;
+    let leaf = layer_stack(dir, &leaf_files, budget.leaf_max_px).await?;
+    Ok(TreeAssets { tiers, spheres, bark, leaf, materials, look })
 }
 
 impl TreeAssets {

@@ -9,7 +9,8 @@ pub use budget::TextureBudget;
 
 use crate::planet_veg::gpu::buffers::{VegBounds, VegGpuConfig};
 use crate::planet_veg::gpu::draw::{VegDrawSet, VegMaterial, insert_veg_shader, veg_mesh};
-use assets::build_tree_assets;
+use assets::build_tree_assets_sliced;
+use crate::planet_lod::yield_slice::timed_bake;
 use bevy::asset::uuid_handle;
 use bevy::prelude::*;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
@@ -136,7 +137,7 @@ impl Plugin for TreesRenderPlugin {
             insert_veg_shader(app, &handle, source, path);
         }
         let (directory, budget, look) = (self.directory.clone(), self.budget, self.look);
-        let task = AsyncComputeTaskPool::get_or_init(Default::default).spawn(async move { build_tree_assets(&directory, budget, look) });
+        let task = AsyncComputeTaskPool::get_or_init(Default::default).spawn(async move { timed_bake("treeTextures", build_tree_assets_sliced(&directory, budget, look)).await });
         let witness = TreesWitness::default();
         app.insert_resource(TreeLoad { task, bake_atlas: self.bake_atlas })
             .insert_resource(witness.clone())

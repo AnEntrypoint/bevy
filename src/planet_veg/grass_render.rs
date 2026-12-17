@@ -2,6 +2,7 @@ use super::gpu::buffers::Packer;
 use super::gpu::cull::{GrassCullSettings, VegCullSettings};
 use super::gpu::draw::{VegDrawSet, VegEnvironment, VegMaterial, VegMaterialGroups, insert_veg_shader, prepare_draws, veg_mesh};
 use crate::planet_lod::guard;
+use crate::planet_lod::yield_slice::{timed_bake, yield_slice};
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
@@ -32,6 +33,7 @@ pub const CLUMP_SEED: u32 = 0x2f6e2b1;
 pub const BLADE_STEPS: usize = 14;
 pub const CLUMP_MIP_LEVELS: u32 = 9;
 const CLUMP_SUPERSAMPLES: usize = 4;
+const CLUMP_ROWS_PER_SLICE: usize = 16;
 const CLUMP_ANISOTROPY: u16 = 4;
 
 pub const GRASS_ANIM_SPEED: f32 = 0.25;
@@ -165,7 +167,12 @@ impl ClumpBlade {
     }
 }
 
+#[cfg(test)]
 pub fn bake_clump_mips() -> Vec<u8> {
+    bevy::tasks::block_on(bake_clump_mips_sliced())
+}
+
+pub async fn bake_clump_mips_sliced() -> Vec<u8> {
     guard::note_build();
     let blades = clump_blades();
     let edges: Vec<_> = blades.iter().map(ClumpBlade::edges).collect();
@@ -173,6 +180,9 @@ pub fn bake_clump_mips() -> Vec<u8> {
     let mut level: Vec<f32> = Vec::with_capacity(CLUMP_TEX_SIZE * CLUMP_TEX_SIZE);
     let samples = (CLUMP_SUPERSAMPLES * CLUMP_SUPERSAMPLES) as f32;
     for row in 0..CLUMP_TEX_SIZE {
+        if row > 0 && row % CLUMP_ROWS_PER_SLICE == 0 {
+            yield_slice().await;
+        }
         for column in 0..CLUMP_TEX_SIZE {
             let mut total = 0.0;
             for sy in 0..CLUMP_SUPERSAMPLES {
@@ -228,9 +238,10 @@ struct GrassAssets {
     clump: Image,
 }
 
-fn build_assets() -> GrassAssets {
+async fn build_assets() -> GrassAssets {
     guard::note_build();
-    GrassAssets { near: clump_mesh(NEAR_SEGMENTS), mid: clump_mesh(MID_SEGMENTS), clump: clump_image(bake_clump_mips()) }
+    let clump = clump_image(bake_clump_mips_sliced().await);
+    GrassAssets { near: clump_mesh(NEAR_SEGMENTS), mid: clump_mesh(MID_SEGMENTS), clump }
 }
 
 #[derive(Resource)]
@@ -240,7 +251,7 @@ struct GrassBuild(Task<GrassAssets>);
 struct GrassEntries(&'static str, &'static str);
 
 fn start_bake(mut commands: Commands) {
-    commands.insert_resource(GrassBuild(AsyncComputeTaskPool::get().spawn(async { build_assets() })));
+    commands.insert_resource(GrassBuild(AsyncComputeTaskPool::get().spawn(timed_bake("grassClump", build_assets()))));
 }
 
 fn group_layout() -> BindGroupLayoutDescriptor {
