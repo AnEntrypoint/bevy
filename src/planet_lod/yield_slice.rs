@@ -64,6 +64,17 @@ mod browser {
         CHANNEL.with_borrow_mut(|slot| use_channel(slot.get_or_insert_with(Channel::open)))
     }
 
+    pub fn record_build(label: &str, phase: &str) {
+        let Ok(stats) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("__pipelineStats")) else { return };
+        let Ok(list) = js_sys::Reflect::get(&stats, &JsValue::from_str("builds")) else { return };
+        let Ok(list) = list.dyn_into::<js_sys::Array>() else { return };
+        let record = js_sys::Object::new();
+        for (key, value) in [("label", JsValue::from_str(label)), ("phase", JsValue::from_str(phase)), ("t", JsValue::from_f64(js_sys::Date::now()))] {
+            let _ = js_sys::Reflect::set(&record, &JsValue::from_str(key), &value);
+        }
+        list.push(&record);
+    }
+
     pub fn record_bake(name: &str, started_ms: f64, ended_ms: f64) {
         let Ok(list) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("__startupBakes")) else { return };
         let Ok(list) = list.dyn_into::<js_sys::Array>() else { return };
@@ -92,4 +103,27 @@ mod browser {
         })
         .await
     }
+}
+
+#[derive(Clone, Copy)]
+pub struct BuildMark(pub &'static str);
+
+impl bevy::app::Plugin for BuildMark {
+    fn build(&self, _app: &mut bevy::app::App) {
+        record_build(self.0, "build");
+    }
+
+    fn finish(&self, _app: &mut bevy::app::App) {
+        record_build(self.0, "finish");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn record_build(label: &str, phase: &str) {
+    let _ = (label, phase);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn record_build(label: &str, phase: &str) {
+    browser::record_build(label, phase);
 }

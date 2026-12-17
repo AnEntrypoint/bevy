@@ -15,6 +15,7 @@ if (last && last.display) {
   out.medianIntervalMs = last.display.medianIntervalMs;
   out.refreshHz = last.display.refreshHz;
   out.sampleCount = last.display.sampleCount;
+  out.frameTiming = last.display.frameTiming || null;
 }
 console.log('CLEARONLY-SUMMARY ' + JSON.stringify(out));
 process.exit(out.medianIntervalMs ? 0 : 1);

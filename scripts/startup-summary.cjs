@@ -19,6 +19,8 @@ for (const line of lines) {
   out.bakes = (pipelines.bakes || []).map((b) => ({ name: b.name, ms: Math.round(b.endMs - b.startMs), startMs: Math.round(b.startMs) }));
   out.longTasks = (pipelines.longTasks || []).slice().sort((x, y) => y.durMs - x.durMs).slice(0, 10).map((t) => ({ ms: Math.round(t.durMs), atMs: Math.round(t.epochStart) }));
   out.slowRaf = (pipelines.rafCalls || []).map((c) => ({ ms: c.endMs - c.startMs, atMs: c.startMs }));
+  const builds = pipelines.builds || [];
+  out.buildSegments = builds.slice(1).map((b, i) => ({ to: b.label + ':' + b.phase, ms: Math.round(b.t - builds[i].t) })).sort((x, y) => y.ms - x.ms).slice(0, 8);
   let frames = [];
   try { frames = typeof rec.frames === 'string' ? JSON.parse(rec.frames) : (rec.frames || []); } catch (_) { frames = []; }
   const timeOf = (pick) => { const hit = frames.find(pick); return hit ? hit.t : null; };

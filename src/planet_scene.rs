@@ -1,3 +1,4 @@
+use crate::planet_lod::yield_slice::BuildMark;
 use crate::globe::{GlobeWorld, align_lights_with_focus, light_vegetation, texture_dir};
 use crate::planet_material::terrain::TerrainMaterialPlugin;
 use crate::planet_sky::light::LightPlugin;
@@ -69,17 +70,26 @@ fn cap_render_asset_uploads(mut commands: Commands) {
 pub fn add_planet(app: &mut App, globe: &GlobeWorld) {
     app.add_plugins((
         globe.lod_plugin(),
+        BuildMark("afterLod"),
         TerrainMaterialPlugin,
+        BuildMark("afterTerrain"),
         globe.water_plugin(),
+        BuildMark("afterWater"),
         AtmosphereLutPlugin,
+        BuildMark("afterAtmosphereLut"),
         PlanetSkyPlugin,
+        BuildMark("afterSky"),
         LightPlugin { quality: globe.quality },
+        BuildMark("afterLight"),
         ToneMapPlugin,
+        BuildMark("afterToneMap"),
     ))
     .insert_resource(globe.terrain_frame())
     .insert_resource(SkyPlanet { centre: globe.center, radius: globe.radius })
     .add_systems(Startup, warn_missing_textures)
     .add_systems(Update, cap_render_asset_uploads.run_if(luts_ready).run_if(not(resource_exists::<RenderAssetBytesPerFrame>)));
+    app.add_plugins(BuildMark("beforeVegetation"));
     add_vegetation(app, globe);
+    app.add_plugins(BuildMark("afterVegetation"));
 }
 

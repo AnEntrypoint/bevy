@@ -2,9 +2,15 @@ window.__rafCalls = [];
 const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window);
 window.requestAnimationFrame = (callback) => nativeRequestAnimationFrame((time) => {
   const startMs = Date.now();
+  const startPerf = performance.now();
+  const frame = { lag: startPerf - time, cpu: 0, done: null };
   try {
     return callback(time);
   } finally {
+    frame.cpu = performance.now() - startPerf;
+    window.__frameTiming.push(frame);
+    if (window.__frameTiming.length > 240) window.__frameTiming.shift();
+    if (window.__gpuDevice) window.__gpuDevice.queue.onSubmittedWorkDone().then(() => { frame.done = performance.now() - startPerf; });
     const endMs = Date.now();
     if (endMs - startMs > 20 && window.__rafCalls.length < 16) window.__rafCalls.push({ startMs, endMs });
   }
@@ -27,6 +33,12 @@ const displayInfo = () => {
     presentMode: 'AutoVsync (Bevy default; the window config does not set present_mode)',
     medianIntervalMs: median,
     refreshHz: median ? 1000 / median : null,
+    frameTiming: (() => {
+      const recent = (window.__frameTiming || []).slice(-120);
+      const med = (values) => { const sorted = values.slice().sort((a, b) => a - b); return sorted.length ? sorted[Math.floor(sorted.length / 2)] : null; };
+      const dones = recent.map((f) => f.done).filter((v) => v !== null);
+      return { n: recent.length, lagMedian: med(recent.map((f) => f.lag)), cpuMedian: med(recent.map((f) => f.cpu)), doneMedian: med(dones), doneMax: dones.length ? Math.max(...dones) : null, doneCount: dones.length };
+    })(),
     sampleCount: intervals.length,
   };
 };
@@ -134,6 +146,8 @@ window.__pipelineStats.rafCalls = window.__rafCalls;
 window.__startupBakes = [];
 window.__pipelineStats.bakes = window.__startupBakes;
 window.__pipelineStats.longTasks = gcLog.longTaskStarts;
+window.__pipelineStats.builds = [];
+window.__frameTiming = [];
 window.__pipelineSlow = [];
 const recordCreation = (kind, args, ms) => {
   const stats = window.__pipelineStats[kind];

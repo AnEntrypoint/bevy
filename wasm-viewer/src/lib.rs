@@ -102,7 +102,9 @@ pub fn start() {
     let pose = if planet { pose_request() } else { None };
     let asset_root = if model.is_some() { "/" } else { "assets" };
     crate::frame_clock::set_budget_ms(query_value("budget").and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0));
+    crate::planet_lod::yield_slice::record_build("start", "call");
     let mut app = App::new();
+    app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeDefaultPlugins"));
     install_schedule_markers(&mut app);
     app.insert_resource(crate::planet_lod::atlas::AtlasEnabled(atlas_flag_on())).insert_resource(VegBatchFlag(vegbatch_flag_on())).init_resource::<crate::planet_lod::atlas::InstanceTable>();
     publish_flags_at_start();
@@ -140,6 +142,7 @@ pub fn start() {
     })
     .insert_resource(InspectorState { enabled: inspector_enabled, last_update: 0.0 })
     .add_systems(Update, (spawn_model, orbit, spin, mark_ready, report_model, publish_diagnostics));
+    app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterDefaultPlugins"));
     if clear_only {
         app.add_systems(Startup, spawn_clear_only);
     } else if planet {
@@ -151,10 +154,12 @@ pub fn start() {
 }
 
 fn add_planet(app: &mut App, pose: Option<Pose>) {
+    app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforePhysics"));
     app.add_plugins(avian3d::prelude::PhysicsPlugins::default())
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .insert_resource(GlobeWorld::default())
         .add_systems(Startup, spawn_planet_camera);
+    app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterPhysics"));
     match pose {
         Some(pose) => {
             app.insert_resource(PoseDriver { pose, frame: None, streak: 0, flight: (query_value("pose").as_deref() == Some("flight")).then_some(0), shore: None }).add_systems(Update, drive_pose);
@@ -165,7 +170,9 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     }
     app.add_plugins(RenderMarksPlugin);
     app.add_systems(Update, publish_planet_status).add_systems(PreStartup, mark_startup_begin).add_systems(PostStartup, mark_startup_end);
+    app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeGlobe"));
     globe::register(app);
+    app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterGlobe"));
 }
 
 fn pose_request() -> Option<Pose> {
