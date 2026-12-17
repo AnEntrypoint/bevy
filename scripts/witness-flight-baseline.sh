@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -u
 cd "$(dirname "$0")/.." || exit 2
-out=/workspace/tmp/bevy/next/witness-flight-baseline
+out=${FLIGHT_OUT:-/workspace/tmp/bevy/next/witness-flight-baseline}
 rm -rf "$out"
 mkdir -p "$out"
 node scripts/check-boot-order.mjs > "$out/boot-order.txt" 2>&1 || { echo "BOOT_ORDER failed before capture: see boot-order.txt" > "$out/summary.txt"; exit 1; }

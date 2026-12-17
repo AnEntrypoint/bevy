@@ -78,6 +78,12 @@ for pose in poses:
         print(f"IMAGE-POSE {pose} INVALID-CAPTURE")
         verdicts.append("INVALID-CAPTURE")
         continue
+    bh, bw = base_img.shape[0], base_img.shape[1]
+    nh, nw = new_img.shape[0], new_img.shape[1]
+    if abs(bh - nh) <= 1 and abs(bw - nw) <= 1 and (bh, bw) != (nh, nw):
+        print(f"IMAGE-ALIGNED {pose} {base_arm}={bw}x{bh} new={nw}x{nh}; compared the {min(bw, nw)}x{min(bh, nh)} overlap aligned on the bottom edge")
+        base_img = base_img[bh - min(bh, nh):, :min(bw, nw)]
+        new_img = new_img[nh - min(bh, nh):, :min(bw, nw)]
     if base_img.shape != new_img.shape:
         print(f"IMAGE-SIZE-MISMATCH {pose} {base_arm}={base_img.shape[1]}x{base_img.shape[0]} new={new_img.shape[1]}x{new_img.shape[0]}")
         print(f"IMAGE-POSE {pose} SIZE-MISMATCH")
