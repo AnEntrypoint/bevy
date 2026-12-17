@@ -14,7 +14,7 @@ use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, CompareFunction, DepthBiasState,
     DepthStencilState, FragmentState, PipelineCache, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType, ShaderStages, ShaderType,
-    SpecializedRenderPipeline, SpecializedRenderPipelines, StencilFaceState, StencilState, StoreOp, TextureFormat, TextureSampleType, UniformBuffer,
+    SpecializedRenderPipeline, SpecializedRenderPipelines, StencilFaceState, StencilState, StoreOp, TextureFormat, TextureSampleType, TextureViewId, UniformBuffer,
     VertexState, ColorTargetState, ColorWrites,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
@@ -207,6 +207,13 @@ struct SkyPipelineId(CachedRenderPipelineId);
 #[derive(Component)]
 struct SkyBindGroup(BindGroup);
 
+#[derive(Component)]
+struct SkyBinding {
+    uniform: UniformBuffer<SkyFrame>,
+    luts: (TextureViewId, TextureViewId),
+    key: SkyKey,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_sky(
     mut commands: Commands,
@@ -220,22 +227,33 @@ fn prepare_sky(
     config: Option<Res<SkyConfig>>,
     sun: Option<Res<SkySun>>,
     planet: Option<Res<SkyPlanet>>,
-    views: Query<(Entity, &ExtractedView, &Msaa), With<SkyCamera>>,
+    mut views: Query<(Entity, &ExtractedView, &Msaa, Option<&mut SkyBinding>), With<SkyCamera>>,
 ) {
     let uploaded = luts.as_ref().and_then(|luts| Some((gpu_images.get(&luts.transmittance)?, gpu_images.get(&luts.scattering)?)));
     let (Some((transmittance, scattering)), Some(config), Some(sun), Some(planet)) = (uploaded, config, sun, planet) else {
         for (entity, ..) in &views {
-            commands.entity(entity).remove::<(SkyPipelineId, SkyBindGroup)>();
+            commands.entity(entity).remove::<(SkyPipelineId, SkyBindGroup, SkyBinding)>();
         }
         return;
     };
-    for (entity, view, msaa) in &views {
+    let lut_ids = (transmittance.texture_view.id(), scattering.texture_view.id());
+    for (entity, view, msaa, binding) in &mut views {
         if !config.enabled {
-            commands.entity(entity).remove::<(SkyPipelineId, SkyBindGroup)>();
+            commands.entity(entity).remove::<(SkyPipelineId, SkyBindGroup, SkyBinding)>();
             continue;
         }
         let key = SkyKey { target_format: view.target_format, samples: msaa.samples(), view: config.view };
-        let mut uniform = UniformBuffer::from(sky_frame(&view.world_from_view, view.clip_from_view, &planet, &sun, &config));
+        let frame = sky_frame(&view.world_from_view, view.clip_from_view, &planet, &sun, &config);
+        if let Some(mut binding) = binding.filter(|binding| binding.luts == lut_ids) {
+            binding.uniform.set(frame);
+            binding.uniform.write_buffer(&device, &queue);
+            if binding.key != key {
+                binding.key = key;
+                commands.entity(entity).insert(SkyPipelineId(pipelines.specialize(&pipeline_cache, &pipeline, key)));
+            }
+            continue;
+        }
+        let mut uniform = UniformBuffer::from(frame);
         uniform.write_buffer(&device, &queue);
         let bind_group = device.create_bind_group(
             "planet_sky_bind_group",
@@ -247,7 +265,7 @@ fn prepare_sky(
                 (LUT_SAMPLER_BINDING, &transmittance.sampler),
             )),
         );
-        commands.entity(entity).insert((SkyPipelineId(pipelines.specialize(&pipeline_cache, &pipeline, key)), SkyBindGroup(bind_group)));
+        commands.entity(entity).insert((SkyPipelineId(pipelines.specialize(&pipeline_cache, &pipeline, key)), SkyBindGroup(bind_group), SkyBinding { uniform, luts: lut_ids, key }));
     }
 }
 
