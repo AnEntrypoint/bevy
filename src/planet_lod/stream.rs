@@ -18,7 +18,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub const PATCH_SPAWNS_PER_FRAME: usize = 2;
+#[cfg(target_arch = "wasm32")]
 pub const MAX_TASKS_IN_FLIGHT: usize = 8;
+#[cfg(not(target_arch = "wasm32"))]
+pub const MAX_TASKS_IN_FLIGHT: usize = 64;
 const CLIMATE_BAKE_RES: usize = 128;
 const CLIMATE_BAKE_MAX_LEVEL: u32 = 7;
 const LEVEL_SLOTS: usize = 32;
