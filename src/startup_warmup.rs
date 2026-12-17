@@ -1,0 +1,223 @@
+use bevy::app::{App, InternedAppLabel, SubApps};
+use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel, Schedules};
+use bevy::extract::{ExtractSchedule, MainWorld};
+use bevy::platform::time::Instant;
+use bevy::prelude::*;
+use std::collections::VecDeque;
+use std::time::Duration;
+
+const SLICE: Duration = Duration::from_millis(60);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stage {
+    Collect,
+    Initialize,
+    Main,
+    Extract,
+    Render,
+}
+
+#[derive(Resource)]
+pub struct Warmup {
+    stage: Stage,
+    pending: VecDeque<(Option<InternedAppLabel>, InternedScheduleLabel)>,
+    initialized: usize,
+}
+
+pub fn begin(app: &mut App) {
+    app.insert_resource(Warmup { stage: Stage::Collect, pending: VecDeque::new(), initialized: 0 });
+}
+
+pub fn current_stage(app: &App) -> Option<Stage> {
+    app.world().get_resource::<Warmup>().map(|warmup| warmup.stage)
+}
+
+pub fn step(app: &mut App) -> bool {
+    let started = Instant::now();
+    let Some(stage) = current_stage(app) else { return true };
+    match stage {
+        Stage::Collect => {
+            let pending = schedule_labels(app);
+            let mut warmup = app.world_mut().resource_mut::<Warmup>();
+            warmup.pending = pending;
+            warmup.stage = Stage::Initialize;
+            false
+        }
+        Stage::Initialize => {
+            while started.elapsed() < SLICE {
+                let Some((sub_app, label)) = app.world_mut().resource_mut::<Warmup>().pending.pop_front() else {
+                    app.world_mut().resource_mut::<Warmup>().stage = Stage::Main;
+                    return false;
+                };
+                initialize(app.sub_apps_mut(), sub_app, label);
+                app.world_mut().resource_mut::<Warmup>().initialized += 1;
+            }
+            false
+        }
+        Stage::Main => {
+            app.main_mut().run_default_schedule();
+            app.world_mut().resource_mut::<Warmup>().stage = Stage::Extract;
+            false
+        }
+        Stage::Extract => {
+            let SubApps { main, sub_apps } = app.sub_apps_mut();
+            for sub_app in sub_apps.values_mut() {
+                sub_app.extract(main.world_mut());
+            }
+            app.world_mut().resource_mut::<Warmup>().stage = Stage::Render;
+            false
+        }
+        Stage::Render => {
+            let SubApps { main, sub_apps } = app.sub_apps_mut();
+            for sub_app in sub_apps.values_mut() {
+                sub_app.update();
+            }
+            main.world_mut().clear_trackers();
+            app.world_mut().remove_resource::<Warmup>();
+            true
+        }
+    }
+}
+
+pub fn stage_name(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Collect => "warmupCollect",
+        Stage::Initialize => "warmupInitialize",
+        Stage::Main => "warmupMain",
+        Stage::Extract => "warmupExtract",
+        Stage::Render => "warmupRender",
+    }
+}
+
+fn labels_in(world: &World) -> Vec<InternedScheduleLabel> {
+    world.get_resource::<Schedules>().map(|schedules| schedules.iter().map(|(_, schedule)| schedule.label()).collect()).unwrap_or_default()
+}
+
+fn schedule_labels(app: &App) -> VecDeque<(Option<InternedAppLabel>, InternedScheduleLabel)> {
+    let mut pending: VecDeque<_> = labels_in(app.world()).into_iter().map(|label| (None, label)).collect();
+    for (app_label, sub_app) in &app.sub_apps().sub_apps {
+        pending.extend(labels_in(sub_app.world()).into_iter().map(|label| (Some(*app_label), label)));
+    }
+    pending
+}
+
+fn initialize_in(world: &mut World, label: InternedScheduleLabel) {
+    let _ = world.try_schedule_scope(label, |world, schedule| {
+        let _ = schedule.initialize(world);
+    });
+}
+
+fn initialize(sub_apps: &mut SubApps, sub_app: Option<InternedAppLabel>, label: InternedScheduleLabel) {
+    let SubApps { main, sub_apps } = sub_apps;
+    let Some(app_label) = sub_app else {
+        initialize_in(main.world_mut(), label);
+        return;
+    };
+    let Some(sub_app) = sub_apps.get_mut(&app_label) else { return };
+    if label != ExtractSchedule.intern() {
+        initialize_in(sub_app.world_mut(), label);
+        return;
+    }
+    let world = sub_app.world_mut();
+    world.insert_resource(MainWorld::default());
+    std::mem::swap(&mut **world.resource_mut::<MainWorld>(), main.world_mut());
+    initialize_in(world, label);
+    std::mem::swap(&mut **world.resource_mut::<MainWorld>(), main.world_mut());
+    world.remove_resource::<MainWorld>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::app::AppLabel;
+    use bevy::extract::{Extract, ExtractPlugin};
+    use bevy::ecs::schedule::SystemSet;
+
+    #[derive(AppLabel, Debug, Hash, PartialEq, Eq, Clone, Copy, Default)]
+    struct TestRenderApp;
+
+    #[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone, Default)]
+    struct TestRender;
+
+    #[derive(SystemSet, Debug, Hash, PartialEq, Eq, Clone)]
+    enum TestSets {
+        Extract,
+        Despawn,
+    }
+
+    #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+    struct Runs {
+        startup: u32,
+        update: u32,
+    }
+
+    #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+    struct RenderRuns {
+        extracted_update: u32,
+        extracts: u32,
+        renders: u32,
+    }
+
+    fn test_app() -> App {
+        let mut app = App::new();
+        app.init_resource::<Runs>()
+            .add_systems(Startup, |mut runs: ResMut<Runs>| runs.startup += 1)
+            .add_systems(Update, |mut runs: ResMut<Runs>| runs.update += 1)
+            .add_plugins(ExtractPlugin::<TestRenderApp>::new(|_, _| {}, || Schedule::new(TestRender), TestRender.intern(), TestSets::Extract.intern(), TestSets::Despawn.intern()));
+        let sub_app = app.get_sub_app_mut(TestRenderApp).unwrap();
+        sub_app.update_schedule = Some(TestRender.intern());
+        sub_app
+            .init_resource::<RenderRuns>()
+            .add_systems(ExtractSchedule, |runs: Extract<Res<Runs>>, mut render: ResMut<RenderRuns>| {
+                render.extracted_update = runs.update;
+                render.extracts += 1;
+            })
+            .add_systems(TestRender, |mut render: ResMut<RenderRuns>| render.renders += 1);
+        app.finish();
+        app.cleanup();
+        app
+    }
+
+    fn counts(app: &App) -> (Runs, RenderRuns) {
+        (*app.world().resource::<Runs>(), *app.get_sub_app(TestRenderApp).unwrap().world().resource::<RenderRuns>())
+    }
+
+    #[test]
+    fn the_warmup_frames_equal_one_update() {
+        let mut plain = test_app();
+        plain.update();
+        let mut warmed = test_app();
+        begin(&mut warmed);
+        let mut stages = Vec::new();
+        loop {
+            stages.push(warmed.world().resource::<Warmup>().stage);
+            if step(&mut warmed) {
+                break;
+            }
+            assert!(stages.len() < 64, "the warmup did not end");
+        }
+        assert_eq!(stages.first(), Some(&Stage::Collect));
+        assert_eq!(&stages[stages.len() - 3..], &[Stage::Main, Stage::Extract, Stage::Render]);
+        assert!(warmed.world().get_resource::<Warmup>().is_none());
+        assert_eq!(counts(&warmed), counts(&plain));
+        assert_eq!(counts(&warmed), (Runs { startup: 1, update: 1 }, RenderRuns { extracted_update: 1, extracts: 1, renders: 1 }));
+        plain.update();
+        warmed.update();
+        assert_eq!(counts(&warmed), counts(&plain));
+        assert_eq!(counts(&warmed).0, Runs { startup: 1, update: 2 });
+    }
+
+    #[test]
+    fn the_initialize_stage_builds_every_schedule_before_the_first_run() {
+        let mut app = test_app();
+        begin(&mut app);
+        while app.world().resource::<Warmup>().stage != Stage::Main {
+            step(&mut app);
+        }
+        let main_labels = labels_in(app.world()).len();
+        let render_labels = labels_in(app.get_sub_app(TestRenderApp).unwrap().world()).len();
+        assert_eq!(app.world().resource::<Warmup>().initialized, main_labels + render_labels);
+        assert!(app.get_sub_app(TestRenderApp).unwrap().world().get_resource::<MainWorld>().is_none());
+        assert_eq!(app.world().resource::<Runs>().startup, 0);
+    }
+}

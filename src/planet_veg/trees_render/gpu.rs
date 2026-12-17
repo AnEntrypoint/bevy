@@ -192,18 +192,22 @@ pub fn impostor_params_bytes(near_cutoff_m: f32) -> Vec<u8> {
 }
 
 fn capture_geometry(assets: &TreeAssets) -> (Vec<u8>, Vec<u8>, Vec<u32>) {
-    let (mut vertices, mut indices, mut index_counts) = (Vec::new(), Vec::new(), Vec::new());
+    let geometries: Vec<_> = assets.tiers.iter().map(|tiers| &tiers[0]).collect();
+    let vertex_count: usize = geometries.iter().map(|geometry| geometry.positions.len()).sum();
+    let index_total: usize = geometries.iter().map(|geometry| geometry.indices.len()).sum();
+    let mut vertices: Vec<f32> = Vec::with_capacity(vertex_count * 8);
+    let mut indices: Vec<u32> = Vec::with_capacity(index_total);
+    let mut index_counts = Vec::with_capacity(geometries.len());
     let mut base_vertex = 0u32;
-    for tiers in &assets.tiers {
-        let geometry = &tiers[0];
+    for geometry in geometries {
         for ((position, normal), uv) in geometry.positions.iter().zip(&geometry.normals).zip(&geometry.uvs) {
-            [position[0], position[1], position[2], normal[0], normal[1], normal[2], uv[0], uv[1]].iter().for_each(|value| vertices.extend_from_slice(&value.to_le_bytes()));
+            vertices.extend_from_slice(&[position[0], position[1], position[2], normal[0], normal[1], normal[2], uv[0], uv[1]]);
         }
         index_counts.push(geometry.indices.len() as u32);
-        geometry.indices.iter().for_each(|index| indices.extend_from_slice(&(index + base_vertex).to_le_bytes()));
+        indices.extend(geometry.indices.iter().map(|index| index + base_vertex));
         base_vertex += geometry.positions.len() as u32;
     }
-    (vertices, indices, index_counts)
+    (bytemuck::cast_slice(&vertices).to_vec(), bytemuck::cast_slice(&indices).to_vec(), index_counts)
 }
 
 fn cell_bytes(assets: &TreeAssets) -> Vec<u8> {

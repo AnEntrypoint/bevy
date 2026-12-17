@@ -46,6 +46,7 @@ avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "=0.3.106"
+wasm-bindgen-futures = "=0.4.79"
 web-sys = { version = "=0.3.106", features = ["Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "MessageChannel", "MessagePort", "UrlSearchParams", "Window", "console"] }
 getrandom = { version = "0.3", features = ["wasm_js"] }
 console_error_panic_hook = "0.1.7"
@@ -70,3 +71,4 @@ opt-level = 3
 [patch.crates-io]
 bevy_render = { path = "../vendor/bevy_render" }
 bevy_core_pipeline = { path = "../vendor/bevy_core_pipeline" }
+bevy_winit = { path = "../vendor/bevy_winit" }

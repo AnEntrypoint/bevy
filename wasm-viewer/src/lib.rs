@@ -29,6 +29,8 @@ use crate::planet_veg::tree::{CHUNK_M, GRID, place_tree_chunk};
 mod pipeline_budget;
 #[path = "../../src/render_stats.rs"]
 mod render_stats;
+#[path = "../../src/startup_warmup.rs"]
+mod startup_warmup;
 mod planet_lod;
 mod planet_veg;
 mod planet_water;
@@ -97,7 +99,7 @@ fn report_panics() {
 }
 
 #[wasm_bindgen]
-pub fn start() {
+pub async fn start() {
     report_panics();
     let inspector_enabled = js_sys::Reflect::get(
         &web_sys::window().expect("window"),
@@ -116,6 +118,7 @@ pub fn start() {
     crate::planet_lod::yield_slice::configure_pump(query_value("pump").as_deref() == Some("0"), budget_ms);
     crate::planet_lod::yield_slice::record_build("start", "call");
     let mut app = App::new();
+    next_frame().await;
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeDefaultPlugins"));
     install_pump_frame(&mut app);
     if inspector_enabled || query_value("inspector").is_some() {
@@ -123,65 +126,177 @@ pub fn start() {
     }
     app.insert_resource(crate::planet_lod::atlas::AtlasEnabled(atlas_flag_on())).insert_resource(VegBatchFlag(vegbatch_flag_on())).init_resource::<crate::planet_lod::atlas::InstanceTable>();
     publish_flags_at_start();
-    app.add_plugins(DefaultPlugins.set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() }).set(WindowPlugin {
-        primary_window: Some(Window {
-            title: "bevy-jayzee WebGPU WASM".to_string(),
-            canvas: Some("#bevy-canvas".to_string()),
-            fit_canvas_to_parent: true,
-            resolution: WindowResolution::new(960, 540),
+    let mut steps = default_plugin_steps(asset_root);
+    steps.push(Box::new(move |app: &mut App| {
+        app.add_plugins((
+            FrameTimeDiagnosticsPlugin::default(),
+            EntityCountDiagnosticsPlugin::default(),
+            RenderDiagnosticsPlugin,
+            RenderStatsPlugin,
+        ))
+        .insert_resource(ClearColor(Color::srgb(0.025, 0.04, 0.07)))
+        .insert_resource(ReadySent(false))
+        .add_plugins(pipeline_budget::PipelineBudgetPlugin)
+        .insert_resource(ModelRequest(model))
+        .insert_resource(ModelReported(false))
+        .insert_resource(Still(query_value("still").as_deref() == Some("1")))
+        .insert_resource(crate::planet_sky::light::TimeOfDayClock {
+            fraction: query_value("tod").and_then(|value| value.parse::<f64>().ok()).unwrap_or(crate::planet_sky::light::START_FRACTION),
+            paused: query_value("still").as_deref() == Some("1"),
             ..default()
-        }),
-        ..default()
-    })
-    .set(RenderPlugin {
-        render_creation: device_request(query_value("disable-bc").as_deref() == Some("1"), query_value("disable-astc").as_deref() == Some("1")),
-        ..default()
-    })
-    .add_before::<RenderPlugin>(crate::planet_lod::yield_slice::BuildMark("beforeRenderPlugin"))
-    .add_after::<RenderPlugin>(crate::planet_lod::yield_slice::BuildMark("afterRenderPlugin"))
-    .add_before::<AssetPlugin>(crate::planet_lod::yield_slice::BuildMark("beforeAssetPlugin"))
-    .disable::<bevy::app::PanicHandlerPlugin>())
-    .add_plugins((
-        FrameTimeDiagnosticsPlugin::default(),
-        EntityCountDiagnosticsPlugin::default(),
-        RenderDiagnosticsPlugin,
-        RenderStatsPlugin,
-    ))
-    .insert_resource(ClearColor(Color::srgb(0.025, 0.04, 0.07)))
-    .insert_resource(ReadySent(false))
-    .add_plugins(pipeline_budget::PipelineBudgetPlugin)
-    .insert_resource(ModelRequest(model))
-    .insert_resource(ModelReported(false))
-    .insert_resource(Still(query_value("still").as_deref() == Some("1")))
-    .insert_resource(crate::planet_sky::light::TimeOfDayClock {
-        fraction: query_value("tod").and_then(|value| value.parse::<f64>().ok()).unwrap_or(crate::planet_sky::light::START_FRACTION),
-        paused: query_value("still").as_deref() == Some("1"),
-        ..default()
-    })
-    .insert_resource(InspectorState { enabled: inspector_enabled, last_update: 0.0 })
-    .add_systems(Update, (spawn_model, orbit, spin, mark_ready, report_model, publish_diagnostics));
-    app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterDefaultPlugins"));
+        })
+        .insert_resource(InspectorState { enabled: inspector_enabled, last_update: 0.0 })
+        .add_systems(Update, (spawn_model, orbit, spin, mark_ready, report_model, publish_diagnostics));
+        app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterDefaultPlugins"));
+    }));
     if clear_only {
-        app.add_systems(Startup, spawn_clear_only);
+        steps.push(Box::new(|app: &mut App| {
+            app.add_systems(Startup, spawn_clear_only);
+        }));
     } else if planet {
-        add_planet(&mut app, pose);
+        steps.extend(planet_steps(pose));
     } else {
-        app.add_systems(Startup, setup);
+        steps.push(Box::new(|app: &mut App| {
+            app.add_systems(Startup, setup);
+        }));
     }
+    run_sliced(&mut app, steps).await;
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeRun"));
+    crate::startup_warmup::begin(&mut app);
+    app.insert_resource(bevy::winit::WinitStartupWarmup(warmup_step));
     app.run();
 }
 
+type BuildStep = Box<dyn FnOnce(&mut App)>;
+
+const BUILD_SLICE_MS: f64 = 50.0;
+
+async fn run_sliced(app: &mut App, steps: Vec<BuildStep>) {
+    let mut slice_start = js_sys::Date::now();
+    for step in steps {
+        step(app);
+        if js_sys::Date::now() - slice_start >= BUILD_SLICE_MS {
+            next_frame().await;
+            slice_start = js_sys::Date::now();
+        }
+    }
+    next_frame().await;
+}
+
+async fn next_frame() {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let _ = web_sys::window().expect("window").request_animation_frame(&resolve);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
+fn warmup_step(app: &mut App) -> bool {
+    if let Some(stage) = crate::startup_warmup::current_stage(app) {
+        crate::planet_lod::yield_slice::record_build(crate::startup_warmup::stage_name(stage), "warmup");
+    }
+    crate::startup_warmup::step(app)
+}
+
+fn default_plugin_steps(asset_root: &'static str) -> Vec<BuildStep> {
+    vec![
+        Box::new(move |app: &mut App| {
+            app.add_plugins(
+                DefaultPlugins
+                    .set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() })
+                    .set(WindowPlugin {
+                        primary_window: Some(Window {
+                            title: "bevy-jayzee WebGPU WASM".to_string(),
+                            canvas: Some("#bevy-canvas".to_string()),
+                            fit_canvas_to_parent: true,
+                            resolution: WindowResolution::new(960, 540),
+                            ..default()
+                        }),
+                        ..default()
+                    })
+                    .add_before::<AssetPlugin>(crate::planet_lod::yield_slice::BuildMark("beforeAssetPlugin"))
+                    .disable::<bevy::app::PanicHandlerPlugin>()
+                    .disable::<RenderPlugin>()
+                    .disable::<bevy::image::ImagePlugin>()
+                    .disable::<bevy::mesh::MeshPlugin>()
+                    .disable::<bevy::camera::CameraPlugin>()
+                    .disable::<bevy::light::LightPlugin>()
+                    .disable::<bevy::core_pipeline::CorePipelinePlugin>()
+                    .disable::<bevy::sprite::SpritePlugin>()
+                    .disable::<bevy::sprite_render::SpriteRenderPlugin>()
+                    .disable::<bevy::text::TextPlugin>()
+                    .disable::<bevy::ui::UiPlugin>()
+                    .disable::<bevy::ui_render::UiRenderPlugin>()
+                    .disable::<bevy::gltf::GltfPlugin>()
+                    .disable::<bevy::pbr::PbrPlugin>()
+                    .disable::<bevy::gizmos::GizmoPlugin>()
+                    .disable::<bevy::gizmos_render::GizmoRenderPlugin>()
+                    .disable::<bevy::state::app::StatesPlugin>(),
+            );
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins((
+                crate::planet_lod::yield_slice::BuildMark("beforeRenderPlugin"),
+                RenderPlugin {
+                    render_creation: device_request(query_value("disable-bc").as_deref() == Some("1"), query_value("disable-astc").as_deref() == Some("1")),
+                    ..default()
+                },
+                crate::planet_lod::yield_slice::BuildMark("afterRenderPlugin"),
+            ));
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins(bevy::image::ImagePlugin::default());
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins((bevy::mesh::MeshPlugin, bevy::camera::CameraPlugin, bevy::light::LightPlugin));
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins(bevy::core_pipeline::CorePipelinePlugin);
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins(bevy::sprite::SpritePlugin);
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins(bevy::sprite_render::SpriteRenderPlugin);
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins(bevy::text::TextPlugin);
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins(bevy::ui::UiPlugin::default());
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins(bevy::ui_render::UiRenderPlugin::default());
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins(bevy::gltf::GltfPlugin::default());
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins(bevy::pbr::PbrPlugin::default());
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins((bevy::gizmos::GizmoPlugin, bevy::gizmos_render::GizmoRenderPlugin, bevy::state::app::StatesPlugin));
+        }),
+    ]
+}
+
+fn planet_steps(pose: Option<Pose>) -> Vec<BuildStep> {
+    vec![
+        Box::new(|app: &mut App| {
+            app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforePhysics"));
+            app.add_plugins(
+                avian3d::prelude::PhysicsPlugins::default()
+                    .build()
+                    .disable::<avian3d::dynamics::rigid_body::body_size_metrics::BodySizeMetricsPlugin<avian3d::prelude::Collider>>()
+                    .add_after::<avian3d::prelude::BvhBroadPhasePlugin>(crate::planet_lod::yield_slice::BuildMark("afterBvh"))
+                    .add_after::<avian3d::prelude::ColliderBackendPlugin<avian3d::prelude::Collider>>(crate::planet_lod::yield_slice::BuildMark("afterColliderBackend")),
+            );
+        }),
+        Box::new(move |app: &mut App| add_planet(app, pose)),
+    ]
+}
+
 fn add_planet(app: &mut App, pose: Option<Pose>) {
-    app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforePhysics"));
-    app.add_plugins(
-        avian3d::prelude::PhysicsPlugins::default()
-            .build()
-            .disable::<avian3d::dynamics::rigid_body::body_size_metrics::BodySizeMetricsPlugin<avian3d::prelude::Collider>>()
-            .add_after::<avian3d::prelude::BvhBroadPhasePlugin>(crate::planet_lod::yield_slice::BuildMark("afterBvh"))
-            .add_after::<avian3d::prelude::ColliderBackendPlugin<avian3d::prelude::Collider>>(crate::planet_lod::yield_slice::BuildMark("afterColliderBackend")),
-    )
-        .insert_resource(Time::<Fixed>::from_hz(60.0))
+    app.insert_resource(Time::<Fixed>::from_hz(60.0))
         .insert_resource(GlobeWorld::default())
         .init_resource::<FrameUnsettled>()
         .add_systems(Startup, spawn_planet_camera);
