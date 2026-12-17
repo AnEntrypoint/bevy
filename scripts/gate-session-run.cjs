@@ -18,6 +18,15 @@ function session(projectDir) {
 let lastRaw = '';
 
 function exec(s, code, timeoutMs) {
+  for (let attempt = 1; ; attempt++) {
+    const result = execOnce(s, code, timeoutMs);
+    if (result !== 'RESULT_TIMEOUT' || attempt >= 3 || !/ensureConnection|PlaywrightExecutor|ECONNREFUSED|connection/i.test(lastRaw)) return result;
+    process.stderr.write('RETRY connection attempt ' + attempt + '\n');
+    sleepSync(5000);
+  }
+}
+
+function execOnce(s, code, timeoutMs) {
   const pageTimeout = timeoutMs ? ['--timeout', String(Math.max(1000, Number(timeoutMs) - 5000))] : [];
   const r = sh(['playwriter', '-s', s.id, ...pageTimeout, '-e', code], s.env, Number(timeoutMs || process.env.EXEC_TIMEOUT_MS || 60000));
   const out = (r.stdout || '') + (r.stderr || '');
@@ -32,14 +41,14 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 const INSPECTOR_TABS = ['Performance', 'GPU Passes', 'Frame Graph', 'Scene', 'Memory', 'Textures', 'Multiplayer', 'Log', 'Jobs', 'Terrain', 'Fields', 'World', 'ECS', 'Physics', 'Vibes', 'Parameters', 'Diagnostic'];
-const HOOK_WAIT_MS = 15000;
+const HOOK_WAIT_MS = 60000;
 function inspectorPage(args) {
   const tabs = args[0];
   const sink = args[1];
   const hookWaitMs = args[2];
   const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null;
   const text = (id) => document.getElementById(id)?.textContent ?? null;
-  const hasWindow = () => Boolean(window.__gpuCallsSnapshot && window.__gpuCallsSnapshot.frames > 0);
+  const hasWindow = () => Boolean(window.__gpuCallsSnapshot && window.__gpuCallsSnapshot.frames >= 60);
   const build = (waitedMs) => {
     const gc = window.__gpuCallsSnapshot ?? null;
     const veg = read('data-veg');
@@ -66,12 +75,8 @@ function inspectorPage(args) {
     const started = Date.now();
     while (!hasWindow() && Date.now() - started < hookWaitMs) await new Promise((r) => setTimeout(r, 100));
     const body = JSON.stringify(build(Date.now() - started));
-    try {
-      const reply = await fetch(sink, { method: 'POST', mode: 'no-cors', body });
-      return 'posted ' + body.length + ' ' + reply.type;
-    } catch (error) {
-      return 'post failed: ' + String(error && error.message || error);
-    }
+    window.__inspectorBody = body;
+    return 'stored ' + body.length;
   })();
 }
 function prepInspector(sinkUrl) {
@@ -86,8 +91,18 @@ function sinkEntry(fsModule, recordsPath) {
   }
   return null;
 }
+function fetchInspectorBody(fsModule, s, recordsPath, length) {
+  let body = '';
+  for (let at = 0; at < length; at += 4000) {
+    const chunk = exec(s, `return 'RESULT ' + JSON.stringify(window.__inspectorBody.slice(${at}, ${at + 4000}));`, 60000);
+    if (chunk === 'RESULT_TIMEOUT') return;
+    body += JSON.parse(chunk);
+  }
+  fsModule.writeFileSync(recordsPath, body + '\n');
+}
 function readInspector(fsModule, s, sinkUrl, recordsPath) {
   const sent = exec(s, prepInspector(sinkUrl), HOOK_WAIT_MS + 60000);
+  if (sent.startsWith('stored ')) fetchInspectorBody(fsModule, s, recordsPath, Number(sent.slice(7)));
   const exitText = String(lastRaw).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 400);
   const entry = sinkEntry(fsModule, recordsPath);
   if (entry) return { entry, sent };
@@ -158,6 +173,11 @@ return 'RESULT started';
     if (step % 6 === 0) process.stderr.write('UNSETTLED ' + name + ' ' + (Date.now() - started) + 'ms ' + exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-unsettled') : null; return v || 'none'; });`) + '\n');
   }
   exec(s, `await state.page.evaluate(() => { window.__idleTs = []; const f = t => { window.__idleTs.push(t); if (window.__idleTs.length < 200000) requestAnimationFrame(f); }; requestAnimationFrame(f); }); return 'RESULT collecting';`);
+  if (process.env.STABLE_SHOT === '1' && !fixedSeconds) {
+    const pre = settleProbe(s, Number(process.env.SETTLE_MAX_MS || 240000));
+    process.stderr.write('SETTLE-PRE ' + name + ' ' + JSON.stringify(pre) + '\n');
+    if (!pre.settled) return { name, error: 'UNSETTLED', unsettled: pre.unsettled };
+  }
   for (let i = 0; i < (fixedSeconds ? Math.ceil(fixedSeconds / 7.5) : (process.env.STABLE_SHOT === '1' ? 1 : 0)); i++) {
     exec(s, `await new Promise(r => setTimeout(r, 7500)); return 'RESULT waited';`);
     const sections = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-frame-sections') : null; return v || 'none'; });`);

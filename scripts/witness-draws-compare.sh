@@ -15,6 +15,9 @@ echo "COMPARE base_forest=$base_forest base_high=$base new=$new poses=$still_pos
 capture() {
   local arm=$1 sha=$2 poses=$3 query=$4 settle=$5
   local t0; t0=$(date +%s)
+  local waited=0
+  while [ "$(awk '{print int($1)}' /proc/loadavg)" -ge 8 ] && [ "$waited" -lt 300 ]; do sleep 10; waited=$((waited + 10)); done
+  echo "LOAD_WAIT $arm seconds=$waited load=$(cut -d' ' -f1 /proc/loadavg)" >> "$out/summary.txt"
   mkdir -p "$out/$arm"
   STABLE_SHOT=1 SETTLE_MAX_MS=$settle EXEC_TIMEOUT_MS=180000 POSE_DEADLINE_MS=$((settle + 60000)) BATCH_TIMEOUT=1000 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=40 timeout $((settle / 1000 + 300)) bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
   echo "CAPTURE $arm sha=$sha poses=$poses rc=$?" >> "$out/summary.txt"
