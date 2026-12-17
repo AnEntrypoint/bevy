@@ -60,8 +60,9 @@ for (const [name, gcWindow] of gc) {
   for (const [label, row] of Object.entries(calls.render)) {
     const indirect = row.indirect / frames;
     const drawsPerFrame = (row.calls - row.indirect) / frames;
-    const atlasPerFrame = gridIndices !== null && row.byCount ? (row.byCount[gridIndices] || 0) / frames : null;
-    console.log(label + ' | ' + drawsPerFrame.toFixed(2) + ' | ' + indirect.toFixed(2) + ' | ' + (atlasPerFrame === null ? 'unknown' : atlasPerFrame.toFixed(2)) + ' | -');
+    const atlasApplies = /main_opaque|cascade/.test(label);
+    const atlasPerFrame = atlasApplies && gridIndices !== null && row.byCount ? (row.byCount[gridIndices] || 0) / frames : null;
+    console.log(label + ' | ' + drawsPerFrame.toFixed(2) + ' | ' + indirect.toFixed(2) + ' | ' + (atlasApplies ? (atlasPerFrame === null ? 'unknown' : atlasPerFrame.toFixed(2)) : 'n/a') + ' | -');
   }
   for (const [label, row] of Object.entries(calls.compute || {})) {
     console.log(label + ' | - | ' + (row.indirect / frames).toFixed(2) + ' | - | ' + (row.calls / frames).toFixed(2));

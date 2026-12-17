@@ -865,7 +865,26 @@ static FRAME_INDEX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 static FRAME_START: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 static LAST_REAL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+static SCHED_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SCHED_TIMELINE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn timeline_mark(slot: usize, begin: bool) {
+    if slot == 0 && begin {
+        SCHED_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    let frame = SCHED_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+    if frame == 0 || frame > 3 {
+        return;
+    }
+    if let Ok(mut timeline) = SCHED_TIMELINE.lock() {
+        if timeline.len() < 64 {
+            timeline.push(format!("{{\"f\":{},\"ev\":\"{}{}\",\"t\":{:.0}}}", frame, SCHED_NAMES[slot], if begin { "+" } else { "-" }, js_sys::Date::now()));
+        }
+    }
+}
+
 fn sched_begin(slot: usize) {
+    timeline_mark(slot, true);
     if let Ok(mut begins) = SCHED_BEGIN.lock() {
         begins[slot] = Some(Instant::now());
     }
@@ -877,6 +896,7 @@ fn sched_begin(slot: usize) {
 }
 
 fn sched_end(slot: usize) {
+    timeline_mark(slot, false);
     if slot == 4 {
         if let Some(start) = FRAME_START.lock().ok().and_then(|mut start| start.take()) {
             LAST_REAL_MS.store((start.elapsed().as_secs_f64() * 1000.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
@@ -1006,7 +1026,9 @@ fn publish_planet_status(world: &mut World) {
         publish_status_attribute("data-planet-state", &planet_state_json(world, &reasons));
         publish_status_attribute("data-frame-update", &crate::frame_clock::update_and_count_report(60.0));
         publish_status_attribute("data-startup", &startup_report());
-        publish_status_attribute("data-startup-frames", &format!("[{}]", STARTUP_FRAMES.lock().map(|frames| frames.join(",")).unwrap_or_default()));
+        let startup_frames = STARTUP_FRAMES.lock().map(|frames| frames.join(",")).unwrap_or_default();
+        let timeline = SCHED_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default();
+        publish_status_attribute("data-startup-frames", &format!("[{}]", [startup_frames, timeline].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",")));
         publish_status_attribute("data-sched", &sched_report(60.0));
         publish_status_attribute("data-veg", &veg_entries_report(world));
         publish_status_attribute("data-instanced", &instanced_report(world));
