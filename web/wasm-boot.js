@@ -1,7 +1,8 @@
 window.__rafCalls = [];
 const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window);
+let bevyFrameSerial = 0;
 window.requestAnimationFrame = (callback) => nativeRequestAnimationFrame((time) => {
-  const startMs = Date.now();
+  bevyFrameSerial += 1;
   const startPerf = performance.now();
   const frame = { lag: startPerf - time, cpu: 0, done: null };
   try {
@@ -10,9 +11,12 @@ window.requestAnimationFrame = (callback) => nativeRequestAnimationFrame((time) 
     frame.cpu = performance.now() - startPerf;
     window.__frameTiming.push(frame);
     if (window.__frameTiming.length > 240) window.__frameTiming.shift();
+    if (afterBevyFrame) afterBevyFrame();
     if (window.__gpuDevice) window.__gpuDevice.queue.onSubmittedWorkDone().then(() => { frame.done = performance.now() - startPerf; });
-    const endMs = Date.now();
-    if (endMs - startMs > 20 && window.__rafCalls.length < 16) window.__rafCalls.push({ startMs, endMs });
+    if (frame.cpu > 20 && window.__rafCalls.length < 16) {
+      const startMs = performance.timeOrigin + startPerf;
+      window.__rafCalls.push({ startMs: Math.round(startMs), endMs: Math.round(startMs + frame.cpu) });
+    }
   }
 });
 const rafLog = { frames: 0, gaps: [], last: null, samples: [] };
@@ -53,9 +57,9 @@ const rafTick = (time) => {
     if (gap > 40 && rafLog.gaps.length < 64) rafLog.gaps.push({ at: rafLog.last, gapMs: gap });
   }
   rafLog.last = epoch;
-  requestAnimationFrame(rafTick);
+  nativeRequestAnimationFrame(rafTick);
 };
-requestAnimationFrame(rafTick);
+nativeRequestAnimationFrame(rafTick);
 const gcLog = { gc: 0, gcMs: 0, lastGc: null, longTasks: 0, longTaskMs: 0, longTaskStarts: [] };
 window.__gcLog = gcLog;
 for (const type of ['gc', 'longtask']) {
@@ -213,17 +217,12 @@ const attributeSlowCalls = (owner, proto) => {
     } });
   }
 };
-if (typeof GPUDevice !== 'undefined') {
-  attributeSlowCalls('GPUDevice', GPUDevice.prototype);
-  attributeSlowCalls('GPUQueue', GPUQueue.prototype);
-  attributeSlowCalls('GPUCommandEncoder', GPUCommandEncoder.prototype);
-  attributeSlowCalls('GPURenderPassEncoder', GPURenderPassEncoder.prototype);
-  attributeSlowCalls('GPUComputePassEncoder', GPUComputePassEncoder.prototype);
-  attributeSlowCalls('GPUBuffer', GPUBuffer.prototype);
-  attributeSlowCalls('GPUTexture', GPUTexture.prototype);
-  attributeSlowCalls('GPUAdapter', GPUAdapter.prototype);
-}
-if (typeof GPUCanvasContext !== 'undefined') attributeSlowCalls('GPUCanvasContext', GPUCanvasContext.prototype);
+const installSlowCallAttribution = () => {
+  if (typeof GPUDevice === 'undefined') return;
+  for (const owner of ['GPUDevice', 'GPUQueue', 'GPUCommandEncoder', 'GPURenderPassEncoder', 'GPUComputePassEncoder', 'GPUBuffer', 'GPUTexture', 'GPUAdapter', 'GPUCanvasContext']) {
+    if (typeof window[owner] !== 'undefined') attributeSlowCalls(owner, window[owner].prototype);
+  }
+};
 if (typeof GPUQueue !== 'undefined') {
   const submit = GPUQueue.prototype.submit;
   GPUQueue.prototype.submit = function (...args) {
@@ -247,29 +246,70 @@ if (typeof GPUAdapter !== 'undefined' && GPUAdapter.prototype.requestDevice) {
   };
 }
 const TIMING_SLOTS = 128;
+const TIMING_POOL = 16;
+const SAMPLE_EVERY_FRAMES = 30;
+const SAMPLE_EVERY_MS = 400;
 const timingByEncoder = new WeakMap();
 const timestampsOn = () => Boolean(window.__gpuDevice && window.__gpuDevice.features && window.__gpuDevice.features.has('timestamp-query'));
-const pendingTimingReads = [];
+let afterBevyFrame = null;
 window.__installGpuHooks = () => {
   if (window.__gpuHooksInstalled || typeof GPURenderPassEncoder === 'undefined' || typeof GPUCommandEncoder === 'undefined') return;
   window.__gpuHooksInstalled = true;
-  const current = { render: {}, compute: {}, gpuMs: {} };
+  installSlowCallAttribution();
+  const current = { render: {}, compute: {}, gpuMs: {}, gpuSampled: 0 };
   const empty = () => ({ calls: 0, indirect: 0, instances: 0, triangles: 0 });
   const row = (table, label) => table[label] || (table[label] = empty());
   const labelOf = (desc) => (desc && desc.label) || 'unlabeled';
-  const timingFor = (encoder) => {
-    let timing = timingByEncoder.get(encoder);
-    if (!timing) { timing = { spans: [], querySet: null }; timingByEncoder.set(encoder, timing); }
-    return timing;
+  const pool = { device: null, free: [], made: 0 };
+  const acquireSlot = (device) => {
+    if (pool.device !== device) {
+      for (const slot of pool.free) { slot.querySet.destroy(); slot.resolve.destroy(); slot.read.destroy(); }
+      pool.free = [];
+      pool.made = 0;
+      pool.device = device;
+    }
+    if (pool.free.length) return pool.free.pop();
+    if (pool.made >= TIMING_POOL) return null;
+    pool.made += 1;
+    const bytes = TIMING_SLOTS * 8;
+    return {
+      device,
+      querySet: device.createQuerySet({ type: 'timestamp', count: TIMING_SLOTS }),
+      resolve: device.createBuffer({ size: bytes, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC }),
+      read: device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ }),
+    };
+  };
+  const releaseSlot = (slot) => {
+    if (slot.device === pool.device) pool.free.push(slot);
+    else { slot.querySet.destroy(); slot.resolve.destroy(); slot.read.destroy(); }
+  };
+  const sampling = { serial: -1, sample: null, lastSerial: -Infinity, lastAt: -Infinity };
+  const sampleForFrame = () => {
+    if (sampling.serial !== bevyFrameSerial) {
+      sampling.serial = bevyFrameSerial;
+      const now = performance.now();
+      const due = bevyFrameSerial - sampling.lastSerial >= SAMPLE_EVERY_FRAMES || now - sampling.lastAt >= SAMPLE_EVERY_MS;
+      sampling.sample = due ? { serial: bevyFrameSerial, reads: [], open: new Set(), failed: false, closed: false } : null;
+      if (due) { sampling.lastSerial = bevyFrameSerial; sampling.lastAt = now; }
+    }
+    return sampling.sample;
   };
   const withTimestamps = (encoder, desc) => {
     if (!timestampsOn() || (desc && desc.timestampWrites)) return desc;
-    const timing = timingFor(encoder);
+    const sample = sampleForFrame();
+    if (!sample || sample.failed || sample.closed) return desc;
+    let timing = timingByEncoder.get(encoder);
+    if (!timing) {
+      const slot = acquireSlot(window.__gpuDevice);
+      if (!slot) { sample.failed = true; return desc; }
+      timing = { spans: [], slot, sample };
+      timingByEncoder.set(encoder, timing);
+      sample.open.add(timing);
+    }
     const begin = timing.spans.length * 2;
-    if (begin + 2 > TIMING_SLOTS) return desc;
-    if (!timing.querySet) timing.querySet = window.__gpuDevice.createQuerySet({ type: 'timestamp', count: TIMING_SLOTS });
+    if (begin + 2 > TIMING_SLOTS) { sample.failed = true; return desc; }
     timing.spans.push({ label: labelOf(desc), begin, end: begin + 1 });
-    return { ...(desc || {}), timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: begin, endOfPassWriteIndex: begin + 1 } };
+    return { ...(desc || {}), timestampWrites: { querySet: timing.slot.querySet, beginningOfPassWriteIndex: begin, endOfPassWriteIndex: begin + 1 } };
   };
   const beginRender = GPUCommandEncoder.prototype.beginRenderPass;
   GPUCommandEncoder.prototype.beginRenderPass = function (desc) {
@@ -286,17 +326,55 @@ window.__installGpuHooks = () => {
   const finish = GPUCommandEncoder.prototype.finish;
   GPUCommandEncoder.prototype.finish = function (...args) {
     const timing = timingByEncoder.get(this);
-    if (timing && timing.spans.length && timing.querySet && window.__gpuDevice) {
-      const device = window.__gpuDevice;
+    if (timing) {
+      timingByEncoder.delete(this);
+      const { slot, sample } = timing;
+      sample.open.delete(timing);
       const count = timing.spans.length * 2;
-      const bytes = count * 8;
-      const resolve = device.createBuffer({ size: bytes, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
-      const read = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-      this.resolveQuerySet(timing.querySet, 0, count, resolve, 0);
-      this.copyBufferToBuffer(resolve, 0, read, 0, bytes);
-      pendingTimingReads.push({ read, device, spans: timing.spans });
+      this.resolveQuerySet(slot.querySet, 0, count, slot.resolve, 0);
+      this.copyBufferToBuffer(slot.resolve, 0, slot.read, 0, count * 8);
+      if (sample.closed) {
+        const done = slot.device.queue.onSubmittedWorkDone();
+        done.then(() => releaseSlot(slot), () => releaseSlot(slot));
+      } else {
+        sample.reads.push(timing);
+      }
     }
     return finish.apply(this, args);
+  };
+  afterBevyFrame = () => {
+    const sample = sampling.sample;
+    if (!sample || sample.closed || sample.serial !== bevyFrameSerial) return;
+    sample.closed = true;
+    if (sample.open.size) sample.failed = true;
+    for (const timing of sample.open) timing.slot.device.queue.onSubmittedWorkDone().then(() => releaseSlot(timing.slot), () => releaseSlot(timing.slot));
+    sample.open.clear();
+    if (!sample.reads.length) return;
+    const device = sample.reads[0].slot.device;
+    device.queue.onSubmittedWorkDone()
+      .then(() => Promise.all(sample.reads.map((timing) => timing.slot.read.mapAsync(GPUMapMode.READ, 0, timing.spans.length * 16))))
+      .then(() => {
+        const frameMs = {};
+        for (const timing of sample.reads) {
+          const values = new BigInt64Array(timing.slot.read.getMappedRange(0, timing.spans.length * 16));
+          for (const span of timing.spans) {
+            const ms = Number(values[span.end] - values[span.begin]) / 1e6;
+            if (ms >= 0) frameMs[span.label] = (frameMs[span.label] || 0) + ms;
+          }
+          timing.slot.read.unmap();
+        }
+        if (!sample.failed) {
+          for (const [label, ms] of Object.entries(frameMs)) current.gpuMs[label] = (current.gpuMs[label] || 0) + ms;
+          current.gpuSampled += 1;
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        for (const timing of sample.reads) {
+          if (timing.slot.read.mapState === 'mapped') timing.slot.read.unmap();
+          releaseSlot(timing.slot);
+        }
+      });
   };
   const hook = (proto, name, record) => {
     const original = proto[name];
@@ -330,33 +408,22 @@ window.__installGpuHooks = () => {
     r.calls += 1;
     r.indirect += 1;
   });
-  setInterval(() => {
-    for (const entry of pendingTimingReads) {
-      if (entry.started) continue;
-      entry.started = true;
-      entry.device.queue.onSubmittedWorkDone()
-        .then(() => entry.read.mapAsync(GPUMapMode.READ))
-        .then(() => {
-          const values = new BigInt64Array(entry.read.getMappedRange().slice(0));
-          entry.read.unmap();
-          for (const span of entry.spans) {
-            const ms = Number(values[span.end] - values[span.begin]) / 1e6;
-            if (ms >= 0) current.gpuMs[span.label] = (current.gpuMs[span.label] || 0) + ms;
-          }
-          entry.done = true;
-        })
-        .catch(() => { entry.done = true; });
-    }
-    for (let i = pendingTimingReads.length - 1; i >= 0; i -= 1) if (pendingTimingReads[i].done) pendingTimingReads.splice(i, 1);
-  }, 50);
   let framesAtStart = rafLog.frames;
+  let lastGpuMsPerFrame = {};
   setInterval(() => {
     const frames = rafLog.frames - framesAtStart;
     framesAtStart = rafLog.frames;
-    window.__gpuCallsSnapshot = { frames, render: current.render, compute: current.compute, gpuMs: current.gpuMs, gpuTimingEnabled: timestampsOn() };
+    if (current.gpuSampled > 0) {
+      lastGpuMsPerFrame = {};
+      for (const [label, ms] of Object.entries(current.gpuMs)) lastGpuMsPerFrame[label] = ms / current.gpuSampled;
+    }
+    const gpuMs = {};
+    for (const [label, ms] of Object.entries(lastGpuMsPerFrame)) gpuMs[label] = ms * frames;
+    window.__gpuCallsSnapshot = { frames, render: current.render, compute: current.compute, gpuMs, gpuSampledFrames: current.gpuSampled, gpuTimingEnabled: timestampsOn() };
     current.render = {};
     current.compute = {};
     current.gpuMs = {};
+    current.gpuSampled = 0;
   }, 1000);
 };
 const bootQuery = new URLSearchParams(location.search);

@@ -1,6 +1,11 @@
 const tabs = ['Performance','GPU Passes','Frame Graph','Scene','Memory','Textures','Multiplayer','Log','Jobs','Terrain','Fields','World','ECS','Physics','Vibes','Parameters','Diagnostic'];
 const colors = ['var(--flag-green-text)','var(--flag-gold-text)','var(--flag-blue-text)','var(--ui-text)','var(--ui-muted)','var(--flag-green-text)','var(--flag-gold-text)'];
-const q = (id) => document.getElementById(id);
+const elementCache = new Map();
+const q = (id) => { let found = elementCache.get(id); if (!found) { found = document.getElementById(id); if (found) elementCache.set(id, found); } return found; };
+const written = new WeakMap();
+const setHtml = (node, html) => { if (written.get(node) !== html) { written.set(node, html); node.innerHTML = html; } };
+const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+const statusEl = () => q('app-status');
 const root = q('render-inspector');
 const query = new URLSearchParams(location.search);
 let open = query.get('inspector') === '1' || query.has('inspector');
@@ -18,7 +23,7 @@ const TIME = { hook: 'GPU call hooks, 1 s average', frame: 'render-world frame, 
 const fmt = (v) => Number.isInteger(v) ? String(v) : Number(v).toFixed(Math.abs(v) > 100 ? 0 : 2);
 const mibOf = (bytes) => bytes == null ? 'unsupported' : `${(bytes / 1048576).toFixed(1)} MiB`;
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const attr = (name) => { try { return JSON.parse(document.getElementById('app-status')?.getAttribute(name) ?? 'null'); } catch (_) { return null; } };
+const attr = (name) => { try { return JSON.parse(statusEl()?.getAttribute(name) ?? 'null'); } catch (_) { return null; } };
 const perFrame = (value, frames) => (value / frames).toFixed(2);
 function gpuTotals(gc) {
   const empty = () => ({ calls: 0, indirect: 0, instances: 0, triangles: 0 });
@@ -65,21 +70,21 @@ function cell(m) {
 function strip(snapshot) {
   const fresh = sampleSerial !== pushedSerial;
   pushedSerial = sampleSerial;
-  q('inspector-strip').innerHTML = shown(snapshot, 'strip').map((m, i) => {
+  setHtml(q('inspector-strip'), shown(snapshot, 'strip').map((m, i) => {
     const value = Number.isFinite(m.value) ? m.value : null;
     if (fresh) timeline[m.name] = [...(timeline[m.name] || []), value].slice(-48);
     const series = timeline[m.name] || [];
     return `<span class="bucket" data-metric="${esc(m.name)}" title="${esc(m.source)}"><b>${esc(m.name)}</b> ${cell(m)} ${sparkline(series, colors[i % colors.length])}</span>`;
-  }).join('');
+  }).join(''));
 }
 function metrics(snapshot) {
-  q('inspector-metrics').innerHTML = shown(snapshot, 'metric').map(m => `<div class="metric" data-metric="${esc(m.name)}" title="${esc(m.source)}"><b>${cell(m)}</b><small>${esc(m.name)}</small></div>`).join('');
+  setHtml(q('inspector-metrics'), shown(snapshot, 'metric').map(m => `<div class="metric" data-metric="${esc(m.name)}" title="${esc(m.source)}"><b>${cell(m)}</b><small>${esc(m.name)}</small></div>`).join(''));
 }
 function bars(snapshot) {
-  q('inspector-bars').innerHTML = shown(snapshot, 'bar').map(m => {
+  setHtml(q('inspector-bars'), shown(snapshot, 'bar').map(m => {
     const width = Number.isFinite(m.value) && m.max > 0 ? Math.min(100, m.value / m.max * 100) : 0;
     return `<div data-bar="${esc(m.name)}" title="${esc(m.source)}"><span>${esc(m.name)}</span><span class="bar"><i style="width:${width}%"></i></span><span>${cell(m)}</span></div>`;
-  }).join('');
+  }).join(''));
 }
 function applyGpuCalls(snapshot) {
   const shownList = snapshot.shown || (snapshot.shown = []);
@@ -128,24 +133,28 @@ function applyGpuCalls(snapshot) {
   snapshot.gpuTotals = { frames, draws: (t.main.calls + t.veg.calls) / frames, shadowDraws: t.shadow.calls / frames, dispatches: t.compute.calls / frames, triangles: vt === null ? null : t.main.triangles / frames + vt, cascades: t.cascades.size };
 }
 function panel(snapshot) {
+  const lazy = (make) => { let done = false, value; return () => { if (!done) { value = make(); done = true; } return value; }; };
   const renderRows = snapshot.renderDiagnostics || [];
   const ecs = snapshot.ecs || {}, assets = snapshot.assets || {}, memory = snapshot.memory || {}, gpu = snapshot.gpu || {};
-  const planet = attr('data-planet-state');
-  const sections = attr('data-frame-sections');
-  const frameRender = attr('data-frame-render');
-  const atlas = attr('data-atlas-cull');
+  const planetOf = lazy(() => attr('data-planet-state'));
+  const sectionsOf = lazy(() => attr('data-frame-sections'));
+  const frameRenderOf = lazy(() => attr('data-frame-render'));
+  const atlasOf = lazy(() => attr('data-atlas-cull'));
   const waiting = 'waiting for the first window (60 frames)';
-  const features = Array.isArray(window.__adapterFeatures) ? window.__adapterFeatures : null;
-  const innerPasses = features ? features.includes('timestamp-query-inside-passes') : null;
-  const gpuNote = renderRows.length
-    ? renderRows.map(x => `${x.path}: ${fmt(x.value)} ms`).join('\n')
-    : innerPasses === false
-      ? 'unsupported: this adapter lacks timestamp-query-inside-passes, which Bevy RenderDiagnosticsPlugin needs for pass spans'
-      : `unsupported: ${gpu.reason || 'no elapsed_gpu spans recorded'}`;
-  const renderTab = frameRender ? Object.entries(frameRender).map(([name, v]) => `${name}: avg ${fmt(v.avg)} ms, max ${fmt(v.max)} ms`).join('\n') : waiting;
-  const gpuTotals2 = snapshot.gpuTotals;
-  const gpuPasses = [gpuNote, '', 'CPU timings per window (ms, render schedule; not GPU time):', renderTab, '', 'GPU calls per frame (hooks, 1 s average):', snapshot.gpuPassText || 'unknown'].join('\n');
-  const frameGraph = (() => {
+  const gpuPasses = () => {
+    const frameRender = frameRenderOf();
+    const features = Array.isArray(window.__adapterFeatures) ? window.__adapterFeatures : null;
+    const innerPasses = features ? features.includes('timestamp-query-inside-passes') : null;
+    const gpuNote = renderRows.length
+      ? renderRows.map(x => `${x.path}: ${fmt(x.value)} ms`).join('\n')
+      : innerPasses === false
+        ? 'unsupported: this adapter lacks timestamp-query-inside-passes, which Bevy RenderDiagnosticsPlugin needs for pass spans'
+        : `unsupported: ${gpu.reason || 'no elapsed_gpu spans recorded'}`;
+    const renderTab = frameRender ? Object.entries(frameRender).map(([name, v]) => `${name}: avg ${fmt(v.avg)} ms, max ${fmt(v.max)} ms`).join('\n') : waiting;
+    return [gpuNote, '', 'CPU timings per window (ms, render schedule; not GPU time):', renderTab, '', 'GPU calls per frame (hooks, 1 s average):', snapshot.gpuPassText || 'unknown'].join('\n');
+  };
+  const frameGraph = () => {
+    const sections = sectionsOf(), frameRender = frameRenderOf(), planet = planetOf();
     if (!sections || !frameRender) return waiting;
     const lines = Object.entries(sections).map(([name, ms]) => NOT_MEASURED.has(name) ? `${name}: not measured in the wasm viewer (native bench only)` : `${name}: ${fmt(ms)} ms (${TIME.window})`);
     lines.push(...Object.entries(frameRender).map(([name, v]) => `${name}: avg ${fmt(v.avg)} ms, max ${fmt(v.max)} ms (${TIME.frame})`));
@@ -157,59 +166,69 @@ function panel(snapshot) {
     lines.push(g ? `shadow draws (${TIME.hook}): ${fmt(g.shadowDraws)}` : `shadow draws (${TIME.hook}): unknown`);
     if (planet) lines.push(`shadow passes (ViewLightEntities, ${TIME.frame}): ${planet.render.shadowPasses}`);
     return lines.join('\n');
-  })();
-  const drawnMain = atlas && atlas.hasView && atlas.gridIndices ? atlas.visible * atlas.gridIndices / 3 : null;
-  const cascadeCounts = atlas && atlas.gridIndices ? (Array.isArray(atlas.cascadeVisible) ? atlas.cascadeVisible : atlas.hasView && !('cascadeVisible' in atlas) ? [atlas.total, atlas.total] : null) : null;
-  const drawnCascade = cascadeCounts ? cascadeCounts.map(n => Math.round(n * atlas.gridIndices / 3)) : null;
-  const cascades = snapshot.gpuTotals ? snapshot.gpuTotals.cascades : null;
-  const terrain = !planet ? waiting : [
-    `live patches=${planet.lod.livePatches} highest level=${planet.lod.highestLevel}`,
-    `drawn triangles, main view (${TIME.atlas}): ${drawnMain === null ? 'unknown' : Math.round(drawnMain)}`,
-    `drawn triangles per shadow cascade (${TIME.atlas}): ${drawnCascade === null ? 'unknown' : drawnCascade[0] === drawnCascade[1] ? drawnCascade[0] : `${drawnCascade[0]} to ${drawnCascade[1]}`}, cascades: ${cascades === null ? 'unknown' : cascades}`,
-    `resident triangles of live patches (not drawn): ${planet.lod.triangles}`,
-    `resident vertices of live patches (not drawn): ${planet.lod.vertices}`,
-    `vegetation resident chunks (grass,rock,tree): ${planet.veg.residentChunks.join(', ')} refused=${planet.veg.refusedChunks}`,
-    `settled: ${planet.unsettled.length === 0 ? 'yes' : 'no, waiting on ' + planet.unsettled.join(', ')}`
-  ].join('\n');
-  const jobs = !planet ? waiting : [
-    `LOD tasks in flight: ${planet.lod.tasksInFlight}`,
-    `LOD waiting on climate: ${planet.lod.waitingOnClimate}`,
-    `LOD spawned this frame: ${planet.lod.spawnedThisFrame} (max ${planet.lod.maxSpawnedInFrame} since start)`,
-    `vegetation tasks in flight: ${planet.veg.tasksInFlight}`,
-    `vegetation queued chunks (grass,rock,tree): ${planet.veg.queuedChunks.join(', ')}`,
-    `vegetation ring work: ${planet.veg.ringWork}`,
-    `stillness budget scale: ${planet.budgetScale}`
-  ].join('\n');
-  const gpuMem = planet && planet.gpu;
+  };
+  const terrain = () => {
+    const planet = planetOf(), atlas = atlasOf();
+    const drawnMain = atlas && atlas.hasView && atlas.gridIndices ? atlas.visible * atlas.gridIndices / 3 : null;
+    const cascadeCounts = atlas && atlas.gridIndices ? (Array.isArray(atlas.cascadeVisible) ? atlas.cascadeVisible : atlas.hasView && !('cascadeVisible' in atlas) ? [atlas.total, atlas.total] : null) : null;
+    const drawnCascade = cascadeCounts ? cascadeCounts.map(n => Math.round(n * atlas.gridIndices / 3)) : null;
+    const cascades = snapshot.gpuTotals ? snapshot.gpuTotals.cascades : null;
+    return !planet ? waiting : [
+      `live patches=${planet.lod.livePatches} highest level=${planet.lod.highestLevel}`,
+      `drawn triangles, main view (${TIME.atlas}): ${drawnMain === null ? 'unknown' : Math.round(drawnMain)}`,
+      `drawn triangles per shadow cascade (${TIME.atlas}): ${drawnCascade === null ? 'unknown' : drawnCascade[0] === drawnCascade[1] ? drawnCascade[0] : `${drawnCascade[0]} to ${drawnCascade[1]}`}, cascades: ${cascades === null ? 'unknown' : cascades}`,
+      `resident triangles of live patches (not drawn): ${planet.lod.triangles}`,
+      `resident vertices of live patches (not drawn): ${planet.lod.vertices}`,
+      `vegetation resident chunks (grass,rock,tree): ${planet.veg.residentChunks.join(', ')} refused=${planet.veg.refusedChunks}`,
+      `settled: ${planet.unsettled.length === 0 ? 'yes' : 'no, waiting on ' + planet.unsettled.join(', ')}`
+    ].join('\n');
+  };
+  const jobs = () => {
+    const planet = planetOf();
+    return !planet ? waiting : [
+      `LOD tasks in flight: ${planet.lod.tasksInFlight}`,
+      `LOD waiting on climate: ${planet.lod.waitingOnClimate}`,
+      `LOD spawned this frame: ${planet.lod.spawnedThisFrame} (max ${planet.lod.maxSpawnedInFrame} since start)`,
+      `vegetation tasks in flight: ${planet.veg.tasksInFlight}`,
+      `vegetation queued chunks (grass,rock,tree): ${planet.veg.queuedChunks.join(', ')}`,
+      `vegetation ring work: ${planet.veg.ringWork}`,
+      `stillness budget scale: ${planet.budgetScale}`
+    ].join('\n');
+  };
   const cumulative = (bytes, count) => `${(bytes / 1048576).toFixed(1)} MiB allocated in ${count} allocations since start (cumulative; frees not subtracted)`;
+  const gpuMem = () => { const planet = planetOf(); return planet && planet.gpu; };
   const tabData = {
     'GPU Passes': gpuPasses,
     'Frame Graph': frameGraph,
-    Scene: `cameras=${ecs.cameras} directional lights=${ecs.lights} proxy mesh entities=${ecs.meshEntities} sprites=${ecs.sprites} uiNodes=${ecs.uiNodes}`,
-    Memory: [`wasm linear memory (high-water, never shrinks)=${mibOf(memory.wasmBytes)}`, `JS heap=${mibOf(memory.jsHeapBytes)}${memory.jsHeapBytes == null ? ' (performance.memory is Chromium-only; excludes GPU)' : ' (excludes GPU)'}`, `GPU buffers: ${gpuMem ? cumulative(gpuMem.bufferBytes, gpuMem.bufferCount) : waiting}`].join('\n'),
-    Textures: [`CPU asset handles (Assets<Image>)=${assets.images}`, `CPU image bytes (Image.data; 0 for images dropped after upload)=${mibOf(assets.imageBytes)}`, 'device textures: unknown (Bevy publishes no device texture count; atlas rows and impostor captures are not enumerated)', `GPU texture memory: ${gpuMem ? cumulative(gpuMem.textureBytes, gpuMem.textureCount) : waiting}`].join('\n'),
-    Multiplayer: 'unsupported: wasm viewer intentionally excludes Lightyear networking',
-    Log: 'Bevy LogDiagnosticsPlugin is enabled; see browser console for diagnostic logs',
+    Scene: () => `cameras=${ecs.cameras} directional lights=${ecs.lights} proxy mesh entities=${ecs.meshEntities} sprites=${ecs.sprites} uiNodes=${ecs.uiNodes}`,
+    Memory: () => { const mem = gpuMem(); return [`wasm linear memory (high-water, never shrinks)=${mibOf(memory.wasmBytes)}`, `JS heap=${mibOf(memory.jsHeapBytes)}${memory.jsHeapBytes == null ? ' (performance.memory is Chromium-only; excludes GPU)' : ' (excludes GPU)'}`, `GPU buffers: ${mem ? cumulative(mem.bufferBytes, mem.bufferCount) : waiting}`].join('\n'); },
+    Textures: () => { const mem = gpuMem(); return [`CPU asset handles (Assets<Image>)=${assets.images}`, `CPU image bytes (Image.data; 0 for images dropped after upload)=${mibOf(assets.imageBytes)}`, 'device textures: unknown (Bevy publishes no device texture count; atlas rows and impostor captures are not enumerated)', `GPU texture memory: ${mem ? cumulative(mem.textureBytes, mem.textureCount) : waiting}`].join('\n'); },
+    Multiplayer: () => 'unsupported: wasm viewer intentionally excludes Lightyear networking',
+    Log: () => 'Bevy LogDiagnosticsPlugin is enabled; see browser console for diagnostic logs',
     Jobs: jobs,
     Terrain: terrain,
-    Fields: 'unsupported: no field diagnostics registered',
-    World: planet ? `floating origin=${planet.origin.map(fmt).join(', ')}\ntick rate (configured timestep)=${fmt(planet.tickHz)} Hz` : waiting,
-    ECS: JSON.stringify(ecs),
-    Physics: 'Avian PhysicsPlugins are added in the wasm viewer (lib.rs add_planet). No body, contact or step counters are published, so this tab shows no physics figures.',
-    Vibes: 'native-only: feature state (src/features.rs) is not linked into the wasm viewer.',
-    Parameters: JSON.stringify({source: snapshot.source, plugins: snapshot.plugins, adapter: navigator.gpu ? 'WebGPU detected' : 'unsupported: navigator.gpu is absent'}),
+    Fields: () => 'unsupported: no field diagnostics registered',
+    World: () => { const planet = planetOf(); return planet ? `floating origin=${planet.origin.map(fmt).join(', ')}\ntick rate (configured timestep)=${fmt(planet.tickHz)} Hz` : waiting; },
+    ECS: () => JSON.stringify(ecs),
+    Physics: () => 'Avian PhysicsPlugins are added in the wasm viewer (lib.rs add_planet). No body, contact or step counters are published, so this tab shows no physics figures.',
+    Vibes: () => 'native-only: feature state (src/features.rs) is not linked into the wasm viewer.',
+    Parameters: () => JSON.stringify({source: snapshot.source, plugins: snapshot.plugins, adapter: navigator.gpu ? 'WebGPU detected' : 'unsupported: navigator.gpu is absent'}),
   };
-  q('inspector-tab-title').textContent = activeTab;
-  q('inspector-note').textContent = tabData[activeTab] || `Bevy DiagnosticsStore snapshot ${snapshot.time ?? 'unsupported'}`;
-  q('inspector-json').textContent = JSON.stringify(snapshot.diagnostics || [], null, 2);
-  q('inspector-source').textContent = `Source: ${snapshot.source || 'unsupported'} • Plugins: ${(snapshot.plugins || []).join(', ')} • Browser: ${navigator.gpu ? 'navigator.gpu available' : 'navigator.gpu unavailable'}`;
+  setText(q('inspector-tab-title'), activeTab);
+  setText(q('inspector-note'), tabData[activeTab] ? tabData[activeTab]() : `Bevy DiagnosticsStore snapshot ${snapshot.time ?? 'unsupported'}`);
+  if (diagnosticsShown !== snapshot.diagnostics) {
+    diagnosticsShown = snapshot.diagnostics;
+    setText(q('inspector-json'), JSON.stringify(snapshot.diagnostics || [], null, 2));
+  }
+  setText(q('inspector-source'), `Source: ${snapshot.source || 'unsupported'} • Plugins: ${(snapshot.plugins || []).join(', ')} • Browser: ${navigator.gpu ? 'navigator.gpu available' : 'navigator.gpu unavailable'}`);
   bars(snapshot);
 }
+let diagnosticsShown;
 function render(snapshot) {
   applyGpuCalls(snapshot);
   applyGpuBar(snapshot);
   strip(snapshot); metrics(snapshot); panel(snapshot);
-  q('inspector-tabs').innerHTML = tabs.map(t => `<button role="tab" data-tab="${esc(t)}" aria-selected="${t === activeTab}">${esc(t)}</button>`).join('');
+  for (const button of q('inspector-tabs').children) { const selected = String(button.dataset.tab === activeTab); if (button.getAttribute('aria-selected') !== selected) button.setAttribute('aria-selected', selected); }
   root.dataset.ready = snapshot.kind === 'bevy-diagnostics' ? 'true' : 'false';
 }
 q('inspector-tabs').innerHTML = tabs.map(t => `<button role="tab" data-tab="${esc(t)}" aria-selected="${t === activeTab}">${esc(t)}</button>`).join('');
