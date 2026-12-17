@@ -229,6 +229,17 @@ fn tick_clock(time: Res<Time>, mut clock: ResMut<WaterClock>) {
     clock.0 += time.delta_secs();
 }
 
+fn spawn_sea_mean(mut mean: ResMut<SeaMean>, ocean: Res<WaterOcean>) {
+    if mean.baking.is_some() || mean.value.is_some() {
+        return;
+    }
+    let (choppiness, amplitude) = (ocean.choppiness, ocean.amplitude);
+    mean.baking = Some(AsyncComputeTaskPool::get().spawn(timed_bake("seaMean", async move {
+        note_build();
+        sea_height_mean_sliced(choppiness, amplitude).await
+    })));
+}
+
 fn poll_sea_mean(mut mean: ResMut<SeaMean>) {
     let Some(task) = mean.baking.as_mut() else { return };
     if let Some(value) = check_ready(task) {
@@ -336,19 +347,16 @@ pub struct WaterPlugin {
 impl Plugin for WaterPlugin {
     fn build(&self, app: &mut App) {
         let ocean = WaterOcean::default();
-        let baking = AsyncComputeTaskPool::get().spawn(timed_bake("seaMean", async move {
-            note_build();
-            sea_height_mean_sliced(ocean.choppiness, ocean.amplitude).await
-        }));
         app.add_plugins(WaterPipelinePlugin)
             .insert_resource(WaterFrame { centre: self.centre, radius: self.config.radius })
             .insert_resource(Source { planet: self.planet.clone(), radius: self.config.radius })
-            .insert_resource(SeaMean { baking: Some(baking), value: None })
+            .insert_resource(SeaMean { baking: None, value: None })
             .insert_resource(ocean)
             .init_resource::<FloatingOrigin>()
             .init_resource::<WaterClock>()
             .init_resource::<WaterSurface>()
             .init_resource::<WaterStreamer>()
+            .add_systems(Startup, spawn_sea_mean)
             .add_systems(Update, (tick_clock, poll_sea_mean, start_water, finish_water, update_params).chain().after(rebase_system));
     }
 }

@@ -321,12 +321,24 @@ fn finish_decode(
         Ok(decoded) => decoded,
         Err(refusal) => return error!("{}: {}", refusal.name, refusal.message),
     };
-    let (albedo, normals) = (images.add(decoded.albedo), images.add(decoded.normals));
+    let albedo = images.add(decoded.albedo);
     if let Some(mut material) = materials.get_mut(&handle.0) {
         material.extension.albedo = albedo;
-        material.extension.normals = normals;
         material.extension.params.bc_rock = decoded.rock_mean.into();
         material.extension.params.mean_l = decoded.mean_l.into();
+    }
+    commands.insert_resource(PendingNormals(Some(decoded.normals)));
+}
+
+#[derive(Resource)]
+struct PendingNormals(Option<Image>);
+
+fn finish_normals(mut commands: Commands, mut pending: ResMut<PendingNormals>, handle: Res<TerrainMaterialHandle>, mut materials: ResMut<Assets<TerrainMaterial>>, mut images: ResMut<Assets<Image>>) {
+    let Some(image) = pending.0.take() else { return };
+    let normals = images.add(image);
+    commands.remove_resource::<PendingNormals>();
+    if let Some(mut material) = materials.get_mut(&handle.0) {
+        material.extension.normals = normals;
         material.extension.params.surf_ready = 1.0;
     }
 }
@@ -336,7 +348,8 @@ pub struct TerrainLayersPlugin;
 impl Plugin for TerrainLayersPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, start_decode.after(insert_material))
-            .add_systems(Update, finish_decode.run_if(resource_exists::<LayerDecode>).run_if(resource_exists::<TerrainMaterialHandle>));
+            .add_systems(Update, finish_decode.run_if(resource_exists::<LayerDecode>).run_if(resource_exists::<TerrainMaterialHandle>))
+            .add_systems(Update, finish_normals.run_if(resource_exists::<PendingNormals>).run_if(resource_exists::<TerrainMaterialHandle>));
     }
 }
 

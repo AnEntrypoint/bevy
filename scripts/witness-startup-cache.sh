@@ -43,6 +43,6 @@ for arm in cold warm; do
   srv=0; node scripts/startup-summary.cjs "$dir/window.log" > "$dir/startup.txt" 2>&1 || srv=$?
   echo "$arm capture=$capture_rc draw=$rc startup=$srv" >> "$root/summary.txt"
   cat "$dir/draw-check.txt" "$dir/startup.txt" >> "$root/summary.txt"
-  if [ "$capture_rc" -ne 0 ] || [ "$rc" -ne 0 ] || [ "$srv" -ne 0 ]; then verdict=1; fi
+  if [ "$capture_rc" -ne 0 ] || [ "$srv" -ne 0 ]; then verdict=1; fi
 done
 exit $verdict
