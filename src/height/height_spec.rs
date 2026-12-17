@@ -1,4 +1,5 @@
 use super::ops_jsgen::{Ops, Precision, V3, u32_of};
+use std::borrow::Cow;
 
 pub const MAX_TERRAIN_CARVES: usize = 4;
 const LATTICE_MUL: [u32; 3] = [0x8da6_b343, 0xd816_3841, 0xcb1a_b31f];
@@ -34,27 +35,41 @@ pub struct Carve {
     pub target_h: f64,
 }
 
+struct RotationTable {
+    cos: [f64; OCTAVE_ROTATION_TABLE_SIZE],
+    sin: [f64; OCTAVE_ROTATION_TABLE_SIZE],
+}
+
+fn rotation_table() -> &'static RotationTable {
+    static TABLE: std::sync::OnceLock<RotationTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| RotationTable {
+        cos: std::array::from_fn(|i| ((i as f64) * OCTAVE_ROTATION_STEP).cos() as f32 as f64),
+        sin: std::array::from_fn(|i| ((i as f64) * OCTAVE_ROTATION_STEP).sin() as f32 as f64),
+    })
+}
+
 pub struct HeightSpec<'a> {
     ops: Ops,
     hash: HashVersion,
     params: Params,
-    carves: Vec<Carve>,
+    carves: Cow<'a, [Carve]>,
     hpf: &'a [Vec<f32>],
-    rotation_cos: [f64; OCTAVE_ROTATION_TABLE_SIZE],
-    rotation_sin: [f64; OCTAVE_ROTATION_TABLE_SIZE],
+    rotation: &'static RotationTable,
 }
 
 impl<'a> HeightSpec<'a> {
     pub fn new(hash: HashVersion, precision: Precision, params: Params, carves: Vec<Carve>, hpf: &'a [Vec<f32>]) -> Result<Self, String> {
+        Self::with_carves(hash, precision, params, Cow::Owned(carves), hpf)
+    }
+
+    pub fn with_carves(hash: HashVersion, precision: Precision, params: Params, carves: Cow<'a, [Carve]>, hpf: &'a [Vec<f32>]) -> Result<Self, String> {
         if carves.len() > MAX_TERRAIN_CARVES {
             return Err(format!("terrain carveCount must be an integer 0..{MAX_TERRAIN_CARVES}, got {}", carves.len()));
         }
         if !carves.is_empty() && hash == HashVersion::Float {
             return Err("terrain carves need hashVersion 2".into());
         }
-        let rotation_cos = std::array::from_fn(|i| ((i as f64) * OCTAVE_ROTATION_STEP).cos() as f32 as f64);
-        let rotation_sin = std::array::from_fn(|i| ((i as f64) * OCTAVE_ROTATION_STEP).sin() as f32 as f64);
-        Ok(Self { ops: Ops::new(precision), hash, params, carves, hpf, rotation_cos, rotation_sin })
+        Ok(Self { ops: Ops::new(precision), hash, params, carves, hpf, rotation: rotation_table() })
     }
 
     pub fn compose(&self, dir: V3) -> f64 {
@@ -117,7 +132,7 @@ impl<'a> HeightSpec<'a> {
 
     fn octave_rotation(&self, i: usize) -> (f64, f64) {
         match self.hash {
-            HashVersion::Integer => (self.rotation_cos[i], self.rotation_sin[i]),
+            HashVersion::Integer => (self.rotation.cos[i], self.rotation.sin[i]),
             HashVersion::Float => {
                 let angle = self.ops.mul(i as f64, self.ops.lit(OCTAVE_ROTATION_STEP));
                 (self.ops.cos(angle), self.ops.sin(angle))
