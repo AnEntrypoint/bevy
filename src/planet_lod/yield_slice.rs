@@ -109,6 +109,10 @@ mod browser {
 pub struct BuildMark(pub &'static str);
 
 impl bevy::app::Plugin for BuildMark {
+    fn is_unique(&self) -> bool {
+        false
+    }
+
     fn build(&self, _app: &mut bevy::app::App) {
         record_build(self.0, "build");
     }
@@ -126,4 +130,17 @@ pub fn record_build(label: &str, phase: &str) {
 #[cfg(target_arch = "wasm32")]
 pub fn record_build(label: &str, phase: &str) {
     browser::record_build(label, phase);
+}
+
+#[cfg(test)]
+mod build_mark_tests {
+    use super::BuildMark;
+
+    #[test]
+    fn build_marks_can_repeat_in_one_app() {
+        let mut app = bevy::app::App::new();
+        app.add_plugins((BuildMark("a"), BuildMark("b"), BuildMark("c")));
+        app.finish();
+        app.cleanup();
+    }
 }
