@@ -13,7 +13,14 @@ use bevy::math::DVec3;
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey, ScreenSpaceTransmission};
 use bevy::prelude::*;
+use bevy::render::render_resource::encase::StorageBuffer;
 use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::BufferId;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
+use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::shader::{Shader, ShaderRef};
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use std::sync::Arc;
@@ -82,9 +89,50 @@ pub struct WaterKey {
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 #[bind_group_data(WaterKey)]
 pub struct WaterMaterial {
-    #[uniform(0)]
-    pub params: WaterParams,
+    #[storage(0, read_only)]
+    pub params: Handle<ShaderBuffer>,
     pub key: WaterKey,
+}
+
+pub fn water_params_bytes(params: &WaterParams) -> Vec<u8> {
+    let mut buffer = StorageBuffer::new(Vec::new());
+    buffer.write(params).expect("water params encode");
+    buffer.into_inner()
+}
+
+pub fn water_params_buffer(params: &WaterParams) -> ShaderBuffer {
+    let mut buffer = ShaderBuffer::new(water_params_bytes(params), RenderAssetUsages::default());
+    buffer.label = "water_params".into();
+    buffer
+}
+
+#[derive(Resource, ExtractResource, Clone)]
+#[extract_app(RenderApp)]
+pub struct WaterParamsBuffer {
+    pub handle: Handle<ShaderBuffer>,
+    pub current: WaterParams,
+}
+
+impl WaterParamsBuffer {
+    pub fn write(&mut self, params: WaterParams) {
+        self.current = params;
+    }
+}
+
+fn write_water_params(
+    params: Option<Res<WaterParamsBuffer>>,
+    buffers: Option<Res<RenderAssets<GpuShaderBuffer>>>,
+    queue: Res<RenderQueue>,
+    mut written: Local<Option<(BufferId, WaterParams)>>,
+) {
+    let (Some(params), Some(buffers)) = (params, buffers) else { return };
+    let Some(gpu) = buffers.get(&params.handle) else { return };
+    let state = (gpu.buffer.id(), params.current);
+    if written.as_ref() == Some(&state) {
+        return;
+    }
+    queue.write_buffer(&gpu.buffer, 0, &water_params_bytes(&params.current));
+    *written = Some(state);
 }
 
 impl From<&WaterMaterial> for WaterKey {
@@ -214,7 +262,7 @@ struct Source {
 #[derive(Resource, Default)]
 struct WaterStreamer {
     generation: u64,
-    live: Option<Entity>,
+    live: Option<Handle<Mesh>>,
     heights: LandCache,
     pending: Option<Task<(DVec3, Mesh, LandCache)>>,
 }
@@ -280,9 +328,15 @@ fn finish_water(
     streamer.pending = None;
     streamer.heights = heights;
     surface.origin = origin;
-    let entity = commands.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(handle.0.clone()), Transform::IDENTITY, NoFrustumCulling)).id();
-    if let Some(old) = streamer.live.replace(entity) {
-        commands.entity(old).despawn();
+    match streamer.live.as_ref() {
+        Some(live) => {
+            let _ = meshes.insert(live, mesh);
+        }
+        None => {
+            let live = meshes.add(mesh);
+            commands.spawn((Mesh3d(live.clone()), MeshMaterial3d(handle.0.clone()), Transform::IDENTITY, NoFrustumCulling));
+            streamer.live = Some(live);
+        }
     }
 });
 }
@@ -296,12 +350,11 @@ fn update_params(
     mean: Res<SeaMean>,
     camera: Query<(&Transform, &Camera), With<Camera3d>>,
     sun: Query<&GlobalTransform, With<DirectionalLight>>,
-    handle: Res<WaterMaterialHandle>,
-    mut materials: ResMut<Assets<WaterMaterial>>,
+    mut buffer: ResMut<WaterParamsBuffer>,
 ) {
     crate::frame_clock::timed(7, || {
-    let (Ok((transform, camera)), Some(material)) = (camera.single(), materials.get(&handle.0)) else { return };
-    let current = material.params;
+    let Ok((transform, camera)) = camera.single() else { return };
+    let current = buffer.current;
     let sun_forward = sun.single().map_or(-current.sun_dir, |sun| sun.forward().as_vec3());
     let viewport = camera.physical_viewport_size().map_or(Vec2::ONE, |size| size.as_vec2());
     let mut params = framed(current, &frame, &origin, transform.translation, sun_forward, surface.origin, viewport);
@@ -311,9 +364,7 @@ fn update_params(
     params.foam = ocean.foam as f32;
     params.sea_mean = mean.value.unwrap_or_default() as f32;
     if params != current {
-        if let Some(mut material) = materials.get_mut(&handle.0) {
-            material.params = params;
-        }
+        buffer.write(params);
     }
 });
 }
@@ -324,8 +375,11 @@ fn add_screen_space_transmission(mut commands: Commands, cameras: Query<Entity, 
     }
 }
 
-fn insert_material(mut commands: Commands, mut materials: ResMut<Assets<WaterMaterial>>) {
-    commands.insert_resource(WaterMaterialHandle(materials.add(WaterMaterial { params: WaterParams::default(), key: WaterKey::default() })));
+fn insert_material(mut commands: Commands, mut materials: ResMut<Assets<WaterMaterial>>, mut buffers: ResMut<Assets<ShaderBuffer>>) {
+    let params = WaterParams::default();
+    let handle = buffers.add(water_params_buffer(&params));
+    commands.insert_resource(WaterParamsBuffer { handle: handle.clone(), current: params });
+    commands.insert_resource(WaterMaterialHandle(materials.add(WaterMaterial { params: handle, key: WaterKey::default() })));
 }
 
 pub struct WaterPipelinePlugin;
@@ -335,8 +389,14 @@ impl Plugin for WaterPipelinePlugin {
         if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
             let _ = shaders.insert(WATER_SHADER.id(), water_shader());
         }
-        app.add_plugins(MaterialPlugin::<WaterMaterial>::default()).add_systems(Startup, insert_material)
+        if !app.world().contains_resource::<Assets<ShaderBuffer>>() {
+            app.init_asset::<ShaderBuffer>();
+        }
+        app.add_plugins((MaterialPlugin::<WaterMaterial>::default(), ExtractResourcePlugin::<WaterParamsBuffer>::default())).add_systems(Startup, insert_material)
             .add_systems(Update, add_screen_space_transmission);
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(Render, write_water_params.in_set(RenderSystems::PrepareResources));
+        }
     }
 }
 

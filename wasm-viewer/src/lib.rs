@@ -1139,7 +1139,7 @@ fn publish_flags_at_start() {
 
 fn instanced_report(world: &World) -> String {
     let Some(table) = world.get_resource::<crate::planet_lod::atlas::InstanceTable>() else { return "null".to_string() };
-    let per_level: Vec<(u8, usize)> = (0..=u8::MAX).map(|level| (level, table.level(level).len())).filter(|(_, count)| *count > 0).collect();
+    let per_level: Vec<(u8, usize)> = table.level_counts().collect();
     let draws = per_level.len();
     let instances: usize = per_level.iter().map(|(_, count)| count).sum();
     let levels = per_level.iter().map(|(level, count)| format!("\"{}\":{}", level, count)).collect::<Vec<_>>().join(",");

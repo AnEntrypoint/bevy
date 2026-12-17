@@ -1,4 +1,4 @@
-use super::surface::{WaterFrame, WaterMaterial, WaterMaterialHandle, WaterParams, WaterPipelinePlugin, WaterPlugin, WaterSurface, build_water, framed, water_mesh_asset};
+use super::surface::{WaterFrame, WaterMaterial, WaterMaterialHandle, WaterParams, WaterParamsBuffer, WaterPipelinePlugin, WaterPlugin, WaterSurface, build_water, framed, water_mesh_asset};
 use super::leaves::{LATTICE_POINTS, water_instances};
 use super::waves::*;
 use crate::height::{HashVersion, Planet, PlanetConfig};
@@ -177,11 +177,10 @@ fn render(pose: &Pose, shot: Shot) -> Image {
     params.time = shot.time;
     params.sea_mean = sea_mean();
     params.census_mode = shot.census.unwrap_or(0) as f32;
-    {
+    app.world_mut().resource_mut::<WaterParamsBuffer>().write(params);
+    if census {
         let mut materials = app.world_mut().resource_mut::<Assets<WaterMaterial>>();
-        let mut material = materials.get_mut(&handle).unwrap();
-        material.params = params;
-        material.key.census = census;
+        materials.get_mut(&handle).unwrap().key.census = true;
     }
     let target = add_target(&mut app, format);
     let mesh_handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(water_mesh_asset(mesh));
@@ -305,12 +304,23 @@ fn pump_steady(app: &mut App, seen: &mut HashSet<Entity>) {
     }
 }
 
-fn stream_until(app: &mut App, seen: &mut HashSet<Entity>, done: impl Fn(&[(Entity, Handle<Mesh>)]) -> bool) -> (Entity, Handle<Mesh>) {
+#[derive(Resource, Default)]
+struct MeshWrites(usize);
+
+fn count_mesh_writes(mut events: MessageReader<AssetEvent<Mesh>>, mut writes: ResMut<MeshWrites>) {
+    writes.0 += events.read().filter(|event| matches!(event, AssetEvent::Added { .. } | AssetEvent::Modified { .. })).count();
+}
+
+fn render_vertices(app: &App, mesh: &Handle<Mesh>) -> Option<u32> {
+    app.sub_app(RenderApp).world().resource::<RenderAssets<RenderMesh>>().get(mesh.id()).map(|mesh| mesh.vertex_count)
+}
+
+fn stream_until(app: &mut App, seen: &mut HashSet<Entity>, done: impl Fn(&App, &[(Entity, Handle<Mesh>)]) -> bool) -> (Entity, Handle<Mesh>) {
     for _ in 0..STREAM_FRAME_LIMIT {
         crate::offscreen::pump(app);
         let waters = water_meshes(app);
         seen.extend(waters.iter().map(|(entity, _)| *entity));
-        if done(&waters) {
+        if done(app, &waters) {
             return waters[0].clone();
         }
         std::thread::sleep(STREAM_POLL);
@@ -323,14 +333,13 @@ fn water_vertices(leaves: &[NodeKey]) -> u32 {
 }
 
 fn assert_drawn_from(app: &App, mesh: &Handle<Mesh>, leaves: &[NodeKey]) {
-    let render = app.sub_app(RenderApp).world().resource::<RenderAssets<RenderMesh>>();
-    assert_eq!(render.get(mesh.id()).map(|mesh| mesh.vertex_count), Some(water_vertices(leaves)), "the render mesh holds the selected leaves");
+    assert_eq!(render_vertices(app, mesh), Some(water_vertices(leaves)), "the render mesh holds the selected leaves");
     let main = app.world().resource::<Assets<Mesh>>().get(mesh).unwrap();
     assert!(main.try_attribute(Mesh::ATTRIBUTE_POSITION).is_err(), "the main world keeps no copy of the water mesh");
 }
 
 #[test]
-fn the_plugin_rebuilds_the_water_off_the_main_thread_once_per_selection_change_and_draws_it() {
+fn the_plugin_rewrites_one_water_mesh_off_the_main_thread_once_per_selection_change_and_draws_it() {
     let _serial = render_lock();
     let frame = LOW.frame();
     let full = LOW.leaves(&frame);
@@ -350,16 +359,20 @@ fn the_plugin_rebuilds_the_water_off_the_main_thread_once_per_selection_change_a
     app.cleanup();
     let target = add_target(&mut app, TextureFormat::Rgba8UnormSrgb);
     spawn_view(&mut app, &target, SKY_COLOUR, &frame, 1.0);
+    app.init_resource::<MeshWrites>().add_systems(Last, count_mesh_writes);
     let mut seen = HashSet::new();
-    let (first, first_mesh) = stream_until(&mut app, &mut seen, |waters| !waters.is_empty());
+    let (first, first_mesh) = stream_until(&mut app, &mut seen, |_, waters| !waters.is_empty());
     pump_steady(&mut app, &mut seen);
     assert_eq!(seen.len(), 1, "an unchanged selection keeps the one water mesh");
     assert_drawn_from(&app, &first_mesh, &half);
+    let writes = app.world().resource::<MeshWrites>().0;
     app.insert_resource(SelectedLeaves { keys: full.iter().copied().collect(), camera: frame.position, generation: 2 });
-    let (second, second_mesh) = stream_until(&mut app, &mut seen, |waters| waters.len() == 1 && waters[0].0 != first);
+    let full_vertices = water_vertices(&full);
+    let (second, second_mesh) = stream_until(&mut app, &mut seen, |app, waters| waters.len() == 1 && render_vertices(app, &waters[0].1) == Some(full_vertices));
     pump_steady(&mut app, &mut seen);
-    assert_eq!(seen.len(), 2, "one rebuild for one selection change");
-    assert_eq!(water_meshes(&mut app).iter().map(|(entity, _)| *entity).collect::<Vec<_>>(), vec![second]);
+    assert_eq!(app.world().resource::<MeshWrites>().0, writes + 1, "one mesh write for one selection change");
+    assert_eq!((second, second_mesh.id()), (first, first_mesh.id()), "the selection change rewrites the one water entity's mesh in place");
+    assert_eq!(seen.len(), 1, "no water entity is spawned or despawned on a selection change");
     assert_drawn_from(&app, &second_mesh, &full);
     assert!((app.world().resource::<WaterSurface>().origin - frame.position).length() < 1e-6);
     assert_eq!(builds_on_main_thread(), before, "no water build on the main thread");

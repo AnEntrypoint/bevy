@@ -27,7 +27,7 @@ struct Water {
   census_mode: f32,
 }
 
-@group(3) @binding(0) var<uniform> water: Water;
+@group(3) @binding(0) var<storage, read> water: Water;
 
 const SLOPE_EPS_M: f32 = 0.25;
 const SLOPE_EPS_LF_M: f32 = 1.25;
