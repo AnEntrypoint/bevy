@@ -15,6 +15,9 @@ if (start < 0 || end < 0) {
 const helper = gateSrc.slice(start, end)
   .split('const sent = exec(').join('const sent = await exec(')
   .split('String(lastRaw)').join('String(getLast())')
+  .split('const chunk = exec(').join('const chunk = await exec(')
+  .split('if (sent.startsWith(\'stored \')) fetchInspectorBody(').join('if (sent.startsWith(\'stored \')) await fetchInspectorBody(')
+  .replace('function fetchInspectorBody(', 'async function fetchInspectorBody(')
   .replace('function readInspector(', 'async function readInspector(');
 const fsMod = fs;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

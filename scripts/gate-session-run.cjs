@@ -94,7 +94,7 @@ function sinkEntry(fsModule, recordsPath) {
 function fetchInspectorBody(fsModule, s, recordsPath, length) {
   let body = '';
   for (let at = 0; at < length; at += 4000) {
-    const chunk = exec(s, `return 'RESULT ' + JSON.stringify(window.__inspectorBody.slice(${at}, ${at + 4000}));`, 60000);
+    const chunk = exec(s, `const part = await state.page.evaluate((r) => JSON.stringify(window.__inspectorBody.slice(r[0], r[1])), [${at}, ${at + 4000}]); return 'RESULT ' + part;`, 60000);
     if (chunk === 'RESULT_TIMEOUT') return;
     body += JSON.parse(chunk);
   }
