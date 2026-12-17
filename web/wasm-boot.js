@@ -118,14 +118,14 @@ if (!hasWebGpu) {
   } else {
     statusEl.textContent = 'WebGPU detected; loading Bevy WASM…';
     try {
-      window.__pipelineStats.builds.push({ label: 'bootImportBegin', phase: 'call', t: Date.now() });
+      bootMark('bootImportBegin');
       const module = await import('./bevy-jayzee-wasm.js');
-      window.__pipelineStats.builds.push({ label: 'bootImportEnd', phase: 'call', t: Date.now() });
-      window.__pipelineStats.builds.push({ label: 'bootModuleInitBegin', phase: 'call', t: Date.now() });
+      bootMark('bootImportEnd');
+      bootMark('bootModuleInitBegin');
       await module.default();
-      window.__pipelineStats.builds.push({ label: 'bootModuleInitEnd', phase: 'call', t: Date.now() });
+      bootMark('bootModuleInitEnd');
       if (typeof module.start !== 'function') throw new Error('wasm-bindgen glue did not export start()');
-      window.__pipelineStats.builds.push({ label: 'bootStartCall', phase: 'call', t: Date.now() });
+      bootMark('bootStartCall');
       module.start();
       console.log('[bevy-wasm] start() returned');
     } catch (error) {
@@ -151,7 +151,7 @@ window.__pipelineStats.rafCalls = window.__rafCalls;
 window.__startupBakes = [];
 window.__pipelineStats.bakes = window.__startupBakes;
 window.__pipelineStats.longTasks = gcLog.longTaskStarts;
-window.__pipelineStats.builds = [];
+window.__pipelineStats.builds = window.__bootMarks || (window.__bootMarks = []);
 window.__frameTiming = [];
 window.__pipelineSlow = [];
 const recordCreation = (kind, args, ms) => {
@@ -361,3 +361,7 @@ window.__installGpuHooks = () => {
 };
 const bootQuery = new URLSearchParams(location.search);
 if (bootQuery.get('inspector') === '1' || bootQuery.has('inspector')) window.__installGpuHooks();
+
+function bootMark(label) {
+  (window.__bootMarks || (window.__bootMarks = [])).push({ label, phase: 'call', t: Date.now() });
+}
