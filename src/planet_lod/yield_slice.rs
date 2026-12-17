@@ -23,45 +23,285 @@ pub async fn timed_bake<T>(name: &'static str, work: impl std::future::Future<Ou
 
 #[cfg(target_arch = "wasm32")]
 mod browser {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::rc::Rc;
     use std::task::{Poll, Waker};
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::{JsCast, JsValue};
     use web_sys::{MessageChannel, MessagePort};
 
-    struct Channel {
+    const FRAME_MS: f64 = 1000.0 / 60.0;
+    const MIN_FRAME_MS: f64 = 1000.0 / 240.0;
+    const FRAME_MARGIN_MS: f64 = 2.0;
+    const STALE_FRAME_MS: f64 = 100.0;
+    const FRAME_HISTORY: usize = 120;
+
+    #[derive(Default)]
+    struct Slot {
+        granted: Cell<bool>,
+        waker: RefCell<Option<Waker>>,
+    }
+
+    struct Pump {
         post: MessagePort,
         _receive: MessagePort,
         _listener: Closure<dyn FnMut(JsValue)>,
-        posted: u64,
-        delivered: u64,
-        waiting: Vec<Waker>,
+        _probe: Closure<dyn FnMut(JsValue)>,
+        resolved: js_sys::Promise,
+        parked: VecDeque<Rc<Slot>>,
+        legacy_posted: u64,
+        legacy_delivered: u64,
+        legacy_waiting: Vec<Waker>,
+        window_posted: bool,
+        window_open: bool,
+        window_start: f64,
+        deadline: f64,
+        driver: Option<Waker>,
+        driver_spawned: bool,
+        frame_start: f64,
+        work_since_frame: f64,
+        slices_since_frame: u32,
+        windows_since_frame: u32,
+        frames: VecDeque<(f32, u16, f32)>,
+        total_windows: u64,
+        total_slices: u64,
+        max_parked: usize,
     }
 
     thread_local! {
-        static CHANNEL: RefCell<Option<Channel>> = const { RefCell::new(None) };
+        static PUMP: RefCell<Option<Pump>> = const { RefCell::new(None) };
+        static LEGACY: Cell<bool> = const { Cell::new(false) };
+        static FLOOR_MS: Cell<f64> = const { Cell::new(4.0) };
     }
 
-    impl Channel {
+    fn now_ms() -> f64 {
+        thread_local! {
+            static ORIGIN: bevy::platform::time::Instant = bevy::platform::time::Instant::now();
+        }
+        ORIGIN.with(|origin| origin.elapsed().as_secs_f64() * 1000.0)
+    }
+
+    pub fn configure(legacy: bool, floor_ms: f64) {
+        LEGACY.set(legacy);
+        FLOOR_MS.set(floor_ms.max(0.25));
+    }
+
+    impl Pump {
         fn open() -> Self {
             let channel = MessageChannel::new().expect("a message channel");
-            let listener = Closure::<dyn FnMut(JsValue)>::new(|_: JsValue| {
-                let waiting = CHANNEL.with_borrow_mut(|slot| {
-                    slot.as_mut().map_or_else(Vec::new, |channel| {
-                        channel.delivered += 1;
-                        std::mem::take(&mut channel.waiting)
-                    })
-                });
-                waiting.into_iter().for_each(Waker::wake);
-            });
+            let listener = Closure::<dyn FnMut(JsValue)>::new(|_: JsValue| on_message());
+            let probe = Closure::<dyn FnMut(JsValue)>::new(|_: JsValue| on_legacy_batch_end());
             let receive = channel.port2();
             receive.set_onmessage(Some(listener.as_ref().unchecked_ref()));
-            Self { post: channel.port1(), _receive: receive, _listener: listener, posted: 0, delivered: 0, waiting: Vec::new() }
+            Self {
+                post: channel.port1(),
+                _receive: receive,
+                _listener: listener,
+                _probe: probe,
+                resolved: js_sys::Promise::resolve(&JsValue::NULL),
+                parked: VecDeque::new(),
+                legacy_posted: 0,
+                legacy_delivered: 0,
+                legacy_waiting: Vec::new(),
+                window_posted: false,
+                window_open: false,
+                window_start: 0.0,
+                deadline: 0.0,
+                driver: None,
+                driver_spawned: false,
+                frame_start: f64::NEG_INFINITY,
+                work_since_frame: 0.0,
+                slices_since_frame: 0,
+                windows_since_frame: 0,
+                frames: VecDeque::with_capacity(FRAME_HISTORY),
+                total_windows: 0,
+                total_slices: 0,
+                max_parked: 0,
+            }
+        }
+
+        fn post_window(&mut self) {
+            if !self.window_posted {
+                self.window_posted = true;
+                self.post.post_message(&JsValue::NULL).expect("a posted message");
+            }
         }
     }
 
-    fn with_channel<T>(use_channel: impl FnOnce(&mut Channel) -> T) -> T {
-        CHANNEL.with_borrow_mut(|slot| use_channel(slot.get_or_insert_with(Channel::open)))
+    fn with_pump<T>(use_pump: impl FnOnce(&mut Pump) -> T) -> T {
+        PUMP.with_borrow_mut(|slot| use_pump(slot.get_or_insert_with(Pump::open)))
+    }
+
+    fn on_message() {
+        if LEGACY.get() {
+            let waiting = with_pump(|pump| {
+                pump.legacy_delivered += 1;
+                pump.window_start = now_ms();
+                std::mem::take(&mut pump.legacy_waiting)
+            });
+            waiting.into_iter().for_each(Waker::wake);
+            with_pump(|pump| {
+                let _ = pump.resolved.then(&pump._probe);
+            });
+            return;
+        }
+        let wake = with_pump(|pump| {
+            pump.window_posted = false;
+            let now = now_ms();
+            pump.window_open = true;
+            pump.window_start = now;
+            let vsync = pump.frames.iter().map(|(_, _, interval)| f64::from(*interval)).fold(FRAME_MS, f64::min).max(MIN_FRAME_MS);
+            pump.deadline = (pump.frame_start + vsync - FRAME_MARGIN_MS).max(now + FLOOR_MS.get());
+            pump.windows_since_frame += 1;
+            pump.total_windows += 1;
+            if !pump.driver_spawned {
+                pump.driver_spawned = true;
+                js_sys::futures::spawn_local(drive());
+                return Vec::new();
+            }
+            pump.driver.take().into_iter().collect()
+        });
+        wake.into_iter().for_each(Waker::wake);
+    }
+
+    fn on_legacy_batch_end() {
+        with_pump(|pump| {
+            pump.work_since_frame += now_ms() - pump.window_start;
+            pump.windows_since_frame += 1;
+            pump.total_windows += 1;
+        });
+    }
+
+    async fn drive() {
+        std::future::poll_fn(|cx| {
+            let next = with_pump(|pump| {
+                let now = now_ms();
+                if pump.window_open && now < pump.deadline {
+                    if let Some(slot) = pump.parked.pop_front() {
+                        slot.granted.set(true);
+                        pump.slices_since_frame += 1;
+                        pump.total_slices += 1;
+                        return slot.waker.borrow_mut().take();
+                    }
+                }
+                if pump.window_open {
+                    pump.window_open = false;
+                    pump.work_since_frame += now - pump.window_start;
+                    if !pump.parked.is_empty() && now - pump.frame_start > STALE_FRAME_MS {
+                        pump.post_window();
+                    }
+                }
+                pump.driver = Some(cx.waker().clone());
+                None
+            });
+            if let Some(waker) = next {
+                waker.wake();
+                cx.waker().wake_by_ref();
+            }
+            Poll::<()>::Pending
+        })
+        .await
+    }
+
+    pub fn frame_begin() {
+        with_pump(|pump| {
+            let now = now_ms();
+            if pump.frame_start.is_finite() {
+                if pump.frames.len() == FRAME_HISTORY {
+                    pump.frames.pop_front();
+                }
+                pump.frames.push_back((pump.work_since_frame as f32, pump.slices_since_frame.min(u32::from(u16::MAX)) as u16, (now - pump.frame_start) as f32));
+            }
+            pump.frame_start = now;
+            pump.work_since_frame = 0.0;
+            pump.slices_since_frame = 0;
+            pump.windows_since_frame = 0;
+            if !LEGACY.get() && !pump.parked.is_empty() {
+                pump.post_window();
+            }
+        });
+    }
+
+    pub async fn next_task() {
+        if LEGACY.get() {
+            return legacy_next_task().await;
+        }
+        let slot = Rc::new(Slot::default());
+        let mut parked = false;
+        std::future::poll_fn(move |cx| {
+            if slot.granted.get() {
+                return Poll::Ready(());
+            }
+            slot.waker.replace(Some(cx.waker().clone()));
+            if !parked {
+                parked = true;
+                with_pump(|pump| {
+                    pump.parked.push_back(slot.clone());
+                    pump.max_parked = pump.max_parked.max(pump.parked.len());
+                    if !pump.window_open && now_ms() - pump.frame_start > STALE_FRAME_MS {
+                        pump.post_window();
+                    }
+                });
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    async fn legacy_next_task() {
+        let ticket = with_pump(|pump| {
+            pump.legacy_posted += 1;
+            pump.total_slices += 1;
+            pump.slices_since_frame += 1;
+            pump.post.post_message(&JsValue::NULL).expect("a posted message");
+            pump.legacy_posted
+        });
+        std::future::poll_fn(move |cx| {
+            with_pump(|pump| {
+                if pump.legacy_delivered >= ticket {
+                    Poll::Ready(())
+                } else {
+                    pump.legacy_waiting.push(cx.waker().clone());
+                    Poll::Pending
+                }
+            })
+        })
+        .await
+    }
+
+    fn percentile(sorted: &[f32], fraction: f64) -> f32 {
+        if sorted.is_empty() {
+            return 0.0;
+        }
+        sorted[((sorted.len() - 1) as f64 * fraction).round() as usize]
+    }
+
+    pub fn pump_report() -> String {
+        with_pump(|pump| {
+            let mut work: Vec<f32> = pump.frames.iter().map(|(ms, _, _)| *ms).collect();
+            work.sort_by(f32::total_cmp);
+            let slices: u32 = pump.frames.iter().map(|(_, count, _)| u32::from(*count)).sum();
+            let mean = if work.is_empty() { 0.0 } else { work.iter().sum::<f32>() / work.len() as f32 };
+            let report = format!(
+                "{{\"mode\":\"{}\",\"floorMs\":{},\"targetMs\":{:.2},\"frames\":{},\"workMsPerFrame\":{{\"mean\":{:.3},\"median\":{:.3},\"p95\":{:.3},\"max\":{:.3}}},\"slicesPerFrame\":{:.2},\"parked\":{},\"maxParked\":{},\"windows\":{},\"slices\":{}}}",
+                if LEGACY.get() { "message" } else { "frame" },
+                FLOOR_MS.get(),
+                pump.frames.iter().map(|(_, _, interval)| f64::from(*interval)).fold(FRAME_MS, f64::min).max(MIN_FRAME_MS) - FRAME_MARGIN_MS,
+                work.len(),
+                mean,
+                percentile(&work, 0.5),
+                percentile(&work, 0.95),
+                work.last().copied().unwrap_or(0.0),
+                f64::from(slices) / pump.frames.len().max(1) as f64,
+                pump.parked.len(),
+                pump.max_parked,
+                pump.total_windows,
+                pump.total_slices,
+            );
+            pump.max_parked = pump.parked.len();
+            report
+        })
     }
 
     thread_local! {
@@ -80,6 +320,10 @@ mod browser {
         BUILD_TIMELINE.with_borrow(|timeline| timeline.join(","))
     }
 
+    pub fn build_timeline_len() -> usize {
+        BUILD_TIMELINE.with_borrow(Vec::len)
+    }
+
     pub fn record_bake(name: &str, started_ms: f64, ended_ms: f64) {
         let Ok(list) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("__startupBakes")) else { return };
         let Ok(list) = list.dyn_into::<js_sys::Array>() else { return };
@@ -89,25 +333,37 @@ mod browser {
         }
         list.push(&record);
     }
+}
 
-    pub async fn next_task() {
-        let ticket = with_channel(|channel| {
-            channel.posted += 1;
-            channel.post.post_message(&JsValue::NULL).expect("a posted message");
-            channel.posted
-        });
-        std::future::poll_fn(move |cx| {
-            with_channel(|channel| {
-                if channel.delivered >= ticket {
-                    Poll::Ready(())
-                } else {
-                    channel.waiting.push(cx.waker().clone());
-                    Poll::Pending
-                }
-            })
-        })
-        .await
-    }
+pub async fn sliced<T>(work: impl std::future::Future<Output = T>) -> T {
+    yield_slice().await;
+    work.await
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn configure_pump(legacy: bool, floor_ms: f64) {
+    browser::configure(legacy, floor_ms);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn configure_pump(_legacy: bool, _floor_ms: f64) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn pump_frame_begin() {
+    browser::frame_begin();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn pump_frame_begin() {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn pump_report() -> String {
+    browser::pump_report()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn pump_report() -> String {
+    String::new()
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +401,16 @@ pub fn build_timeline() -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn build_timeline() -> String {
     String::new()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn build_timeline_len() -> usize {
+    browser::build_timeline_len()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_timeline_len() -> usize {
+    0
 }
 
 #[cfg(test)]

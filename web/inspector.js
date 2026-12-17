@@ -204,7 +204,7 @@ function panel(snapshot) {
     Memory: () => { const mem = gpuMem(); return [`wasm linear memory (high-water, never shrinks)=${mibOf(memory.wasmBytes)}`, `JS heap=${mibOf(memory.jsHeapBytes)}${memory.jsHeapBytes == null ? ' (performance.memory is Chromium-only; excludes GPU)' : ' (excludes GPU)'}`, `GPU buffers: ${mem ? cumulative(mem.bufferBytes, mem.bufferCount) : waiting}`].join('\n'); },
     Textures: () => { const mem = gpuMem(); return [`CPU asset handles (Assets<Image>)=${assets.images}`, `CPU image bytes (Image.data; 0 for images dropped after upload)=${mibOf(assets.imageBytes)}`, 'device textures: unknown (Bevy publishes no device texture count; atlas rows and impostor captures are not enumerated)', `GPU texture memory: ${mem ? cumulative(mem.textureBytes, mem.textureCount) : waiting}`].join('\n'); },
     Multiplayer: () => 'unsupported: wasm viewer intentionally excludes Lightyear networking',
-    Log: () => 'Bevy LogDiagnosticsPlugin is enabled; see browser console for diagnostic logs',
+    Log: () => 'unsupported: the wasm viewer adds no LogDiagnosticsPlugin (its 1 Hz console log of every diagnostic cost main-thread time); every diagnostic is in the snapshot',
     Jobs: jobs,
     Terrain: terrain,
     Fields: () => 'unsupported: no field diagnostics registered',

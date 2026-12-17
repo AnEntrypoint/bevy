@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use bevy::app::{First, Last};
@@ -33,8 +32,8 @@ pub struct FrameStats {
     pub shadow: Tally,
     pub shadow_passes: u64,
     pub timestamp_queries: bool,
-    pub gpu_timing_missing: String,
-    pub device_features: String,
+    pub gpu_timing_missing: Arc<str>,
+    pub device_features: Arc<str>,
 }
 
 #[derive(Resource, Clone, Default)]
@@ -123,15 +122,17 @@ fn collect_counts(
     meshes: Res<RenderAssets<RenderMesh>>,
     views: Query<(Entity, &RenderVisibleEntities)>,
     light_views: Query<&ViewLightEntities>,
+    mut shadow_views: Local<Vec<Entity>>,
+    mut described: Local<bool>,
 ) {
-    let shadow_views = light_views
-        .iter()
-        .flat_map(|lights| lights.lights.iter().copied())
-        .collect::<HashSet<Entity>>();
+    shadow_views.clear();
+    shadow_views.extend(light_views.iter().flat_map(|lights| lights.lights.iter().copied()));
+    shadow_views.sort_unstable();
+    shadow_views.dedup();
     let mut main = Tally::default();
     let mut shadow = Tally::default();
     for (view, visible) in &views {
-        let tally = if shadow_views.contains(&view) { &mut shadow } else { &mut main };
+        let tally = if shadow_views.binary_search(&view).is_ok() { &mut shadow } else { &mut main };
         let Some(class) = visible.get::<Mesh3d>() else {
             continue;
         };
@@ -151,24 +152,26 @@ fn collect_counts(
             };
         }
     }
-    let features = device.features();
-    let missing = [
-        ("TIMESTAMP_QUERY", WgpuFeatures::TIMESTAMP_QUERY),
-        ("TIMESTAMP_QUERY_INSIDE_ENCODERS", WgpuFeatures::TIMESTAMP_QUERY_INSIDE_ENCODERS),
-        ("TIMESTAMP_QUERY_INSIDE_PASSES", WgpuFeatures::TIMESTAMP_QUERY_INSIDE_PASSES),
-    ]
-    .iter()
-    .filter(|(_, feature)| !features.contains(*feature))
-    .map(|(name, _)| *name)
-    .collect::<Vec<_>>()
-    .join(", ");
-    if let Ok(mut stats) = shared.0.lock() {
-        stats.main = main;
-        stats.shadow = shadow;
-        stats.shadow_passes = shadow_views.len() as u64;
+    let Ok(mut stats) = shared.0.lock() else { return };
+    stats.main = main;
+    stats.shadow = shadow;
+    stats.shadow_passes = shadow_views.len() as u64;
+    if !*described {
+        *described = true;
+        let features = device.features();
+        let missing = [
+            ("TIMESTAMP_QUERY", WgpuFeatures::TIMESTAMP_QUERY),
+            ("TIMESTAMP_QUERY_INSIDE_ENCODERS", WgpuFeatures::TIMESTAMP_QUERY_INSIDE_ENCODERS),
+            ("TIMESTAMP_QUERY_INSIDE_PASSES", WgpuFeatures::TIMESTAMP_QUERY_INSIDE_PASSES),
+        ]
+        .iter()
+        .filter(|(_, feature)| !features.contains(*feature))
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>()
+        .join(", ");
         stats.timestamp_queries = features.contains(WgpuFeatures::TIMESTAMP_QUERY);
-        stats.gpu_timing_missing = missing;
-        stats.device_features = format!("{features:?}");
+        stats.gpu_timing_missing = missing.into();
+        stats.device_features = format!("{features:?}").into();
     }
 }
 

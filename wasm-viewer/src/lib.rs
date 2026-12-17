@@ -10,10 +10,7 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::settings::{RenderCreation, WgpuFeatures, WgpuSettings};
 use bevy::render::RenderPlugin;
-use bevy::diagnostic::{
-    DiagnosticsStore, EntityCountDiagnosticsPlugin, FrameTimeDiagnosticsPlugin,
-    LogDiagnosticsPlugin,
-};
+use bevy::diagnostic::{DiagnosticsStore, EntityCountDiagnosticsPlugin, FrameTimeDiagnosticsPlugin};
 use bevy::window::{PrimaryWindow, WindowResolution};
 use bevy::world_serialization::{WorldAsset, WorldAssetRoot};
 use wasm_bindgen::prelude::*;
@@ -101,11 +98,16 @@ pub fn start() {
     let clear_only = query_value("clearonly").as_deref() == Some("1");
     let pose = if planet { pose_request() } else { None };
     let asset_root = if model.is_some() { "/" } else { "assets" };
-    crate::frame_clock::set_budget_ms(query_value("budget").and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0));
+    let budget_ms = query_value("budget").and_then(|value| value.parse::<f64>().ok()).unwrap_or(DEFAULT_BUDGET_MS);
+    crate::frame_clock::set_budget_ms(budget_ms);
+    crate::planet_lod::yield_slice::configure_pump(query_value("pump").as_deref() == Some("0"), budget_ms);
     crate::planet_lod::yield_slice::record_build("start", "call");
     let mut app = App::new();
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeDefaultPlugins"));
-    install_schedule_markers(&mut app);
+    install_pump_frame(&mut app);
+    if inspector_enabled || query_value("inspector").is_some() {
+        install_schedule_markers(&mut app);
+    }
     app.insert_resource(crate::planet_lod::atlas::AtlasEnabled(atlas_flag_on())).insert_resource(VegBatchFlag(vegbatch_flag_on())).init_resource::<crate::planet_lod::atlas::InstanceTable>();
     publish_flags_at_start();
     app.add_plugins(DefaultPlugins.set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() }).set(WindowPlugin {
@@ -128,7 +130,6 @@ pub fn start() {
     .add_plugins((
         FrameTimeDiagnosticsPlugin::default(),
         EntityCountDiagnosticsPlugin::default(),
-        LogDiagnosticsPlugin::default(),
         RenderDiagnosticsPlugin,
         RenderStatsPlugin,
     ))
@@ -168,11 +169,14 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     )
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .insert_resource(GlobeWorld::default())
+        .init_resource::<FrameUnsettled>()
         .add_systems(Startup, spawn_planet_camera);
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterPhysics"));
     match pose {
         Some(pose) => {
-            app.insert_resource(PoseDriver { pose, frame: None, streak: 0, flight: (query_value("pose").as_deref() == Some("flight")).then_some(0), shore: None }).add_systems(Update, drive_pose);
+            app.insert_resource(PoseDriver { pose, frame: None, streak: 0, flight: (query_value("pose").as_deref() == Some("flight")).then_some(0), shore: None, albedo_white: query_value("albedo").as_deref() == Some("white") })
+                .add_systems(Update, drive_pose.before(publish_planet_status))
+                .add_systems(FixedFirst, one_fixed_step_per_frame);
         }
         None => {
             app.add_systems(Update, globe::frame_globe_camera);
@@ -215,6 +219,23 @@ struct PoseDriver {
     streak: usize,
     flight: Option<u32>,
     shore: Option<planet_poses::ShoreSearch>,
+    albedo_white: bool,
+}
+
+#[derive(Resource, Default)]
+struct FrameUnsettled {
+    frame: u64,
+    reasons: Vec<&'static str>,
+}
+
+const DEFAULT_BUDGET_MS: f64 = 4.0;
+
+fn one_fixed_step_per_frame(mut fixed: ResMut<Time<Fixed>>) {
+    let carry = fixed.timestep().saturating_sub(std::time::Duration::from_nanos(1));
+    let overstep = fixed.overstep();
+    if overstep > carry {
+        fixed.discard_overstep(overstep - carry);
+    }
 }
 
 const FLIGHT_FRAMES: u32 = 1800;
@@ -255,23 +276,22 @@ fn drive_pose_inner(world: &mut World) {
     let dt_ms = virtual_dt_ms.max(real_dt_ms);
     let sections_now = crate::frame_clock::totals_ms();
     let sched_now: [f64; 5] = std::array::from_fn(|i| SCHED_MICROS[i].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0);
-    let (sections_delta, sched_delta) = {
-        let mut prev_sections = PREV_SECTIONS.lock().unwrap_or_else(|poison| poison.into_inner());
-        let mut prev_sched = PREV_SCHED.lock().unwrap_or_else(|poison| poison.into_inner());
-        let sections_delta: Vec<f64> = (0..sections_now.len()).map(|i| (sections_now[i] - prev_sections.get(i).copied().unwrap_or(0.0)).max(0.0)).collect();
-        let sched_delta: [f64; 5] = std::array::from_fn(|i| if sched_now[i] >= prev_sched[i] { sched_now[i] - prev_sched[i] } else { sched_now[i] });
-        *prev_sections = sections_now.to_vec();
-        *prev_sched = sched_now;
-        (sections_delta, sched_delta)
-    };
+    let prev_sections = PREV_SECTIONS.replace(sections_now);
+    let prev_sched = PREV_SCHED.replace(sched_now);
     if dt_ms > 40.0 && frame_index > 1 {
+        let sections_delta: [f64; crate::frame_clock::SECTIONS] = std::array::from_fn(|i| (sections_now[i] - prev_sections[i]).max(0.0));
+        let sched_delta: [f64; 5] = std::array::from_fn(|i| if sched_now[i] >= prev_sched[i] { sched_now[i] - prev_sched[i] } else { sched_now[i] });
         record_spike(world, dt_ms, &sections_delta, &sched_delta);
     }
     mark_startup(1);
-    if query_value("albedo").as_deref() == Some("white") {
+    if world.resource::<PoseDriver>().albedo_white {
+        let white = Vec4::new(1.0, 1.0, 1.0, 1.0);
         let handle = world.resource::<crate::planet_material::terrain::TerrainMaterialHandle>().0.clone();
-        if let Some(mut material) = world.resource_mut::<Assets<crate::planet_material::terrain::TerrainMaterial>>().get_mut(&handle) {
-            material.extension.params.albedo_override = Vec4::new(1.0, 1.0, 1.0, 1.0);
+        let stale = world.resource::<Assets<crate::planet_material::terrain::TerrainMaterial>>().get(&handle).is_some_and(|material| material.extension.params.albedo_override != white);
+        if stale {
+            if let Some(mut material) = world.resource_mut::<Assets<crate::planet_material::terrain::TerrainMaterial>>().get_mut(&handle) {
+                material.extension.params.albedo_override = white;
+            }
         }
     }
     let radius = f64::from(world.resource::<GlobeWorld>().radius);
@@ -313,24 +333,35 @@ fn drive_pose_inner(world: &mut World) {
         world.resource_mut::<PoseDriver>().flight = Some(step + 1);
     }
     let translation = frame.position.as_vec3();
+    let camera_transform = Transform::from_translation(translation).looking_to(frame.forward.as_vec3(), frame.up.as_vec3());
     let mut cameras = world.query_filtered::<&mut Transform, With<Camera3d>>();
     for mut transform in cameras.iter_mut(world) {
-        *transform = Transform::from_translation(translation).looking_to(frame.forward.as_vec3(), frame.up.as_vec3());
+        transform.set_if_neq(camera_transform);
     }
     let fov_deg = world.resource::<PoseDriver>().pose.matched_fov_deg();
+    let fov = fov_deg.unwrap_or(45.0).to_radians();
+    let near = if fov_deg.is_some() { 0.3 } else { 0.1 };
     let mut projections = world.query_filtered::<&mut Projection, With<Camera3d>>();
     for mut projection in projections.iter_mut(world) {
-        *projection = Projection::Perspective(PerspectiveProjection {
-            fov: fov_deg.unwrap_or(45.0).to_radians(),
-            near: if fov_deg.is_some() { 0.3 } else { 0.1 },
-            ..default()
-        });
+        let current = match projection.as_ref() {
+            Projection::Perspective(perspective) => perspective.fov == fov && perspective.near == near,
+            _ => false,
+        };
+        if !current {
+            *projection = Projection::Perspective(PerspectiveProjection { fov, near, ..default() });
+        }
     }
+    let body_transform = Transform::from_translation(translation);
     let mut bodies = world.query_filtered::<&mut Transform, With<NearBody>>();
     for mut transform in bodies.iter_mut(world) {
-        *transform = Transform::from_translation(translation);
+        transform.set_if_neq(body_transform);
     }
     let reasons = unsettled(world);
+    {
+        let mut shared = world.resource_mut::<FrameUnsettled>();
+        shared.frame = frame_index;
+        shared.reasons.clone_from(&reasons);
+    }
     let streak = if reasons.is_empty() { world.resource::<PoseDriver>().streak + 1 } else { 0 };
     world.resource_mut::<PoseDriver>().streak = streak;
     if streak == SETTLED_STREAK {
@@ -553,12 +584,30 @@ fn spawn_model(
     request.0 = Some(path);
 }
 
+thread_local! {
+    static STATUS_ELEMENT: Option<web_sys::Element> = web_sys::window().and_then(|window| window.document()).and_then(|document| document.get_element_by_id("app-status"));
+    static STATUS_WRITTEN: std::cell::RefCell<std::collections::HashMap<String, String>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 fn publish_status_attribute(name: &str, value: &str) {
-    if let Some(element) = web_sys::window()
-        .and_then(|window| window.document())
-        .and_then(|document| document.get_element_by_id("app-status"))
-    {
-        let _ = element.set_attribute(name, value);
+    let changed = STATUS_WRITTEN.with_borrow_mut(|written| match written.get_mut(name) {
+        Some(last) if last == value => false,
+        Some(last) => {
+            last.clear();
+            last.push_str(value);
+            true
+        }
+        None => {
+            written.insert(name.to_string(), value.to_string());
+            true
+        }
+    });
+    if changed {
+        STATUS_ELEMENT.with(|element| {
+            if let Some(element) = element {
+                let _ = element.set_attribute(name, value);
+            }
+        });
     }
 }
 
@@ -657,6 +706,10 @@ fn publish_diagnostics(
     sprites: Query<Entity, With<Sprite>>,
     ui_nodes: Query<Entity, With<Node>>,
 ) {
+    if time.elapsed_secs_f64() - state.last_update < 0.5 {
+        return;
+    }
+    state.last_update = time.elapsed_secs_f64();
     let enabled = js_sys::Reflect::get(
         &web_sys::window().expect("window"),
         &JsValue::from_str("__BEVY_INSPECTOR_ENABLED"),
@@ -665,10 +718,9 @@ fn publish_diagnostics(
     .and_then(|value| value.as_bool())
     .unwrap_or(state.enabled);
     state.enabled = enabled;
-    if !enabled || time.elapsed_secs_f64() - state.last_update < 0.5 {
+    if !enabled {
         return;
     }
-    state.last_update = time.elapsed_secs_f64();
     let stats = frame_stats.snapshot();
     let fps_value = diagnostic_value(&diagnostics, &FrameTimeDiagnosticsPlugin::FPS);
     let frame_time_value = diagnostic_value(&diagnostics, &FrameTimeDiagnosticsPlugin::FRAME_TIME);
@@ -739,7 +791,7 @@ fn publish_diagnostics(
     let entries_json = entries.iter().map(shown_json).collect::<Vec<_>>().join(",");
     let gpu_reason_json = gpu_reason.as_ref().map_or_else(|| "null".to_string(), |reason| format!("\"{}\"", escape(reason)));
     let json = format!(
-        "{{\"kind\":\"bevy-diagnostics\",\"source\":\"DiagnosticsStore\",\"time\":{},\"plugins\":[\"FrameTimeDiagnosticsPlugin\",\"EntityCountDiagnosticsPlugin\",\"LogDiagnosticsPlugin\",\"RenderDiagnosticsPlugin\",\"RenderStatsPlugin\",\"DiagnosticsPlugin/DefaultPlugins\"],\"diagnostics\":[{},{},{},{}],\"renderDiagnostics\":{},\"shown\":[{}],\"gpu\":{{\"timestampQueries\":{},\"deviceFeatures\":\"{}\",\"reason\":{}}},\"memory\":{{\"wasmBytes\":{},\"jsHeapBytes\":{}}},\"ecs\":{{\"cameras\":{},\"lights\":{},\"meshEntities\":{},\"sprites\":{},\"uiNodes\":{}}},\"assets\":{{\"meshes\":{},\"images\":{},\"imageBytes\":{},\"standardMaterials\":{}}},\"unsupported\":[{}]}}",
+        "{{\"kind\":\"bevy-diagnostics\",\"source\":\"DiagnosticsStore\",\"time\":{},\"plugins\":[\"FrameTimeDiagnosticsPlugin\",\"EntityCountDiagnosticsPlugin\",\"RenderDiagnosticsPlugin\",\"RenderStatsPlugin\",\"DiagnosticsPlugin/DefaultPlugins\"],\"diagnostics\":[{},{},{},{}],\"renderDiagnostics\":{},\"shown\":[{}],\"gpu\":{{\"timestampQueries\":{},\"deviceFeatures\":\"{}\",\"reason\":{}}},\"memory\":{{\"wasmBytes\":{},\"jsHeapBytes\":{}}},\"ecs\":{{\"cameras\":{},\"lights\":{},\"meshEntities\":{},\"sprites\":{},\"uiNodes\":{}}},\"assets\":{{\"meshes\":{},\"images\":{},\"imageBytes\":{},\"standardMaterials\":{}}},\"unsupported\":[{}]}}",
         js_sys::Date::now(),
         fps,
         frame_time,
@@ -765,9 +817,6 @@ fn publish_diagnostics(
     );
     let window = web_sys::window().expect("window");
     let _ = js_sys::Reflect::set(&window, &JsValue::from_str("__BEVY_INSPECTOR_SNAPSHOT"), &JsValue::from_str(&json));
-    if let Some(element) = window.document().expect("document").get_element_by_id("inspector-data") {
-        element.set_text_content(Some(&json));
-    }
 }
 
 const NO_FRAME: &str = "no completed frame has been timed yet";
@@ -887,12 +936,16 @@ enum SchedMark {
 }
 
 const SCHED_NAMES: [&str; 5] = ["first", "preUpdate", "update", "postUpdate", "last"];
-static SCHED_BEGIN: std::sync::Mutex<[Option<Instant>; 5]> = std::sync::Mutex::new([None; 5]);
+thread_local! {
+    static SCHED_BEGIN: std::cell::Cell<[Option<Instant>; 5]> = const { std::cell::Cell::new([None; 5]) };
+    static FRAME_START: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    static PREV_SECTIONS: std::cell::Cell<[f64; crate::frame_clock::SECTIONS]> = const { std::cell::Cell::new([0.0; crate::frame_clock::SECTIONS]) };
+    static PREV_SCHED: std::cell::Cell<[f64; 5]> = const { std::cell::Cell::new([0.0; 5]) };
+}
 static SCHED_MICROS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
 static SPIKES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static FRAME_INDEX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-static FRAME_START: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
 static LAST_REAL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static SCHED_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -966,27 +1019,35 @@ fn timeline_mark(slot: usize, begin: bool) {
 
 fn sched_begin(slot: usize) {
     timeline_mark(slot, true);
-    if let Ok(mut begins) = SCHED_BEGIN.lock() {
-        begins[slot] = Some(Instant::now());
-    }
+    let now = Instant::now();
+    let mut begins = SCHED_BEGIN.get();
+    begins[slot] = Some(now);
+    SCHED_BEGIN.set(begins);
     if slot == 0 {
-        if let Ok(mut start) = FRAME_START.lock() {
-            *start = Some(Instant::now());
-        }
+        FRAME_START.set(Some(now));
     }
 }
 
 fn sched_end(slot: usize) {
     timeline_mark(slot, false);
     if slot == 4 {
-        if let Some(start) = FRAME_START.lock().ok().and_then(|mut start| start.take()) {
+        if let Some(start) = FRAME_START.take() {
             LAST_REAL_MS.store((start.elapsed().as_secs_f64() * 1000.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
         }
     }
-    let begin = SCHED_BEGIN.lock().ok().and_then(|mut begins| begins[slot].take());
-    if let Some(begin) = begin {
+    let mut begins = SCHED_BEGIN.get();
+    if let Some(begin) = begins[slot].take() {
         SCHED_MICROS[slot].fetch_add(begin.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
     }
+    SCHED_BEGIN.set(begins);
+}
+
+#[derive(bevy::ecs::schedule::ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct PumpFrame;
+
+fn install_pump_frame(app: &mut App) {
+    app.world_mut().resource_mut::<MainScheduleOrder>().insert_before(First, PumpFrame);
+    app.add_systems(PumpFrame, crate::planet_lod::yield_slice::pump_frame_begin);
 }
 
 fn install_schedule_markers(app: &mut App) {
@@ -1041,8 +1102,6 @@ fn record_spike(world: &World, dt_ms: f64, sections: &[f64], sched: &[f64; 5]) {
     }
 }
 
-static PREV_SECTIONS: std::sync::Mutex<Vec<f64>> = std::sync::Mutex::new(Vec::new());
-static PREV_SCHED: std::sync::Mutex<[f64; 5]> = std::sync::Mutex::new([0.0; 5]);
 
 fn veg_entries_report(world: &World) -> String {
     let entries = world.get_resource::<crate::planet_veg::gpu::cull::VegWitness>().map(|witness| {
@@ -1088,7 +1147,11 @@ fn instanced_report(world: &World) -> String {
 }
 
 fn publish_planet_status(world: &mut World) {
-    let reasons = unsettled(world);
+    let frame_index = FRAME_INDEX.load(std::sync::atomic::Ordering::Relaxed);
+    let reasons = {
+        let shared = world.resource::<FrameUnsettled>();
+        if shared.frame == frame_index && frame_index > 0 { shared.reasons.clone() } else { unsettled(world) }
+    };
     publish_status_attribute("data-unsettled", &reasons.join(","));
     let render = world.resource::<SharedFrameStats>().snapshot();
     let publish_index = PUBLISH_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1107,9 +1170,13 @@ fn publish_planet_status(world: &mut World) {
         publish_status_attribute("data-planet-state", &planet_state_json(world, &reasons));
         publish_status_attribute("data-frame-update", &crate::frame_clock::update_and_count_report(60.0));
         publish_status_attribute("data-startup", &startup_report());
-        let startup_frames = STARTUP_FRAMES.lock().map(|frames| frames.join(",")).unwrap_or_default();
-        let timeline = [SCHED_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default(), RENDER_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",");
-        publish_status_attribute("data-startup-frames", &format!("[{}]", [startup_frames, timeline, crate::planet_lod::yield_slice::build_timeline()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",")));
+        let stamp = [STARTUP_FRAMES.lock().map(|frames| frames.len()).unwrap_or(0), SCHED_TIMELINE.lock().map(|timeline| timeline.len()).unwrap_or(0), RENDER_TIMELINE.lock().map(|timeline| timeline.len()).unwrap_or(0), crate::planet_lod::yield_slice::build_timeline_len()];
+        if STARTUP_FRAMES_STAMP.replace(stamp) != stamp {
+            let startup_frames = STARTUP_FRAMES.lock().map(|frames| frames.join(",")).unwrap_or_default();
+            let timeline = [SCHED_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default(), RENDER_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",");
+            publish_status_attribute("data-startup-frames", &format!("[{}]", [startup_frames, timeline, crate::planet_lod::yield_slice::build_timeline()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",")));
+        }
+        publish_status_attribute("data-pump", &crate::planet_lod::yield_slice::pump_report());
         publish_status_attribute("data-sched", &sched_report(60.0));
         publish_status_attribute("data-veg", &veg_entries_report(world));
         publish_status_attribute("data-instanced", &instanced_report(world));
@@ -1128,6 +1195,10 @@ fn publish_planet_status(world: &mut World) {
     if let Some(refusal) = world.resource::<TreesWitness>().refusal.lock().unwrap().as_ref() {
         publish_status_attribute("data-tree-refusal", &format!("{}: {}", refusal.name, refusal.message));
     }
+}
+
+thread_local! {
+    static STARTUP_FRAMES_STAMP: std::cell::Cell<[usize; 4]> = const { std::cell::Cell::new([usize::MAX; 4]) };
 }
 
 fn spawn_clear_only(mut commands: Commands) {

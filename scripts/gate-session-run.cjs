@@ -187,6 +187,8 @@ return 'RESULT started';
     process.stderr.write('SPIKES-WINDOW ' + name + ' ' + spikesWin + '\n');
     const gcWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-gc') : null; return v || 'none'; });`);
     process.stderr.write('GC-WINDOW ' + name + ' ' + gcWin + '\n');
+    const pumpWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-pump') : null; return v || 'none'; });`);
+    process.stderr.write('PUMP-WINDOW ' + name + ' ' + pumpWin + '\n');
     if (i === 0) {
       const sinkFs = require('fs');
       const sinkPath = require('path');
