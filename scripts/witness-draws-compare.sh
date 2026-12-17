@@ -13,9 +13,11 @@ node scripts/check-inspector-reader.cjs > "$out/reader-check.txt" 2>&1 || { echo
 echo "COMPARE base=$base base_query=$base_query new=$new poses=$still_poses" >> "$out/summary.txt"
 capture() {
   local arm=$1 sha=$2 poses=$3 query=$4 limit=$5
+  local t0; t0=$(date +%s)
   mkdir -p "$out/$arm"
-  STABLE_SHOT=1 STABLE_SHOT_TRIES=4 STABLE_SHOT_MAX_MS=20000 POSE_DEADLINE_MS=150000 BATCH_TIMEOUT=1300 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=40 timeout "$limit" bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
+  STABLE_SHOT=1 SETTLE_MAX_MS=240000 EXEC_TIMEOUT_MS=180000 POSE_DEADLINE_MS=300000 BATCH_TIMEOUT=600 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=40 timeout "$limit" bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
   echo "CAPTURE $arm sha=$sha query=$query rc=$?" >> "$out/summary.txt"
+  echo "ARM_SECONDS $arm $(( $(date +%s) - t0 ))" >> "$out/summary.txt"
   for pose in ${poses//,/ }; do [ -f "$out/$arm/shot-$arm-nvidia-$pose.png" ] || echo "MISSING-SHOT $arm $pose reason: $(grep -h "PHASE $arm-nvidia-$pose\|UNSETTLED $arm-nvidia-$pose\|PAGE ERROR\|panicked" "$out/$arm"/batch-*.txt 2>/dev/null | tail -2 | tr "\n" " " | cut -c1-300)" >> "$out/summary.txt"; done
   echo "HOST_LOAD $arm $(cut -d" " -f1 /proc/loadavg)" >> "$out/summary.txt"
   : > "$out/$arm/window.log"
@@ -30,6 +32,7 @@ quiet=0
 while [ "$quiet" -lt 60 ] && [ "$(awk '{print int($1)}' /proc/loadavg)" -ge 6 ]; do sleep 5; quiet=$((quiet + 5)); done
 echo "QUIET_WAIT seconds=$quiet load=$(cut -d" " -f1 /proc/loadavg)" >> "$out/summary.txt"
 capture base "$base" "$still_poses" "$base_query" 260
+capture base2 "$base" "$still_poses" "$base_query" 260
 capture new "$new" "$still_poses" "" 260
 bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?

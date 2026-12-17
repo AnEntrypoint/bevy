@@ -110,23 +110,15 @@ function planetBatch(projectDir, runs) {
   return runs.map((run) => planetOne(s, run.url, run.doneAttr, run.shot, run.name));
 }
 
-function stableShot(s, shot) {
-  const fs = require('fs');
-  const tries = Number(process.env.STABLE_SHOT_TRIES || 12);
-  const gapMs = Number(process.env.STABLE_SHOT_GAP_MS || 2000);
-  const deadline = Date.now() + Number(process.env.STABLE_SHOT_MAX_MS || 45000);
-  let previous = null;
-  for (let attempt = 1; attempt <= tries && Date.now() < deadline; attempt++) {
-    const probePath = shot + '.stable.png';
-    const unsettled = exec(s, `await state.page.locator('canvas').first().screenshot({ path: ${JSON.stringify(probePath)} }); return 'RESULT ' + await state.page.evaluate(() => document.getElementById('app-status')?.getAttribute('data-unsettled') || 'none');`, 120000);
-    const bytes = fs.existsSync(probePath) ? fs.readFileSync(probePath) : null;
-    fs.rmSync(probePath, { force: true });
-    const settled = unsettled === 'none' || unsettled === '';
-    if (settled && bytes && previous && bytes.equals(previous)) return { stable: true, attempts: attempt };
-    previous = settled ? bytes : null;
-    sleepSync(gapMs);
+function settleProbe(s, maxMs) {
+  const until = Date.now() + maxMs;
+  let last = 'unknown';
+  while (Date.now() < until) {
+    last = exec(s, "return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); return el ? (el.getAttribute('data-unsettled') || 'none') : 'no-status'; });", 60000);
+    if (last === 'none') return { settled: true, unsettled: 'none' };
+    exec(s, "await new Promise(r => setTimeout(r, 3000)); return 'RESULT waited';", 30000);
   }
-  return { stable: false, attempts: tries, capped: Date.now() >= deadline };
+  return { settled: false, unsettled: last };
 }
 
 function planetOne(s, url, doneAttr, shot, name) {
@@ -242,13 +234,17 @@ return 'RESULT started';
   process.stderr.write('INSPECTOR ' + name + ' ' + tabText + '\n');
   exec(s, `await new Promise(r => setTimeout(r, 9000)); return 'RESULT held';`);
   phase('held');
-  if (process.env.STABLE_SHOT === '1' && !fixedSeconds) process.stderr.write('STABLE-SHOT ' + name + ' ' + JSON.stringify(stableShot(s, shot)) + '\n');
+  if (process.env.STABLE_SHOT === '1' && !fixedSeconds) {
+    const settle = settleProbe(s, Number(process.env.SETTLE_MAX_MS || 240000));
+    process.stderr.write('SETTLE ' + name + ' ' + JSON.stringify(settle) + '\n');
+    if (!settle.settled) return { name, error: 'UNSETTLED', unsettled: settle.unsettled };
+  }
   let res = 'RESULT_TIMEOUT';
   for (let t = 0; t < 30 && res === 'RESULT_TIMEOUT'; t++) res = exec(s, `
 const stats = await state.page.evaluate(${JSON.stringify('(' + probe.STATS + ')()')});
 const gaps = await state.page.evaluate(${JSON.stringify('(' + probe.GAPS + ')()')});
 const adapter = await state.page.evaluate(async () => { const a = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); const i = a && a.info ? a.info : {}; return { vendor: i.vendor || '', architecture: i.architecture || '', device: i.device || '' }; }).catch(e => ({ error: e.message }));
-await state.page.locator('canvas').first().screenshot({ path: ${JSON.stringify(shot)} });
+await state.page.locator('canvas').first().screenshot({ path: ${JSON.stringify(shot)}, timeout: 120000 });
 const idle = await state.page.evaluate(() => { const raf = (window.__idleTs || []).slice(5); const d = []; for (let i = 1; i < raf.length; i++) d.push(raf[i] - raf[i - 1]); d.sort((a, b) => a - b); const p = q => d.length ? d[Math.min(d.length - 1, Math.floor(q * d.length))] : null; return { n: d.length, p50: p(0.5), p99: p(0.99), max: d.length ? d[d.length - 1] : null }; });
 return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, idle, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
 `);
