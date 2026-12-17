@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::app::{First, Last, MainScheduleOrder, PostUpdate, PreUpdate, Update};
 use bevy::platform::time::Instant;
 
@@ -159,6 +160,7 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
             app.add_systems(Update, globe::frame_globe_camera);
         }
     }
+    app.add_plugins(RenderMarksPlugin);
     app.add_systems(Update, publish_planet_status).add_systems(PreStartup, mark_startup_begin).add_systems(PostStartup, mark_startup_end);
     globe::register(app);
 }
@@ -866,6 +868,57 @@ static FRAME_START: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(No
 static LAST_REAL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static SCHED_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RENDER_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RENDER_TIMELINE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn render_mark(label: &str) {
+    let frame = RENDER_FRAME.load(std::sync::atomic::Ordering::Relaxed);
+    if frame == 0 || frame > 3 {
+        return;
+    }
+    if let Ok(mut timeline) = RENDER_TIMELINE.lock() {
+        if timeline.len() < 64 {
+            timeline.push(format!("{{\"f\":{},\"r\":\"{}\",\"t\":{:.0}}}", frame, label, js_sys::Date::now()));
+        }
+    }
+}
+
+fn render_extract_mark() {
+    RENDER_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    render_mark("extract");
+}
+
+fn render_before_mark() {
+    render_mark("renderBegin");
+}
+
+fn render_after_mark() {
+    render_mark("renderEnd");
+}
+
+fn render_cleanup_mark() {
+    render_mark("cleanup");
+}
+
+fn render_post_cleanup_mark() {
+    render_mark("postCleanup");
+}
+
+struct RenderMarksPlugin;
+
+impl Plugin for RenderMarksPlugin {
+    fn build(&self, _app: &mut App) {}
+
+    fn finish(&self, app: &mut App) {
+        let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
+        render_app
+            .add_systems(ExtractSchedule, render_extract_mark)
+            .add_systems(Render, render_before_mark.before(RenderSystems::Render))
+            .add_systems(Render, render_after_mark.after(RenderSystems::Render))
+            .add_systems(Render, render_cleanup_mark.in_set(RenderSystems::Cleanup))
+            .add_systems(Render, render_post_cleanup_mark.in_set(RenderSystems::PostCleanup));
+    }
+}
 static SCHED_TIMELINE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 fn timeline_mark(slot: usize, begin: bool) {
@@ -1027,7 +1080,7 @@ fn publish_planet_status(world: &mut World) {
         publish_status_attribute("data-frame-update", &crate::frame_clock::update_and_count_report(60.0));
         publish_status_attribute("data-startup", &startup_report());
         let startup_frames = STARTUP_FRAMES.lock().map(|frames| frames.join(",")).unwrap_or_default();
-        let timeline = SCHED_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default();
+        let timeline = [SCHED_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default(), RENDER_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",");
         publish_status_attribute("data-startup-frames", &format!("[{}]", [startup_frames, timeline].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",")));
         publish_status_attribute("data-sched", &sched_report(60.0));
         publish_status_attribute("data-veg", &veg_entries_report(world));
