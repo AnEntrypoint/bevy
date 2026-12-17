@@ -37,6 +37,11 @@ function vegTriangles(veg) {
   if (!veg || !Array.isArray(veg.slotTriangles)) return null;
   return KINDS.reduce((sum, kind, i) => sum + (Number(veg[kind]) > 0 ? Number(veg.slotTriangles[i]) : 0), 0);
 }
+function parsedSnapshot() {
+  const raw = window.__BEVY_INSPECTOR_SNAPSHOT;
+  if (typeof raw !== 'string') return raw || null;
+  try { return JSON.parse(raw); } catch (_) { return null; }
+}
 function setOpen(value) {
   open = value;
   root.dataset.inspector = open ? 'open' : 'closed';
@@ -207,7 +212,7 @@ function render(snapshot) {
   root.dataset.ready = snapshot.kind === 'bevy-diagnostics' ? 'true' : 'false';
 }
 q('inspector-tabs').innerHTML = tabs.map(t => `<button role="tab" data-tab="${esc(t)}" aria-selected="${t === activeTab}">${esc(t)}</button>`).join('');
-q('inspector-tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { activeTab = b.dataset.tab; render(window.__BEVY_INSPECTOR_SNAPSHOT || {}); } };
+q('inspector-tabs').onclick = (e) => { const b = e.target.closest('button'); if (b) { activeTab = b.dataset.tab; render(parsedSnapshot() || {}); } };
 q('inspector-toggle').onclick = () => setOpen(!open);
 q('inspector-close').onclick = () => setOpen(false);
 q('inspector-collapse').onclick = () => { root.dataset.collapsed = root.dataset.collapsed === 'true' ? 'false' : 'true'; };
@@ -227,8 +232,7 @@ setInterval(() => {
   render(window.__BEVY_INSPECTOR_SNAPSHOT);
 }, 500);
 window.__BEVY_INSPECTOR_CHECK = () => {
-  let snapshot = window.__BEVY_INSPECTOR_SNAPSHOT;
-  if (typeof snapshot === 'string') { try { snapshot = JSON.parse(snapshot); } catch (_) { snapshot = null; } }
+  const snapshot = parsedSnapshot();
   return { open, marker: root.dataset.inspector, tabs: tabs.length, shown: snapshot?.shown || [], snapshot: snapshot || null };
 };
 function applyGpuBar(snapshot) {

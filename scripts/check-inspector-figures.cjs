@@ -100,6 +100,7 @@ for (const window of windows) {
     const hit = records.find((r) => r.window === window && r.body.tab === tab);
     if (!hit) record(window, 'tab ' + tab + ': read', 'missing', 'read', 'FAIL');
     else if (hit.body.error) record(window, 'tab ' + tab + ': read', hit.body.error, 'read', 'FAIL');
+    else if (hit.body.title !== tab) record(window, 'tab ' + tab + ': read', 'panel title ' + JSON.stringify(hit.body.title), 'read', 'FAIL');
     else record(window, 'tab ' + tab + ': read', 'read', 'read', 'pass');
   }
   const shot = shotLines.find((s) => s.startsWith(window + ' '));

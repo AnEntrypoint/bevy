@@ -10,7 +10,7 @@ INSPECTOR_SHOT="$out/inspector-performance.png" FAST_POSES_NVIDIA=flight FAST_PO
 capture=$?
 : > "$out/window.log"
 for f in $(find "$out" -maxdepth 1 -name 'batch-*.txt' 2>/dev/null); do
-  grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^SPIKES-WINDOW\|^INSPECTOR-TAB\|^INSPECTOR-SHOT\|^STARTUP-READ" "$f" >> "$out/window.log" || true
+  grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^SPIKES-WINDOW\|^INSPECTOR-READ\|^INSPECTOR-TAB\|^INSPECTOR-SHOT\|^STARTUP-READ" "$f" >> "$out/window.log" || true
 done
 node scripts/check-draw-counts.cjs "$out/window.log" > "$out/draw-check.txt" 2>&1
 draws=$?

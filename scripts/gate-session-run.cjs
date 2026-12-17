@@ -18,7 +18,8 @@ function session(projectDir) {
 let lastRaw = '';
 
 function exec(s, code, timeoutMs) {
-  const r = sh(['playwriter', '-s', s.id, '-e', code], s.env, Number(timeoutMs || process.env.EXEC_TIMEOUT_MS || 60000));
+  const pageTimeout = timeoutMs ? ['--timeout', String(Math.max(1000, Number(timeoutMs) - 5000))] : [];
+  const r = sh(['playwriter', '-s', s.id, ...pageTimeout, '-e', code], s.env, Number(timeoutMs || process.env.EXEC_TIMEOUT_MS || 60000));
   const out = (r.stdout || '') + (r.stderr || '');
   lastRaw = out.slice(-2000);
   const line = out.split('\n').find(l => l.includes('RESULT ')) || '';
@@ -30,31 +31,68 @@ function exec(s, code, timeoutMs) {
 function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
-function latestRecord(fsModule, recordsPath, label) {
+const INSPECTOR_TABS = ['Performance', 'GPU Passes', 'Frame Graph', 'Scene', 'Memory', 'Textures', 'Multiplayer', 'Log', 'Jobs', 'Terrain', 'Fields', 'World', 'ECS', 'Physics', 'Vibes', 'Parameters', 'Diagnostic'];
+const HOOK_WAIT_MS = 15000;
+function inspectorPage(args) {
+  const tabs = args[0];
+  const sink = args[1];
+  const hookWaitMs = args[2];
+  const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null;
+  const text = (id) => document.getElementById(id)?.textContent ?? null;
+  const hasWindow = () => Boolean(window.__gpuCallsSnapshot && window.__gpuCallsSnapshot.frames > 0);
+  const build = (waitedMs) => {
+    const gc = window.__gpuCallsSnapshot ?? null;
+    const veg = read('data-veg');
+    const atlas = read('data-atlas-cull');
+    const thrown = [];
+    const onError = (e) => { thrown.push(String(e.message || e.error || 'error event')); };
+    window.addEventListener('error', onError);
+    const records = tabs.map((tab) => {
+      const before = thrown.length;
+      const button = document.querySelector('[data-tab="' + tab + '"]');
+      if (!button) return { tab, error: 'the inspector has no button for ' + tab };
+      button.click();
+      const title = text('inspector-tab-title');
+      if (thrown.length > before) return { tab, error: 'rendering ' + tab + ' threw: ' + thrown.slice(before).join(' | ').slice(0, 300) };
+      if (title !== tab) return { tab, error: 'after the click the panel title reads ' + JSON.stringify(title) };
+      const metrics = [...document.querySelectorAll('#inspector-metrics [data-metric], #inspector-strip [data-metric], #inspector-bars [data-bar]')].map((el) => ({ name: el.dataset.metric || el.dataset.bar, text: el.textContent.trim() }));
+      return { tab, title, note: text('inspector-note'), metrics, gc, veg, atlas };
+    });
+    window.removeEventListener('error', onError);
+    const startup = { startup: read('data-startup'), frames: read('data-startup-frames'), pipelines: window.__pipelineStats ?? null, pipelineSlow: window.__pipelineSlow ?? null };
+    return { tab: 'inspector', waitedMs, hookFrames: gc ? gc.frames : null, hookWindow: hasWindow(), records, startup };
+  };
+  return (async () => {
+    const started = Date.now();
+    while (!hasWindow() && Date.now() - started < hookWaitMs) await new Promise((r) => setTimeout(r, 100));
+    const body = JSON.stringify(build(Date.now() - started));
+    try {
+      const reply = await fetch(sink, { method: 'POST', mode: 'no-cors', body });
+      return 'posted ' + body.length + ' ' + reply.type;
+    } catch (error) {
+      return 'post failed: ' + String(error && error.message || error);
+    }
+  })();
+}
+function prepInspector(sinkUrl) {
+  return `return 'RESULT ' + await state.page.evaluate(${inspectorPage.toString()}, [${JSON.stringify(INSPECTOR_TABS)}, ${JSON.stringify(sinkUrl)}, ${HOOK_WAIT_MS}]);`;
+}
+function sinkEntry(fsModule, recordsPath) {
   let text = '';
   try { text = fsModule.readFileSync(recordsPath, 'utf8'); } catch (_) { return null; }
-  let found = null;
   for (const line of text.split('\n')) {
     if (!line) continue;
-    try { const entry = JSON.parse(line); if (entry.tab === label) found = entry.record; } catch (_) {}
+    try { const entry = JSON.parse(line); if (entry.tab === 'inspector') return entry; } catch (_) {}
   }
-  return found;
+  return null;
 }
-function prepTab(t, sinkUrl) {
-  return `return 'RESULT ' + await state.page.evaluate(async (args) => { const tab = args[0]; const sink = args[1]; const waitStart = Date.now(); while (!window.__gpuCallsSnapshot && Date.now() - waitStart < 30000) await new Promise(r => setTimeout(r, 250)); const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; const gc0 = window.__gpuCallsSnapshot ?? null; const veg0 = read('data-veg'); const atlas0 = read('data-atlas-cull'); const b = document.querySelector('[data-tab="' + tab + '"]'); if (b) b.click(); const metrics = [...document.querySelectorAll('#inspector-metrics [data-metric], #inspector-strip [data-metric], #inspector-bars [data-bar]')].map(el => ({ name: el.dataset.metric || el.dataset.bar, text: el.textContent.trim() })); const record = { tab, title: document.getElementById('inspector-tab-title')?.textContent ?? null, note: document.getElementById('inspector-note')?.textContent ?? null, metrics, gc: gc0, veg: veg0, atlas: atlas0 }; fetch(sink, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ tab, record }) }).catch(() => {}); return 'sent ' + tab; }, [${JSON.stringify(t)}, ${JSON.stringify(sinkUrl)}]);`;
-}
-function prepStartup(sinkUrl) {
-  return `return 'RESULT ' + await state.page.evaluate((sink) => { const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; const record = { startup: read('data-startup'), frames: read('data-startup-frames'), pipelines: window.__pipelineStats ?? null, pipelineSlow: window.__pipelineSlow ?? null }; fetch(sink, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ tab: 'startup', record }) }).catch(() => {}); return 'sent startup'; }, ${JSON.stringify(sinkUrl)});`;
-}
-function sinkRead(fsModule, s, prepareCode, label, recordsPath) {
-  const sent = exec(s, prepareCode, 240000);
-  if (sent === 'RESULT_TIMEOUT') return { error: 'the evaluate for ' + label + ' printed no RESULT line', raw: String(lastRaw).split('\n').slice(0, 4).join(' | ').slice(0, 400) };
-  for (let waited = 0; waited < 30000; waited += 200) {
-    const record = latestRecord(fsModule, recordsPath, label);
-    if (record) return record;
-    sleepSync(200);
-  }
-  return { error: 'the page reported ' + JSON.stringify(sent).slice(0, 80) + ' but the sink recorded no ' + label + ' within 30 s', raw: null };
+function readInspector(fsModule, s, sinkUrl, recordsPath) {
+  const sent = exec(s, prepInspector(sinkUrl), HOOK_WAIT_MS + 60000);
+  const exitText = String(lastRaw).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 400);
+  const entry = sinkEntry(fsModule, recordsPath);
+  if (entry) return { entry, sent };
+  if (sent === 'RESULT_TIMEOUT') return { error: 'the inspector evaluate returned no RESULT line and posted nothing to the sink; output tail: ' + exitText };
+  return { error: 'the inspector evaluate returned ' + JSON.stringify(sent).slice(0, 200) + ' and the sink holds no inspector record' };
 }
 
 const poll = (cond, label) => `
@@ -131,7 +169,6 @@ return 'RESULT started';
     const gcWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-gc') : null; return v || 'none'; });`);
     process.stderr.write('GC-WINDOW ' + name + ' ' + gcWin + '\n');
     if (i === 0) {
-      const INSPECTOR_TABS = ['Performance', 'GPU Passes', 'Frame Graph', 'Scene', 'Memory', 'Textures', 'Multiplayer', 'Log', 'Jobs', 'Terrain', 'Fields', 'World', 'ECS', 'Physics', 'Vibes', 'Parameters', 'Diagnostic'];
       const sinkFs = require('fs');
       const sinkPath = require('path');
       const { spawn: sinkSpawn } = require('child_process');
@@ -141,13 +178,18 @@ return 'RESULT started';
       sinkFs.mkdirSync(sinkPath.dirname(sinkRecords), { recursive: true });
       sinkFs.rmSync(sinkRecords, { force: true });
       const sinkProc = sinkSpawn(process.execPath, [sinkPath.join(__dirname, 'inspector-sink.cjs'), String(sinkPort), sinkRecords], { stdio: 'ignore' });
-      sleepSync(600);
-      for (const t of INSPECTOR_TABS) {
-        const rec = sinkRead(sinkFs, s, prepTab(t, sinkUrl), t, sinkRecords);
-        if (rec.error) process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify({ tab: t, error: rec.error, raw: rec.raw ?? null }) + '\n');
-        else process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify(rec) + '\n');
+      for (let waited = 0; waited < 10000 && !sinkFs.existsSync(sinkRecords); waited += 100) sleepSync(100);
+      const read = sinkFs.existsSync(sinkRecords) ? readInspector(sinkFs, s, sinkUrl, sinkRecords) : { error: 'the inspector sink did not start listening on port ' + sinkPort + ' within 10 s' };
+      if (read.error) {
+        process.stderr.write('INSPECTOR-READ ' + name + ' ' + JSON.stringify({ error: read.error }) + '\n');
+        for (const t of INSPECTOR_TABS) process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify({ tab: t, error: read.error }) + '\n');
+        process.stderr.write('STARTUP-READ ' + name + ' ' + JSON.stringify({ error: read.error }) + '\n');
+      } else {
+        const e = read.entry;
+        process.stderr.write('INSPECTOR-READ ' + name + ' ' + JSON.stringify({ sent: read.sent, waitedMs: e.waitedMs, hookFrames: e.hookFrames, hookWindow: e.hookWindow, records: e.records.length }) + '\n');
+        for (const rec of e.records) process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify(rec) + '\n');
+        process.stderr.write('STARTUP-READ ' + name + ' ' + JSON.stringify(e.startup) + '\n');
       }
-      process.stderr.write('STARTUP-READ ' + name + ' ' + JSON.stringify(sinkRead(sinkFs, s, prepStartup(sinkUrl), 'startup', sinkRecords)) + '\n');
       sinkProc.kill();
       if (process.env.INSPECTOR_SHOT) {
         let shot = 'RESULT_TIMEOUT';

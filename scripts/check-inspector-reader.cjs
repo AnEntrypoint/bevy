@@ -15,7 +15,7 @@ if (start < 0 || end < 0) {
 const helper = gateSrc.slice(start, end)
   .split('const sent = exec(').join('const sent = await exec(')
   .split('String(lastRaw)').join('String(getLast())')
-  .replace('function sinkRead(', 'async function sinkRead(');
+  .replace('function readInspector(', 'async function readInspector(');
 const fsMod = fs;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const sinkPort = Number(process.env.READER_SINK_PORT || 9534);
@@ -67,7 +67,13 @@ const exec = async (s, code) => {
   }
 };
 
-const tabs = ['Performance', 'GPU Passes', 'Frame Graph', 'Scene', 'Memory', 'Textures', 'Multiplayer', 'Log', 'Jobs', 'Terrain', 'Fields', 'World', 'ECS', 'Physics', 'Vibes', 'Parameters', 'Diagnostic'];
+const publisher = `(() => {
+  const shown = ['FPS', 'DRAWS', 'SHADOW-MAP DRAWS', 'TRIANGLES', 'SHADOW TRIS', 'DISPATCHES'].map((name) => ({ name, group: name === 'FPS' ? 'strip' : 'metric', value: null, unit: '', max: 0, source: 'reader check publisher', reason: 'reader check: no wasm' }));
+  shown.push({ name: 'GPU', group: 'bar', value: null, unit: 'ms', max: 16, source: 'reader check publisher', reason: 'reader check: no wasm' });
+  let n = 0;
+  setInterval(() => { n += 1; window.__BEVY_INSPECTOR_SNAPSHOT = JSON.stringify({ kind: 'bevy-diagnostics', source: 'DiagnosticsStore', time: n, plugins: [], shown, diagnostics: [], padding: 'x'.repeat(12000) }); }, 20);
+  return true;
+})()`;
 
 const main = async () => {
   for (let i = 0; i < 60; i += 1) {
@@ -86,17 +92,26 @@ const main = async () => {
   };
   await send('Runtime.enable');
   await sleep(2500);
-  await evalInPage('setTimeout(() => { window.__gpuCallsSnapshot = { frames: 60, render: { main_opaque_pass_3d: { calls: 780, indirect: 0, instances: 0, triangles: 0 } }, compute: { veg_cull: { calls: 540, indirect: 0 } }, gpuMs: {}, gpuTimingEnabled: false }; }, 3000); true');
-  await sleep(600);
-  const { prepTab, prepStartup, sinkRead } = new Function('fs', 'exec', 'getLast', helper + '; return { prepTab, prepStartup, sinkRead };')(fsMod, exec, getLast);
+  await evalInPage(publisher);
+  await evalInPage('(() => { let stored = window.__gpuCallsSnapshot ?? null; const until = Date.now() + 2000; Object.defineProperty(window, "__gpuCallsSnapshot", { configurable: true, get: () => Date.now() < until ? { frames: 0, render: {}, compute: {}, gpuMs: {}, gpuTimingEnabled: false } : stored, set: (v) => { stored = v; } }); return true; })()');
+  for (let i = 0; i < 60 && !fs.existsSync(recordsPath); i += 1) await sleep(100);
+  const { readInspector, INSPECTOR_TABS } = new Function('fs', 'exec', 'getLast', helper + '; return { readInspector, INSPECTOR_TABS };')(fsMod, exec, getLast);
+  const read = await readInspector(fsMod, null, sinkUrl, recordsPath);
   const results = [];
-  for (const t of tabs) {
-    const rec = await sinkRead(fsMod, null, prepTab(t, sinkUrl), t, recordsPath);
-    if (rec.error) results.push({ tab: t, ok: false, error: rec.error, raw: rec.raw });
-    else results.push({ tab: t, ok: rec.tab === t && Array.isArray(rec.metrics) && rec.metrics.length > 0 && rec.gc !== null, metrics: rec.metrics ? rec.metrics.length : 0 });
+  if (read.error) {
+    results.push({ tab: 'all', ok: false, error: read.error });
+  } else {
+    const e = read.entry;
+    results.push({ tab: 'hook window', ok: e.hookWindow === true && e.hookFrames > 0 && e.waitedMs >= 1500, waitedMs: e.waitedMs, hookFrames: e.hookFrames });
+    for (const t of INSPECTOR_TABS) {
+      const rec = e.records.find((r) => r.tab === t);
+      if (!rec) results.push({ tab: t, ok: false, error: 'missing' });
+      else if (rec.error) results.push({ tab: t, ok: false, error: rec.error });
+      else results.push({ tab: t, ok: rec.title === t && Array.isArray(rec.metrics) && rec.metrics.length > 0 && rec.gc && rec.gc.frames > 0, title: rec.title, metrics: rec.metrics.length });
+    }
+    results.push({ tab: 'record count', ok: e.records.length === INSPECTOR_TABS.length, records: e.records.length });
+    results.push({ tab: 'startup', ok: e.startup && 'startup' in e.startup });
   }
-  const startup = await sinkRead(fsMod, null, prepStartup(sinkUrl), 'startup', recordsPath);
-  results.push({ tab: 'startup', ok: !startup.error && startup.startup !== undefined, error: startup.error, raw: startup.raw });
   const failed = results.filter((r) => !r.ok);
   console.log('READER-CHECK ' + JSON.stringify({ reads: results.length, failed: failed.length, results }));
   console.log('READER-CHECK-RESULT ' + (failed.length === 0 ? 'PASS' : 'FAIL'));

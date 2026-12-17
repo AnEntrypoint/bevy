@@ -16,4 +16,4 @@ http.createServer((req, res) => {
     res.statusCode = 204;
     res.end();
   });
-}).listen(port, '127.0.0.1');
+}).listen(port, '127.0.0.1', () => { fs.writeFileSync(file, ''); });
