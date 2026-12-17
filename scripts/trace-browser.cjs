@@ -85,11 +85,7 @@ async function main() {
   ws.close();
   const raw = Buffer.concat(parts);
   fs.writeFileSync(`${out}.json`, raw);
-  const trace = JSON.parse(raw.toString('utf8'));
-  const events = Array.isArray(trace) ? trace : (trace.traceEvents || []);
-  const summary = summarize(events);
-  fs.writeFileSync(`${out}.summary.json`, JSON.stringify(summary, null, 1));
-  console.log('TRACE-NODE ' + JSON.stringify(summary));
+  console.log('TRACE-NODE ' + JSON.stringify({ file: `${out}.json`, bytes: raw.length }));
 }
 
 main().catch((error) => {

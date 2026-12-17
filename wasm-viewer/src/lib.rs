@@ -219,7 +219,9 @@ fn drive_pose(world: &mut World) {
 
 fn drive_pose_inner(world: &mut World) {
     let frame_index = FRAME_INDEX.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-    let dt_ms = world.resource::<Time>().delta_secs_f64() * 1000.0;
+    let virtual_dt_ms = world.resource::<Time>().delta_secs_f64() * 1000.0;
+    let real_dt_ms = f64::from_bits(LAST_REAL_MS.load(std::sync::atomic::Ordering::Relaxed));
+    let dt_ms = virtual_dt_ms.max(real_dt_ms);
     let sections_now = crate::frame_clock::totals_ms();
     let sched_now: [f64; 5] = std::array::from_fn(|i| SCHED_MICROS[i].load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0);
     let (sections_delta, sched_delta) = {
@@ -871,13 +873,26 @@ static SCHED_MICROS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::ato
 static SPIKES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static FRAME_INDEX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+static FRAME_START: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+static LAST_REAL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn sched_begin(slot: usize) {
     if let Ok(mut begins) = SCHED_BEGIN.lock() {
         begins[slot] = Some(Instant::now());
     }
+    if slot == 0 {
+        if let Ok(mut start) = FRAME_START.lock() {
+            *start = Some(Instant::now());
+        }
+    }
 }
 
 fn sched_end(slot: usize) {
+    if slot == 4 {
+        if let Some(start) = FRAME_START.lock().ok().and_then(|mut start| start.take()) {
+            LAST_REAL_MS.store((start.elapsed().as_secs_f64() * 1000.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     let begin = SCHED_BEGIN.lock().ok().and_then(|mut begins| begins[slot].take());
     if let Some(begin) = begin {
         SCHED_MICROS[slot].fetch_add(begin.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
