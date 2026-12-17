@@ -11,7 +11,7 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::view::ExtractedView;
 use bevy::shader::Shader;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const CULL_SHADER: Handle<Shader> = uuid_handle!("6d1c4a52-0b7e-4f3a-9a58-2e8f61c7d3b4");
@@ -214,7 +214,7 @@ pub struct VegWitness {
     pub entries: [Arc<AtomicU32>; 3],
     pub nonempty: [Arc<AtomicU32>; 3],
     pub slot_instances: [Arc<AtomicU32>; 3],
-    pub slot_triangles: [Arc<AtomicU32>; 3],
+    pub slot_triangles: [Arc<AtomicU64>; 3],
     pub stats: Arc<Mutex<Option<CullStats>>>,
     pub view: Arc<Mutex<Option<CullView>>>,
     pub readback: Arc<AtomicBool>,
@@ -252,10 +252,10 @@ pub struct DrawsStaging {
     phase: Arc<AtomicU8>,
 }
 
-pub fn draws_summary(bytes: &[u8]) -> (u32, u32, u32) {
+pub fn draws_summary(bytes: &[u8]) -> (u32, u32, u64) {
     let mut nonempty = 0;
     let mut instances = 0;
-    let mut triangles = 0;
+    let mut triangles = 0u64;
     for args in bytes.chunks_exact(DRAW_ARGS_BYTES as usize) {
         let index_count = u32::from_le_bytes(args[0..4].try_into().unwrap());
         let instance_count = u32::from_le_bytes(args[4..8].try_into().unwrap());
@@ -263,7 +263,7 @@ pub fn draws_summary(bytes: &[u8]) -> (u32, u32, u32) {
             nonempty += 1;
         }
         instances += instance_count;
-        triangles += index_count / 3 * instance_count;
+        triangles += u64::from(index_count / 3) * u64::from(instance_count);
     }
     (nonempty, instances, triangles)
 }

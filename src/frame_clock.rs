@@ -130,7 +130,7 @@ pub fn update_and_count_report(frames: f64) -> String {
     let triangles = COUNT_TRIANGLES.swap(0, Ordering::Relaxed) as f64 / frames;
     let shadow = COUNT_SHADOW_DRAWS.swap(0, Ordering::Relaxed) as f64 / frames;
     format!(
-        "{{\"update\":{{{}}},\"counts\":{{\"drawsAvg\":{:.1},\"drawsMax\":{},\"trianglesAvg\":{:.1},\"trianglesMax\":{},\"shadowDrawsAvg\":{:.1}}}}}",
+        "{{\"update\":{{{}}},\"counts\":{{\"proxyDrawsAvg\":{:.1},\"proxyDrawsMax\":{},\"proxyTrianglesAvg\":{:.1},\"proxyTrianglesMax\":{},\"proxyShadowDrawsAvg\":{:.1}}}}}",
         timed.join(","),
         draws,
         COUNT_MAX_DRAWS.swap(0, Ordering::Relaxed),

@@ -159,6 +159,7 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
             app.add_systems(Update, globe::frame_globe_camera);
         }
     }
+    app.add_systems(Update, publish_planet_status);
     globe::register(app);
 }
 
@@ -300,31 +301,6 @@ fn drive_pose_inner(world: &mut World) {
         *transform = Transform::from_translation(translation);
     }
     let reasons = unsettled(world);
-    publish_status_attribute("data-unsettled", &reasons.join(","));
-    let render = world.resource::<SharedFrameStats>().snapshot();
-    crate::frame_clock::record_counts(render.main.draws, render.main.triangles, render.shadow.draws);
-    crate::frame_clock::record_render([render.sim_ms, render.launch_ms, render.draw_ms, render.cpu_ms, Some(bevy::render::renderer::last_present_ms())]);
-    if let Some(report) = crate::frame_clock::window_report(60) {
-        publish_status_attribute("data-frame-sections", &report);
-        publish_status_attribute("data-frame-render", &crate::frame_clock::render_report());
-        publish_status_attribute("data-planet-state", &planet_state_json(world, &reasons));
-        publish_status_attribute("data-frame-update", &crate::frame_clock::update_and_count_report(60.0));
-        publish_status_attribute("data-startup", &startup_report());
-        publish_status_attribute("data-sched", &sched_report(60.0));
-        publish_status_attribute("data-veg", &veg_entries_report(world));
-        publish_status_attribute("data-instanced", &instanced_report(world));
-        if let Some(stats) = world.get_resource::<crate::planet_lod::atlas_render::AtlasCullStats>() {
-            let range_json = |range: Option<(u32, u32)>| range.map_or("null".to_string(), |(lo, hi)| format!("[{lo},{hi}]"));
-            let main_range = range_json(crate::planet_lod::atlas_render::take_range(&stats.main_levels));
-            let cascade_range = range_json(crate::planet_lod::atlas_render::take_range(&stats.cascade_levels));
-            publish_status_attribute("data-atlas-cull", &format!("{{\"hasView\":{},\"total\":{},\"visible\":{},\"mainLevels\":{},\"cascadeLevels\":{},\"gridIndices\":{}}}", stats.has_view.load(std::sync::atomic::Ordering::SeqCst), stats.total.load(std::sync::atomic::Ordering::SeqCst), stats.visible.load(std::sync::atomic::Ordering::SeqCst), main_range, cascade_range, stats.grid_indices.load(std::sync::atomic::Ordering::SeqCst)));
-        }
-        publish_status_attribute("data-spikes", &spikes_report());
-    }
-    publish_status_attribute("data-tree-bake", &world.resource::<TreesWitness>().bake_state.lock().unwrap());
-    if let Some(refusal) = world.resource::<TreesWitness>().refusal.lock().unwrap().as_ref() {
-        publish_status_attribute("data-tree-refusal", &format!("{}: {}", refusal.name, refusal.message));
-    }
     let streak = if reasons.is_empty() { world.resource::<PoseDriver>().streak + 1 } else { 0 };
     world.resource_mut::<PoseDriver>().streak = streak;
     if streak == SETTLED_STREAK {
@@ -346,7 +322,7 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
     let tick_hz = 1.0 / world.resource::<Time<Fixed>>().timestep().as_secs_f64();
     let gpu = bevy::render::renderer::gpu_memory::snapshot();
     format!(
-        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"mainDraws\":{},\"mainTriangles\":{},\"shadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
+        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
         lod.live_patches,
         lod.vertices,
         lod.triangles,
@@ -676,7 +652,7 @@ fn publish_diagnostics(
     let gpu_reason = match gpu_ms {
         Some(_) => None,
         None if stats.gpu_timing_missing.is_empty() => Some("RenderDiagnosticsPlugin recorded no elapsed_gpu spans".to_string()),
-        None => Some(format!("device lacks {}; device features: {}", stats.gpu_timing_missing, stats.device_features)),
+        None => Some(format!("Bevy pass spans need TIMESTAMP_QUERY_INSIDE_ENCODERS and TIMESTAMP_QUERY_INSIDE_PASSES; the viewer requests only TIMESTAMP_QUERY; device lacks {} (features: {})", stats.gpu_timing_missing, stats.device_features)),
     };
     let fps = diagnostic_json(&diagnostics, &FrameTimeDiagnosticsPlugin::FPS, "fps", "fps");
     let frame_time = diagnostic_json(&diagnostics, &FrameTimeDiagnosticsPlugin::FRAME_TIME, "frame_time", "ms");
@@ -709,25 +685,25 @@ fn publish_diagnostics(
         entry("MEMQ", "strip", Some(mib(wasm_bytes)), "MiB", 0.0, "WebAssembly.Memory buffer byteLength", None),
         entry("MEMO", "strip", memory_js_bytes.map(mib), "MiB", 0.0, "performance.memory.usedJSHeapSize", Some("performance.memory is Chromium-only; this browser exposes no JS heap counter".into())),
         entry("DRAW", "strip", stats.draw_ms, "ms", 16.7, "render schedule timer around RenderSystems::Render (encode, submit, present)", Some(NO_FRAME.into())),
-        entry("SHOW", "strip", None, "ms", 16.7, "present_frames", Some(SHOW_REASON.into())),
+        entry("SHOW", "strip", Some(bevy::render::renderer::last_present_ms()), "ms", 16.7, "Renderer present time (last_present_ms), latest frame", None),
         entry("SIM", "strip", stats.sim_ms, "ms", 16.7, "First to Last schedule timer", Some(NO_FRAME.into())),
-        entry("LAUNCH", "strip", stats.launch_ms, "ms", 16.7, "Last end to Render start: extract, plus any wait for the previous render frame", Some(NO_FRAME.into())),
-        entry("DRAWS", "metric", Some(stats.main.draws as f64), "", 0.0, "RenderVisibleEntities<Mesh3d> of the main views, render world; batching not counted", None),
-        entry("SHADOW-MAP DRAWS", "metric", Some(stats.shadow.draws as f64), "", 0.0, "RenderVisibleEntities<Mesh3d> of ViewLightEntities shadow views", None),
-        entry("TRIANGLES", "metric", Some(stats.main.triangles as f64), "", 0.0, "RenderMeshInstances with RenderAssets<RenderMesh> index counts / 3, main views", None),
-        entry("SHADOW TRIS", "metric", Some(stats.shadow.triangles as f64), "", 0.0, "RenderMeshInstances with RenderAssets<RenderMesh> index counts / 3, shadow views", None),
+        entry("LAUNCH", "strip", stats.launch_ms, "ms", 16.7, "Last end to Render start: ExtractCommands through PrepareBindGroups, including atlas culling and uploads", Some(NO_FRAME.into())),
+        entry("DRAWS", "metric", None, "", 0.0, "GPU call hooks (inspector.js), 1 s average", Some("computed by the inspector from the GPU call hooks".into())),
+        entry("SHADOW-MAP DRAWS", "metric", None, "", 0.0, "GPU call hooks (inspector.js), 1 s average", Some("computed by the inspector from the GPU call hooks".into())),
+        entry("TRIANGLES", "metric", None, "", 0.0, "GPU call hooks plus vegetation readback (inspector.js)", Some("computed by the inspector from the GPU call hooks".into())),
+        entry("SHADOW TRIS", "metric", None, "", 0.0, "GPU call hooks (inspector.js), 1 s average", Some("computed by the inspector from the GPU call hooks".into())),
         entry("SHADOW PASSES", "metric", Some(stats.shadow_passes as f64), "", 0.0, "ViewLightEntities shadow views of the camera views", None),
         entry("ENTITIES", "metric", entity_value, "", 0.0, "EntityCountDiagnosticsPlugin/entity_count", Some(NO_DIAGNOSTIC.into())),
-        entry("MESHES", "metric", Some(mesh_count as f64), "", 0.0, "Assets<Mesh>::len", None),
+        entry("MESHES", "metric", Some(mesh_count as f64), "", 0.0, "Assets<Mesh>::len: proxy meshes only; atlas patches are not Mesh assets", None),
         entry("SPRITES", "metric", Some(sprites.iter().count() as f64), "", 0.0, "Query<Sprite>", None),
-        entry("TEXTURES", "metric", Some(image_count as f64), "", 0.0, "Assets<Image>::len", None),
-        entry("TEXTURE BYTES", "metric", Some(image_bytes as f64), "B", 0.0, "Assets<Image> CPU data length; GPU texture memory is not readable from Bevy", None),
+        entry("TEXTURES", "metric", Some(image_count as f64), "", 0.0, "Assets<Image>::len: CPU asset handles; device textures are not enumerated", None),
+        entry("TEXTURE BYTES", "metric", Some(image_bytes as f64), "B", 0.0, "Assets<Image> CPU Image.data length; images dropped after upload count 0; GPU bytes not readable", None),
         entry("frame interval", "bar", frame_time_value, "ms", 16.7, "FrameTimeDiagnosticsPlugin/frame_time", Some(NO_DIAGNOSTIC.into())),
         entry("CPU total", "bar", stats.cpu_ms, "ms", 16.7, "First start to Render end", Some(NO_FRAME.into())),
         entry("SIM", "bar", stats.sim_ms, "ms", 16.7, "First to Last schedule timer", Some(NO_FRAME.into())),
-        entry("LAUNCH", "bar", stats.launch_ms, "ms", 16.7, "Last end to Render start: extract, plus any wait for the previous render frame", Some(NO_FRAME.into())),
+        entry("LAUNCH", "bar", stats.launch_ms, "ms", 16.7, "Last end to Render start: ExtractCommands through PrepareBindGroups, including atlas culling and uploads", Some(NO_FRAME.into())),
         entry("DRAW", "bar", stats.draw_ms, "ms", 16.7, "render schedule timer around RenderSystems::Render (encode, submit, present)", Some(NO_FRAME.into())),
-        entry("SHOW", "bar", None, "ms", 16.7, "present_frames", Some(SHOW_REASON.into())),
+        entry("SHOW", "bar", Some(bevy::render::renderer::last_present_ms()), "ms", 16.7, "Renderer present time (last_present_ms), latest frame", None),
         entry("GPU", "bar", gpu_ms, "ms", 16.7, "RenderDiagnosticsPlugin elapsed_gpu spans, summed", gpu_reason.clone()),
     ];
     let entries_json = entries.iter().map(shown_json).collect::<Vec<_>>().join(",");
@@ -766,8 +742,8 @@ fn publish_diagnostics(
 
 const NO_FRAME: &str = "no completed frame has been timed yet";
 const NO_DIAGNOSTIC: &str = "diagnostic is not registered";
-const SHOW_REASON: &str = "present_frames runs inside RenderSystems::Render with no separate hook in Bevy 0.20.1; its time is counted in DRAW";
-const UNSUPPORTED: &str = r#"{"name":"frameGraph","reason":"Bevy 0.20 exposes no browser-readable frame graph"},{"name":"physics","reason":"Avian is native-only in this build"},{"name":"multiplayer","reason":"the wasm viewer excludes Lightyear networking"},{"name":"jobs","reason":"no job diagnostics are registered in the wasm scene"},{"name":"vibes","reason":"native feature state is not linked into the wasm scene"},{"name":"cascadeSkips","reason":"Bevy 0.20 exposes no cascade-skip counter; the metric was removed"},{"name":"terrain","reason":"the wasm scene has no terrain plugin; the metric was removed"}"#;
+
+const UNSUPPORTED: &str = r#"{"name":"frameGraph","reason":"Bevy 0.20 exposes no browser-readable frame graph"},{"name":"physics","reason":"Avian PhysicsPlugins run in the wasm viewer; no body, contact or step counters are published"},{"name":"multiplayer","reason":"the wasm viewer excludes Lightyear networking"},{"name":"jobs","reason":"no job diagnostics are registered in the wasm scene"},{"name":"vibes","reason":"native feature state is not linked into the wasm scene"},{"name":"cascadeSkips","reason":"Bevy 0.20 exposes no cascade-skip counter; the metric was removed"}"#;
 
 struct Shown {
     name: &'static str,
@@ -943,7 +919,7 @@ fn record_spike(world: &World, dt_ms: f64, sections: &[f64], sched: &[f64; 5]) {
     let named: Vec<String> = (0..sections.len()).filter(|&i| sections[i] > 0.005).map(|i| format!("\"{}\":{:.3}", crate::frame_clock::NAMES[i], sections[i])).collect();
     let sched_named: Vec<String> = (0..5).map(|i| format!("\"{}\":{:.3}", SCHED_NAMES[i], sched[i])).collect();
     let entry = format!(
-        "{{\"frame\":{},\"atMs\":{:.0},\"dtMs\":{:.1},\"lodSpawnedThisFrame\":{},\"lodTasksInFlight\":{},\"vegTasksInFlight\":{},\"vegQueued\":{:?},\"mainDraws\":{},\"sectionsMs\":{{{}}},\"schedMs\":{{{}}}}}",
+        "{{\"frame\":{},\"atMs\":{:.0},\"dtMs\":{:.1},\"lodSpawnedThisFrame\":{},\"lodTasksInFlight\":{},\"vegTasksInFlight\":{},\"vegQueued\":{:?},\"proxyMainDraws\":{},\"sectionsMs\":{{{}}},\"schedMs\":{{{}}}}}",
         frame, js_sys::Date::now(), dt_ms, lod.spawned_this_frame, lod.tasks_in_flight, veg.tasks_in_flight, veg.queued_chunks, draws, named.join(","), sched_named.join(",")
     );
     if let Ok(mut spikes) = SPIKES.lock() {
@@ -997,5 +973,34 @@ fn instanced_report(world: &World) -> String {
     let draws = per_level.len();
     let instances: usize = per_level.iter().map(|(_, count)| count).sum();
     let levels = per_level.iter().map(|(level, count)| format!("\"{}\":{}", level, count)).collect::<Vec<_>>().join(",");
-    format!("{{\"instancedDraws\":{},\"instances\":{},\"perLevel\":{{{}}}}}", draws, instances, levels)
+    format!("{{\"unculledLevels\":{},\"instances\":{},\"perLevel\":{{{}}}}}", draws, instances, levels)
+}
+
+fn publish_planet_status(world: &mut World) {
+    let reasons = unsettled(world);
+    publish_status_attribute("data-unsettled", &reasons.join(","));
+    let render = world.resource::<SharedFrameStats>().snapshot();
+    crate::frame_clock::record_counts(render.main.draws, render.main.triangles, render.shadow.draws);
+    crate::frame_clock::record_render([render.sim_ms, render.launch_ms, render.draw_ms, render.cpu_ms, Some(bevy::render::renderer::last_present_ms())]);
+    if let Some(report) = crate::frame_clock::window_report(60) {
+        publish_status_attribute("data-frame-sections", &report);
+        publish_status_attribute("data-frame-render", &crate::frame_clock::render_report());
+        publish_status_attribute("data-planet-state", &planet_state_json(world, &reasons));
+        publish_status_attribute("data-frame-update", &crate::frame_clock::update_and_count_report(60.0));
+        publish_status_attribute("data-startup", &startup_report());
+        publish_status_attribute("data-sched", &sched_report(60.0));
+        publish_status_attribute("data-veg", &veg_entries_report(world));
+        publish_status_attribute("data-instanced", &instanced_report(world));
+        if let Some(stats) = world.get_resource::<crate::planet_lod::atlas_render::AtlasCullStats>() {
+            let range_json = |range: Option<(u32, u32)>| range.map_or("null".to_string(), |(lo, hi)| format!("[{lo},{hi}]"));
+            let main_range = range_json(crate::planet_lod::atlas_render::take_range(&stats.main_levels));
+            let cascade_range = range_json(crate::planet_lod::atlas_render::take_range(&stats.cascade_levels));
+            publish_status_attribute("data-atlas-cull", &format!("{{\"hasView\":{},\"total\":{},\"visible\":{},\"mainLevels\":{},\"cascadeLevels\":{},\"gridIndices\":{}}}", stats.has_view.load(std::sync::atomic::Ordering::SeqCst), stats.total.load(std::sync::atomic::Ordering::SeqCst), stats.visible.load(std::sync::atomic::Ordering::SeqCst), main_range, cascade_range, stats.grid_indices.load(std::sync::atomic::Ordering::SeqCst)));
+        }
+        publish_status_attribute("data-spikes", &spikes_report());
+    }
+    publish_status_attribute("data-tree-bake", &world.resource::<TreesWitness>().bake_state.lock().unwrap());
+    if let Some(refusal) = world.resource::<TreesWitness>().refusal.lock().unwrap().as_ref() {
+        publish_status_attribute("data-tree-refusal", &format!("{}: {}", refusal.name, refusal.message));
+    }
 }

@@ -101,8 +101,15 @@ return 'RESULT started';
     const gcWin = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-gc') : null; return v || 'none'; });`);
     process.stderr.write('GC-WINDOW ' + name + ' ' + gcWin + '\n');
     if (i === 0) {
-      const tabsInFlight = exec(s, `return 'RESULT ' + await state.page.evaluate(async () => { const b = document.querySelector('[data-tab="GPU Passes"]'); if (b) { b.click(); await new Promise(r => setTimeout(r, 300)); } return document.getElementById('inspector-note')?.textContent ?? 'none'; });`);
-      process.stderr.write('INSPECTOR-WINDOW ' + name + ' ' + tabsInFlight + '\n');
+      const INSPECTOR_TABS = ['Performance', 'GPU Passes', 'Frame Graph', 'Scene', 'Memory', 'Textures', 'Multiplayer', 'Log', 'Jobs', 'Terrain', 'Fields', 'World', 'ECS', 'Physics', 'Vibes', 'Parameters', 'Diagnostic'];
+      for (const t of INSPECTOR_TABS) {
+        const rec = exec(s, `return 'RESULT ' + await state.page.evaluate((tab) => { const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; const gc0 = window.__gpuCallsSnapshot ?? null; const veg0 = read('data-veg'); const atlas0 = read('data-atlas-cull'); const b = document.querySelector('[data-tab="' + tab + '"]'); if (b) b.click(); const metrics = [...document.querySelectorAll('#inspector-metrics [data-metric], #inspector-strip [data-metric], #inspector-bars [data-bar]')].map(el => ({ name: el.dataset.metric || el.dataset.bar, text: el.textContent.trim() })); return JSON.stringify({ tab, title: document.getElementById('inspector-tab-title')?.textContent ?? null, note: document.getElementById('inspector-note')?.textContent ?? null, metrics, gc: gc0, veg: veg0, atlas: atlas0 }); }, ${JSON.stringify(t)});`);
+        process.stderr.write('INSPECTOR-TAB ' + name + ' ' + rec + '\n');
+      }
+      if (process.env.INSPECTOR_SHOT) {
+        const shot = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const b = document.querySelector('[data-tab="Performance"]'); if (b) b.click(); return 'ok'; }).then(() => state.page.locator('#render-inspector').screenshot({ path: ${JSON.stringify(process.env.INSPECTOR_SHOT)} })).then(() => 'saved', (e) => String(e));`);
+        process.stderr.write('INSPECTOR-SHOT ' + name + ' ' + shot + '\n');
+      }
     }
   }
   if (process.env.TRACE_OUT) {

@@ -67,6 +67,7 @@ if (!hasWebGpu) {
 } else {
   statusEl.textContent = 'WebGPU detected; checking for a GPU adapter…';
   const adapter = await navigator.gpu.requestAdapter().catch(() => null);
+  window.__adapterFeatures = adapter ? [...adapter.features] : null;
   if (!adapter) {
     showError('no WebGPU adapter', 'navigator.gpu.requestAdapter returned no adapter, so Bevy cannot start its renderer (it would panic with "Unable to find a GPU"). Check the browser GPU settings or the adapter selector in the URL, then reload.');
   } else {
@@ -95,12 +96,12 @@ window.addEventListener('unhandledrejection', (event) => {
   showError('headless WebGPU runtime failed', `${event.reason || 'unknown rejection'}; use a normal browser with a working WebGPU surface`);
 });
 
-if (new URLSearchParams(location.search).get('inspector') === '1' && typeof GPURenderPassEncoder !== 'undefined' && typeof GPUCommandEncoder !== 'undefined') {
+window.__installGpuHooks = () => {
+  if (window.__gpuHooksInstalled || typeof GPURenderPassEncoder === 'undefined' || typeof GPUCommandEncoder === 'undefined') return;
+  window.__gpuHooksInstalled = true;
   const current = { render: {}, compute: {} };
-  const bump = (table, key, field, n) => {
-    const row = table[key] || (table[key] = { calls: 0, indirect: 0, instances: 0, triangles: 0 });
-    row[field] += n;
-  };
+  const empty = () => ({ calls: 0, indirect: 0, instances: 0, triangles: 0 });
+  const row = (table, label) => table[label] || (table[label] = empty());
   const labelOf = (desc) => (desc && desc.label) || 'unlabeled';
   const beginRender = GPUCommandEncoder.prototype.beginRenderPass;
   GPUCommandEncoder.prototype.beginRenderPass = function (desc) {
@@ -121,28 +122,32 @@ if (new URLSearchParams(location.search).get('inspector') === '1' && typeof GPUR
       return original.apply(this, args);
     };
   };
-  const direct = (field) => (label, args) => {
-    bump(current.render, label, 'calls', 1);
-    bump(current.render, label, 'instances', args[1] ?? 1);
-    bump(current.render, label, 'triangles', Math.floor((args[0] ?? 0) / 3) * (args[1] ?? 1));
-    const row = current.render[label];
-    row.byCount = row.byCount || {};
-    row.byCount[args[0]] = (row.byCount[args[0]] || 0) + 1;
+  const direct = (label, args) => {
+    const r = row(current.render, label);
+    const count = args[0] ?? 0;
+    const instances = args[1] ?? 1;
+    r.calls += 1;
+    r.instances += instances;
+    r.triangles += Math.floor(count / 3) * instances;
+    r.byCount = r.byCount || {};
+    r.byCount[count] = (r.byCount[count] || 0) + 1;
   };
   const indirectRender = (label) => {
-    bump(current.render, label, 'calls', 1);
-    bump(current.render, label, 'indirect', 1);
+    const r = row(current.render, label);
+    r.calls += 1;
+    r.indirect += 1;
   };
-  hook(GPURenderPassEncoder.prototype, 'draw', direct('draw'));
-  hook(GPURenderPassEncoder.prototype, 'drawIndexed', direct('drawIndexed'));
+  hook(GPURenderPassEncoder.prototype, 'draw', direct);
+  hook(GPURenderPassEncoder.prototype, 'drawIndexed', direct);
   hook(GPURenderPassEncoder.prototype, 'drawIndirect', indirectRender);
   hook(GPURenderPassEncoder.prototype, 'drawIndexedIndirect', indirectRender);
-  hook(GPUComputePassEncoder.prototype, 'dispatchWorkgroups', (label) => bump(current.compute, label, 'calls', 1));
+  hook(GPUComputePassEncoder.prototype, 'dispatchWorkgroups', (label) => { row(current.compute, label).calls += 1; });
   hook(GPUComputePassEncoder.prototype, 'dispatchWorkgroupsIndirect', (label) => {
-    bump(current.compute, label, 'calls', 1);
-    bump(current.compute, label, 'indirect', 1);
+    const r = row(current.compute, label);
+    r.calls += 1;
+    r.indirect += 1;
   });
-  let framesAtStart = 0;
+  let framesAtStart = rafLog.frames;
   setInterval(() => {
     const frames = rafLog.frames - framesAtStart;
     framesAtStart = rafLog.frames;
@@ -150,4 +155,6 @@ if (new URLSearchParams(location.search).get('inspector') === '1' && typeof GPUR
     current.render = {};
     current.compute = {};
   }, 1000);
-}
+};
+const bootQuery = new URLSearchParams(location.search);
+if (bootQuery.get('inspector') === '1' || bootQuery.has('inspector')) window.__installGpuHooks();
