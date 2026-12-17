@@ -111,7 +111,7 @@ impl Shot {
     }
 
     fn census(key: TerrainKey) -> Self {
-        Self { key, textures: false, tweak: untouched, sun_side: 1.0, atmosphere: false }
+        Self { key, textures: true, tweak: untouched, sun_side: 1.0, atmosphere: false }
     }
 
     fn tweaked(tweak: fn(&mut TerrainParams)) -> Self {

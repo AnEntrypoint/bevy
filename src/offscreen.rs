@@ -103,6 +103,7 @@ pub(crate) fn spawn_view(app: &mut App, target: &Handle<Image>, clear: Color, fr
     ));
     app.world_mut().spawn((
         DirectionalLight { shadow_maps_enabled: false, ..default() },
+        crate::planet_sky::light::Sun,
         Transform::IDENTITY.looking_to((-frame.sun_to * sun_side).as_vec3(), frame.up.as_vec3()),
     ));
 }
