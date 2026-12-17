@@ -1,5 +1,6 @@
 use super::buffers::{DRAW_ARGS_BYTES, LIGHT_UNIFORM_BYTES, Packer, SLOT_UNIFORM_BYTES, VIEW_UNIFORM_BYTES, VegGpu, VegGpuConfig, VegKind};
 use super::cull::VegWitness;
+use super::store::VegFrame;
 use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
 use bevy::asset::RenderAssetUsages;
@@ -328,6 +329,7 @@ pub fn render_vegetation(
     bindings: Option<Res<VegDrawBindings>>,
     config: Res<VegGpuConfig>,
     witness: Res<VegWitness>,
+    frame: Option<Res<VegFrame>>,
     mut ctx: RenderContext,
 ) {
     let (camera, target, depth, draws, resolution_override) = view.into_inner();
@@ -349,7 +351,12 @@ pub fn render_vegetation(
     }
     let mut issued = 0;
     let mut issued_slots: Vec<(usize, u32)> = Vec::new();
+    let no_occupancy: [Vec<u32>; 3] = Default::default();
+    let occupied = frame.as_deref().map_or(&no_occupancy, |frame| &frame.occupied);
     for draw in &draws.0 {
+        if !config.slot_may_draw(draw.kind, draw.slot, gpu.instance_counts[draw.kind.index()], &occupied[draw.kind.index()]) {
+            continue;
+        }
         let Some(pipeline) = cache.get_render_pipeline(draw.pipeline) else { continue };
         let (Some(vertices), Some(indices)) = (allocator.mesh_vertex_slice(&draw.mesh), allocator.mesh_index_slice(&draw.mesh)) else { continue };
         pass.set_render_pipeline(pipeline);

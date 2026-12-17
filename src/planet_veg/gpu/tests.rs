@@ -391,3 +391,63 @@ fn the_main_world_frame_drops_its_writes_once_they_are_published() {
     app.update();
     assert!(app.world().resource::<VegFrame>().writes.iter().all(Vec::is_empty), "an idle frame carries no writes, so the bench settles");
 }
+
+fn rock(kind: u32) -> RockRecord {
+    RockRecord { local_position: [0.0; 3], scale: 1.0, rotation: [0.0, 0.0, 0.0, 1.0], squash: 1.0, variant: 0.0, kind }
+}
+
+#[test]
+fn veg_occupancy_counts_resident_records_per_tree_geometry_and_rock_kind() {
+    let config = VegGpuConfig::default();
+    let mut store = VegStore::new(&config);
+    let origin = FloatingOrigin::default();
+    let empty = store.frame(&origin).occupied;
+    assert_eq!((empty[0].len(), empty[1].len(), empty[2].len()), (config.tree_geo_count() as usize, config.rock_kinds as usize, 0));
+    assert!(empty.iter().flatten().all(|count| *count == 0));
+    let first = store.add_chunk(DVec3::ZERO, Quat::IDENTITY).unwrap();
+    let second = store.add_chunk(DVec3::X, Quat::IDENTITY).unwrap();
+    let pine = TreeRecord { species: 4, shape: 2, ..tree(0) };
+    store.upload(first, 1.0, EncodedRecords::new(&[pine, pine, TreeRecord { species: 1, shape: 0, ..tree(0) }])).unwrap();
+    store.upload(second, 1.0, EncodedRecords::new(&[pine])).unwrap();
+    store.upload(first, 1.0, EncodedRecords::new(&[rock(5), rock(5), rock(0)])).unwrap();
+    let pine_geo = (2 * config.tree_species + 4) as usize;
+    let occupied = store.frame(&origin).occupied;
+    assert_eq!(occupied[0][pine_geo], 3);
+    assert_eq!(occupied[0][1], 1);
+    assert_eq!(occupied[0].iter().sum::<u32>(), 4);
+    assert_eq!((occupied[1][5], occupied[1][0], occupied[1].iter().sum::<u32>()), (2, 1, 3));
+    assert!(store.remove_chunk(first));
+    let occupied = store.frame(&origin).occupied;
+    assert_eq!((occupied[0][pine_geo], occupied[0][1], occupied[1].iter().sum::<u32>()), (1, 0, 0));
+}
+
+#[test]
+fn veg_a_slot_is_drawn_unless_its_geometry_or_rock_kind_has_no_resident_record() {
+    let config = VegGpuConfig::default();
+    let mut trees_occupied = vec![0; config.tree_geo_count() as usize];
+    trees_occupied[7] = 3;
+    let rocks_occupied = vec![0, 0, 4, 0, 0, 0];
+    for tier in 0..3 {
+        assert!(config.slot_may_draw(VegKind::Tree, config.tree_slot(7, tier), 10, &trees_occupied));
+        assert!(!config.slot_may_draw(VegKind::Tree, config.tree_slot(6, tier), 10, &trees_occupied));
+        assert!(!config.slot_may_draw(VegKind::Tree, config.tree_slot(7, tier), 0, &trees_occupied), "no allocated tree record means every slot is empty");
+    }
+    assert!(config.slot_may_draw(VegKind::Tree, config.impostor_slot(), 10, &trees_occupied));
+    assert!(config.slot_may_draw(VegKind::Rock, 2, 4, &rocks_occupied));
+    assert!(!config.slot_may_draw(VegKind::Rock, 3, 4, &rocks_occupied));
+    assert!(config.slot_may_draw(VegKind::Grass, 0, 1, &[]));
+    assert!(!config.slot_may_draw(VegKind::Grass, 1, 0, &[]));
+    assert!(config.slot_may_draw(VegKind::Tree, config.tree_slot(6, 0), 10, &[]), "no occupancy published draws everything");
+}
+
+#[test]
+fn veg_occupancy_change_alone_publishes_a_frame() {
+    let mut app = App::new();
+    let config = VegGpuConfig::default();
+    app.insert_resource(VegStore::new(&config)).insert_resource(FloatingOrigin::default()).init_resource::<VegFrame>().add_systems(Update, publish_frame);
+    app.update();
+    let chunk = app.world_mut().resource_mut::<VegStore>().add_chunk(DVec3::ZERO, Quat::IDENTITY).unwrap();
+    app.world_mut().resource_mut::<VegStore>().upload(chunk, 1.0, EncodedRecords::new(&[rock(3)])).unwrap();
+    app.update();
+    assert_eq!(app.world().resource::<VegFrame>().occupied[1][3], 1);
+}

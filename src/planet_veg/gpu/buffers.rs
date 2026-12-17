@@ -81,6 +81,35 @@ impl VegGpuConfig {
         self.tree_species * self.tree_shapes
     }
 
+    pub fn draw_class_slot(&self, kind: VegKind, class: u32) -> Option<usize> {
+        match kind {
+            VegKind::Tree => Some(((class >> 8 & 0xFF) * self.tree_species + (class & 0xFF)) as usize),
+            VegKind::Rock => Some(class as usize),
+            VegKind::Grass => None,
+        }
+    }
+
+    pub fn class_count(&self, kind: VegKind) -> usize {
+        match kind {
+            VegKind::Tree => self.tree_geo_count() as usize,
+            VegKind::Rock => self.rock_kinds as usize,
+            VegKind::Grass => 0,
+        }
+    }
+
+    pub fn slot_may_draw(&self, kind: VegKind, slot: u32, instance_count: u32, occupied: &[u32]) -> bool {
+        if instance_count == 0 {
+            return false;
+        }
+        let class = match kind {
+            VegKind::Tree if slot == self.impostor_slot() => return true,
+            VegKind::Tree => slot / TREE_SLOTS_PER_GEO,
+            VegKind::Rock => slot,
+            VegKind::Grass => return true,
+        };
+        occupied.len() != self.class_count(kind) || occupied.get(class as usize).is_none_or(|count| *count > 0)
+    }
+
     pub fn tree_slot(&self, geo: u32, tier: u32) -> u32 {
         geo * TREE_SLOTS_PER_GEO + tier
     }
@@ -177,6 +206,9 @@ impl Packer<'_> {
 pub trait GpuRecord {
     const KIND: VegKind;
     fn write(&self, out: &mut Vec<u8>);
+    fn draw_class(&self) -> Option<u32> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -208,6 +240,10 @@ impl GpuRecord for TreeRecord {
             .f32s(&[self.yaw, self.wind_phase])
             .u32s(&[self.tint_rgb8, self.trunk_id, u32::from(self.species) | u32::from(self.shape) << 8, 0, 0, 0]);
     }
+
+    fn draw_class(&self) -> Option<u32> {
+        Some(u32::from(self.species) | u32::from(self.shape) << 8)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -225,6 +261,10 @@ impl GpuRecord for RockRecord {
 
     fn write(&self, out: &mut Vec<u8>) {
         Packer(out).f32s(&self.local_position).f32s(&[self.scale]).f32s(&self.rotation).f32s(&[self.squash, self.variant]).u32s(&[self.kind, 0]);
+    }
+
+    fn draw_class(&self) -> Option<u32> {
+        Some(self.kind)
     }
 }
 
@@ -258,13 +298,16 @@ impl GpuRecord for GrassRecord {
 pub struct EncodedRecords {
     pub kind: VegKind,
     pub bytes: Vec<u8>,
+    pub classes: Vec<(u32, u32)>,
 }
 
 impl EncodedRecords {
     pub fn new<R: GpuRecord>(records: &[R]) -> Self {
         let mut bytes = Vec::with_capacity(records.len() * R::KIND.record_bytes());
         records.iter().for_each(|record| record.write(&mut bytes));
-        Self { kind: R::KIND, bytes }
+        let mut classes: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
+        records.iter().filter_map(GpuRecord::draw_class).for_each(|class| *classes.entry(class).or_default() += 1);
+        Self { kind: R::KIND, bytes, classes: classes.into_iter().collect() }
     }
 
     pub fn len(&self) -> u32 {
