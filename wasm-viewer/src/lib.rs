@@ -175,6 +175,14 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     app.add_systems(Update, publish_planet_status).add_systems(PreStartup, mark_startup_begin).add_systems(PostStartup, mark_startup_end);
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeGlobe"));
     globe::register(app);
+    if query_value("freeze").as_deref() == Some("1") {
+        app.insert_resource(crate::planet_veg::gpu::draw::FrozenAnimation);
+    }
+    if query_value("vegreach").as_deref() == Some("0") {
+        if let Some(mut settings) = app.world_mut().get_resource_mut::<crate::planet_veg::gpu::cull::VegCullSettings>() {
+            settings.reach = false;
+        }
+    }
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterGlobe"));
 }
 

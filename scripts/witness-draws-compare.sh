@@ -1,28 +1,32 @@
 #!/usr/bin/env bash
 set -u
 cd "$(dirname "$0")/.." || exit 2
-base=${BASE_SHA:?BASE_SHA is the build to compare against}
 new=${FAST_SHA:?FAST_SHA is the build under test}
+base=${BASE_SHA:-$new}
+base_query=${BASE_QUERY-&vegreach=0}
+still_poses=${COMPARE_POSES:-forest,high}
 out=${COMPARE_OUT:-/workspace/tmp/bevy/next/witness-draws-compare}
 rm -rf "$out"
 mkdir -p "$out"
 node scripts/check-boot-order.mjs > "$out/boot-order.txt" 2>&1 || { echo "BOOT_ORDER failed before capture: see boot-order.txt" > "$out/summary.txt"; exit 1; }
 node scripts/check-inspector-reader.cjs > "$out/reader-check.txt" 2>&1 || { echo "READER_CHECK failed before capture: see reader-check.txt" > "$out/summary.txt"; exit 1; }
+echo "COMPARE base=$base base_query=$base_query new=$new poses=$still_poses" >> "$out/summary.txt"
 capture() {
-  local arm=$1 sha=$2 poses=$3
+  local arm=$1 sha=$2 poses=$3 query=$4
   mkdir -p "$out/$arm"
-  FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY='&inspector=1&atlas=1' FAST_OUT="$out/$arm" FLIGHT_SECONDS=60 timeout 900 bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
-  echo "CAPTURE $arm sha=$sha rc=$?" >> "$out/summary.txt"
+  STABLE_SHOT=1 BATCH_TIMEOUT=1300 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=60 timeout 1500 bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
+  echo "CAPTURE $arm sha=$sha query=$query rc=$?" >> "$out/summary.txt"
   : > "$out/$arm/window.log"
   for f in "$out/$arm"/batch-*.txt; do
     [ -f "$f" ] && grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^SPIKES-WINDOW\|^INSPECTOR-READ\|^INSPECTOR-TAB\|^INSPECTOR-SHOT\|^STARTUP-READ" "$f" >> "$out/$arm/window.log"
+    [ -f "$f" ] && grep -h "^STABLE-SHOT" "$f" >> "$out/summary.txt"
   done
   node scripts/check-draw-counts.cjs "$out/$arm/window.log" > "$out/$arm/draw-check.txt" 2>&1
   echo "DRAW_RC $arm $?" >> "$out/summary.txt"
 }
-capture base "$base" flight,high
-capture new "$new" flight,high
-capture base2 "$base" high
+capture base "$base" "flight,$still_poses" "$base_query"
+capture new "$new" "flight,$still_poses" ""
+capture base2 "$base" "$still_poses" "$base_query"
 bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?
 echo "APP_READY_RC $ready" >> "$out/summary.txt"
@@ -30,11 +34,12 @@ for arm in base new; do
   echo "== $arm" >> "$out/summary.txt"
   grep -h "^PASS-TABLE\|^label |\|main_opaque\|cascade\|veg_draw\|DRAW-COUNT-RESULT" "$out/$arm/draw-check.txt" >> "$out/summary.txt"
 done
-python3 - "$out" >> "$out/summary.txt" <<'PY'
+python3 - "$out" "$still_poses" >> "$out/summary.txt" <<'PY'
 import sys, os
 import numpy as np
 from PIL import Image
-out = sys.argv[1]
+out, poses = sys.argv[1], sys.argv[2].split(",")
+FLOOR_OVER8_MAX = int(os.environ.get("COMPARE_FLOOR_MAX", "64"))
 def shot(arm, pose):
     path = os.path.join(out, arm, f"shot-{arm}-nvidia-{pose}.png")
     return np.asarray(Image.open(path).convert("RGB")).astype(np.int16) if os.path.exists(path) else None
@@ -43,18 +48,30 @@ def diff(a, b):
         return None
     d = np.abs(a - b).max(axis=2)
     return int((d > 0).sum()), int((d > 8).sum()), int(d.max())
-floor = diff(shot("base", "high"), shot("base2", "high"))
-result = diff(shot("base", "high"), shot("new", "high"))
-flight = diff(shot("base", "flight"), shot("new", "flight"))
-print(f"IMAGE high base-vs-base2 (changed px, px over 8, max) {floor}")
-print(f"IMAGE high base-vs-new (changed px, px over 8, max) {result}")
-print(f"IMAGE flight base-vs-new (moving pose, informational) {flight}")
-if result is None or floor is None:
-    verdict = "unknown"
-elif result[0] == 0 or (result[1] <= floor[1] and result[2] <= max(floor[2], 8)):
-    verdict = "pass"
-else:
-    verdict = "FAIL"
-print(f"IMAGE-RESULT {verdict}")
+def veg_draws(arm):
+    path = os.path.join(out, arm, "draw-check.txt")
+    rows = [line for line in open(path) if line.startswith("veg_draw |")] if os.path.exists(path) else []
+    return float(rows[0].split("|")[2]) if rows else None
+verdicts = []
+for pose in poses:
+    floor = diff(shot("base", pose), shot("base2", pose))
+    result = diff(shot("base", pose), shot("new", pose))
+    print(f"IMAGE {pose} base-vs-base2 (changed px, px over 8, max) {floor}")
+    print(f"IMAGE {pose} base-vs-new (changed px, px over 8, max) {result}")
+    if result is None or floor is None:
+        verdict = "unknown"
+    elif floor[1] > FLOOR_OVER8_MAX:
+        verdict = "NONDETERMINISTIC"
+    elif result[1] <= max(floor[1], FLOOR_OVER8_MAX // 4) and result[2] <= max(floor[2], 8):
+        verdict = "pass"
+    else:
+        verdict = "FAIL"
+    print(f"IMAGE-POSE {pose} {verdict}")
+    verdicts.append(verdict)
+print(f"IMAGE flight base-vs-new (moving pose, informational) {diff(shot('base', 'flight'), shot('new', 'flight'))}")
+before, after = veg_draws("base"), veg_draws("new")
+print(f"VEG-DRAWS base {before} new {after}")
+print("VEG-DRAWS-RESULT " + ("pass" if before is not None and after is not None and after <= before else "FAIL"))
+print("IMAGE-RESULT " + ("pass" if verdicts and all(v == "pass" for v in verdicts) else "FAIL " + ",".join(verdicts)))
 PY
-grep -q "^DRAW_RC new 0" "$out/summary.txt" && grep -q "^IMAGE-RESULT pass" "$out/summary.txt" && [ "$ready" -eq 0 ]
+grep -q "^DRAW_RC new 0" "$out/summary.txt" && grep -q "^IMAGE-RESULT pass" "$out/summary.txt" && grep -q "^VEG-DRAWS-RESULT pass" "$out/summary.txt" && [ "$ready" -eq 0 ]

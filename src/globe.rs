@@ -9,7 +9,7 @@ use crate::planet_sky::light::{FILL_FROM, Fill, Quality, Sun};
 use crate::planet_sky::lut::luts_ready;
 use crate::planet_sky::sky::{SkyCamera, SkySun};
 use crate::planet_sky::tonemap::reference_view;
-use crate::planet_veg::gpu::draw::{VegCamera, VegEnvironment};
+use crate::planet_veg::gpu::draw::{FrozenAnimation, VegCamera, VegEnvironment};
 use crate::planet_veg::stream::{VegSource, VegStreamPlugin};
 use crate::planet_water::surface::WaterPlugin;
 use avian3d::prelude::{Collider, GravityScale, LinearVelocity, PhysicsSystems, Position, RigidBody, Rotation};
@@ -381,6 +381,7 @@ pub(crate) fn equip_camera(mut commands: Commands, quality: Res<Quality>, camera
 
 pub(crate) fn light_vegetation(
     time: Res<Time>,
+    frozen: Option<Res<FrozenAnimation>>,
     quality: Res<Quality>,
     toward_sun: Res<SkySun>,
     ambient: Res<GlobalAmbientLight>,
@@ -389,7 +390,7 @@ pub(crate) fn light_vegetation(
 ) {
     let sun_irradiance = sun.single().map_or(Vec3::ZERO, |light| light.color.to_linear().to_vec3() * light.illuminance);
     let ambient_mul = ambient.color.to_linear().to_vec3() * ambient.brightness * std::f32::consts::PI;
-    let lit = VegEnvironment { sun_direction: toward_sun.0.normalize_or(Vec3::Y), sun_irradiance, ambient_mul, exposure: quality.exposure(), time_s: time.elapsed_secs(), ..*environment };
+    let lit = VegEnvironment { sun_direction: toward_sun.0.normalize_or(Vec3::Y), sun_irradiance, ambient_mul, exposure: quality.exposure(), time_s: if frozen.is_some() { 0.0 } else { time.elapsed_secs() }, ..*environment };
     environment.set_if_neq(lit);
 }
 

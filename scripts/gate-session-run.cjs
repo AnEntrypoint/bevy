@@ -110,6 +110,24 @@ function planetBatch(projectDir, runs) {
   return runs.map((run) => planetOne(s, run.url, run.doneAttr, run.shot, run.name));
 }
 
+function stableShot(s, shot) {
+  const fs = require('fs');
+  const tries = Number(process.env.STABLE_SHOT_TRIES || 40);
+  const gapMs = Number(process.env.STABLE_SHOT_GAP_MS || 2000);
+  let previous = null;
+  for (let attempt = 1; attempt <= tries; attempt++) {
+    const probePath = shot + '.stable.png';
+    const unsettled = exec(s, `await state.page.locator('canvas').first().screenshot({ path: ${JSON.stringify(probePath)} }); return 'RESULT ' + await state.page.evaluate(() => document.getElementById('app-status')?.getAttribute('data-unsettled') || 'none');`, 120000);
+    const bytes = fs.existsSync(probePath) ? fs.readFileSync(probePath) : null;
+    fs.rmSync(probePath, { force: true });
+    const settled = unsettled === 'none' || unsettled === '';
+    if (settled && bytes && previous && bytes.equals(previous)) return { stable: true, attempts: attempt };
+    previous = settled ? bytes : null;
+    sleepSync(gapMs);
+  }
+  return { stable: false, attempts: tries };
+}
+
 function planetOne(s, url, doneAttr, shot, name) {
   const deadline = Date.now() + Number(process.env.POSE_DEADLINE_MS || 330000);
   const live = () => Date.now() < deadline;
@@ -221,6 +239,7 @@ return 'RESULT started';
   process.stderr.write('INSPECTOR ' + name + ' ' + tabText + '\n');
   exec(s, `await new Promise(r => setTimeout(r, 9000)); return 'RESULT held';`);
   phase('held');
+  if (process.env.STABLE_SHOT === '1' && !fixedSeconds) process.stderr.write('STABLE-SHOT ' + name + ' ' + JSON.stringify(stableShot(s, shot)) + '\n');
   let res = 'RESULT_TIMEOUT';
   for (let t = 0; t < 30 && res === 'RESULT_TIMEOUT'; t++) res = exec(s, `
 const stats = await state.page.evaluate(${JSON.stringify('(' + probe.STATS + ')()')});

@@ -1,5 +1,7 @@
-use super::buffers::{DRAW_ARGS_BYTES, GRASS_PARAMS_BYTES, Packer, ROCK_PARAMS_BYTES, STATS_BYTES, TREE_PARAMS_BYTES, VegGpu, VegGpuConfig, VegKind};
+use super::buffers::{DRAW_ARGS_BYTES, GRASS_PARAMS_BYTES, Packer, ROCK_PARAMS_BYTES, STATS_BYTES, TREE_PARAMS_BYTES, VegBounds, VegGpu, VegGpuConfig, VegKind};
 use super::draw::VegCamera;
+use super::reach::{VegReach, reach_slots};
+use super::store::VegFrame;
 use bevy::asset::uuid_handle;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
@@ -92,6 +94,7 @@ pub struct VegCullSettings {
     pub tree: TreeCullSettings,
     pub rock: RockCullSettings,
     pub grass: GrassCullSettings,
+    pub reach: bool,
 }
 
 impl Default for VegCullSettings {
@@ -100,6 +103,7 @@ impl Default for VegCullSettings {
             tree: TreeCullSettings::reference(640.0),
             rock: RockCullSettings { ring_enter_m: 360.0, ring_drop_m: 424.0 },
             grass: GrassCullSettings { full_radius_m: 16.0, fade_m: 5.0, edge_cap_m: 80.0, near_m: 8.0, width_min: 2.268, width_span: 1.176, height_scale: 0.75 },
+            reach: true,
         }
     }
 }
@@ -368,6 +372,7 @@ pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<P
     commands.insert_resource(gpu);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_cull(
     views: Query<&ExtractedView, With<VegCamera>>,
     settings: Option<Res<VegCullSettings>>,
@@ -375,10 +380,18 @@ pub fn prepare_cull(
     config: Res<VegGpuConfig>,
     witness: Res<VegWitness>,
     queue: Res<RenderQueue>,
+    frame: Option<Res<VegFrame>>,
+    bounds: Option<Res<VegBounds>>,
+    mut reach: ResMut<VegReach>,
 ) {
-    let (Some(mut gpu), Some(view)) = (gpu, views.iter().next()) else { return };
+    let (Some(mut gpu), Some(view)) = (gpu, views.iter().next()) else {
+        reach.slots = None;
+        return;
+    };
     let settings = settings.map(|settings| *settings).unwrap_or_default();
     let view = CullView::from_extracted(view);
+    let extents = frame.as_deref().and_then(|frame| frame.extents.as_ref()).filter(|_| settings.reach);
+    reach.slots = extents.map(|extents| reach_slots(&config, &settings, &view, bounds.as_deref().unwrap_or(&VegBounds::default()), extents));
     let counts = gpu.instance_counts;
     queue.write_buffer(&gpu.cull_params[0], 0, &tree_params_bytes(&view, &settings.tree, &config, counts[0]));
     queue.write_buffer(&gpu.cull_params[1], 0, &rock_params_bytes(&view, &settings.rock, &config, counts[1]));

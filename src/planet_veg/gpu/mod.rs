@@ -1,6 +1,7 @@
 pub mod buffers;
 pub mod cull;
 pub mod draw;
+pub mod reach;
 pub mod store;
 
 use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
@@ -48,6 +49,7 @@ impl Plugin for VegGpuPlugin {
             .insert_resource(self.config.clone())
             .insert_resource(witness)
             .init_resource::<VegMaterialGroups>()
+            .init_resource::<reach::VegReach>()
             .init_gpu_resource::<SpecializedMeshPipelines<VegDrawPipeline>>()
             .add_systems(RenderStartup, (init_cull, init_draw).chain())
             .add_systems(Render, (apply_frame, apply_bounds, poll_stats, poll_draws).in_set(RenderSystems::Prepare))

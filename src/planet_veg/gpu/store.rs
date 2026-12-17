@@ -1,4 +1,4 @@
-use super::buffers::{ChunkRecord, EncodedRecords, VegGpuConfig, VegKind};
+use super::buffers::{ChunkRecord, EncodedRecords, LocalExtent, VegGpuConfig, VegKind};
 use crate::planet_lod::origin::FloatingOrigin;
 use bevy::math::{DVec3, Quat};
 use bevy::prelude::*;
@@ -91,6 +91,10 @@ impl ChunkTable {
             Some(entry) => ChunkRecord { origin: origin.to_local(entry.anchor), generation: FREE_SLOT_GENERATION, rotation: entry.rotation },
             None => ChunkRecord { origin: Vec3::ZERO, generation: FREE_SLOT_GENERATION, rotation: Quat::IDENTITY },
         }
+    }
+
+    pub fn placement(&self, slot: u16, origin: &FloatingOrigin) -> Option<(Vec3, Quat)> {
+        self.entries[usize::from(slot)].map(|entry| (origin.to_local(entry.anchor), entry.rotation))
     }
 
     pub fn encode(&self, origin: &FloatingOrigin) -> Vec<u8> {
@@ -231,7 +235,22 @@ struct KindStore {
     queue: UploadQueue,
     ranges: HashMap<u16, (u32, u32)>,
     chunk_classes: HashMap<u16, Vec<(usize, u32)>>,
+    chunk_extents: HashMap<u16, Vec<(u32, LocalExtent)>>,
     occupied: Vec<u32>,
+}
+
+pub fn rotate_like_gpu(rotation: Quat, v: Vec3) -> Vec3 {
+    let axis = Vec3::new(rotation.x, rotation.y, rotation.z);
+    let t = 2.0 * axis.cross(v);
+    v + rotation.w * t + axis.cross(t)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VegExtent {
+    pub class: u32,
+    pub centre: Vec3,
+    pub radius: f32,
+    pub max_scale: f32,
 }
 
 #[derive(Resource)]
@@ -252,6 +271,7 @@ pub struct VegFrame {
     pub writes: [Vec<UploadWrite>; 3],
     pub instance_counts: [u32; 3],
     pub occupied: [Vec<u32>; 3],
+    pub extents: Option<[Vec<VegExtent>; 3]>,
 }
 
 impl VegStore {
@@ -261,6 +281,7 @@ impl VegStore {
             queue: UploadQueue::new(kind, kind.upload_budget_bytes()),
             ranges: HashMap::new(),
             chunk_classes: HashMap::new(),
+            chunk_extents: HashMap::new(),
             occupied: vec![0; config.class_count(kind)],
         };
         Self {
@@ -302,6 +323,8 @@ impl VegStore {
             }
         }
         store.chunk_classes.insert(chunk.slot, classes);
+        let extents = records.extents.iter().map(|(class, extent)| (self.config.draw_class_slot(records.kind, *class).map_or(0, |slot| slot as u32), *extent)).collect();
+        store.chunk_extents.insert(chunk.slot, extents);
         self.occupancy_dirty = true;
         store.queue.push(chunk, distance_m, first, records.bytes);
         Ok(())
@@ -316,6 +339,7 @@ impl VegStore {
             if let Some((start, len)) = store.ranges.remove(&chunk.slot) {
                 store.allocator.release(start, len);
             }
+            store.chunk_extents.remove(&chunk.slot);
             for (slot, n) in store.chunk_classes.remove(&chunk.slot).unwrap_or_default() {
                 if let Some(occupied) = store.occupied.get_mut(slot) {
                     *occupied -= n;
@@ -350,6 +374,24 @@ impl VegStore {
         VegKind::ALL.map(|kind| self.kinds[kind.index()].occupied.clone())
     }
 
+    pub fn extents(&self, origin: &FloatingOrigin) -> [Vec<VegExtent>; 3] {
+        VegKind::ALL.map(|kind| {
+            self.kinds[kind.index()]
+                .chunk_extents
+                .iter()
+                .filter_map(|(slot, classes)| self.table.placement(*slot, origin).map(|placement| (placement, classes)))
+                .flat_map(|((chunk_origin, rotation), classes)| {
+                    classes.iter().map(move |(class, extent)| VegExtent {
+                        class: *class,
+                        centre: chunk_origin + rotate_like_gpu(rotation, extent.centre),
+                        radius: extent.radius * rotation.length_squared().max(1.0),
+                        max_scale: extent.max_scale,
+                    })
+                })
+                .collect()
+        })
+    }
+
     fn drain_uploads(&mut self) -> [Vec<UploadWrite>; 3] {
         let writes = VegKind::ALL.map(|kind| self.kinds[kind.index()].queue.drain());
         for kind in VegKind::ALL {
@@ -374,7 +416,7 @@ impl VegStore {
             self.table_dirty = false;
             self.encoded_origin = Some(origin.position);
         }
-        Some(VegFrame { chunk_table: if table { self.table.encode(origin) } else { Vec::new() }, writes, instance_counts, occupied: self.occupied() })
+        Some(VegFrame { chunk_table: if table { self.table.encode(origin) } else { Vec::new() }, writes, instance_counts, occupied: self.occupied(), extents: Some(self.extents(origin)) })
     }
 
     #[cfg(test)]
@@ -385,6 +427,7 @@ impl VegStore {
             writes,
             instance_counts: VegKind::ALL.map(|kind| self.kinds[kind.index()].allocator.used_end()),
             occupied: self.occupied(),
+            extents: Some(self.extents(origin)),
         }
     }
 }

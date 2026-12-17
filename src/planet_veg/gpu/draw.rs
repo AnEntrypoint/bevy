@@ -1,5 +1,6 @@
 use super::buffers::{DRAW_ARGS_BYTES, LIGHT_UNIFORM_BYTES, Packer, SLOT_UNIFORM_BYTES, VIEW_UNIFORM_BYTES, VegGpu, VegGpuConfig, VegKind};
 use super::cull::VegWitness;
+use super::reach::VegReach;
 use super::store::VegFrame;
 use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
@@ -43,6 +44,9 @@ pub fn veg_mesh(positions: Vec<[f32; 3]>, normals: Vec<[f32; 3]>, uvs: Vec<[f32;
 #[derive(Component, ExtractComponent, Clone, Copy, Debug, Default)]
 #[extract_app(RenderApp)]
 pub struct VegCamera;
+
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct FrozenAnimation;
 
 #[derive(Resource, ExtractResource, Clone, Copy, Debug, PartialEq)]
 #[extract_app(RenderApp)]
@@ -330,6 +334,7 @@ pub fn render_vegetation(
     config: Res<VegGpuConfig>,
     witness: Res<VegWitness>,
     frame: Option<Res<VegFrame>>,
+    reach: Res<VegReach>,
     mut ctx: RenderContext,
 ) {
     let (camera, target, depth, draws, resolution_override) = view.into_inner();
@@ -354,7 +359,7 @@ pub fn render_vegetation(
     let no_occupancy: [Vec<u32>; 3] = Default::default();
     let occupied = frame.as_deref().map_or(&no_occupancy, |frame| &frame.occupied);
     for draw in &draws.0 {
-        if !config.slot_may_draw(draw.kind, draw.slot, gpu.instance_counts[draw.kind.index()], &occupied[draw.kind.index()]) {
+        if !config.slot_may_draw(draw.kind, draw.slot, gpu.instance_counts[draw.kind.index()], &occupied[draw.kind.index()]) || !reach.may_draw(draw.kind, draw.slot) {
             continue;
         }
         let Some(pipeline) = cache.get_render_pipeline(draw.pipeline) else { continue };

@@ -225,8 +225,10 @@ struct SeaMean {
     value: Option<f64>,
 }
 
-fn tick_clock(time: Res<Time>, mut clock: ResMut<WaterClock>) {
-    clock.0 += time.delta_secs();
+fn tick_clock(time: Res<Time>, frozen: Option<Res<crate::planet_veg::gpu::draw::FrozenAnimation>>, mut clock: ResMut<WaterClock>) {
+    if frozen.is_none() {
+        clock.0 += time.delta_secs();
+    }
 }
 
 fn spawn_sea_mean(mut mean: ResMut<SeaMean>, ocean: Res<WaterOcean>) {

@@ -206,8 +206,27 @@ impl Packer<'_> {
 pub trait GpuRecord {
     const KIND: VegKind;
     fn write(&self, out: &mut Vec<u8>);
+    fn local_position(&self) -> [f32; 3];
+    fn reach_scale(&self) -> f32;
     fn draw_class(&self) -> Option<u32> {
         None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalExtent {
+    pub centre: Vec3,
+    pub radius: f32,
+    pub max_scale: f32,
+}
+
+impl LocalExtent {
+    pub fn enclosing(points: &[(Vec3, f32)]) -> Option<Self> {
+        let (first, _) = *points.first()?;
+        let (low, high, max_scale) = points.iter().fold((first, first, 0.0f32), |(low, high, max_scale), (point, scale)| (low.min(*point), high.max(*point), max_scale.max(*scale)));
+        let centre = (low + high) * 0.5;
+        let radius = points.iter().map(|(point, _)| point.distance(centre)).fold(0.0, f32::max);
+        Some(Self { centre, radius, max_scale })
     }
 }
 
@@ -241,6 +260,14 @@ impl GpuRecord for TreeRecord {
             .u32s(&[self.tint_rgb8, self.trunk_id, u32::from(self.species) | u32::from(self.shape) << 8, 0, 0, 0]);
     }
 
+    fn local_position(&self) -> [f32; 3] {
+        self.local_position
+    }
+
+    fn reach_scale(&self) -> f32 {
+        self.scale
+    }
+
     fn draw_class(&self) -> Option<u32> {
         Some(u32::from(self.species) | u32::from(self.shape) << 8)
     }
@@ -261,6 +288,14 @@ impl GpuRecord for RockRecord {
 
     fn write(&self, out: &mut Vec<u8>) {
         Packer(out).f32s(&self.local_position).f32s(&[self.scale]).f32s(&self.rotation).f32s(&[self.squash, self.variant]).u32s(&[self.kind, 0]);
+    }
+
+    fn local_position(&self) -> [f32; 3] {
+        self.local_position
+    }
+
+    fn reach_scale(&self) -> f32 {
+        self.scale * self.squash.max(1.0)
     }
 
     fn draw_class(&self) -> Option<u32> {
@@ -292,6 +327,14 @@ impl GpuRecord for GrassRecord {
             .f32s(&[self.tint, self.rank, self.wind_phase, self.shadow])
             .u32s(&[0]);
     }
+
+    fn local_position(&self) -> [f32; 3] {
+        self.local_position
+    }
+
+    fn reach_scale(&self) -> f32 {
+        self.scale
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -299,6 +342,7 @@ pub struct EncodedRecords {
     pub kind: VegKind,
     pub bytes: Vec<u8>,
     pub classes: Vec<(u32, u32)>,
+    pub extents: Vec<(u32, LocalExtent)>,
 }
 
 impl EncodedRecords {
@@ -307,7 +351,10 @@ impl EncodedRecords {
         records.iter().for_each(|record| record.write(&mut bytes));
         let mut classes: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
         records.iter().filter_map(GpuRecord::draw_class).for_each(|class| *classes.entry(class).or_default() += 1);
-        Self { kind: R::KIND, bytes, classes: classes.into_iter().collect() }
+        let mut members: std::collections::BTreeMap<u32, Vec<(Vec3, f32)>> = std::collections::BTreeMap::new();
+        records.iter().for_each(|record| members.entry(record.draw_class().unwrap_or(0)).or_default().push((Vec3::from(record.local_position()), record.reach_scale())));
+        let extents = members.into_iter().filter_map(|(class, points)| LocalExtent::enclosing(&points).map(|extent| (class, extent))).collect();
+        Self { kind: R::KIND, bytes, classes: classes.into_iter().collect(), extents }
     }
 
     pub fn len(&self) -> u32 {

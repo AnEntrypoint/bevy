@@ -1,5 +1,6 @@
 use super::VegGpuPlugin;
-use super::buffers::{GrassRecord, RockRecord, TreeRecord, VegBounds, VegGpu, VegGpuConfig, VegKind, EncodedRecords};
+use super::buffers::{EncodedRecords, GrassRecord, RockRecord, SHADOW_TIER, TREE_SLOTS_PER_GEO, TreeRecord, VegBounds, VegGpu, VegGpuConfig, VegKind};
+use super::reach::VegReach;
 use super::cull::{CullStats, TreeCullSettings, VegCullSettings, VegWitness};
 use super::draw::{VegCamera, VegDrawSet, VegMaterial};
 use super::store::{ChunkRef, VegStore};
@@ -315,6 +316,17 @@ fn assert_gpu_matches(rig: &Rig, scene: &Scene, twin: &Twin, label: &str) {
     assert_eq!(rig.read_words(|gpu| &gpu.rock_state, scene.rocks.len()), twin.rocks.states, "{label}: rock states");
 }
 
+fn assert_reach_covers(rig: &Rig, twin: &Twin, label: &str) {
+    let reach = rig.render_world().resource::<VegReach>();
+    assert!(reach.slots.is_some(), "{label}: the render world computed no reach");
+    for (kind, outcome) in [(VegKind::Tree, &twin.trees), (VegKind::Rock, &twin.rocks), (VegKind::Grass, &twin.grass)] {
+        for (slot, list) in outcome.lists.iter().enumerate() {
+            let shadow = kind == VegKind::Tree && (slot as u32) < rig.config.impostor_slot() && slot as u32 % TREE_SLOTS_PER_GEO == SHADOW_TIER;
+            assert!(shadow || list.is_empty() || reach.may_draw(kind, slot as u32), "{label}: {kind:?} slot {slot} holds {} instances but reach skips it", list.len());
+        }
+    }
+}
+
 fn camera_path() -> Vec<(Vec3, Vec3)> {
     let mut path = Vec::new();
     for step in 0..44 {
@@ -346,6 +358,7 @@ fn veg_cull_parity() {
         rig.dispatched_step(eye, direction);
         let twin = twin_step(&rig, &scene, previous.as_ref());
         assert_gpu_matches(&rig, &scene, &twin, &format!("frame {index}"));
+        assert_reach_covers(&rig, &twin, &format!("frame {index}"));
         assert_eq!(twin.stats.overflow, 0);
         seen.tree_mesh += twin.stats.tree_mesh;
         seen.tree_impostor += twin.stats.tree_impostor;

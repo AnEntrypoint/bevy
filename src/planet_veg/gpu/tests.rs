@@ -1,6 +1,7 @@
-use super::buffers::{EncodedRecords, GrassRecord, RockRecord, TreeRecord, VegGpuConfig, VegKind, tint_rgb8};
-use super::cull::{CullView, TreeCullSettings};
-use super::twin::{cull_trees, keep_probability, sphere_in_frustum, TwinTree};
+use super::buffers::{EncodedRecords, GrassRecord, RockRecord, TreeRecord, VegBounds, VegGpuConfig, VegKind, tint_rgb8};
+use super::cull::{CullView, TreeCullSettings, VegCullSettings};
+use super::reach::{reach_slots, tree_tier_bands};
+use super::twin::{cull_grass, cull_rocks, cull_trees, keep_probability, sphere_in_frustum, TwinBlade, TwinRock, TwinTree};
 use super::store::{CHUNK_TABLE_BYTES, ChunkTable, RangeAllocator, UploadError, UploadQueue, UploadWrite, VegFrame, VegStore, publish_frame};
 use bevy::prelude::{App, Update};
 use crate::planet_lod::origin::FloatingOrigin;
@@ -450,4 +451,191 @@ fn veg_occupancy_change_alone_publishes_a_frame() {
     app.world_mut().resource_mut::<VegStore>().upload(chunk, 1.0, EncodedRecords::new(&[rock(3)])).unwrap();
     app.update();
     assert_eq!(app.world().resource::<VegFrame>().occupied[1][3], 1);
+}
+
+struct ReachScene {
+    store: VegStore,
+    origin: FloatingOrigin,
+    trees: Vec<TwinTree>,
+    rocks: Vec<TwinRock>,
+    blades: Vec<TwinBlade>,
+    bounds: VegBounds,
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn unit(&mut self) -> f32 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    fn range(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * self.unit()
+    }
+
+    fn below(&mut self, n: u32) -> u32 {
+        ((self.unit() * n as f32) as u32).min(n - 1)
+    }
+}
+
+fn reach_scene(config: &VegGpuConfig) -> ReachScene {
+    let origin = FloatingOrigin { position: DVec3::new(6_360_000.0, 345.0, -2_100.0) };
+    let store = VegStore::new(config);
+    let mut rng = Lcg(0x7eac);
+    let cell = 32.0;
+    let mut cells: std::collections::BTreeMap<(i32, i32), (Vec<TreeRecord>, Vec<RockRecord>, Vec<GrassRecord>)> = std::collections::BTreeMap::new();
+    let local = |x: f32, z: f32| {
+        let key = ((x / cell).floor() as i32, (z / cell).floor() as i32);
+        (key, Vec3::new(x - (key.0 as f32 + 0.5) * cell, 0.0, z - (key.1 as f32 + 0.5) * cell))
+    };
+    for index in 0..12000 {
+        let (key, at) = local(rng.range(-700.0, 700.0), rng.range(-700.0, 700.0));
+        let record = TreeRecord {
+            local_position: [at.x, rng.range(0.0, 5.0), at.z],
+            scale: rng.range(0.7, 1.6),
+            tilt: [0.0, 0.0, 0.0, 1.0],
+            trunk_id: index * 7919 + 13,
+            species: rng.below(config.tree_species) as u8,
+            shape: rng.below(config.tree_shapes) as u8,
+            ..TreeRecord::default()
+        };
+        cells.entry(key).or_default().0.push(record);
+    }
+    for _ in 0..1500 {
+        let (key, at) = local(rng.range(-480.0, 480.0), rng.range(-480.0, 480.0));
+        let record = RockRecord { local_position: [at.x, rng.range(0.0, 2.0), at.z], scale: rng.range(0.5, 4.0), rotation: [0.0, 0.0, 0.0, 1.0], squash: rng.range(0.55, 1.4), variant: 0.0, kind: rng.below(config.rock_kinds) };
+        cells.entry(key).or_default().1.push(record);
+    }
+    for _ in 0..8000 {
+        let (key, at) = local(rng.range(-90.0, 90.0), rng.range(-90.0, 90.0));
+        let record = GrassRecord { local_position: [at.x, 0.0, at.z], scale: rng.range(0.5, 1.5), rotation: [0.0, 0.0, 0.0, 1.0], tint: rng.unit(), rank: rng.range(0.05, 1.0), ..GrassRecord::default() };
+        cells.entry(key).or_default().2.push(record);
+    }
+    let mut scene = ReachScene { store, origin, trees: Vec::new(), rocks: Vec::new(), blades: Vec::new(), bounds: VegBounds::default() };
+    for ((x, z), (trees, rocks, blades)) in &cells {
+        let rotation = Quat::from_rotation_y(rng.range(-0.2, 0.2)) * Quat::from_rotation_x(rng.range(-0.1, 0.1));
+        let centre = DVec3::new((f64::from(*x) + 0.5) * f64::from(cell), 3.0, (f64::from(*z) + 0.5) * f64::from(cell));
+        let chunk = scene.store.add_chunk(origin.position + centre, rotation).unwrap();
+        let packed = chunk.packed();
+        if !trees.is_empty() {
+            scene.store.upload(chunk, 1.0, EncodedRecords::new(trees)).unwrap();
+            let first = scene.store.chunk_range(chunk, VegKind::Tree).unwrap().0 as usize;
+            scene.trees.resize(scene.trees.len().max(first + trees.len()), TwinTree { record: TreeRecord::default(), chunk: u32::MAX });
+            trees.iter().enumerate().for_each(|(at, record)| scene.trees[first + at] = TwinTree { record: *record, chunk: packed });
+        }
+        if !rocks.is_empty() {
+            scene.store.upload(chunk, 1.0, EncodedRecords::new(rocks)).unwrap();
+            let first = scene.store.chunk_range(chunk, VegKind::Rock).unwrap().0 as usize;
+            scene.rocks.resize(scene.rocks.len().max(first + rocks.len()), TwinRock { record: RockRecord::default(), chunk: u32::MAX });
+            rocks.iter().enumerate().for_each(|(at, record)| scene.rocks[first + at] = TwinRock { record: *record, chunk: packed });
+        }
+        if !blades.is_empty() {
+            scene.store.upload(chunk, 1.0, EncodedRecords::new(blades)).unwrap();
+            let first = scene.store.chunk_range(chunk, VegKind::Grass).unwrap().0 as usize;
+            scene.blades.resize(scene.blades.len().max(first + blades.len()), TwinBlade { record: GrassRecord::default(), chunk: u32::MAX });
+            blades.iter().enumerate().for_each(|(at, record)| scene.blades[first + at] = TwinBlade { record: *record, chunk: packed });
+        }
+    }
+    while VegKind::ALL.iter().any(|kind| scene.store.pending_bytes(*kind) > 0) {
+        scene.store.frame(&origin);
+    }
+    scene.bounds = VegBounds {
+        tree_geometry: (0..config.tree_geo_count()).map(|geo| [0.3, 4.0, -0.4, 3.0 + 0.1 * geo as f32]).collect(),
+        rock_kind: (0..config.rock_kinds).map(|kind| [0.1, 0.2, 0.0, 1.0 + 0.3 * kind as f32]).collect(),
+        impostor_dims: Vec::new(),
+    };
+    scene
+}
+
+fn reach_path() -> Vec<(Vec3, Vec3)> {
+    let mut path = Vec::new();
+    for step in 0..120 {
+        let t = step as f32;
+        let swing = (t * 0.21).sin() * 45.0;
+        path.push((Vec3::new(swing, 2.0 + (t * 0.05).sin(), -30.0 + 0.5 * t), Vec3::new((t * 0.13).sin(), -0.05, -(t * 0.13).cos())));
+    }
+    path
+}
+
+#[test]
+fn veg_reach_covers_every_slot_the_cull_fills_and_skips_the_rest() {
+    let config = VegGpuConfig::default();
+    let settings = VegCullSettings::default();
+    let scene = reach_scene(&config);
+    let chunks: Vec<_> = (0..super::store::CHUNK_SLOTS).map(|slot| scene.store.table().record(slot, &scene.origin)).collect();
+    let extents = scene.store.extents(&scene.origin);
+    let projection = PerspectiveProjection { fov: 1.0, aspect_ratio: 16.0 / 9.0, near: 0.3, ..Default::default() }.get_clip_from_view();
+    let (mut tree_states, mut rock_states) = (vec![0; scene.trees.len()], vec![0; scene.rocks.len()]);
+    let mut filled = [0u32; 3];
+    let mut issued = [0u32; 3];
+    let mut tiers_seen = [false; 4];
+    let shadow = |slot: usize| slot < config.impostor_slot() as usize && slot as u32 % super::buffers::TREE_SLOTS_PER_GEO == super::buffers::SHADOW_TIER;
+    for (step, (eye, direction)) in reach_path().into_iter().enumerate() {
+        let view = CullView::new(eye, projection * Transform::from_translation(eye).looking_to(direction, Vec3::Y).to_matrix().inverse());
+        let trees = cull_trees(&scene.trees, &chunks, &scene.bounds.tree_geometry, &config, &settings.tree, &view, &tree_states);
+        let rocks = cull_rocks(&scene.rocks, &chunks, &scene.bounds.rock_kind, &config, &settings.rock, &view, &rock_states);
+        let grass = cull_grass(&scene.blades, &chunks, &settings.grass, &view);
+        let reach = reach_slots(&config, &settings, &view, &scene.bounds, &extents);
+        for (kind, outcome) in [(VegKind::Tree, &trees), (VegKind::Rock, &rocks), (VegKind::Grass, &grass)] {
+            for (slot, list) in outcome.lists.iter().enumerate() {
+                if kind == VegKind::Tree && shadow(slot) {
+                    continue;
+                }
+                if !list.is_empty() {
+                    assert!(reach[kind.index()][slot], "step {step}: {kind:?} slot {slot} holds {} instances but reach skips it", list.len());
+                    filled[kind.index()] += 1;
+                    if kind == VegKind::Tree {
+                        tiers_seen[if slot == config.impostor_slot() as usize { 3 } else { slot % 4 }] = true;
+                    }
+                }
+            }
+            issued[kind.index()] += reach[kind.index()].iter().filter(|reached| **reached).count() as u32;
+        }
+        tree_states = trees.states;
+        rock_states = rocks.states;
+    }
+    assert_eq!(tiers_seen, [true; 4], "the path fills every mesh tier and the impostor");
+    assert!(filled.iter().all(|count| *count > 0), "every kind drew something: {filled:?}");
+    let steps = reach_path().len() as u32;
+    let every_tree_tier = (config.tree_geo_count() * 3 + 1) * steps;
+    assert!(issued[0] * 3 < every_tree_tier, "reach keeps {} of {every_tree_tier} tree draws", issued[0]);
+    assert!(issued[0] * 2 < filled[0] * 3, "reach issues {} tree draws for {} filled slots", issued[0], filled[0]);
+}
+
+#[test]
+fn veg_extents_follow_the_origin_and_leave_with_their_chunk() {
+    let config = VegGpuConfig::default();
+    let mut store = VegStore::new(&config);
+    let anchor = DVec3::new(1000.0, 0.0, 0.0);
+    let chunk = store.add_chunk(anchor, Quat::IDENTITY).unwrap();
+    let pine = TreeRecord { species: 4, shape: 2, ..tree(0) };
+    store.upload(chunk, 1.0, EncodedRecords::new(&[TreeRecord { local_position: [-3.0, 0.0, 0.0], ..pine }, TreeRecord { local_position: [5.0, 0.0, 0.0], ..pine }])).unwrap();
+    let origin = FloatingOrigin { position: DVec3::new(990.0, 0.0, 0.0) };
+    let extents = store.extents(&origin);
+    assert_eq!(extents[0].len(), 1);
+    let extent = extents[0][0];
+    assert_eq!(extent.class, 2 * config.tree_species + 4);
+    near(extent.centre.x, 11.0);
+    near(extent.radius, 4.0);
+    near(extent.max_scale, 1.5);
+    let moved = FloatingOrigin { position: DVec3::new(1000.0, 0.0, 0.0) };
+    near(store.extents(&moved)[0][0].centre.x, 1.0);
+    assert!(store.publish(&moved).is_some_and(|frame| frame.extents.is_some_and(|extents| extents[0].len() == 1)));
+    assert!(store.remove_chunk(chunk));
+    assert!(store.extents(&moved)[0].is_empty());
+}
+
+#[test]
+fn veg_reach_tier_bands_hold_every_tier_the_hysteresis_can_keep() {
+    let settings = TreeCullSettings::reference(640.0);
+    let bands = tree_tier_bands(&settings);
+    let probe = probe();
+    let walk = [1.0, 10.0, 15.0, 16.0, 13.0, 12.0, 20.0, 36.0, 40.0, 31.0, 30.0, 16.0, 13.0, 50.0, 79.0, 80.0, 78.0, 77.0, 60.0, 5.0];
+    for (distance, (tier, _)) in walk.iter().zip(probe.walk(&walk)) {
+        if let Some(tier) = tier {
+            let (from, to) = bands[tier as usize];
+            assert!(*distance >= from && *distance < to, "tier {tier} at {distance} m lies outside its band {from}..{to}");
+        }
+    }
 }
