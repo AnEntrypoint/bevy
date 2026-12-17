@@ -46,9 +46,14 @@ run_gpu() {
 import json, os, sys
 spec, gpu, tag, port, out = sys.argv[1:6]
 runs = []
+def query_suffix(pose):
+    q = os.environ.get('FAST_QUERY', '')
+    if pose == 'flight' and 'inspector=' not in q and os.environ.get('FAST_INSPECTOR', '1') != '0':
+        q += '&inspector=1'
+    return q
 for pose in os.environ["POSES"].split(","):
     name = f"{tag}-{gpu}-{pose}"
-    runs.append({"url": f"http://127.0.0.1:{port}/web/wasm/index.html?pose={pose}&still=1{os.environ.get('FAST_QUERY', '')}", "doneAttr": ("fixed:%d" % int(os.environ.get("FLIGHT_SECONDS", "120"))) if pose == "flight" else "poseSettled", "shot": f"{out}/shot-{name}.png", "name": name})
+    runs.append({"url": f"http://127.0.0.1:{port}/web/wasm/index.html?pose={pose}&still=1{query_suffix(pose)}", "doneAttr": ("fixed:%d" % int(os.environ.get("FLIGHT_SECONDS", "120"))) if pose == "flight" else "poseSettled", "shot": f"{out}/shot-{name}.png", "name": name})
 json.dump(runs, open(spec, "w"))
 PY
   PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium \
@@ -71,4 +76,13 @@ for gpu in nvidia amd; do if [ "$gpu" = nvidia ]; then plist="${FAST_POSES_NVIDI
     echo "REGION $tag $gpu $pose MISSING" >> "$out/summary.txt"
   fi
 done; done
+window_lines="$out/inspector-window.log"
+: > "$window_lines"
+for f in "$out"/batch-*.txt; do grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^INSPECTOR-TAB\|^INSPECTOR-SHOT" "$f" >> "$window_lines" || true; done
+if grep -q "^INSPECTOR-TAB" "$window_lines"; then
+  rc=0; node scripts/check-inspector-figures.cjs "$window_lines" > "$out/inspector-check.txt" 2>&1 || rc=$?
+  echo "INSPECTOR_FIGURES_RC $rc" >> "$out/summary.txt"
+else
+  echo "INSPECTOR_FIGURES_RC 1 no INSPECTOR-TAB records" >> "$out/summary.txt"
+fi
 echo FAST_DONE >> "$out/summary.txt"

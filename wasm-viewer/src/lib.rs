@@ -159,7 +159,7 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
             app.add_systems(Update, globe::frame_globe_camera);
         }
     }
-    app.add_systems(Update, publish_planet_status);
+    app.add_systems(Update, publish_planet_status).add_systems(PreStartup, mark_startup_begin).add_systems(PostStartup, mark_startup_end);
     globe::register(app);
 }
 
@@ -822,8 +822,18 @@ fn escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-static STARTUP_MS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
-const STARTUP_NAMES: [&str; 3] = ["appReady", "firstPose", "settled"];
+static STARTUP_MS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+static STARTUP_FRAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static PUBLISH_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn mark_startup_begin() {
+    mark_startup(3);
+}
+
+fn mark_startup_end() {
+    mark_startup(4);
+}
+const STARTUP_NAMES: [&str; 5] = ["appReady", "firstPose", "settled", "startupBegin", "startupEnd"];
 
 fn mark_startup(slot: usize) {
     let now = js_sys::Date::now();
@@ -831,7 +841,7 @@ fn mark_startup(slot: usize) {
 }
 
 fn startup_report() -> String {
-    let parts: Vec<String> = (0..3)
+    let parts: Vec<String> = (0..STARTUP_NAMES.len())
         .map(|i| {
             let bits = STARTUP_MS[i].load(std::sync::atomic::Ordering::Relaxed);
             if bits <= 1 { format!("\"{}\":null", STARTUP_NAMES[i]) } else { format!("\"{}\":{:.0}", STARTUP_NAMES[i], f64::from_bits(bits)) }
@@ -980,6 +990,14 @@ fn publish_planet_status(world: &mut World) {
     let reasons = unsettled(world);
     publish_status_attribute("data-unsettled", &reasons.join(","));
     let render = world.resource::<SharedFrameStats>().snapshot();
+    let publish_index = PUBLISH_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if publish_index < 24 || render.cpu_ms.unwrap_or(0.0) > 40.0 {
+        if let Ok(mut frames) = STARTUP_FRAMES.lock() {
+            if frames.len() < 32 {
+                frames.push(format!("{{\"n\":{},\"atMs\":{:.0},\"sim\":{:.2},\"launch\":{:.2},\"draw\":{:.2},\"cpu\":{:.2}}}", publish_index, js_sys::Date::now(), render.sim_ms.unwrap_or(-1.0), render.launch_ms.unwrap_or(-1.0), render.draw_ms.unwrap_or(-1.0), render.cpu_ms.unwrap_or(-1.0)));
+            }
+        }
+    }
     crate::frame_clock::record_counts(render.main.draws, render.main.triangles, render.shadow.draws);
     crate::frame_clock::record_render([render.sim_ms, render.launch_ms, render.draw_ms, render.cpu_ms, Some(bevy::render::renderer::last_present_ms())]);
     if let Some(report) = crate::frame_clock::window_report(60) {
@@ -988,6 +1006,7 @@ fn publish_planet_status(world: &mut World) {
         publish_status_attribute("data-planet-state", &planet_state_json(world, &reasons));
         publish_status_attribute("data-frame-update", &crate::frame_clock::update_and_count_report(60.0));
         publish_status_attribute("data-startup", &startup_report());
+        publish_status_attribute("data-startup-frames", &format!("[{}]", STARTUP_FRAMES.lock().map(|frames| frames.join(",")).unwrap_or_default()));
         publish_status_attribute("data-sched", &sched_report(60.0));
         publish_status_attribute("data-veg", &veg_entries_report(world));
         publish_status_attribute("data-instanced", &instanced_report(world));
