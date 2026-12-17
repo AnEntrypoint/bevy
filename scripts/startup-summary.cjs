@@ -23,6 +23,8 @@ for (const line of lines) {
   out.buildSegments = builds.slice(1).map((b, i) => ({ to: b.label + ':' + b.phase, ms: Math.round(b.t - builds[i].t) })).sort((x, y) => y.ms - x.ms).slice(0, 8);
   let frames = [];
   try { frames = typeof rec.frames === 'string' ? JSON.parse(rec.frames) : (rec.frames || []); } catch (_) { frames = []; }
+  const frameMarks = frames.filter((e) => e && e.b !== undefined).map((e) => ({ label: e.b, phase: e.p, t: e.t }));
+  if (frameMarks.length) out.buildSegments = frameMarks.slice(1).map((m, i) => ({ to: m.label + ':' + m.phase, ms: Math.round(m.t - frameMarks[i].t) })).sort((x, y) => y.ms - x.ms).slice(0, 12);
   const timeOf = (pick) => { const hit = frames.find(pick); return hit ? hit.t : null; };
   const renderEnd = timeOf((e) => e.f === 1 && e.r === 'renderEnd');
   const secondFirst = timeOf((e) => e.f === 2 && e.ev === 'first+');

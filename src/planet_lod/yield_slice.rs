@@ -64,15 +64,20 @@ mod browser {
         CHANNEL.with_borrow_mut(|slot| use_channel(slot.get_or_insert_with(Channel::open)))
     }
 
+    thread_local! {
+        static BUILD_TIMELINE: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     pub fn record_build(label: &str, phase: &str) {
-        let Ok(stats) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("__pipelineStats")) else { return };
-        let Ok(list) = js_sys::Reflect::get(&stats, &JsValue::from_str("builds")) else { return };
-        let Ok(list) = list.dyn_into::<js_sys::Array>() else { return };
-        let record = js_sys::Object::new();
-        for (key, value) in [("label", JsValue::from_str(label)), ("phase", JsValue::from_str(phase)), ("t", JsValue::from_f64(js_sys::Date::now()))] {
-            let _ = js_sys::Reflect::set(&record, &JsValue::from_str(key), &value);
-        }
-        list.push(&record);
+        BUILD_TIMELINE.with_borrow_mut(|timeline| {
+            if timeline.len() < 200 {
+                timeline.push(format!("{{\"b\":\"{}\",\"p\":\"{}\",\"t\":{:.0}}}", label, phase, js_sys::Date::now()));
+            }
+        });
+    }
+
+    pub fn build_timeline() -> String {
+        BUILD_TIMELINE.with_borrow(|timeline| timeline.join(","))
     }
 
     pub fn record_bake(name: &str, started_ms: f64, ended_ms: f64) {
@@ -130,6 +135,16 @@ pub fn record_build(label: &str, phase: &str) {
 #[cfg(target_arch = "wasm32")]
 pub fn record_build(label: &str, phase: &str) {
     browser::record_build(label, phase);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn build_timeline() -> String {
+    browser::build_timeline()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn build_timeline() -> String {
+    String::new()
 }
 
 #[cfg(test)]

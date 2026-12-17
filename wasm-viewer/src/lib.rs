@@ -121,7 +121,10 @@ pub fn start() {
     .set(RenderPlugin {
         render_creation: device_request(query_value("disable-bc").as_deref() == Some("1"), query_value("disable-astc").as_deref() == Some("1")),
         ..default()
-    }))
+    })
+    .add_before::<RenderPlugin>(crate::planet_lod::yield_slice::BuildMark("beforeRenderPlugin"))
+    .add_after::<RenderPlugin>(crate::planet_lod::yield_slice::BuildMark("afterRenderPlugin"))
+    .add_before::<AssetPlugin>(crate::planet_lod::yield_slice::BuildMark("beforeAssetPlugin")))
     .add_plugins((
         FrameTimeDiagnosticsPlugin::default(),
         EntityCountDiagnosticsPlugin::default(),
@@ -1091,7 +1094,7 @@ fn publish_planet_status(world: &mut World) {
         publish_status_attribute("data-startup", &startup_report());
         let startup_frames = STARTUP_FRAMES.lock().map(|frames| frames.join(",")).unwrap_or_default();
         let timeline = [SCHED_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default(), RENDER_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",");
-        publish_status_attribute("data-startup-frames", &format!("[{}]", [startup_frames, timeline].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",")));
+        publish_status_attribute("data-startup-frames", &format!("[{}]", [startup_frames, timeline, crate::planet_lod::yield_slice::build_timeline()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",")));
         publish_status_attribute("data-sched", &sched_report(60.0));
         publish_status_attribute("data-veg", &veg_entries_report(world));
         publish_status_attribute("data-instanced", &instanced_report(world));
