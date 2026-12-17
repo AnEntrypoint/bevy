@@ -57,7 +57,7 @@ for pose in os.environ["POSES"].split(","):
     runs.append({"url": f"http://127.0.0.1:{port}/web/wasm/index.html?pose={pose}&still=1{query_suffix(pose)}", "doneAttr": ("fixed:%d" % int(os.environ.get("FLIGHT_SECONDS", "120"))) if pose == "flight" else "poseSettled", "shot": f"{out}/shot-{name}.png", "name": name})
 json.dump(runs, open(spec, "w"))
 PY
-  PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium \
+  PLAYWRITER_CLIENTLESS_MS=900000 PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium \
     DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth "$pw" start >/dev/null 2>&1 || true
   sleep 3
   if [ -n "${FAST_PROFILE:-}" ]; then

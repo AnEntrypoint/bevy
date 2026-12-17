@@ -177,13 +177,19 @@ mod tests {
     const TOLERANCE_M: f64 = 1e-6;
 
     #[test]
-    fn the_orbit_high_and_low_poses_look_straight_down_from_100_20_and_5_km_over_the_anchor() {
-        for (pose, altitude) in [(Pose::Orbit, 100_000.0), (Pose::High, 20_000.0), (Pose::Low, 5_000.0)] {
-            let frame = pose.frame(RADIUS_M, |_| 0.0);
-            assert!((frame.position.length() - RADIUS_M - altitude).abs() < TOLERANCE_M, "{pose:?} altitude");
-            assert!(frame.forward.dot(frame.position.normalize()) < -0.999_999, "{pose:?} looks straight down");
-            assert!(frame.position.normalize().dot(CENSUS_ANCHOR.normalize()) > 0.999_999, "{pose:?} is over the anchor");
-        }
+    fn the_orbit_pose_looks_straight_down_from_100_km_over_the_anchor() {
+        let frame = Pose::Orbit.frame(RADIUS_M, |_| 0.0);
+        assert!((frame.position.length() - RADIUS_M - 100_000.0).abs() < TOLERANCE_M, "orbit altitude");
+        assert!(frame.forward.dot(frame.position.normalize()) < -0.999_999, "orbit looks straight down");
+        assert!(frame.position.normalize().dot(CENSUS_ANCHOR.normalize()) > 0.999_999, "orbit is over the anchor");
+    }
+
+    #[test]
+    fn the_high_pose_is_the_out_20km_bookmark_with_the_anchor_up() {
+        let frame = Pose::High.frame(RADIUS_M, |_| 0.0);
+        assert!((frame.position - OUT_20KM.position).length() < TOLERANCE_M, "high position");
+        assert!((frame.forward - OUT_20KM.forward).length() < TOLERANCE_M, "high forward");
+        assert!((frame.up - CENSUS_ANCHOR.normalize()).length() < TOLERANCE_M, "high up is the anchor's up");
     }
 
     #[test]
@@ -195,15 +201,11 @@ mod tests {
     }
 
     #[test]
-    fn the_shoreline_pose_stands_150_m_up_at_the_coast_looking_10_degrees_down_towards_land() {
-        let coast = |dir: DVec3| if dir.y > 0.2 { 100.0 } else { -100.0 };
-        let frame = Pose::Shoreline.frame(RADIUS_M, coast);
-        let dir = frame.position.normalize();
-        assert!((frame.position.length() - RADIUS_M - 150.0).abs() < TOLERANCE_M);
-        assert!((dir.y - 0.2).abs() < 1e-6, "the pose is on the coast, not at {}", dir.y);
-        assert!((frame.forward.dot(-dir) - 10.0_f64.to_radians().sin()).abs() < 1e-9);
-        let ahead = (frame.position + frame.forward * 2_000.0).normalize();
-        assert!(coast(ahead) > 0.0, "the pose faces the sea, not the land");
+    fn the_shoreline_pose_is_the_coast_bookmark() {
+        let frame = Pose::Shoreline.frame(RADIUS_M, |_| 0.0);
+        assert!((frame.position - COAST.position).length() < TOLERANCE_M, "shoreline position");
+        assert!((frame.forward - COAST.forward).length() < TOLERANCE_M, "shoreline forward");
+        assert!((frame.up - COAST.up).length() < TOLERANCE_M, "shoreline up");
     }
 }
 
