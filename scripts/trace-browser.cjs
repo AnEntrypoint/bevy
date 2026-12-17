@@ -3,10 +3,11 @@
 const fs = require('fs');
 
 const args = Object.fromEntries(process.argv.slice(2).map((a) => a.replace(/^--/, '').split('=')));
-const port = Number(args.port || process.env.TRACE_PORT || 10030);
+const gateStatePort = (() => { try { return Number(fs.readFileSync(process.env.TRACE_STATE_DEBUG_PORT || '/data/workspace/tmp/gate-nv-bevy/.playwriter/debug-port', 'utf8')) || null; } catch (_) { return null; } })();
+const port = Number(args.port || process.env.TRACE_PORT || gateStatePort || 10030);
 const seconds = Number(args.seconds || 170);
 const out = args.out || '/tmp/browser-trace';
-const deadlineMs = Number(args.waitMs || 600000);
+const deadlineMs = Number(args.waitMs || 90000);
 const categories = args.categories || 'devtools.timeline,disabled-by-default-devtools.timeline,v8.execute,toplevel,blink.user_timing,loading';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -15,7 +16,7 @@ async function waitForBrowser() {
   const until = Date.now() + deadlineMs;
   while (Date.now() < until) {
     try {
-      const version = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+      const version = await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(3000) })).json();
       if (version.webSocketDebuggerUrl) return version.webSocketDebuggerUrl;
     } catch (_) {}
     await sleep(500);

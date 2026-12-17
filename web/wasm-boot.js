@@ -1,3 +1,13 @@
+window.__rafCalls = [];
+const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (callback) => nativeRequestAnimationFrame((time) => {
+  const startMs = Date.now();
+  try {
+    return callback(time);
+  } finally {
+    if (window.__rafCalls.length < 12) window.__rafCalls.push({ startMs, endMs: Date.now() });
+  }
+});
 const rafLog = { frames: 0, gaps: [], last: null };
 window.__rafLog = rafLog;
 const rafTick = (time) => {
@@ -97,6 +107,7 @@ window.addEventListener('unhandledrejection', (event) => {
 });
 
 window.__pipelineStats = { shader: { count: 0, ms: 0, max: 0 }, render: { count: 0, ms: 0, max: 0 }, compute: { count: 0, ms: 0, max: 0 }, renderAsync: { count: 0, ms: 0, max: 0 }, computeAsync: { count: 0, ms: 0, max: 0 }, submits: { count: 0, cpuMaxMs: 0, firstDoneMs: [] } };
+window.__pipelineStats.rafCalls = window.__rafCalls;
 window.__pipelineSlow = [];
 const recordCreation = (kind, args, ms) => {
   const stats = window.__pipelineStats[kind];
