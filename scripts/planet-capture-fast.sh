@@ -63,6 +63,11 @@ PY
   if [ -n "${FAST_PROFILE:-}" ]; then
     names="$cache-names/bevy-jayzee-wasm.names"
     [ -f "$names" ] || gh run download "$run_id" -n planet-wasm-names -D "$cache-names" > /dev/null 2>&1 || echo "PROFILE_NO_NAMES run=$run_id" >> "$out/summary.txt"
+    for _ in $(seq 1 90); do
+      lock_pid=$(readlink "$gate/chrome-profile/SingletonLock" 2>/dev/null | sed 's/.*-//')
+      if [ -n "$lock_pid" ] && tr '\0' '\n' < "/proc/$lock_pid/cmdline" 2>/dev/null | grep -q '^--remote-debugging-port='; then break; fi
+      sleep 1
+    done
     url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["url"])' "$spec")
     timeout 180 node scripts/profile-startup.cjs --gate="$gate" --url="$url" --names="$names" --seconds=60 --out="$out/profile-$tag-$gpu" > "$out/profile-$tag-$gpu.txt" 2>&1 || echo "PROFILE_FAILED $gpu" >> "$out/summary.txt"
   fi
@@ -87,7 +92,9 @@ done; done
 window_lines="$out/inspector-window.log"
 : > "$window_lines"
 for f in "$out"/batch-*.txt; do grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^INSPECTOR-TAB\|^INSPECTOR-SHOT\|^STARTUP-READ" "$f" >> "$window_lines" || true; done
-if grep -q "^INSPECTOR-TAB" "$window_lines"; then
+if [ -n "${FAST_PROFILE:-}" ]; then
+  echo "INSPECTOR_FIGURES_RC skipped profile-only" >> "$out/summary.txt"
+elif grep -q "^INSPECTOR-TAB" "$window_lines"; then
   rc=0; node scripts/check-inspector-figures.cjs "$window_lines" > "$out/inspector-check.txt" 2>&1 || rc=$?
   echo "INSPECTOR_FIGURES_RC $rc" >> "$out/summary.txt"
 else

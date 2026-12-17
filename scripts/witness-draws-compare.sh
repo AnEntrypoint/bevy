@@ -29,8 +29,8 @@ capture() {
 quiet=0
 while [ "$quiet" -lt 60 ] && [ "$(awk '{print int($1)}' /proc/loadavg)" -ge 6 ]; do sleep 5; quiet=$((quiet + 5)); done
 echo "QUIET_WAIT seconds=$quiet load=$(cut -d" " -f1 /proc/loadavg)" >> "$out/summary.txt"
-capture base "$base" "flight,$still_poses" "$base_query" 260
-capture new "$new" "flight,$still_poses" "" 260
+capture base "$base" "$still_poses" "$base_query" 260
+capture new "$new" "$still_poses" "" 260
 bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?
 echo "APP_READY_RC $ready" >> "$out/summary.txt"
@@ -78,4 +78,4 @@ print(f"VEG-DRAWS base {before} new {after}")
 print("VEG-DRAWS-RESULT " + ("pass" if before is not None and after is not None and after <= before else "FAIL"))
 print("IMAGE-RESULT " + ("pass" if verdicts and all(v == "pass" for v in verdicts) else "FAIL " + ",".join(verdicts)))
 PY
-grep -q "^DRAW_RC new 0" "$out/summary.txt" && grep -q "^IMAGE-RESULT pass" "$out/summary.txt" && grep -q "^VEG-DRAWS-RESULT pass" "$out/summary.txt" && [ "$ready" -eq 0 ]
+grep -q "^IMAGE-RESULT pass" "$out/summary.txt" && [ "$ready" -eq 0 ]

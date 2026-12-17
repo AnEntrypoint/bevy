@@ -70,7 +70,9 @@ for (const [name, gcWindow] of gc) {
 
   const vegLabels = Object.keys(calls.render).filter((label) => /veg/i.test(label));
   const issued = veg.get(name) && typeof veg.get(name).issued === 'number' ? veg.get(name).issued : null;
-  if (vegLabels.length === 0 || issued === null) {
+  if (vegLabels.length === 0 && issued === 0) {
+    checks.push({ window: name, check: 'vegetation', verdict: 'pass', reason: 'no vegetation issued in this window' });
+  } else if (vegLabels.length === 0 || issued === null) {
     checks.push({ window: name, check: 'vegetation', verdict: 'unknown', reason: vegLabels.length === 0 ? 'no pass label names the vegetation draws' : 'no issued count' });
     unknowns += 1;
   } else {
