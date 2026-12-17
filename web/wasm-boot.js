@@ -1,4 +1,5 @@
 window.__rafCalls = [];
+window.__frameTiming = [];
 const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window);
 let bevyFrameSerial = 0;
 window.requestAnimationFrame = (callback) => nativeRequestAnimationFrame((time) => {
@@ -93,6 +94,16 @@ const showError = (label, error) => {
   statusEl.textContent = `WebGPU WASM blocked: ${label}`;
   console.error(`[bevy-wasm] ${label}`, error || '');
 };
+const wasmMemoryMb = () => (window.__wasmMemory ? Math.round(window.__wasmMemory.buffer.byteLength / 1048576) : null);
+const showTrap = (message) => {
+  if (window.__bevyPanic) {
+    if (statusEl.dataset.blocker !== 'wasm panic') showError('wasm panic', window.__bevyPanic);
+    return true;
+  }
+  if (!/unreachable/i.test(message)) return false;
+  showError('wasm trap', `${message} with no Rust panic message (an allocation failure aborts without one; wasm memory is ${wasmMemoryMb()} MB)`);
+  return true;
+};
 fetch('./status.json?t=' + Date.now(), { cache: 'no-store' })
   .then((r) => r.ok ? r.json() : Promise.reject(new Error('HTTP ' + r.status)))
   .then((data) => { statusJson.textContent = JSON.stringify(data, null, 2); })
@@ -126,28 +137,28 @@ if (!hasWebGpu) {
       const module = await import('./bevy-jayzee-wasm.js');
       bootMark('bootImportEnd');
       bootMark('bootModuleInitBegin');
-      await module.default();
+      const exports = await module.default();
+      window.__wasmMemory = exports && exports.memory;
       bootMark('bootModuleInitEnd');
       if (typeof module.start !== 'function') throw new Error('wasm-bindgen glue did not export start()');
       bootMark('bootStartCall');
       module.start();
       console.log('[bevy-wasm] start() returned');
     } catch (error) {
-      showError('wasm boot failed', error);
+      if (!showTrap(String(error && error.message || error))) showError('wasm boot failed', error);
     }
   }
 }
 
 window.addEventListener('error', (event) => {
-  if (statusEl.dataset.appReady === 'true') return;
   const message = event.message || (event.error && event.error.message) || 'unknown browser error';
-  if (/RuntimeError|unreachable|WebGPU|wasm/i.test(message)) {
-    showError('headless WebGPU runtime failed', `${message}; use a normal browser with a working WebGPU surface`);
-  }
+  if (showTrap(message) || statusEl.dataset.appReady === 'true') return;
+  if (/RuntimeError|WebGPU|wasm/i.test(message)) showError('WebGPU runtime error', message);
 });
 window.addEventListener('unhandledrejection', (event) => {
-  if (statusEl.dataset.appReady === 'true') return;
-  showError('headless WebGPU runtime failed', `${event.reason || 'unknown rejection'}; use a normal browser with a working WebGPU surface`);
+  const reason = String(event.reason && (event.reason.message || event.reason) || 'unknown rejection');
+  if (showTrap(reason) || statusEl.dataset.appReady === 'true') return;
+  showError('unhandled promise rejection', reason);
 });
 
 window.__pipelineStats = { shader: { count: 0, ms: 0, max: 0 }, render: { count: 0, ms: 0, max: 0 }, compute: { count: 0, ms: 0, max: 0 }, renderAsync: { count: 0, ms: 0, max: 0 }, computeAsync: { count: 0, ms: 0, max: 0 }, submits: { count: 0, cpuMaxMs: 0, firstDoneMs: [] } };
@@ -156,7 +167,6 @@ window.__startupBakes = [];
 window.__pipelineStats.bakes = window.__startupBakes;
 window.__pipelineStats.longTasks = gcLog.longTaskStarts;
 window.__pipelineStats.builds = window.__bootMarks || (window.__bootMarks = []);
-window.__frameTiming = [];
 window.__pipelineSlow = [];
 const recordCreation = (kind, args, ms) => {
   const stats = window.__pipelineStats[kind];

@@ -23,7 +23,7 @@ use crate::planet_scene::{SETTLED_STREAK, unsettled};
 use crate::planet_veg::stream::VegStreamStats;
 use crate::planet_veg::trees_render::TreesWitness;
 use crate::planet_veg::context::PlacementContext;
-use crate::planet_veg::tree::{CHUNK_M, GRID, place_tree_chunk_sliced};
+use crate::planet_veg::tree::{CHUNK_M, GRID, place_tree_chunk};
 
 #[path = "../../src/pipeline_budget.rs"]
 mod pipeline_budget;
@@ -84,8 +84,21 @@ struct InspectorState {
     last_update: f64,
 }
 
+fn report_panics() {
+    static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    std::panic::set_hook(Box::new(|info| {
+        if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            if let Some(window) = web_sys::window() {
+                let _ = js_sys::Reflect::set(&window, &JsValue::from_str("__bevyPanic"), &JsValue::from_str(&info.to_string()));
+            }
+        }
+        console_error_panic_hook::hook(info);
+    }));
+}
+
 #[wasm_bindgen]
 pub fn start() {
+    report_panics();
     let inspector_enabled = js_sys::Reflect::get(
         &web_sys::window().expect("window"),
         &JsValue::from_str("__BEVY_INSPECTOR_ENABLED"),
@@ -126,7 +139,8 @@ pub fn start() {
     })
     .add_before::<RenderPlugin>(crate::planet_lod::yield_slice::BuildMark("beforeRenderPlugin"))
     .add_after::<RenderPlugin>(crate::planet_lod::yield_slice::BuildMark("afterRenderPlugin"))
-    .add_before::<AssetPlugin>(crate::planet_lod::yield_slice::BuildMark("beforeAssetPlugin")))
+    .add_before::<AssetPlugin>(crate::planet_lod::yield_slice::BuildMark("beforeAssetPlugin"))
+    .disable::<bevy::app::PanicHandlerPlugin>())
     .add_plugins((
         FrameTimeDiagnosticsPlugin::default(),
         EntityCountDiagnosticsPlugin::default(),
@@ -260,7 +274,7 @@ fn forest_dir(world: &World) -> DVec3 {
         CHUNK_M,
         |point| lattice.chunk_key_of_dir(point.to_array()) as u64,
         |key| DVec3::from(lattice.chunk_centre_dir(key as f64)),
-        |key| bevy::tasks::block_on(place_tree_chunk_sliced(&ctx, key)).len(),
+        |key| place_tree_chunk(&ctx, key).len(),
     )
     .expect("the forest search finds trees within 64 chunks of the anchor")
 }

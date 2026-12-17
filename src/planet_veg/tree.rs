@@ -314,9 +314,11 @@ impl Classifier<'_, '_> {
 
 const LAYOUT: ChunkLayout = ChunkLayout { chunk_m: CHUNK_M, cell_m: CELL_M, grid: GRID, jitter_m: JITTER_M, seed_salt: SEED_SALT, k_x: K_JIT_X, k_z: K_JIT_Z };
 
-#[cfg(test)]
 pub fn place_tree_chunk(ctx: &PlacementContext, key: u64) -> Vec<TreeInstance> {
-    bevy::tasks::block_on(place_tree_chunk_sliced(ctx, key))
+    guard::note_build();
+    let (frame, cells) = ctx.chunk_cells(&LAYOUT, key);
+    let mut classifier = Classifier { ctx, frame: &frame, climate: ctx.sector_climate(), density_ceiling: base_density(1.0, 1.0, 0.0) };
+    cells.iter().filter_map(|cell| classifier.classify(cell)).collect()
 }
 
 pub async fn place_tree_chunk_sliced(ctx: &PlacementContext<'_>, key: u64) -> Vec<TreeInstance> {
@@ -453,6 +455,15 @@ mod tests {
         assert!(exact > u128::from(u32::MAX));
         assert_eq!(cell.id as u128, exact);
         assert_eq!(cell.id as u64 as u32, exact as u32);
+    }
+
+    #[test]
+    fn immediate_placement_matches_the_sliced_placement() {
+        let ctx = context();
+        for chunk in cases(fixture(), "chunks") {
+            let key = key_of(chunk);
+            assert_eq!(place_tree_chunk(&ctx, key), bevy::tasks::block_on(place_tree_chunk_sliced(&ctx, key)), "chunk {key}");
+        }
     }
 
     #[test]
