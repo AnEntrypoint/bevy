@@ -60,6 +60,13 @@ PY
   PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium \
     DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth "$pw" start >/dev/null 2>&1 || true
   sleep 3
+  if [ -n "${FAST_PROFILE:-}" ]; then
+    names="$cache-names/bevy-jayzee-wasm.names"
+    [ -f "$names" ] || gh run download "$run_id" -n planet-wasm-names -D "$cache-names" > /dev/null 2>&1 || echo "PROFILE_NO_NAMES run=$run_id" >> "$out/summary.txt"
+    url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["url"])' "$spec")
+    timeout 180 node scripts/profile-startup.cjs --gate="$gate" --url="$url" --names="$names" --seconds=60 --out="$out/profile-$tag-$gpu" > "$out/profile-$tag-$gpu.txt" 2>&1 || echo "PROFILE_FAILED $gpu" >> "$out/summary.txt"
+  fi
+  if [ "${FAST_PROFILE:-}" = only ]; then return 0; fi
   timeout "${BATCH_TIMEOUT:-480}" node scripts/gate-session-run.cjs planet-batch "$gate" "$spec" > "$out/batch-$tag-$gpu.txt" 2>&1 || echo "BATCH_FAILED $gpu" >> "$out/summary.txt"
   { grep -c GATE_RUN "$out/batch-$tag-$gpu.txt" || true; } | sed "s/^/GATE_RUNS $gpu /" >> "$out/summary.txt"
   sleep 2

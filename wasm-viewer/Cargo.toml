@@ -56,6 +56,9 @@ panic = "abort"
 incremental = false
 strip = "symbols"
 
+[profile.release.package.bevy-jayzee-wasm]
+strip = "debuginfo"
+
 [profile.dev]
 opt-level = 1
 

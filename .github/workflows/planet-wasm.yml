@@ -32,10 +32,18 @@ jobs:
           target/tools-wasm/bin/wasm-bindgen --version
       - name: Build the planet viewer wasm
         run: bash scripts/build-wasm.sh
-      - name: Trim the artifact (assets come from the repository)
-        run: rm -rf web/wasm/assets
+      - name: Trim the artifact (assets come from the repository; function names go to their own artifact)
+        run: |
+          rm -rf web/wasm/assets
+          mkdir -p wasm-names
+          mv web/wasm/bevy-jayzee-wasm.names wasm-names/
       - uses: actions/upload-artifact@v4
         with:
           name: planet-wasm
           path: web/wasm
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: planet-wasm-names
+          path: wasm-names
           retention-days: 14

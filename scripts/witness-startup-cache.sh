@@ -49,6 +49,12 @@ stop_browser
 capture "$root/warm" warm
 warm_capture=$?
 collect "$root/warm"
+stop_browser
+mkdir -p "$root/profile"
+timeout 600 env FAST_OUT="$root/profile" FAST_POSES_NVIDIA=flight FAST_POSES_AMD= FAST_QUERY='&inspector=1&atlas=1' FAST_PROFILE=only bash scripts/planet-capture-fast.sh profile > "$root/profile/run.txt" 2>&1
+echo "profile rc=$?" >> "$root/summary.txt"
+cat "$root/profile"/profile-*.txt >> "$root/summary.txt" 2>/dev/null || echo "PROFILE missing" >> "$root/summary.txt"
+stop_browser
 verdict=0
 for arm in cold warm; do
   dir="$root/$arm"

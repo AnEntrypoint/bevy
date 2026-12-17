@@ -19,8 +19,9 @@ fi
 test -f "$wasm"
 mkdir -p "$out"
 stripped="${wasm%.wasm}.bindgen.wasm"
-node "$root/scripts/wasm-strip.cjs" "$wasm" "$stripped" name
+node "$root/scripts/wasm-strip.cjs" "$wasm" "$stripped"
 "$cli" --target web --out-dir "$out" --out-name bevy-jayzee-wasm "$stripped"
+WASM_STRIP_SAVE_NAMES="$out/bevy-jayzee-wasm.names" node "$root/scripts/wasm-strip.cjs" "$out/bevy-jayzee-wasm_bg.wasm" "$out/bevy-jayzee-wasm_bg.wasm" name
 cp "$root/web/wasm-index.html" "$out/index.html"
 cp "$root/web/wasm-boot.js" "$out/wasm-boot.js"
 cp "$root/web/favicon.svg" "$out/favicon.svg"
