@@ -27,7 +27,8 @@ const GAIN_MIN: f64 = 0.4;
 const GAIN_MAX: f64 = 2.5;
 const BLUR_FLOOR: f64 = 1e-4;
 const CONTRAST_STRETCH: f64 = 1.35;
-const DESHADE_ROWS_PER_SLICE: usize = 128;
+const DESHADE_ROWS_PER_SLICE: usize = 8;
+const MIP_ROWS_PER_SLICE: usize = 8;
 const ROCK_LAYER: usize = 1;
 const LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
 const MATERIALS: [&str; LAYER_COUNT] = ["grass", "rock", "sand", "snow"];
@@ -205,10 +206,13 @@ fn linear_to_srgb(l: f32) -> u8 {
     (c * 255.0).round().clamp(0.0, 255.0) as u8
 }
 
-fn next_mip(src: &[u8], size: usize, average_in_linear_light: bool, table: &[f32; 256]) -> Vec<u8> {
+async fn next_mip(src: &[u8], size: usize, average_in_linear_light: bool, table: &[f32; 256]) -> Vec<u8> {
     let half = size / 2;
     let mut out = Vec::with_capacity(half * half * 4);
     for y in 0..half {
+        if y % MIP_ROWS_PER_SLICE == 0 {
+            yield_slice().await;
+        }
         for x in 0..half {
             let taps = [(2 * y, 2 * x), (2 * y, 2 * x + 1), (2 * y + 1, 2 * x), (2 * y + 1, 2 * x + 1)];
             for ch in 0..4 {
@@ -231,7 +235,7 @@ async fn array_image(packed: &[u8], format: TextureFormat, average_in_linear_lig
         let mut level = layer.to_vec();
         data.extend_from_slice(&level);
         for size in (1..MIP_LEVELS).map(|l| SIZE >> (l - 1)) {
-            level = next_mip(&level, size, average_in_linear_light, &table);
+            level = next_mip(&level, size, average_in_linear_light, &table).await;
             data.extend_from_slice(&level);
             yield_slice().await;
         }
