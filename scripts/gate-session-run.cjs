@@ -112,10 +112,11 @@ function planetBatch(projectDir, runs) {
 
 function stableShot(s, shot) {
   const fs = require('fs');
-  const tries = Number(process.env.STABLE_SHOT_TRIES || 40);
+  const tries = Number(process.env.STABLE_SHOT_TRIES || 12);
   const gapMs = Number(process.env.STABLE_SHOT_GAP_MS || 2000);
+  const deadline = Date.now() + Number(process.env.STABLE_SHOT_MAX_MS || 45000);
   let previous = null;
-  for (let attempt = 1; attempt <= tries; attempt++) {
+  for (let attempt = 1; attempt <= tries && Date.now() < deadline; attempt++) {
     const probePath = shot + '.stable.png';
     const unsettled = exec(s, `await state.page.locator('canvas').first().screenshot({ path: ${JSON.stringify(probePath)} }); return 'RESULT ' + await state.page.evaluate(() => document.getElementById('app-status')?.getAttribute('data-unsettled') || 'none');`, 120000);
     const bytes = fs.existsSync(probePath) ? fs.readFileSync(probePath) : null;
@@ -125,7 +126,7 @@ function stableShot(s, shot) {
     previous = settled ? bytes : null;
     sleepSync(gapMs);
   }
-  return { stable: false, attempts: tries };
+  return { stable: false, attempts: tries, capped: Date.now() >= deadline };
 }
 
 function planetOne(s, url, doneAttr, shot, name) {

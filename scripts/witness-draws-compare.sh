@@ -14,8 +14,9 @@ echo "COMPARE base=$base base_query=$base_query new=$new poses=$still_poses" >> 
 capture() {
   local arm=$1 sha=$2 poses=$3 query=$4
   mkdir -p "$out/$arm"
-  STABLE_SHOT=1 BATCH_TIMEOUT=1300 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=60 timeout 1500 bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
+  STABLE_SHOT=1 STABLE_SHOT_TRIES=8 STABLE_SHOT_MAX_MS=30000 BATCH_TIMEOUT=1300 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=60 timeout 300 bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
   echo "CAPTURE $arm sha=$sha query=$query rc=$?" >> "$out/summary.txt"
+  for pose in ${poses//,/ }; do [ -f "$out/$arm/shot-$arm-nvidia-$pose.png" ] || echo "MISSING-SHOT $arm $pose" >> "$out/summary.txt"; done
   : > "$out/$arm/window.log"
   for f in "$out/$arm"/batch-*.txt; do
     [ -f "$f" ] && grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^SPIKES-WINDOW\|^INSPECTOR-READ\|^INSPECTOR-TAB\|^INSPECTOR-SHOT\|^STARTUP-READ" "$f" >> "$out/$arm/window.log"

@@ -163,6 +163,12 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
         avian3d::prelude::PhysicsPlugins::default()
             .build()
             .disable::<avian3d::prelude::PhysicsInterpolationPlugin>()
+            .disable::<avian3d::prelude::JointPlugin>()
+            .disable::<avian3d::dynamics::joints::joint_graph::JointGraphPlugin<avian3d::prelude::FixedJoint>>()
+            .disable::<avian3d::dynamics::joints::joint_graph::JointGraphPlugin<avian3d::prelude::RevoluteJoint>>()
+            .disable::<avian3d::dynamics::joints::joint_graph::JointGraphPlugin<avian3d::prelude::PrismaticJoint>>()
+            .disable::<avian3d::dynamics::joints::joint_graph::JointGraphPlugin<avian3d::prelude::DistanceJoint>>()
+            .disable::<avian3d::dynamics::joints::joint_graph::JointGraphPlugin<avian3d::prelude::SphericalJoint>>()
             .disable::<avian3d::dynamics::rigid_body::body_size_metrics::BodySizeMetricsPlugin<avian3d::prelude::Collider>>()
             .add_after::<avian3d::prelude::BvhBroadPhasePlugin>(crate::planet_lod::yield_slice::BuildMark("afterBvh"))
             .add_after::<avian3d::prelude::ColliderBackendPlugin<avian3d::prelude::Collider>>(crate::planet_lod::yield_slice::BuildMark("afterColliderBackend")),
