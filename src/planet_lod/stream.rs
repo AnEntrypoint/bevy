@@ -149,6 +149,17 @@ fn plan_leaves(
 });
 }
 
+#[derive(Resource)]
+struct ClimateSeed(i32);
+
+fn spawn_climate(mut bake: ResMut<ClimateBake>, seed: Res<ClimateSeed>) {
+    if bake.baking.is_some() || bake.ready.is_some() {
+        return;
+    }
+    let seed = seed.0;
+    bake.baking = Some(AsyncComputeTaskPool::get().spawn(timed_bake("climate", bake_climate(seed))));
+}
+
 fn poll_climate(mut bake: ResMut<ClimateBake>) {
     let Some(task) = bake.baking.as_mut() else { return };
     if let Some(baked) = check_ready(task) {
@@ -296,10 +307,11 @@ impl Plugin for PlanetLodPlugin {
     fn build(&self, app: &mut App) {
         mark_main_thread();
         let seed = self.seed;
-        let baking = AsyncComputeTaskPool::get().spawn(timed_bake("climate", bake_climate(seed)));
         app.insert_resource(Source { planet: self.planet.clone(), config: self.config.clone(), centre: self.centre })
             .init_resource::<FloatingOrigin>()
-            .insert_resource(ClimateBake { baking: Some(baking), ready: None })
+            .insert_resource(ClimateBake { baking: None, ready: None })
+            .insert_resource(ClimateSeed(seed))
+            .add_systems(Startup, spawn_climate)
             .init_resource::<Streamer>()
             .init_resource::<SelectedLeaves>()
             .init_resource::<PlanetLodStats>()

@@ -17,7 +17,8 @@ artifact_run() {
     if git cat-file -e "$built^{commit}" 2>/dev/null && git cat-file -e "$sha^{commit}" 2>/dev/null && git diff --quiet "$built" "$sha" -- $wasm_inputs; then echo "$id $built"; break; fi
   done
 }
-found=$(artifact_run)
+cached=$(for d in "${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}"/*/; do [ -f "$d/.complete" ] && [ -f "$d/built" ] || continue; b=$(cat "$d/built"); if git cat-file -e "$b^{commit}" 2>/dev/null && git diff --quiet "$b" "$sha" -- $wasm_inputs; then echo "$(basename "$d") $b"; break; fi; done)
+found=${cached:-$(artifact_run)}
 [ -n "$found" ] || { echo "NO_ARTIFACT for $sha (single check, not polling)" >> "$out/summary.txt"; exit 3; }
 run_id=${found%% *}
 echo "ARTIFACT run=$run_id built=${found##* } head=$sha" >> "$out/summary.txt"
@@ -26,7 +27,7 @@ cache="${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}/$run_id"
 rm -rf web/wasm
 if [ ! -f "$cache/.complete" ]; then
   rm -rf "$cache" && mkdir -p "$cache"
-  gh run download "$run_id" -n planet-wasm -D "$cache" && touch "$cache/.complete"
+  gh run download "$run_id" -n planet-wasm -D "$cache" && echo "${found##* }" > "$cache/built" && touch "$cache/.complete"
 fi
 mkdir -p web/wasm && cp -r "$cache"/. web/wasm/ && { [ -d web/wasm/assets ] || cp -r assets web/wasm/; }
 stamp ARTIFACT_DOWNLOADED
