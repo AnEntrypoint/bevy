@@ -133,6 +133,41 @@ if (typeof GPUDevice !== 'undefined') {
   timed('createRenderPipelineAsync', 'renderAsync', true);
   timed('createComputePipelineAsync', 'computeAsync', true);
 }
+window.__pipelineStats.slowCalls = [];
+const attributeSlowCalls = (owner, proto) => {
+  if (!proto) return;
+  for (const name of Object.getOwnPropertyNames(proto)) {
+    if (name === 'constructor') continue;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, name);
+    if (!descriptor || typeof descriptor.value !== 'function') continue;
+    const original = descriptor.value;
+    Object.defineProperty(proto, name, { ...descriptor, value: function (...args) {
+      const t0 = performance.now();
+      try {
+        return original.apply(this, args);
+      } finally {
+        const ms = performance.now() - t0;
+        if (ms > 20) {
+          const list = window.__pipelineStats.slowCalls;
+          list.push({ call: owner + '.' + name, ms: Math.round(ms * 100) / 100, atMs: Date.now() });
+          list.sort((x, y) => y.ms - x.ms);
+          if (list.length > 10) list.length = 10;
+        }
+      }
+    } });
+  }
+};
+if (typeof GPUDevice !== 'undefined') {
+  attributeSlowCalls('GPUDevice', GPUDevice.prototype);
+  attributeSlowCalls('GPUQueue', GPUQueue.prototype);
+  attributeSlowCalls('GPUCommandEncoder', GPUCommandEncoder.prototype);
+  attributeSlowCalls('GPURenderPassEncoder', GPURenderPassEncoder.prototype);
+  attributeSlowCalls('GPUComputePassEncoder', GPUComputePassEncoder.prototype);
+  attributeSlowCalls('GPUBuffer', GPUBuffer.prototype);
+  attributeSlowCalls('GPUTexture', GPUTexture.prototype);
+  attributeSlowCalls('GPUAdapter', GPUAdapter.prototype);
+}
+if (typeof GPUCanvasContext !== 'undefined') attributeSlowCalls('GPUCanvasContext', GPUCanvasContext.prototype);
 if (typeof GPUQueue !== 'undefined') {
   const submit = GPUQueue.prototype.submit;
   GPUQueue.prototype.submit = function (...args) {

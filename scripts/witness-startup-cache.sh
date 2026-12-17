@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -u
+cd "$(dirname "$0")/.." || exit 2
+root=/workspace/tmp/bevy/next/witness-startup-cache
+gate=/data/workspace/tmp/gate-nv-bevy
+rm -rf "$root"
+mkdir -p "$root/cold" "$root/warm"
+stop_browser() {
+  pkill -f "user-data-dir=$gate/chrome-profile" 2>/dev/null || true
+  sleep 5
+}
+capture() {
+  FAST_OUT="$1" FAST_POSES_NVIDIA=flight FAST_POSES_AMD= FAST_QUERY='&inspector=1&atlas=1' FLIGHT_SECONDS=20 timeout 900 bash scripts/planet-capture-fast.sh "$2" > "$1/run.txt" 2>&1
+}
+collect() {
+  : > "$1/window.log"
+  for f in $(find "$1" -maxdepth 1 -name 'batch-*.txt' 2>/dev/null); do
+    grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^INSPECTOR-TAB\|^STARTUP-READ" "$f" >> "$1/window.log" || true
+  done
+}
+stop_browser
+rm -rf "$gate/chrome-profile/Default/DawnWebGPUCache" "$gate/chrome-profile/GPUPersistentCache"
+capture "$root/cold" cold
+cold_capture=$?
+collect "$root/cold"
+stop_browser
+capture "$root/warm" warm
+warm_capture=$?
+collect "$root/warm"
+verdict=0
+for arm in cold warm; do
+  dir="$root/$arm"
+  if [ "$arm" = cold ]; then capture_rc=$cold_capture; else capture_rc=$warm_capture; fi
+  rc=0; node scripts/check-draw-counts.cjs "$dir/window.log" > "$dir/draw-check.txt" 2>&1 || rc=$?
+  srv=0; node scripts/startup-summary.cjs "$dir/window.log" > "$dir/startup.txt" 2>&1 || srv=$?
+  echo "$arm capture=$capture_rc draw=$rc startup=$srv" >> "$root/summary.txt"
+  cat "$dir/draw-check.txt" "$dir/startup.txt" >> "$root/summary.txt"
+  if [ "$capture_rc" -ne 0 ] || [ "$rc" -ne 0 ] || [ "$srv" -ne 0 ]; then verdict=1; fi
+done
+exit $verdict

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 const fs = require('fs');
+const path = require('path');
 
 const logPath = process.argv[2];
 const lines = fs.readFileSync(logPath, 'utf8').split('\n');
@@ -20,6 +21,23 @@ const byName = (prefix, open) => {
 const gc = byName('GC-WINDOW', '{');
 const veg = byName('VEG-WINDOW', '{');
 const atlas = byName('ATLAS-CULL-WINDOW', '{');
+if (![...gc.values()].some((entry) => entry && entry.gpuCalls && entry.gpuCalls.frames > 0)) {
+  const dir = path.dirname(process.argv[2]);
+  const sinkFiles = fs.readdirSync(dir).filter((f) => f.startsWith('inspector-records-') && f.endsWith('.jsonl'));
+  for (const file of sinkFiles) {
+    const window = file.slice('inspector-records-'.length, -'.jsonl'.length);
+    for (const line of fs.readFileSync(path.join(dir, file), 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      let entry = null;
+      try { entry = JSON.parse(line); } catch (_) { continue; }
+      const perf = (entry.records || []).find((r) => r && r.tab === 'Performance');
+      if (!perf || !perf.gc || !(perf.gc.frames > 0)) continue;
+      gc.set(window, { gpuCalls: perf.gc });
+      try { veg.set(window, JSON.parse(perf.veg)); } catch (_) { /* no vegetation record */ }
+      try { atlas.set(window, JSON.parse(perf.atlas)); } catch (_) { /* no atlas record */ }
+    }
+  }
+}
 const spikeWindows = byName('SPIKES-WINDOW', '[');
 
 const GRID = (atlasWindow) => (atlasWindow && typeof atlasWindow.gridIndices === 'number' ? atlasWindow.gridIndices : null);
