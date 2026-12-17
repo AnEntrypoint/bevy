@@ -6,8 +6,16 @@ gate=/data/workspace/tmp/gate-nv-bevy
 rm -rf "$root"
 mkdir -p "$root/cold" "$root/warm"
 stop_browser() {
-  pkill -f "user-data-dir=$gate/chrome-profile" 2>/dev/null || true
-  sleep 5
+  lock="$gate/chrome-profile/SingletonLock"
+  target=$(readlink "$lock" 2>/dev/null || true)
+  pid="${target##*-}"
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    kill "$pid"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$lock"
+  sleep 2
 }
 capture() {
   FAST_OUT="$1" FAST_POSES_NVIDIA=flight FAST_POSES_AMD= FAST_QUERY='&inspector=1&atlas=1' FLIGHT_SECONDS=20 timeout 900 bash scripts/planet-capture-fast.sh "$2" > "$1/run.txt" 2>&1

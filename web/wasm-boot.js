@@ -9,11 +9,33 @@ window.requestAnimationFrame = (callback) => nativeRequestAnimationFrame((time) 
     if (endMs - startMs > 20 && window.__rafCalls.length < 16) window.__rafCalls.push({ startMs, endMs });
   }
 });
-const rafLog = { frames: 0, gaps: [], last: null };
+const rafLog = { frames: 0, gaps: [], last: null, samples: [] };
+const displayInfo = () => {
+  const canvas = document.getElementById('bevy-canvas');
+  const samples = rafLog.samples;
+  const intervals = [];
+  for (let i = 1; i < samples.length; i += 1) intervals.push(samples[i] - samples[i - 1]);
+  intervals.sort((a, b) => a - b);
+  const median = intervals.length ? intervals[Math.floor(intervals.length / 2)] : null;
+  return {
+    clearOnly: new URLSearchParams(location.search).get('clearonly') === '1',
+    devicePixelRatio: window.devicePixelRatio,
+    cssWidth: canvas ? canvas.clientWidth : null,
+    cssHeight: canvas ? canvas.clientHeight : null,
+    backingWidth: canvas ? canvas.width : null,
+    backingHeight: canvas ? canvas.height : null,
+    presentMode: 'AutoVsync (Bevy default; the window config does not set present_mode)',
+    medianIntervalMs: median,
+    refreshHz: median ? 1000 / median : null,
+    sampleCount: intervals.length,
+  };
+};
 window.__rafLog = rafLog;
 const rafTick = (time) => {
   const epoch = performance.timeOrigin + time;
   rafLog.frames += 1;
+  rafLog.samples.push(epoch);
+  if (rafLog.samples.length > 121) rafLog.samples.shift();
   if (rafLog.last !== null) {
     const gap = epoch - rafLog.last;
     if (gap > 40 && rafLog.gaps.length < 64) rafLog.gaps.push({ at: rafLog.last, gapMs: gap });
@@ -40,7 +62,7 @@ for (const type of ['gc', 'longtask']) {
 }
 setInterval(() => {
   const el = document.getElementById('app-status');
-  if (el) el.setAttribute('data-gc', JSON.stringify({ ...gcLog, raf: rafLog, timestampQuery: window.__timestampQuery ?? null, gpuCalls: window.__gpuCallsSnapshot ?? null, heapUsed: performance.memory ? performance.memory.usedJSHeapSize : null }));
+  if (el) el.setAttribute('data-gc', JSON.stringify({ ...gcLog, raf: rafLog, display: displayInfo(), timestampQuery: window.__timestampQuery ?? null, gpuCalls: window.__gpuCallsSnapshot ?? null, heapUsed: performance.memory ? performance.memory.usedJSHeapSize : null }));
 }, 1000);
 const statusEl = document.getElementById('app-status');
 const errorEl = document.getElementById('boot-error');

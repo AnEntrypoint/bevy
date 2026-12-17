@@ -98,6 +98,7 @@ pub fn start() {
     .unwrap_or(false);
     let model = model_request();
     let planet = model.is_none();
+    let clear_only = query_value("clearonly").as_deref() == Some("1");
     let pose = if planet { pose_request() } else { None };
     let asset_root = if model.is_some() { "/" } else { "assets" };
     crate::frame_clock::set_budget_ms(query_value("budget").and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0));
@@ -139,7 +140,9 @@ pub fn start() {
     })
     .insert_resource(InspectorState { enabled: inspector_enabled, last_update: 0.0 })
     .add_systems(Update, (spawn_model, orbit, spin, mark_ready, report_model, publish_diagnostics));
-    if planet {
+    if clear_only {
+        app.add_systems(Startup, spawn_clear_only);
+    } else if planet {
         add_planet(&mut app, pose);
     } else {
         app.add_systems(Startup, setup);
@@ -1097,4 +1100,8 @@ fn publish_planet_status(world: &mut World) {
     if let Some(refusal) = world.resource::<TreesWitness>().refusal.lock().unwrap().as_ref() {
         publish_status_attribute("data-tree-refusal", &format!("{}: {}", refusal.name, refusal.message));
     }
+}
+
+fn spawn_clear_only(mut commands: Commands) {
+    commands.spawn((Camera3d::default(), Transform::from_xyz(0.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y)));
 }

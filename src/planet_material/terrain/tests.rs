@@ -563,7 +563,7 @@ fn the_frame_system_writes_the_material_each_frame_from_origin_camera_and_sun() 
     app.add_systems(Startup, insert_material);
     app.add_systems(Update, update_frame.run_if(resource_exists::<TerrainFrame>).run_if(resource_exists::<TerrainMaterialHandle>));
     app.world_mut().spawn((Camera3d::default(), Transform::from_xyz(10.0, 20.0, -30.0)));
-    app.world_mut().spawn((DirectionalLight::default(), Transform::IDENTITY.looking_to(Vec3::NEG_Y, Vec3::Z)));
+    app.world_mut().spawn((DirectionalLight::default(), crate::planet_sky::light::Sun, Transform::IDENTITY.looking_to(Vec3::NEG_Y, Vec3::Z)));
     for _ in 0..3 {
         app.update();
     }
