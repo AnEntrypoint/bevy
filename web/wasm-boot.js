@@ -96,24 +96,63 @@ window.addEventListener('unhandledrejection', (event) => {
   showError('headless WebGPU runtime failed', `${event.reason || 'unknown rejection'}; use a normal browser with a working WebGPU surface`);
 });
 
+if (typeof GPUAdapter !== 'undefined' && GPUAdapter.prototype.requestDevice) {
+  const requestDevice = GPUAdapter.prototype.requestDevice;
+  GPUAdapter.prototype.requestDevice = function (...args) {
+    return requestDevice.apply(this, args).then((device) => { window.__gpuDevice = device; return device; });
+  };
+}
+const TIMING_SLOTS = 128;
+const timingByEncoder = new WeakMap();
+const timestampsOn = () => Boolean(window.__gpuDevice && window.__gpuDevice.features && window.__gpuDevice.features.has('timestamp-query'));
+const pendingTimingReads = [];
 window.__installGpuHooks = () => {
   if (window.__gpuHooksInstalled || typeof GPURenderPassEncoder === 'undefined' || typeof GPUCommandEncoder === 'undefined') return;
   window.__gpuHooksInstalled = true;
-  const current = { render: {}, compute: {} };
+  const current = { render: {}, compute: {}, gpuMs: {} };
   const empty = () => ({ calls: 0, indirect: 0, instances: 0, triangles: 0 });
   const row = (table, label) => table[label] || (table[label] = empty());
   const labelOf = (desc) => (desc && desc.label) || 'unlabeled';
+  const timingFor = (encoder) => {
+    let timing = timingByEncoder.get(encoder);
+    if (!timing) { timing = { spans: [], querySet: null }; timingByEncoder.set(encoder, timing); }
+    return timing;
+  };
+  const withTimestamps = (encoder, desc) => {
+    if (!timestampsOn() || (desc && desc.timestampWrites)) return desc;
+    const timing = timingFor(encoder);
+    const begin = timing.spans.length * 2;
+    if (begin + 2 > TIMING_SLOTS) return desc;
+    if (!timing.querySet) timing.querySet = window.__gpuDevice.createQuerySet({ type: 'timestamp', count: TIMING_SLOTS });
+    timing.spans.push({ label: labelOf(desc), begin, end: begin + 1 });
+    return { ...(desc || {}), timestampWrites: { querySet: timing.querySet, beginningOfPassWriteIndex: begin, endOfPassWriteIndex: begin + 1 } };
+  };
   const beginRender = GPUCommandEncoder.prototype.beginRenderPass;
   GPUCommandEncoder.prototype.beginRenderPass = function (desc) {
-    const pass = beginRender.call(this, desc);
+    const pass = beginRender.call(this, withTimestamps(this, desc));
     pass.__hookLabel = labelOf(desc);
     return pass;
   };
   const beginCompute = GPUCommandEncoder.prototype.beginComputePass;
   GPUCommandEncoder.prototype.beginComputePass = function (desc) {
-    const pass = beginCompute.call(this, desc);
+    const pass = beginCompute.call(this, withTimestamps(this, desc));
     pass.__hookLabel = labelOf(desc);
     return pass;
+  };
+  const finish = GPUCommandEncoder.prototype.finish;
+  GPUCommandEncoder.prototype.finish = function (...args) {
+    const timing = timingByEncoder.get(this);
+    if (timing && timing.spans.length && timing.querySet && window.__gpuDevice) {
+      const device = window.__gpuDevice;
+      const count = timing.spans.length * 2;
+      const bytes = count * 8;
+      const resolve = device.createBuffer({ size: bytes, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+      const read = device.createBuffer({ size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      this.resolveQuerySet(timing.querySet, 0, count, resolve, 0);
+      this.copyBufferToBuffer(resolve, 0, read, 0, bytes);
+      pendingTimingReads.push({ read, device, spans: timing.spans });
+    }
+    return finish.apply(this, args);
   };
   const hook = (proto, name, record) => {
     const original = proto[name];
@@ -147,13 +186,33 @@ window.__installGpuHooks = () => {
     r.calls += 1;
     r.indirect += 1;
   });
+  setInterval(() => {
+    for (const entry of pendingTimingReads) {
+      if (entry.started) continue;
+      entry.started = true;
+      entry.device.queue.onSubmittedWorkDone()
+        .then(() => entry.read.mapAsync(GPUMapMode.READ))
+        .then(() => {
+          const values = new BigInt64Array(entry.read.getMappedRange().slice(0));
+          entry.read.unmap();
+          for (const span of entry.spans) {
+            const ms = Number(values[span.end] - values[span.begin]) / 1e6;
+            if (ms >= 0) current.gpuMs[span.label] = (current.gpuMs[span.label] || 0) + ms;
+          }
+          entry.done = true;
+        })
+        .catch(() => { entry.done = true; });
+    }
+    for (let i = pendingTimingReads.length - 1; i >= 0; i -= 1) if (pendingTimingReads[i].done) pendingTimingReads.splice(i, 1);
+  }, 50);
   let framesAtStart = rafLog.frames;
   setInterval(() => {
     const frames = rafLog.frames - framesAtStart;
     framesAtStart = rafLog.frames;
-    window.__gpuCallsSnapshot = { frames, render: current.render, compute: current.compute };
+    window.__gpuCallsSnapshot = { frames, render: current.render, compute: current.compute, gpuMs: current.gpuMs, gpuTimingEnabled: timestampsOn() };
     current.render = {};
     current.compute = {};
+    current.gpuMs = {};
   }, 1000);
 };
 const bootQuery = new URLSearchParams(location.search);

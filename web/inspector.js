@@ -201,6 +201,7 @@ function panel(snapshot) {
 }
 function render(snapshot) {
   applyGpuCalls(snapshot);
+  applyGpuBar(snapshot);
   strip(snapshot); metrics(snapshot); panel(snapshot);
   q('inspector-tabs').innerHTML = tabs.map(t => `<button role="tab" data-tab="${esc(t)}" aria-selected="${t === activeTab}">${esc(t)}</button>`).join('');
   root.dataset.ready = snapshot.kind === 'bevy-diagnostics' ? 'true' : 'false';
@@ -230,3 +231,22 @@ window.__BEVY_INSPECTOR_CHECK = () => {
   if (typeof snapshot === 'string') { try { snapshot = JSON.parse(snapshot); } catch (_) { snapshot = null; } }
   return { open, marker: root.dataset.inspector, tabs: tabs.length, shown: snapshot?.shown || [], snapshot: snapshot || null };
 };
+function applyGpuBar(snapshot) {
+  const bar = (snapshot.shown || []).find((m) => m.name === 'GPU');
+  const gc = window.__gpuCallsSnapshot;
+  if (!bar) return;
+  if (!gc || !gc.frames) { bar.value = null; bar.reason = 'unknown: no hooked window yet'; return; }
+  if (!gc.gpuTimingEnabled) {
+    bar.value = null;
+    bar.source = 'per-pass timestampWrites (boot hook)';
+    bar.reason = 'unsupported: the device has no timestamp-query, so per-pass timestampWrites cannot be set';
+    return;
+  }
+  const frames = gc.frames;
+  const total = Object.values(gc.gpuMs || {}).reduce((a, b) => a + b, 0) / frames;
+  bar.value = total;
+  bar.source = 'per-pass timestampWrites summed (boot hook), ${TIME.hook}';
+  bar.reason = null;
+  const lines = Object.entries(gc.gpuMs || {}).map(([label, ms]) => `${label}: ${(ms / frames).toFixed(3)} ms GPU per frame (timestampWrites)`);
+  snapshot.gpuPassText = [snapshot.gpuPassText || '', 'GPU time per pass (timestamp writes):', ...lines].join('\n');
+}

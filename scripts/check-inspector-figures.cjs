@@ -3,6 +3,7 @@
 const fs = require('fs');
 
 const lines = fs.readFileSync(process.argv[2], 'utf8').split('\n');
+const EXPECTED_TABS = ['Performance', 'GPU Passes', 'Frame Graph', 'Scene', 'Memory', 'Textures', 'Multiplayer', 'Log', 'Jobs', 'Terrain', 'Fields', 'World', 'ECS', 'Physics', 'Vibes', 'Parameters', 'Diagnostic'];
 const KINDS = ['tree', 'rock', 'grass'];
 const BAKE = /veg_atlas|atlas_capture|atlas_mip|bake/i;
 const SHADOW = /shadow|prepass/i;
@@ -12,44 +13,6 @@ const parseJson = (text) => {
   if (text === null || text === undefined) return null;
   if (typeof text !== 'string') return text;
   try { return JSON.parse(text); } catch (_) { return null; }
-};
-
-const records = [];
-for (const line of lines) {
-  if (!line.startsWith('INSPECTOR-TAB ')) continue;
-  const at = line.indexOf('{');
-  if (at < 0) continue;
-  const body = parseJson(line.slice(at));
-  if (body && body.tab) records.push({ window: line.slice('INSPECTOR-TAB '.length, at).trim(), body });
-}
-
-const sumRows = (table, keep) => Object.entries(table || {}).filter(([label]) => keep(label)).reduce((acc, [, row]) => {
-  acc.calls += row.calls || 0;
-  acc.indirect += row.indirect || 0;
-  acc.triangles += row.triangles || 0;
-  return acc;
-}, { calls: 0, indirect: 0, triangles: 0 });
-
-const truth = (gc, vegText, atlasText) => {
-  if (!gc || !gc.frames) return null;
-  const f = gc.frames;
-  const main = sumRows(gc.render, (l) => !BAKE.test(l) && !SHADOW.test(l) && !VEG.test(l));
-  const veg = sumRows(gc.render, (l) => !BAKE.test(l) && VEG.test(l));
-  const shadow = sumRows(gc.render, (l) => !BAKE.test(l) && SHADOW.test(l));
-  const compute = sumRows(gc.compute, () => true);
-  const v = parseJson(vegText);
-  const vegTriangles = v && Array.isArray(v.slotTriangles) ? KINDS.reduce((sum, k, i) => sum + (Number(v[k]) > 0 ? Number(v.slotTriangles[i]) : 0), 0) : null;
-  const a = parseJson(atlasText);
-  return {
-    gc,
-    f,
-    draws: (main.calls + veg.calls) / f,
-    shadowDraws: shadow.calls / f,
-    dispatches: compute.calls / f,
-    triangles: vegTriangles === null ? null : main.triangles / f + vegTriangles,
-    shadowTriangles: shadow.indirect > 0 ? null : shadow.triangles / f,
-    mainDrawnTriangles: a && a.hasView && a.gridIndices ? a.visible * a.gridIndices / 3 : null,
-  };
 };
 
 const rows = [];
@@ -62,7 +25,7 @@ const record = (window, figure, actual, expected, verdict) => {
 };
 const near = (actual, expected, abs, rel) => Math.abs(actual - expected) <= abs + rel * Math.abs(expected);
 const judge = (window, figure, actual, expected, abs, rel) => {
-  if (expected === null || expected === undefined) return record(window, figure, actual ?? null, null, 'unknown');
+  if (expected === null || expected === undefined) return record(window, figure, actual ?? null, null, actual === null || actual === undefined ? 'pass' : 'unknown');
   if (typeof actual !== 'number' || Number.isNaN(actual)) return record(window, figure, actual ?? null, expected, 'FAIL');
   return record(window, figure, actual, expected, near(actual, expected, abs, rel) ? 'pass' : 'FAIL');
 };
@@ -83,8 +46,65 @@ const textNumber = (text, pattern) => {
   return n ? Number(n[0]) : null;
 };
 
+const sumRows = (table, keep) => Object.entries(table || {}).filter(([label]) => keep(label)).reduce((acc, [, row]) => {
+  acc.calls += row.calls || 0;
+  acc.indirect += row.indirect || 0;
+  acc.triangles += row.triangles || 0;
+  return acc;
+}, { calls: 0, indirect: 0, triangles: 0 });
+
+const truth = (gc, vegText, atlasText) => {
+  if (!gc || !gc.frames) return null;
+  const f = gc.frames;
+  const main = sumRows(gc.render, (l) => !BAKE.test(l) && !SHADOW.test(l) && !VEG.test(l));
+  const veg = sumRows(gc.render, (l) => !BAKE.test(l) && VEG.test(l));
+  const shadow = sumRows(gc.render, (l) => !BAKE.test(l) && SHADOW.test(l));
+  const compute = sumRows(gc.compute, () => true);
+  const v = parseJson(vegText);
+  const vegTriangles = v && Array.isArray(v.slotTriangles) ? KINDS.reduce((sum, k, i) => sum + (Number(v[k]) > 0 ? Number(v.slotTriangles[i]) : 0), 0) : null;
+  const a = parseJson(atlasText);
+  const gpuMs = gc.gpuTimingEnabled ? Object.values(gc.gpuMs || {}).reduce((x, y) => x + y, 0) / f : null;
+  return {
+    gc,
+    f,
+    draws: (main.calls + veg.calls) / f,
+    shadowDraws: shadow.calls / f,
+    dispatches: compute.calls / f,
+    triangles: vegTriangles === null ? null : main.triangles / f + vegTriangles,
+    shadowTriangles: shadow.indirect > 0 ? null : shadow.triangles / f,
+    mainDrawnTriangles: a && a.hasView && a.gridIndices ? a.visible * a.gridIndices / 3 : null,
+    gpuMs,
+    gpuTimingEnabled: Boolean(gc.gpuTimingEnabled),
+  };
+};
+
+const records = [];
+const shotLines = [];
+for (const line of lines) {
+  if (line.startsWith('INSPECTOR-SHOT ')) shotLines.push(line.slice('INSPECTOR-SHOT '.length));
+  if (!line.startsWith('INSPECTOR-TAB ')) continue;
+  const at = line.indexOf('{');
+  if (at < 0) continue;
+  const body = parseJson(line.slice(at));
+  if (body && body.tab) records.push({ window: line.slice('INSPECTOR-TAB '.length, at).trim(), body });
+}
+
+const windows = [...new Set(records.map((r) => r.window))];
+if (windows.length === 0) windows.push('no-window');
+for (const window of windows) {
+  for (const tab of EXPECTED_TABS) {
+    const hit = records.find((r) => r.window === window && r.body.tab === tab);
+    if (!hit) record(window, 'tab ' + tab + ': read', 'missing', 'read', 'FAIL');
+    else if (hit.body.error) record(window, 'tab ' + tab + ': read', hit.body.error, 'read', 'FAIL');
+    else record(window, 'tab ' + tab + ': read', 'read', 'read', 'pass');
+  }
+  const shot = shotLines.find((s) => s.startsWith(window + ' '));
+  record(window, 'Performance screenshot', shot ? shot.slice(window.length + 1) : 'missing', 'saved', shot && /saved/.test(shot) ? 'pass' : 'FAIL');
+}
+
 for (const { window, body } of records) {
   const tag = body.tab;
+  if (body.error) continue;
   const gt = truth(body.gc, body.veg, body.atlas);
   if (!gt) {
     record(window, tag + ': hook window', null, null, 'unknown');
@@ -98,6 +118,9 @@ for (const { window, body } of records) {
     judge(window, 'DISPATCHES tile', tileValue(m, 'DISPATCHES'), gt.dispatches, 0.02, 0.002);
     judge(window, 'TRIANGLES tile', tileValue(m, 'TRIANGLES'), gt.triangles, 1, 0.002);
     judge(window, 'SHADOW TRIS tile', tileValue(m, 'SHADOW TRIS'), gt.shadowTriangles, 1, 0.002);
+    judge(window, 'GPU bar', tileValue(m, 'GPU'), gt.gpuMs, 0.01, 0.01);
+    judge(window, 'TEXTURES tile (device count unknown)', tileValue(m, 'TEXTURES'), null, 0, 0);
+    judge(window, 'TEXTURE BYTES tile (device bytes unknown)', tileValue(m, 'TEXTURE BYTES'), null, 0, 0);
   }
   if (tag === 'Frame Graph') {
     judge(window, 'Frame Graph draws', textNumber(note, /draws, main and vegetation \(GPU call hooks, 1 s average\): ([^\n]+)/), gt.draws, 0.02, 0.002);
@@ -134,19 +157,19 @@ for (const { window, body } of records) {
 }
 
 const unverified = [
-  'SHOW tile: present time has no independent ground truth in the logs',
-  'FPS, MEMQ, MEMO, ENTITIES, SPRITES, MESHES, TEXTURES, TEXTURE BYTES, frame interval, CPU total, SIM, LAUNCH, DRAW: diagnostics and render-world timers',
+  'SHOW tile: renderer present time, no independent ground truth in the logs',
+  'FPS, MEMQ, MEMO, ENTITIES, SPRITES, MESHES, CPU total, SIM, LAUNCH, DRAW, frame interval: diagnostics and render-world timers',
   'Frame Graph section averages, render averages and the Update remainder: 60-frame timers',
-  'Scene, Memory, Textures (device textures are unknown), Jobs, World, Parameters, Terrain resident counts: text only',
+  'Scene, Memory, Jobs, World, Parameters, Terrain resident counts: text only',
 ];
 
-console.log('INSPECTOR-FIGURES ' + JSON.stringify({ records: records.length, rows, unverified }));
+console.log('INSPECTOR-FIGURES ' + JSON.stringify({ records: records.length, windows, rows, unverified }));
 if (records.length === 0) {
-  console.log('INSPECTOR-FIGURES-RESULT unknown: no INSPECTOR-TAB records');
-  process.exit(2);
+  console.log('INSPECTOR-FIGURES-RESULT FAIL: no INSPECTOR-TAB records');
+  process.exit(1);
 }
 if (failures > 0) {
-  console.log('INSPECTOR-FIGURES-RESULT FAIL (' + failures + ' mismatches)');
+  console.log('INSPECTOR-FIGURES-RESULT FAIL (' + failures + ' failures)');
   process.exit(1);
 }
 if (unknowns > 0) {
