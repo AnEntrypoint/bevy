@@ -12,11 +12,12 @@ node scripts/check-boot-order.mjs > "$out/boot-order.txt" 2>&1 || { echo "BOOT_O
 node scripts/check-inspector-reader.cjs > "$out/reader-check.txt" 2>&1 || { echo "READER_CHECK failed before capture: see reader-check.txt" > "$out/summary.txt"; exit 1; }
 echo "COMPARE base=$base base_query=$base_query new=$new poses=$still_poses" >> "$out/summary.txt"
 capture() {
-  local arm=$1 sha=$2 poses=$3 query=$4
+  local arm=$1 sha=$2 poses=$3 query=$4 limit=$5
   mkdir -p "$out/$arm"
-  STABLE_SHOT=1 STABLE_SHOT_TRIES=8 STABLE_SHOT_MAX_MS=30000 BATCH_TIMEOUT=1300 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=60 timeout 300 bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
+  STABLE_SHOT=1 STABLE_SHOT_TRIES=4 STABLE_SHOT_MAX_MS=20000 POSE_DEADLINE_MS=150000 BATCH_TIMEOUT=1300 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=40 timeout "$limit" bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
   echo "CAPTURE $arm sha=$sha query=$query rc=$?" >> "$out/summary.txt"
-  for pose in ${poses//,/ }; do [ -f "$out/$arm/shot-$arm-nvidia-$pose.png" ] || echo "MISSING-SHOT $arm $pose" >> "$out/summary.txt"; done
+  for pose in ${poses//,/ }; do [ -f "$out/$arm/shot-$arm-nvidia-$pose.png" ] || echo "MISSING-SHOT $arm $pose reason: $(grep -h "PHASE $arm-nvidia-$pose\|UNSETTLED $arm-nvidia-$pose\|PAGE ERROR\|panicked" "$out/$arm"/batch-*.txt 2>/dev/null | tail -2 | tr "\n" " " | cut -c1-300)" >> "$out/summary.txt"; done
+  echo "HOST_LOAD $arm $(cut -d" " -f1 /proc/loadavg)" >> "$out/summary.txt"
   : > "$out/$arm/window.log"
   for f in "$out/$arm"/batch-*.txt; do
     [ -f "$f" ] && grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^SPIKES-WINDOW\|^INSPECTOR-READ\|^INSPECTOR-TAB\|^INSPECTOR-SHOT\|^STARTUP-READ" "$f" >> "$out/$arm/window.log"
@@ -25,9 +26,9 @@ capture() {
   node scripts/check-draw-counts.cjs "$out/$arm/window.log" > "$out/$arm/draw-check.txt" 2>&1
   echo "DRAW_RC $arm $?" >> "$out/summary.txt"
 }
-capture base "$base" "flight,$still_poses" "$base_query"
-capture new "$new" "flight,$still_poses" ""
-capture base2 "$base" "$still_poses" "$base_query"
+capture base "$base" "flight,$still_poses" "$base_query" 180
+capture new "$new" "flight,$still_poses" "" 180
+capture base2 "$base" "$still_poses" "$base_query" 160
 bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?
 echo "APP_READY_RC $ready" >> "$out/summary.txt"

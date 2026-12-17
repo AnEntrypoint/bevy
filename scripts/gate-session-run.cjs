@@ -143,7 +143,7 @@ state.page = page;
 ${TRACE_START}await page.setViewportSize({ width: 960, height: 736 });
 state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
 return 'RESULT started';
-`);
+`, 30000);
   let step = 0;
   while (step++ < 200 && live()) {
     const r = exec(s, poll("() => document.getElementById('app-status')?.dataset.appReady === 'true'", 'APP'));
