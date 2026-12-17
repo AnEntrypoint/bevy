@@ -27,23 +27,36 @@ function exec(s, code, timeoutMs) {
   return line.slice(at + 7).trim();
 }
 
-function readJsonVia(s, prepareCode, label) {
-  let len = 'RESULT_TIMEOUT';
-  for (let attempt = 0; attempt < 3 && !/^\d+$/.test(len); attempt++) len = exec(s, prepareCode, 240000);
-  if (!/^\d+$/.test(len)) return { error: 'no RESULT line for ' + label + ' after 3 attempts (exec output cap or page evaluate failed)', raw: String(lastRaw).split('\n').slice(0, 4).join(' | ').slice(0, 400) };
-  const total = Number(len);
-  let enc = '';
-  for (let at = 0; at < total; at += 1200) {
-    let piece = 'RESULT_TIMEOUT';
-    for (let attempt = 0; attempt < 3 && piece === 'RESULT_TIMEOUT'; attempt++) piece = exec(s, 'return "RESULT " + await state.page.evaluate((r) => window.__chunkEnc.slice(r[0], r[1]), [' + at + ', ' + (at + 1200) + ']);', 120000);
-    if (piece === 'RESULT_TIMEOUT') return { error: 'chunk at ' + at + ' of ' + label + ' got no RESULT line', raw: String(lastRaw).split('\n').slice(0, 4).join(' | ').slice(0, 400) };
-    enc += piece;
-  }
-  if (enc.length !== total) return { error: 'chunked length ' + enc.length + ' differs from ' + total + ' for ' + label };
-  try { return JSON.parse(decodeURIComponent(enc)); } catch (e) { return { error: 'decode failed for ' + label + ': ' + String(e).slice(0, 120) }; }
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
-const prepTab = (t) => `return 'RESULT ' + await state.page.evaluate(async (tab) => { const waitStart = Date.now(); while (!window.__gpuCallsSnapshot && Date.now() - waitStart < 30000) await new Promise(r => setTimeout(r, 250)); const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; const gc0 = window.__gpuCallsSnapshot ?? null; const veg0 = read('data-veg'); const atlas0 = read('data-atlas-cull'); const b = document.querySelector('[data-tab="' + tab + '"]'); if (b) b.click(); const metrics = [...document.querySelectorAll('#inspector-metrics [data-metric], #inspector-strip [data-metric], #inspector-bars [data-bar]')].map(el => ({ name: el.dataset.metric || el.dataset.bar, text: el.textContent.trim() })); const json = JSON.stringify({ tab, title: document.getElementById('inspector-tab-title')?.textContent ?? null, note: document.getElementById('inspector-note')?.textContent ?? null, metrics, gc: gc0, veg: veg0, atlas: atlas0 }); window.__chunkEnc = encodeURIComponent(json); return String(window.__chunkEnc.length); }, ${JSON.stringify(t)});`;
-const prepStartup = `return 'RESULT ' + await state.page.evaluate(() => { const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; window.__chunkEnc = encodeURIComponent(JSON.stringify({ startup: read('data-startup'), frames: read('data-startup-frames') })); return String(window.__chunkEnc.length); });`;
+function latestRecord(fsModule, recordsPath, label) {
+  let text = '';
+  try { text = fsModule.readFileSync(recordsPath, 'utf8'); } catch (_) { return null; }
+  let found = null;
+  for (const line of text.split('\n')) {
+    if (!line) continue;
+    try { const entry = JSON.parse(line); if (entry.tab === label) found = entry.record; } catch (_) {}
+  }
+  return found;
+}
+function prepTab(t, sinkUrl) {
+  return `return 'RESULT ' + await state.page.evaluate(async (args) => { const tab = args[0]; const sink = args[1]; const waitStart = Date.now(); while (!window.__gpuCallsSnapshot && Date.now() - waitStart < 30000) await new Promise(r => setTimeout(r, 250)); const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; const gc0 = window.__gpuCallsSnapshot ?? null; const veg0 = read('data-veg'); const atlas0 = read('data-atlas-cull'); const b = document.querySelector('[data-tab="' + tab + '"]'); if (b) b.click(); const metrics = [...document.querySelectorAll('#inspector-metrics [data-metric], #inspector-strip [data-metric], #inspector-bars [data-bar]')].map(el => ({ name: el.dataset.metric || el.dataset.bar, text: el.textContent.trim() })); const record = { tab, title: document.getElementById('inspector-tab-title')?.textContent ?? null, note: document.getElementById('inspector-note')?.textContent ?? null, metrics, gc: gc0, veg: veg0, atlas: atlas0 }; fetch(sink, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ tab, record }) }).catch(() => {}); return 'sent ' + tab; }, [${JSON.stringify(t)}, ${JSON.stringify(sinkUrl)}]);`;
+}
+function prepStartup(sinkUrl) {
+  return `return 'RESULT ' + await state.page.evaluate((sink) => { const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; const record = { startup: read('data-startup'), frames: read('data-startup-frames'), pipelines: window.__pipelineStats ?? null, pipelineSlow: window.__pipelineSlow ?? null }; fetch(sink, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ tab: 'startup', record }) }).catch(() => {}); return 'sent startup'; }, ${JSON.stringify(sinkUrl)});`;
+}
+function sinkRead(fsModule, s, prepareCode, label, recordsPath) {
+  const sent = exec(s, prepareCode, 240000);
+  if (sent === 'RESULT_TIMEOUT') return { error: 'the evaluate for ' + label + ' printed no RESULT line', raw: String(lastRaw).split('\n').slice(0, 4).join(' | ').slice(0, 400) };
+  for (let waited = 0; waited < 30000; waited += 200) {
+    const record = latestRecord(fsModule, recordsPath, label);
+    if (record) return record;
+    sleepSync(200);
+  }
+  return { error: 'the page reported ' + JSON.stringify(sent).slice(0, 80) + ' but the sink recorded no ' + label + ' within 30 s', raw: null };
+}
+
 const poll = (cond, label) => `
 let ok = false;
 for (let i = 0; i < 16 && !ok; i++) { ok = await state.page.evaluate(${cond}).catch(() => false); if (!ok) await new Promise(r => setTimeout(r, 500)); }
@@ -119,12 +132,23 @@ return 'RESULT started';
     process.stderr.write('GC-WINDOW ' + name + ' ' + gcWin + '\n');
     if (i === 0) {
       const INSPECTOR_TABS = ['Performance', 'GPU Passes', 'Frame Graph', 'Scene', 'Memory', 'Textures', 'Multiplayer', 'Log', 'Jobs', 'Terrain', 'Fields', 'World', 'ECS', 'Physics', 'Vibes', 'Parameters', 'Diagnostic'];
+      const sinkFs = require('fs');
+      const sinkPath = require('path');
+      const { spawn: sinkSpawn } = require('child_process');
+      const sinkPort = Number(process.env.INSPECTOR_SINK_PORT || 9533);
+      const sinkUrl = 'http://127.0.0.1:' + sinkPort + '/record';
+      const sinkRecords = sinkPath.join(process.env.FAST_OUT || '/workspace/tmp/bevy/next', 'inspector-records-' + name + '.jsonl');
+      sinkFs.mkdirSync(sinkPath.dirname(sinkRecords), { recursive: true });
+      sinkFs.rmSync(sinkRecords, { force: true });
+      const sinkProc = sinkSpawn(process.execPath, [sinkPath.join(__dirname, 'inspector-sink.cjs'), String(sinkPort), sinkRecords], { stdio: 'ignore' });
+      sleepSync(600);
       for (const t of INSPECTOR_TABS) {
-        const rec = readJsonVia(s, prepTab(t), 'tab ' + t);
+        const rec = sinkRead(sinkFs, s, prepTab(t, sinkUrl), t, sinkRecords);
         if (rec.error) process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify({ tab: t, error: rec.error, raw: rec.raw ?? null }) + '\n');
         else process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify(rec) + '\n');
       }
-      process.stderr.write('STARTUP-READ ' + name + ' ' + JSON.stringify(readJsonVia(s, prepStartup, 'startup')) + '\n');
+      process.stderr.write('STARTUP-READ ' + name + ' ' + JSON.stringify(sinkRead(sinkFs, s, prepStartup(sinkUrl), 'startup', sinkRecords)) + '\n');
+      sinkProc.kill();
       if (process.env.INSPECTOR_SHOT) {
         let shot = 'RESULT_TIMEOUT';
         for (let attempt = 0; attempt < 3 && shot === 'RESULT_TIMEOUT'; attempt++) {

@@ -96,6 +96,30 @@ window.addEventListener('unhandledrejection', (event) => {
   showError('headless WebGPU runtime failed', `${event.reason || 'unknown rejection'}; use a normal browser with a working WebGPU surface`);
 });
 
+window.__pipelineStats = { shader: { count: 0, ms: 0, max: 0 }, render: { count: 0, ms: 0, max: 0 }, compute: { count: 0, ms: 0, max: 0 } };
+window.__pipelineSlow = [];
+if (typeof GPUDevice !== 'undefined') {
+  const timed = (name, key) => {
+    const original = GPUDevice.prototype[name];
+    if (!original) return;
+    GPUDevice.prototype[name] = function (...args) {
+      const t0 = performance.now();
+      try {
+        return original.apply(this, args);
+      } finally {
+        const ms = performance.now() - t0;
+        const stats = window.__pipelineStats[key];
+        stats.count += 1;
+        stats.ms += ms;
+        stats.max = Math.max(stats.max, ms);
+        if (ms > 20 && window.__pipelineSlow.length < 40) window.__pipelineSlow.push({ kind: key, label: (args[0] && args[0].label) || null, ms: Math.round(ms), atMs: Date.now() });
+      }
+    };
+  };
+  timed('createShaderModule', 'shader');
+  timed('createRenderPipeline', 'render');
+  timed('createComputePipeline', 'compute');
+}
 if (typeof GPUAdapter !== 'undefined' && GPUAdapter.prototype.requestDevice) {
   const requestDevice = GPUAdapter.prototype.requestDevice;
   GPUAdapter.prototype.requestDevice = function (...args) {
