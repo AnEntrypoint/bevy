@@ -1,19 +1,21 @@
-use super::buffers::{ChunkRecord, EncodedRecords, LocalExtent, VegGpuConfig, VegKind};
+use super::buffers::{ChunkRecord, EncodedRecords, LocalExtent, Packer, VegGpuConfig, VegKind};
 use crate::planet_lod::origin::FloatingOrigin;
 use bevy::math::{DVec3, Quat};
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_resource::ExtractResource;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::ops::Range;
+use std::sync::Arc;
 
-pub const CHUNK_SLOTS: usize = 2048;
 pub const CHUNK_RECORD_BYTES: usize = 32;
-pub const CHUNK_TABLE_BYTES: usize = CHUNK_SLOTS * CHUNK_RECORD_BYTES;
+pub const RANGE_RECORD_BYTES: usize = 32;
 const FREE_SLOT_GENERATION: u32 = u32::MAX;
 const GENERATION_MASK: u32 = 0xFFFF;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ChunkRef {
+    pub kind: VegKind,
     pub slot: u16,
     pub generation: u16,
 }
@@ -24,17 +26,16 @@ impl ChunkRef {
     }
 }
 
-#[derive(Clone, Copy)]
-struct ChunkEntry {
-    anchor: DVec3,
-    rotation: Quat,
-}
-
 pub struct ChunkTable {
-    entries: Vec<Option<ChunkEntry>>,
-    generations: Vec<u16>,
+    kind: VegKind,
+    anchors: Vec<DVec3>,
+    rotations: Vec<Quat>,
+    live: Vec<bool>,
     published: Vec<bool>,
-    free: Vec<u16>,
+    generations: Vec<u16>,
+    free: VecDeque<u16>,
+    dirty: Vec<u16>,
+    marked: Vec<bool>,
 }
 
 fn next_generation(generation: u16) -> u16 {
@@ -44,33 +45,57 @@ fn next_generation(generation: u16) -> u16 {
     }
 }
 
-impl Default for ChunkTable {
-    fn default() -> Self {
-        Self { entries: vec![None; CHUNK_SLOTS], generations: vec![1; CHUNK_SLOTS], published: vec![false; CHUNK_SLOTS], free: (0..CHUNK_SLOTS as u16).rev().collect() }
-    }
-}
-
 impl ChunkTable {
+    pub fn new(kind: VegKind, slots: usize) -> Self {
+        Self {
+            kind,
+            anchors: vec![DVec3::ZERO; slots],
+            rotations: vec![Quat::IDENTITY; slots],
+            live: vec![false; slots],
+            published: vec![false; slots],
+            generations: vec![1; slots],
+            free: (0..slots as u16).collect(),
+            dirty: Vec::new(),
+            marked: vec![false; slots],
+        }
+    }
+
+    pub fn slots(&self) -> usize {
+        self.live.len()
+    }
+
+    pub fn table_bytes(&self) -> usize {
+        self.slots() * CHUNK_RECORD_BYTES
+    }
+
+    fn mark(&mut self, slot: u16) {
+        if !std::mem::replace(&mut self.marked[usize::from(slot)], true) {
+            self.dirty.push(slot);
+        }
+    }
+
     pub fn load(&mut self, anchor: DVec3, rotation: Quat) -> Option<ChunkRef> {
-        let slot = self.free.pop()?;
-        self.entries[usize::from(slot)] = Some(ChunkEntry { anchor, rotation });
-        self.published[usize::from(slot)] = false;
-        Some(ChunkRef { slot, generation: self.generations[usize::from(slot)] })
+        let slot = self.free.pop_front()?;
+        let at = usize::from(slot);
+        (self.anchors[at], self.rotations[at], self.live[at], self.published[at]) = (anchor, rotation, true, false);
+        self.mark(slot);
+        Some(ChunkRef { kind: self.kind, slot, generation: self.generations[at] })
     }
 
     pub fn is_live(&self, chunk: ChunkRef) -> bool {
-        self.entries[usize::from(chunk.slot)].is_some() && self.generations[usize::from(chunk.slot)] == chunk.generation
+        let at = usize::from(chunk.slot);
+        chunk.kind == self.kind && self.live.get(at).copied().unwrap_or(false) && self.generations[at] == chunk.generation
     }
 
     pub fn unload(&mut self, chunk: ChunkRef) -> bool {
         if !self.is_live(chunk) {
             return false;
         }
-        let slot = usize::from(chunk.slot);
-        self.entries[slot] = None;
-        self.published[slot] = false;
-        self.generations[slot] = next_generation(self.generations[slot]);
-        self.free.insert(0, chunk.slot);
+        let at = usize::from(chunk.slot);
+        (self.live[at], self.published[at]) = (false, false);
+        self.generations[at] = next_generation(self.generations[at]);
+        self.free.push_back(chunk.slot);
+        self.mark(chunk.slot);
         true
     }
 
@@ -82,26 +107,62 @@ impl ChunkTable {
     pub fn publish_chunk(&mut self, chunk: ChunkRef) {
         if self.is_live(chunk) {
             self.published[usize::from(chunk.slot)] = true;
+            self.mark(chunk.slot);
         }
     }
 
     pub fn record(&self, slot: usize, origin: &FloatingOrigin) -> ChunkRecord {
-        match self.entries[slot] {
-            Some(entry) if self.published[slot] => ChunkRecord { origin: origin.to_local(entry.anchor), generation: u32::from(self.generations[slot]), rotation: entry.rotation },
-            Some(entry) => ChunkRecord { origin: origin.to_local(entry.anchor), generation: FREE_SLOT_GENERATION, rotation: entry.rotation },
-            None => ChunkRecord { origin: Vec3::ZERO, generation: FREE_SLOT_GENERATION, rotation: Quat::IDENTITY },
+        match (self.live[slot], self.published[slot]) {
+            (true, true) => ChunkRecord { origin: origin.to_local(self.anchors[slot]), generation: u32::from(self.generations[slot]), rotation: self.rotations[slot] },
+            (true, false) => ChunkRecord { origin: origin.to_local(self.anchors[slot]), generation: FREE_SLOT_GENERATION, rotation: self.rotations[slot] },
+            _ => ChunkRecord { origin: Vec3::ZERO, generation: FREE_SLOT_GENERATION, rotation: Quat::IDENTITY },
         }
     }
 
-    pub fn placement(&self, slot: u16, origin: &FloatingOrigin) -> Option<(Vec3, Quat)> {
-        self.entries[usize::from(slot)].map(|entry| (origin.to_local(entry.anchor), entry.rotation))
+    pub fn placement(&self, slot: usize, origin: &FloatingOrigin) -> Option<(Vec3, Quat)> {
+        self.live[slot].then(|| (origin.to_local(self.anchors[slot]), self.rotations[slot]))
+    }
+
+    #[cfg(test)]
+    pub fn records(&self, origin: &FloatingOrigin) -> Vec<ChunkRecord> {
+        (0..self.slots()).map(|slot| self.record(slot, origin)).collect()
     }
 
     pub fn encode(&self, origin: &FloatingOrigin) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(CHUNK_TABLE_BYTES);
-        (0..CHUNK_SLOTS).for_each(|slot| self.record(slot, origin).write(&mut bytes));
+        let mut bytes = Vec::with_capacity(self.table_bytes());
+        (0..self.slots()).for_each(|slot| self.record(slot, origin).write(&mut bytes));
         bytes
     }
+
+    fn take_dirty(&mut self) -> Vec<u16> {
+        let mut dirty = std::mem::take(&mut self.dirty);
+        dirty.iter().for_each(|slot| self.marked[usize::from(*slot)] = false);
+        dirty.sort_unstable();
+        dirty
+    }
+}
+
+fn runs(slots: &[u16]) -> Vec<Range<usize>> {
+    let mut runs: Vec<Range<usize>> = Vec::new();
+    for slot in slots.iter().map(|slot| usize::from(*slot)) {
+        match runs.last_mut() {
+            Some(run) if run.end == slot => run.end += 1,
+            _ => runs.push(slot..slot + 1),
+        }
+    }
+    runs
+}
+
+fn slot_writes(slots: &[u16], record_bytes: usize, write: impl Fn(usize, &mut Vec<u8>)) -> Vec<UploadWrite> {
+    let mut bytes = Vec::with_capacity(slots.len() * record_bytes);
+    let mut spans = Vec::new();
+    for run in runs(slots) {
+        let start = bytes.len();
+        run.clone().for_each(|slot| write(slot, &mut bytes));
+        spans.push(((run.start * record_bytes) as u64, start..bytes.len()));
+    }
+    let data = Arc::new(bytes);
+    spans.into_iter().map(|(byte_offset, range)| UploadWrite { byte_offset, data: data.clone(), range }).collect()
 }
 
 #[derive(Debug)]
@@ -156,13 +217,25 @@ impl RangeAllocator {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UploadWrite {
     pub byte_offset: u64,
-    pub bytes: Vec<u8>,
+    pub data: Arc<Vec<u8>>,
+    pub range: Range<usize>,
+}
+
+impl UploadWrite {
+    pub fn whole(byte_offset: u64, bytes: Vec<u8>) -> Self {
+        let range = 0..bytes.len();
+        Self { byte_offset, data: Arc::new(bytes), range }
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.data[self.range.clone()]
+    }
 }
 
 struct PendingUpload {
     chunk: ChunkRef,
     first_record: u32,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     sent: usize,
 }
 
@@ -170,19 +243,24 @@ pub struct UploadQueue {
     kind: VegKind,
     budget_bytes: usize,
     pending: BTreeMap<(u32, u64), PendingUpload>,
+    index: HashMap<ChunkRef, (u32, u64)>,
     next_sequence: u64,
     completed: Vec<ChunkRef>,
 }
 
 impl UploadQueue {
     pub fn new(kind: VegKind, budget_bytes: usize) -> Self {
-        Self { kind, budget_bytes, pending: BTreeMap::new(), next_sequence: 0, completed: Vec::new() }
+        Self { kind, budget_bytes, pending: BTreeMap::new(), index: HashMap::new(), next_sequence: 0, completed: Vec::new() }
     }
 
-    pub fn push(&mut self, chunk: ChunkRef, distance_m: f32, first_record: u32, bytes: Vec<u8>) {
+    pub fn push(&mut self, chunk: ChunkRef, distance_m: f32, first_record: u32, mut bytes: Vec<u8>) {
+        let (record_bytes, chunk_word) = (self.kind.record_bytes(), self.kind.chunk_word_offset());
+        let packed = chunk.packed().to_le_bytes();
+        bytes.chunks_exact_mut(record_bytes).for_each(|record| record[chunk_word..chunk_word + 4].copy_from_slice(&packed));
         let key = (distance_m.max(0.0).to_bits(), self.next_sequence);
         self.next_sequence += 1;
-        self.pending.insert(key, PendingUpload { chunk, first_record, bytes, sent: 0 });
+        self.index.insert(chunk, key);
+        self.pending.insert(key, PendingUpload { chunk, first_record, bytes: Arc::new(bytes), sent: 0 });
     }
 
     pub fn take_completed(&mut self) -> Vec<ChunkRef> {
@@ -190,7 +268,9 @@ impl UploadQueue {
     }
 
     pub fn drop_chunk(&mut self, chunk: ChunkRef) {
-        self.pending.retain(|_, upload| upload.chunk != chunk);
+        if let Some(key) = self.index.remove(&chunk) {
+            self.pending.remove(&key);
+        }
     }
 
     #[cfg(test)]
@@ -200,22 +280,19 @@ impl UploadQueue {
 
     pub fn drain(&mut self) -> Vec<UploadWrite> {
         let record_bytes = self.kind.record_bytes();
-        let chunk_word = self.kind.chunk_word_offset();
         let mut remaining = self.budget_bytes / record_bytes * record_bytes;
         let mut writes = Vec::new();
         while remaining > 0 {
             let Some(mut entry) = self.pending.first_entry() else { break };
             let upload = entry.get_mut();
             let take = remaining.min(upload.bytes.len() - upload.sent);
-            let mut bytes = upload.bytes[upload.sent..upload.sent + take].to_vec();
-            let packed = upload.chunk.packed().to_le_bytes();
-            bytes.chunks_exact_mut(record_bytes).for_each(|record| record[chunk_word..chunk_word + 4].copy_from_slice(&packed));
-            writes.push(UploadWrite { byte_offset: (upload.first_record as usize * record_bytes + upload.sent) as u64, bytes });
+            writes.push(UploadWrite { byte_offset: (upload.first_record as usize * record_bytes + upload.sent) as u64, data: upload.bytes.clone(), range: upload.sent..upload.sent + take });
             upload.sent += take;
             remaining -= take;
             if upload.sent == upload.bytes.len() {
                 let chunk = upload.chunk;
                 entry.remove();
+                self.index.remove(&chunk);
                 self.completed.push(chunk);
             }
         }
@@ -228,15 +305,6 @@ pub enum UploadError {
     StaleChunk,
     AlreadyUploaded,
     NoRoom,
-}
-
-struct KindStore {
-    allocator: RangeAllocator,
-    queue: UploadQueue,
-    ranges: HashMap<u16, (u32, u32)>,
-    chunk_classes: HashMap<u16, Vec<(usize, u32)>>,
-    chunk_extents: HashMap<u16, Vec<(u32, LocalExtent)>>,
-    occupied: Vec<u32>,
 }
 
 pub fn rotate_like_gpu(rotation: Quat, v: Vec3) -> Vec3 {
@@ -253,106 +321,208 @@ pub struct VegExtent {
     pub max_scale: f32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChunkReach {
+    pub bound: VegExtent,
+    pub classes: Vec<VegExtent>,
+}
+
+const BOUND_PAD: f32 = 1.0e-3;
+const BOUND_PAD_PER_M: f32 = 1.0e-5;
+
+impl ChunkReach {
+    fn enclosing(classes: Vec<VegExtent>) -> Option<Self> {
+        let first = classes.first()?;
+        let (low, high) = classes.iter().fold((first.centre, first.centre), |(low, high), extent| (low.min(extent.centre - extent.radius), high.max(extent.centre + extent.radius)));
+        let centre = (low + high) * 0.5;
+        let radius = classes.iter().map(|extent| extent.centre.distance(centre) + extent.radius).fold(0.0, f32::max);
+        let max_scale = classes.iter().map(|extent| extent.max_scale).fold(0.0, f32::max);
+        let bound = VegExtent { class: u32::MAX, centre, radius: radius + BOUND_PAD + BOUND_PAD_PER_M * (radius + centre.length()), max_scale };
+        Some(Self { bound, classes })
+    }
+}
+
+pub type KindReach = Arc<Vec<Option<Arc<ChunkReach>>>>;
+
+struct KindStore {
+    table: ChunkTable,
+    allocator: RangeAllocator,
+    queue: UploadQueue,
+    ranges: Vec<(u32, u32)>,
+    classes: Vec<Vec<(usize, u32)>>,
+    local: Vec<Vec<(u32, LocalExtent)>>,
+    bounds: Vec<Option<LocalExtent>>,
+    reach: KindReach,
+    reach_dirty: Vec<u16>,
+    occupied: Vec<u32>,
+    occupancy_dirty: bool,
+    full_table: bool,
+}
+
+impl KindStore {
+    fn new(kind: VegKind, config: &VegGpuConfig) -> Self {
+        let slots = config.chunk_slots[kind.index()] as usize;
+        Self {
+            table: ChunkTable::new(kind, slots),
+            allocator: RangeAllocator::new(config.instance_capacity[kind.index()]),
+            queue: UploadQueue::new(kind, kind.upload_budget_bytes()),
+            ranges: vec![(0, 0); slots],
+            classes: vec![Vec::new(); slots],
+            local: vec![Vec::new(); slots],
+            bounds: vec![None; slots],
+            reach: Arc::new(vec![None; slots]),
+            reach_dirty: Vec::new(),
+            occupied: vec![0; config.class_count(kind)],
+            occupancy_dirty: true,
+            full_table: true,
+        }
+    }
+
+    fn place(&self, slot: usize, origin: &FloatingOrigin) -> Option<Arc<ChunkReach>> {
+        let (chunk_origin, rotation) = self.table.placement(slot, origin)?;
+        let classes = self.local[slot]
+            .iter()
+            .map(|(class, extent)| VegExtent {
+                class: *class,
+                centre: chunk_origin + rotate_like_gpu(rotation, extent.centre),
+                radius: extent.radius * rotation.length_squared().max(1.0),
+                max_scale: extent.max_scale,
+            })
+            .collect();
+        ChunkReach::enclosing(classes).map(Arc::new)
+    }
+
+    fn refresh_reach(&mut self, origin: &FloatingOrigin, all: bool) -> bool {
+        let slots: Vec<u16> = if all { (0..self.table.slots() as u16).collect() } else { std::mem::take(&mut self.reach_dirty) };
+        self.reach_dirty.clear();
+        if slots.is_empty() {
+            return false;
+        }
+        let placed: Vec<(usize, Option<Arc<ChunkReach>>)> = slots.iter().map(|slot| (usize::from(*slot), self.place(usize::from(*slot), origin))).collect();
+        let reach = Arc::make_mut(&mut self.reach);
+        placed.into_iter().for_each(|(slot, extent)| reach[slot] = extent);
+        true
+    }
+
+    fn range_record(&self, slot: usize, out: &mut Vec<u8>) {
+        let (first, count) = self.ranges[slot];
+        let bound = self.bounds[slot].unwrap_or(LocalExtent { centre: Vec3::ZERO, radius: 0.0, max_scale: 0.0, max_width_key: 0.0 });
+        Packer(out).u32s(&[first, count]).f32s(&[bound.max_scale, bound.max_width_key]).f32s(&bound.centre.to_array()).f32s(&[bound.radius]);
+    }
+
+    fn table_writes(&mut self, origin: &FloatingOrigin, moved: bool) -> (Vec<UploadWrite>, Vec<UploadWrite>) {
+        let dirty = self.table.take_dirty();
+        if moved || self.full_table {
+            let full = std::mem::take(&mut self.full_table);
+            let table = vec![UploadWrite::whole(0, self.table.encode(origin))];
+            let ranges = if full {
+                let mut bytes = Vec::with_capacity(self.table.slots() * RANGE_RECORD_BYTES);
+                (0..self.table.slots()).for_each(|slot| self.range_record(slot, &mut bytes));
+                vec![UploadWrite::whole(0, bytes)]
+            } else {
+                slot_writes(&dirty, RANGE_RECORD_BYTES, |slot, out| self.range_record(slot, out))
+            };
+            return (table, ranges);
+        }
+        let table = slot_writes(&dirty, CHUNK_RECORD_BYTES, |slot, out| self.table.record(slot, origin).write(out));
+        let ranges = slot_writes(&dirty, RANGE_RECORD_BYTES, |slot, out| self.range_record(slot, out));
+        (table, ranges)
+    }
+}
+
 #[derive(Resource)]
 pub struct VegStore {
-    table: ChunkTable,
-    table_dirty: bool,
+    kinds: [KindStore; 3],
     encoded_origin: Option<DVec3>,
     published_counts: [u32; 3],
-    occupancy_dirty: bool,
-    kinds: [KindStore; 3],
     config: VegGpuConfig,
 }
 
 #[derive(Resource, ExtractResource, Clone, Default, Debug)]
 #[extract_app(RenderApp)]
 pub struct VegFrame {
-    pub chunk_table: Vec<u8>,
+    pub chunk_tables: [Vec<UploadWrite>; 3],
+    pub range_tables: [Vec<UploadWrite>; 3],
     pub writes: [Vec<UploadWrite>; 3],
     pub instance_counts: [u32; 3],
-    pub occupied: [Vec<u32>; 3],
-    pub extents: Option<[Vec<VegExtent>; 3]>,
+    pub occupied: [Arc<Vec<u32>>; 3],
+    pub extents: Option<[KindReach; 3]>,
 }
 
 impl VegStore {
     pub fn new(config: &VegGpuConfig) -> Self {
-        let kind_store = |kind: VegKind| KindStore {
-            allocator: RangeAllocator::new(config.instance_capacity[kind.index()]),
-            queue: UploadQueue::new(kind, kind.upload_budget_bytes()),
-            ranges: HashMap::new(),
-            chunk_classes: HashMap::new(),
-            chunk_extents: HashMap::new(),
-            occupied: vec![0; config.class_count(kind)],
-        };
-        Self {
-            table: ChunkTable::default(),
-            table_dirty: true,
-            encoded_origin: None,
-            published_counts: [0; 3],
-            occupancy_dirty: true,
-            kinds: VegKind::ALL.map(kind_store),
-            config: config.clone(),
-        }
+        Self { kinds: VegKind::ALL.map(|kind| KindStore::new(kind, config)), encoded_origin: None, published_counts: [0; 3], config: config.clone() }
     }
 
-    pub fn add_chunk(&mut self, anchor: DVec3, rotation: Quat) -> Option<ChunkRef> {
-        self.table_dirty = true;
-        self.table.load(anchor, rotation)
+    pub fn add_chunk(&mut self, kind: VegKind, anchor: DVec3, rotation: Quat) -> Option<ChunkRef> {
+        self.kinds[kind.index()].table.load(anchor, rotation)
     }
 
     #[cfg(test)]
     pub fn is_live(&self, chunk: ChunkRef) -> bool {
-        self.table.is_live(chunk)
+        self.kinds[chunk.kind.index()].table.is_live(chunk)
     }
 
     pub fn upload(&mut self, chunk: ChunkRef, distance_m: f32, records: EncodedRecords) -> Result<(), UploadError> {
-        if !self.table.is_live(chunk) {
+        let config = &self.config;
+        let store = &mut self.kinds[chunk.kind.index()];
+        if records.kind != chunk.kind || !store.table.is_live(chunk) {
             return Err(UploadError::StaleChunk);
         }
-        let store = &mut self.kinds[records.kind.index()];
-        if store.ranges.contains_key(&chunk.slot) {
+        let slot = usize::from(chunk.slot);
+        if store.ranges[slot].1 > 0 {
             return Err(UploadError::AlreadyUploaded);
         }
         let count = records.len();
         let first = store.allocator.alloc(count).ok_or(UploadError::NoRoom)?;
-        store.ranges.insert(chunk.slot, (first, count));
-        let classes: Vec<(usize, u32)> = records.classes.iter().filter_map(|(class, n)| self.config.draw_class_slot(records.kind, *class).map(|slot| (slot, *n))).collect();
-        for (slot, n) in &classes {
-            if let Some(occupied) = store.occupied.get_mut(*slot) {
+        store.ranges[slot] = (first, count);
+        let classes: Vec<(usize, u32)> = records.classes.iter().filter_map(|(class, n)| config.draw_class_slot(records.kind, *class).map(|slot| (slot, *n))).collect();
+        for (class, n) in &classes {
+            if let Some(occupied) = store.occupied.get_mut(*class) {
                 *occupied += n;
             }
         }
-        store.chunk_classes.insert(chunk.slot, classes);
-        let extents = records.extents.iter().map(|(class, extent)| (self.config.draw_class_slot(records.kind, *class).map_or(0, |slot| slot as u32), *extent)).collect();
-        store.chunk_extents.insert(chunk.slot, extents);
-        self.occupancy_dirty = true;
+        store.occupancy_dirty |= !classes.is_empty();
+        store.classes[slot] = classes;
+        store.bounds[slot] = records.extents.iter().map(|(_, extent)| *extent).reduce(|a, b| LocalExtent {
+            centre: a.centre,
+            radius: a.radius.max(b.radius + b.centre.distance(a.centre)),
+            max_scale: a.max_scale.max(b.max_scale),
+            max_width_key: a.max_width_key.max(b.max_width_key),
+        });
+        store.local[slot] = records.extents.iter().map(|(class, extent)| (config.draw_class_slot(records.kind, *class).map_or(0, |slot| slot as u32), *extent)).collect();
+        store.reach_dirty.push(chunk.slot);
+        store.table.mark(chunk.slot);
         store.queue.push(chunk, distance_m, first, records.bytes);
         Ok(())
     }
 
     pub fn remove_chunk(&mut self, chunk: ChunkRef) -> bool {
-        if !self.table.unload(chunk) {
+        let store = &mut self.kinds[chunk.kind.index()];
+        if !store.table.unload(chunk) {
             return false;
         }
-        self.table_dirty = true;
-        for store in &mut self.kinds {
-            if let Some((start, len)) = store.ranges.remove(&chunk.slot) {
-                store.allocator.release(start, len);
-            }
-            store.chunk_extents.remove(&chunk.slot);
-            for (slot, n) in store.chunk_classes.remove(&chunk.slot).unwrap_or_default() {
-                if let Some(occupied) = store.occupied.get_mut(slot) {
-                    *occupied -= n;
-                }
-            }
-            store.queue.drop_chunk(chunk);
+        let slot = usize::from(chunk.slot);
+        let (start, len) = std::mem::take(&mut store.ranges[slot]);
+        if len > 0 {
+            store.allocator.release(start, len);
         }
+        for (class, n) in std::mem::take(&mut store.classes[slot]) {
+            if let Some(occupied) = store.occupied.get_mut(class) {
+                *occupied -= n;
+            }
+            store.occupancy_dirty = true;
+        }
+        store.local[slot].clear();
+        store.bounds[slot] = None;
+        store.reach_dirty.push(chunk.slot);
+        store.queue.drop_chunk(chunk);
         true
     }
 
     #[cfg(test)]
     pub fn resident_records(&self, kind: VegKind) -> u32 {
-        self.kinds[kind.index()].ranges.values().map(|(_, len)| len).sum()
+        self.kinds[kind.index()].ranges.iter().map(|(_, len)| len).sum()
     }
 
     #[cfg(test)]
@@ -361,80 +531,74 @@ impl VegStore {
     }
 
     #[cfg(test)]
-    pub fn chunk_range(&self, chunk: ChunkRef, kind: VegKind) -> Option<(u32, u32)> {
-        self.kinds[kind.index()].ranges.get(&chunk.slot).copied()
+    pub fn chunk_range(&self, chunk: ChunkRef) -> Option<(u32, u32)> {
+        Some(self.kinds[chunk.kind.index()].ranges[usize::from(chunk.slot)]).filter(|(_, len)| *len > 0)
     }
 
     #[cfg(test)]
-    pub fn table(&self) -> &ChunkTable {
-        &self.table
+    pub fn table(&self, kind: VegKind) -> &ChunkTable {
+        &self.kinds[kind.index()].table
     }
 
-    pub fn occupied(&self) -> [Vec<u32>; 3] {
-        VegKind::ALL.map(|kind| self.kinds[kind.index()].occupied.clone())
-    }
-
+    #[cfg(test)]
     pub fn extents(&self, origin: &FloatingOrigin) -> [Vec<VegExtent>; 3] {
         VegKind::ALL.map(|kind| {
-            self.kinds[kind.index()]
-                .chunk_extents
-                .iter()
-                .filter_map(|(slot, classes)| self.table.placement(*slot, origin).map(|placement| (placement, classes)))
-                .flat_map(|((chunk_origin, rotation), classes)| {
-                    classes.iter().map(move |(class, extent)| VegExtent {
-                        class: *class,
-                        centre: chunk_origin + rotate_like_gpu(rotation, extent.centre),
-                        radius: extent.radius * rotation.length_squared().max(1.0),
-                        max_scale: extent.max_scale,
-                    })
-                })
-                .collect()
+            let store = &self.kinds[kind.index()];
+            (0..store.table.slots()).filter_map(|slot| store.place(slot, origin)).flat_map(|reach| reach.classes.clone()).collect()
         })
     }
 
-    fn drain_uploads(&mut self) -> [Vec<UploadWrite>; 3] {
-        let writes = VegKind::ALL.map(|kind| self.kinds[kind.index()].queue.drain());
-        for kind in VegKind::ALL {
-            for chunk in self.kinds[kind.index()].queue.take_completed() {
-                self.table.publish_chunk(chunk);
-                self.table_dirty = true;
-            }
-        }
-        writes
+    fn occupied(&self) -> [Arc<Vec<u32>>; 3] {
+        VegKind::ALL.map(|kind| Arc::new(self.kinds[kind.index()].occupied.clone()))
     }
 
     pub fn publish(&mut self, origin: &FloatingOrigin) -> Option<VegFrame> {
-        let writes = self.drain_uploads();
-        let table = self.table_dirty || self.encoded_origin != Some(origin.position);
+        let writes = VegKind::ALL.map(|kind| self.kinds[kind.index()].queue.drain());
+        for store in &mut self.kinds {
+            for chunk in store.queue.take_completed() {
+                store.table.publish_chunk(chunk);
+            }
+        }
+        let moved = self.encoded_origin != Some(origin.position);
+        self.encoded_origin = Some(origin.position);
+        let mut chunk_tables: [Vec<UploadWrite>; 3] = Default::default();
+        let mut range_tables: [Vec<UploadWrite>; 3] = Default::default();
+        let mut reach_changed = false;
+        let mut occupancy_changed = false;
+        for kind in VegKind::ALL {
+            let store = &mut self.kinds[kind.index()];
+            (chunk_tables[kind.index()], range_tables[kind.index()]) = store.table_writes(origin, moved);
+            reach_changed |= store.refresh_reach(origin, moved);
+            occupancy_changed |= std::mem::take(&mut store.occupancy_dirty);
+        }
         let instance_counts = VegKind::ALL.map(|kind| self.kinds[kind.index()].allocator.used_end());
-        if !table && !self.occupancy_dirty && instance_counts == self.published_counts && writes.iter().all(Vec::is_empty) {
+        let tables_changed = chunk_tables.iter().chain(&range_tables).any(|writes| !writes.is_empty());
+        if !tables_changed && !reach_changed && !occupancy_changed && instance_counts == self.published_counts && writes.iter().all(Vec::is_empty) {
             return None;
         }
         self.published_counts = instance_counts;
-        self.occupancy_dirty = false;
-        if table {
-            self.table_dirty = false;
-            self.encoded_origin = Some(origin.position);
-        }
-        Some(VegFrame { chunk_table: if table { self.table.encode(origin) } else { Vec::new() }, writes, instance_counts, occupied: self.occupied(), extents: Some(self.extents(origin)) })
+        Some(VegFrame { chunk_tables, range_tables, writes, instance_counts, occupied: self.occupied(), extents: Some(VegKind::ALL.map(|kind| self.kinds[kind.index()].reach.clone())) })
     }
 
     #[cfg(test)]
     pub fn frame(&mut self, origin: &FloatingOrigin) -> VegFrame {
-        let writes = self.drain_uploads();
-        VegFrame {
-            chunk_table: self.table.encode(origin),
-            writes,
-            instance_counts: VegKind::ALL.map(|kind| self.kinds[kind.index()].allocator.used_end()),
+        self.publish(origin).unwrap_or_else(|| VegFrame {
+            instance_counts: self.published_counts,
             occupied: self.occupied(),
-            extents: Some(self.extents(origin)),
-        }
+            extents: Some(VegKind::ALL.map(|kind| self.kinds[kind.index()].reach.clone())),
+            ..Default::default()
+        })
     }
 }
 
 pub fn publish_frame(mut store: ResMut<VegStore>, origin: Res<FloatingOrigin>, mut frame: ResMut<VegFrame>) {
     match store.publish(&origin) {
         Some(published) => *frame = published,
-        None => frame.bypass_change_detection().writes = Default::default(),
+        None => {
+            let frame = frame.bypass_change_detection();
+            frame.writes = Default::default();
+            frame.chunk_tables = Default::default();
+            frame.range_tables = Default::default();
+        }
     }
 }

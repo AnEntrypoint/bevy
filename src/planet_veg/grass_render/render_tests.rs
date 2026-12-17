@@ -86,7 +86,7 @@ impl Rig {
         if let Some(chunk) = self.chunk.take() {
             store.remove_chunk(chunk);
         }
-        let chunk = store.add_chunk(origin.position, Quat::IDENTITY).unwrap();
+        let chunk = store.add_chunk(VegKind::Grass, origin.position, Quat::IDENTITY).unwrap();
         store.upload(chunk, 10.0, EncodedRecords::new(records)).unwrap();
         self.chunk = Some(chunk);
         for _ in 0..PUMP_LIMIT {

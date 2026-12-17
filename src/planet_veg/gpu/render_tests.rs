@@ -63,6 +63,7 @@ fn rig(config: VegGpuConfig) -> Rig {
     spawn_view(&mut app, &target, SKY_COLOUR, &frame, 1.0);
     let camera = app.world_mut().query_filtered::<Entity, With<Camera3d>>().single(app.world()).unwrap();
     let witness = app.world().resource::<VegWitness>().clone();
+    witness.readback.store(true, std::sync::atomic::Ordering::SeqCst);
     Rig { app, camera, target, witness, config, origin }
 }
 
@@ -138,7 +139,8 @@ struct Scene {
 }
 
 struct ChunkBucket {
-    chunk: ChunkRef,
+    anchor: DVec3,
+    rotation: Quat,
     trees: Vec<TreeRecord>,
     rocks: Vec<RockRecord>,
     blades: Vec<GrassRecord>,
@@ -156,11 +158,7 @@ fn bucket<'a>(rig: &mut Rig, buckets: &'a mut HashMap<(i32, i32), ChunkBucket>, 
     let cell = ((x / CHUNK_M).floor() as i32, (z / CHUNK_M).floor() as i32);
     let centre = Vec3::new((cell.0 as f32 + 0.5) * CHUNK_M, 3.0, (cell.1 as f32 + 0.5) * CHUNK_M);
     let origin = rig.origin;
-    let entry = buckets.entry(cell).or_insert_with(|| {
-        let rotation = Quat::from_array(rng.quat(0.2));
-        let chunk = rig.app.world_mut().resource_mut::<VegStore>().add_chunk(origin.position + centre.as_dvec3(), rotation).unwrap();
-        ChunkBucket { chunk, trees: Vec::new(), rocks: Vec::new(), blades: Vec::new() }
-    });
+    let entry = buckets.entry(cell).or_insert_with(|| ChunkBucket { anchor: origin.position + centre.as_dvec3(), rotation: Quat::from_array(rng.quat(0.2)), trees: Vec::new(), rocks: Vec::new(), blades: Vec::new() });
     (entry, Vec3::new(x - centre.x, 0.0, z - centre.z))
 }
 
@@ -213,29 +211,30 @@ fn synthesize(rig: &mut Rig, trees: u32, rocks: u32, blades: u32) -> Scene {
         });
     }
     let mut scene = Scene { chunks: Vec::new(), trees: Vec::new(), rocks: Vec::new(), blades: Vec::new(), bounds: synthetic_bounds(&config) };
-    let mut ordered: Vec<_> = buckets.into_values().collect();
-    ordered.sort_by_key(|bucket| bucket.chunk.slot);
-    scene.chunks = ordered.iter().map(|bucket| bucket.chunk).collect();
+    let mut ordered: Vec<_> = buckets.into_iter().collect();
+    ordered.sort_by_key(|(cell, _)| *cell);
     let placeholder_tree = TwinTree { record: TreeRecord::default(), chunk: u32::MAX };
     scene.trees.resize(trees as usize, placeholder_tree);
     scene.rocks.resize(rocks as usize, TwinRock { record: RockRecord::default(), chunk: u32::MAX });
     scene.blades.resize(blades as usize, TwinBlade { record: GrassRecord::default(), chunk: u32::MAX });
     let mut store = rig.app.world_mut().resource_mut::<VegStore>();
-    for bucket in &ordered {
-        let packed = bucket.chunk.packed();
+    for (_, bucket) in &ordered {
+        let mut add = |kind: VegKind, records: EncodedRecords| {
+            let chunk = store.add_chunk(kind, bucket.anchor, bucket.rotation).unwrap();
+            store.upload(chunk, 10.0, records).unwrap();
+            scene.chunks.push(chunk);
+            (chunk.packed(), store.chunk_range(chunk).unwrap().0 as usize)
+        };
         if !bucket.trees.is_empty() {
-            store.upload(bucket.chunk, 10.0, EncodedRecords::new(&bucket.trees)).unwrap();
-            let first = store.chunk_range(bucket.chunk, VegKind::Tree).unwrap().0 as usize;
+            let (packed, first) = add(VegKind::Tree, EncodedRecords::new(&bucket.trees));
             bucket.trees.iter().enumerate().for_each(|(at, record)| scene.trees[first + at] = TwinTree { record: *record, chunk: packed });
         }
         if !bucket.rocks.is_empty() {
-            store.upload(bucket.chunk, 10.0, EncodedRecords::new(&bucket.rocks)).unwrap();
-            let first = store.chunk_range(bucket.chunk, VegKind::Rock).unwrap().0 as usize;
+            let (packed, first) = add(VegKind::Rock, EncodedRecords::new(&bucket.rocks));
             bucket.rocks.iter().enumerate().for_each(|(at, record)| scene.rocks[first + at] = TwinRock { record: *record, chunk: packed });
         }
         if !bucket.blades.is_empty() {
-            store.upload(bucket.chunk, 10.0, EncodedRecords::new(&bucket.blades)).unwrap();
-            let first = store.chunk_range(bucket.chunk, VegKind::Grass).unwrap().0 as usize;
+            let (packed, first) = add(VegKind::Grass, EncodedRecords::new(&bucket.blades));
             bucket.blades.iter().enumerate().for_each(|(at, record)| scene.blades[first + at] = TwinBlade { record: *record, chunk: packed });
         }
     }
@@ -258,12 +257,12 @@ fn twin_step(rig: &Rig, scene: &Scene, previous: Option<&Twin>) -> Twin {
     let settings = *rig.app.world().resource::<VegCullSettings>();
     let view = rig.witness.latest_view().expect("the cull saw a view");
     let store = rig.app.world().resource::<VegStore>();
-    let chunks: Vec<_> = (0..super::store::CHUNK_SLOTS).map(|slot| store.table().record(slot, &rig.origin)).collect();
+    let chunks = VegKind::ALL.map(|kind| store.table(kind).records(&rig.origin));
     let tree_states = previous.map_or(vec![0; scene.trees.len()], |twin| twin.trees.states.clone());
     let rock_states = previous.map_or(vec![0; scene.rocks.len()], |twin| twin.rocks.states.clone());
-    let trees = cull_trees(&scene.trees, &chunks, &scene.bounds.tree_geometry, &rig.config, &settings.tree, &view, &tree_states);
-    let rocks = cull_rocks(&scene.rocks, &chunks, &scene.bounds.rock_kind, &rig.config, &settings.rock, &view, &rock_states);
-    let grass = cull_grass(&scene.blades, &chunks, &settings.grass, &view);
+    let trees = cull_trees(&scene.trees, &chunks[0], &scene.bounds.tree_geometry, &rig.config, &settings.tree, &view, &tree_states);
+    let rocks = cull_rocks(&scene.rocks, &chunks[1], &scene.bounds.rock_kind, &rig.config, &settings.rock, &view, &rock_states);
+    let grass = cull_grass(&scene.blades, &chunks[2], &settings.grass, &view);
     let stats = CullStats {
         overflow: trees.overflow_for(&rig.config, VegKind::Tree) + rocks.overflow_for(&rig.config, VegKind::Rock) + grass.overflow_for(&rig.config, VegKind::Grass),
         rock_visible: admitted(&rocks, &rig.config, VegKind::Rock, 0..rig.config.rock_kinds),
@@ -299,6 +298,7 @@ fn assert_lists(label: &str, config: &VegGpuConfig, kind: VegKind, gpu_args: &[u
 }
 
 fn assert_gpu_matches(rig: &Rig, scene: &Scene, twin: &Twin, label: &str) {
+    let stats_compiled = rig.witness.readback.load(std::sync::atomic::Ordering::SeqCst);
     let config = &rig.config;
     for kind in VegKind::ALL {
         let args = rig.read_words(|gpu| &gpu.draws[kind.index()], config.slot_count(kind) as usize * 5);
@@ -311,7 +311,9 @@ fn assert_gpu_matches(rig: &Rig, scene: &Scene, twin: &Twin, label: &str) {
         assert_lists(label, config, kind, &args, &visible, outcome);
     }
     let stats = CullStats::from_bytes(&rig.read(&rig.gpu_buffer(|gpu| &gpu.stats), 48));
-    assert_eq!(stats, twin.stats, "{label}: stats");
+    if stats_compiled {
+        assert_eq!(stats, twin.stats, "{label}: stats");
+    }
     assert_eq!(rig.read_words(|gpu| &gpu.tree_state, scene.trees.len()), twin.trees.states, "{label}: tree hysteresis states");
     assert_eq!(rig.read_words(|gpu| &gpu.rock_state, scene.rocks.len()), twin.rocks.states, "{label}: rock states");
 }
@@ -355,6 +357,7 @@ fn veg_cull_parity() {
             let mut store = rig.app.world_mut().resource_mut::<VegStore>();
             scene.chunks.iter().step_by(13).for_each(|chunk| assert!(store.remove_chunk(*chunk)));
         }
+        rig.witness.readback.store(index % 3 != 1, std::sync::atomic::Ordering::SeqCst);
         rig.dispatched_step(eye, direction);
         let twin = twin_step(&rig, &scene, previous.as_ref());
         assert_gpu_matches(&rig, &scene, &twin, &format!("frame {index}"));
@@ -446,7 +449,7 @@ fn render_scene(instances: u32, variation: Variation) -> Rendered {
         rig.app.world_mut().spawn(VegDrawSet::tree(&config, geometry, tiers.clone(), material()));
     }
     let mut rng = Rng(77);
-    let chunk = rig.app.world_mut().resource_mut::<VegStore>().add_chunk(rig.origin.position + DVec3::new(0.0, 0.0, -40.0), Quat::IDENTITY).unwrap();
+    let chunk = rig.app.world_mut().resource_mut::<VegStore>().add_chunk(VegKind::Tree, rig.origin.position + DVec3::new(0.0, 0.0, -40.0), Quat::IDENTITY).unwrap();
     let trees: Vec<_> = (0..instances)
         .map(|_| TreeRecord {
             local_position: [rng.range(-30.0, 30.0), rng.range(-4.0, 4.0), rng.range(-30.0, 30.0)],

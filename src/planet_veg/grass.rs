@@ -232,18 +232,23 @@ pub fn place_grass_chunk(ctx: &PlacementContext, key: u64) -> Vec<GrassBlade> {
     bevy::tasks::block_on(place_grass_chunk_sliced(ctx, key))
 }
 
+#[cfg(test)]
 pub async fn place_grass_chunk_sliced(ctx: &PlacementContext<'_>, key: u64) -> Vec<GrassBlade> {
+    let mut blades = Vec::new();
+    place_grass_chunk_with(ctx, key, |blade| blades.push(*blade)).await;
+    blades
+}
+
+pub async fn place_grass_chunk_with(ctx: &PlacementContext<'_>, key: u64, mut emit: impl FnMut(&GrassBlade)) {
     guard::note_build();
     let (frame, cells) = ctx.chunk_cells(&LAYOUT, key);
     let mut classifier = Classifier { ctx, frame: &frame, climate: ctx.sector_climate() };
-    let mut blades = Vec::new();
     for cell in &cells {
         if let Some(site) = classifier.classify(cell) {
-            blades.extend((0..BLADES_PER_CELL).filter_map(|b| classifier.blade(&site, b)));
+            (0..BLADES_PER_CELL).filter_map(|b| classifier.blade(&site, b)).for_each(|blade| emit(&blade));
         }
         yield_slice().await;
     }
-    blades
 }
 
 #[cfg(test)]

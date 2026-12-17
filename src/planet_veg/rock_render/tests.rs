@@ -101,7 +101,7 @@ impl Rig {
         let mut store = self.app.world_mut().resource_mut::<VegStore>();
         self.chunks.drain(..).for_each(|chunk| assert!(store.remove_chunk(chunk)));
         let tipped = Quat::from_euler(EulerRot::YXZ, TIPPED_CHUNK[0], TIPPED_CHUNK[1], TIPPED_CHUNK[2]);
-        let chunk = store.add_chunk(self.origin.position + anchor.as_dvec3(), tipped).unwrap();
+        let chunk = store.add_chunk(VegKind::Rock, self.origin.position + anchor.as_dvec3(), tipped).unwrap();
         let records: Vec<RockRecord> = rocks
             .iter()
             .map(|rock| RockRecord {

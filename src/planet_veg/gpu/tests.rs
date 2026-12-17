@@ -2,7 +2,7 @@ use super::buffers::{EncodedRecords, GrassRecord, RockRecord, TreeRecord, VegBou
 use super::cull::{CullView, TreeCullSettings, VegCullSettings};
 use super::reach::{reach_slots, tree_tier_bands};
 use super::twin::{cull_grass, cull_rocks, cull_trees, keep_probability, sphere_in_frustum, TwinBlade, TwinRock, TwinTree};
-use super::store::{CHUNK_TABLE_BYTES, ChunkTable, RangeAllocator, UploadError, UploadQueue, UploadWrite, VegFrame, VegStore, publish_frame};
+use super::store::{CHUNK_RECORD_BYTES, ChunkTable, RangeAllocator, UploadError, UploadQueue, UploadWrite, VegFrame, VegStore, publish_frame};
 use bevy::prelude::{App, Update};
 use crate::planet_lod::origin::FloatingOrigin;
 use bevy::camera::CameraProjection;
@@ -22,7 +22,7 @@ fn word(bytes: &[u8], at: usize) -> u32 {
 }
 
 fn apply(buffer: &mut [u8], writes: &[UploadWrite]) {
-    writes.iter().for_each(|write| buffer[write.byte_offset as usize..write.byte_offset as usize + write.bytes.len()].copy_from_slice(&write.bytes));
+    writes.iter().for_each(|write| buffer[write.byte_offset as usize..write.byte_offset as usize + write.bytes().len()].copy_from_slice(write.bytes()));
 }
 
 #[test]
@@ -66,7 +66,7 @@ fn veg_default_slot_layout_is_the_design_table() {
 
 #[test]
 fn veg_chunk_table_is_fixed_size_rebased_and_generation_checked() {
-    let mut table = ChunkTable::default();
+    let mut table = ChunkTable::new(VegKind::Tree, 3072);
     let origin = FloatingOrigin { position: DVec3::new(6_360_000.0, 120.0, -40.0) };
     let anchor = origin.position + DVec3::new(123.456, 7.0, -80.25);
     let chunk = table.load(anchor, Quat::from_rotation_y(0.5)).unwrap();
@@ -75,8 +75,8 @@ fn veg_chunk_table_is_fixed_size_rebased_and_generation_checked() {
     let record = table.record(usize::from(chunk.slot), &origin);
     assert!((record.origin.as_dvec3() - DVec3::new(123.456, 7.0, -80.25)).length() < 1e-4);
     assert_eq!(record.generation, u32::from(chunk.generation));
-    assert_eq!(table.encode(&origin).len(), CHUNK_TABLE_BYTES);
-    assert_eq!(CHUNK_TABLE_BYTES, 64 * 1024);
+    assert_eq!(table.encode(&origin).len(), table.table_bytes());
+    assert_eq!(table.table_bytes(), 3072 * CHUNK_RECORD_BYTES);
     let moved = FloatingOrigin { position: origin.position + DVec3::new(1000.0, 0.0, 0.0) };
     assert!((table.record(usize::from(chunk.slot), &moved).origin.x + 876.544).abs() < 1e-3);
     assert!(table.unload(chunk));
@@ -88,7 +88,7 @@ fn veg_chunk_table_is_fixed_size_rebased_and_generation_checked() {
 
 #[test]
 fn veg_chunk_generation_never_repeats_zero_after_many_reloads() {
-    let mut table = ChunkTable::default();
+    let mut table = ChunkTable::new(VegKind::Grass, 128);
     for _ in 0..70_000 {
         let chunk = table.load(DVec3::ZERO, Quat::IDENTITY).unwrap();
         table.publish_chunk(chunk);
@@ -127,11 +127,11 @@ fn veg_upload_budget_is_never_exceeded_and_nothing_is_lost() {
     let mut expected = vec![0u8; 32768 * 64];
     let mut chunks = Vec::new();
     for index in 0..60u32 {
-        let chunk = store.add_chunk(DVec3::new(f64::from(index), 0.0, 0.0), Quat::IDENTITY).unwrap();
+        let chunk = store.add_chunk(VegKind::Tree, DVec3::new(f64::from(index), 0.0, 0.0), Quat::IDENTITY).unwrap();
         let encoded = trees(1 + index * 7 % 300, index * 1000);
         let (first, _) = {
             store.upload(chunk, (index * 37 % 91) as f32, encoded.clone()).unwrap();
-            store.chunk_range(chunk, VegKind::Tree).unwrap()
+            store.chunk_range(chunk).unwrap()
         };
         let mut bytes = encoded.bytes.clone();
         bytes.chunks_exact_mut(64).for_each(|record| record[52..56].copy_from_slice(&chunk.packed().to_le_bytes()));
@@ -142,9 +142,9 @@ fn veg_upload_budget_is_never_exceeded_and_nothing_is_lost() {
     let mut frames = 0;
     while store.pending_bytes(VegKind::Tree) > 0 {
         let frame = store.frame(&origin);
-        let written: usize = frame.writes[0].iter().map(|write| write.bytes.len()).sum();
+        let written: usize = frame.writes[0].iter().map(|write| write.bytes().len()).sum();
         assert!(written <= 64 * 1024);
-        assert_eq!(frame.chunk_table.len(), CHUNK_TABLE_BYTES);
+        assert!(frame.chunk_tables[0].iter().all(|write| write.bytes().len() % CHUNK_RECORD_BYTES == 0 && write.byte_offset % CHUNK_RECORD_BYTES as u64 == 0));
         apply(&mut gpu, &frame.writes[0]);
         frames += 1;
     }
@@ -162,7 +162,7 @@ fn veg_uploads_drain_nearest_chunk_first() {
         .iter()
         .enumerate()
         .map(|(index, distance)| {
-            let chunk = store.add_chunk(DVec3::ZERO, Quat::IDENTITY).unwrap();
+            let chunk = store.add_chunk(VegKind::Tree, DVec3::ZERO, Quat::IDENTITY).unwrap();
             store.upload(chunk, *distance, trees(800, index as u32 * 1000)).unwrap();
             chunk
         })
@@ -170,7 +170,7 @@ fn veg_uploads_drain_nearest_chunk_first() {
     let mut order = Vec::new();
     while store.pending_bytes(VegKind::Tree) > 0 {
         for write in &store.frame(&origin).writes[0] {
-            for record in write.bytes.chunks_exact(64) {
+            for record in write.bytes().chunks_exact(64) {
                 let packed = word(record, 52);
                 let chunk = chunks.iter().position(|chunk| chunk.packed() == packed).unwrap();
                 if order.last() != Some(&chunk) {
@@ -187,7 +187,7 @@ fn veg_uploads_drain_nearest_chunk_first() {
 #[test]
 fn veg_large_grass_chunk_is_split_across_frames_by_sub_ranges() {
     let mut queue = UploadQueue::new(VegKind::Grass, VegKind::Grass.upload_budget_bytes());
-    let chunk = super::store::ChunkRef { slot: 3, generation: 1 };
+    let chunk = super::store::ChunkRef { kind: VegKind::Grass, slot: 3, generation: 1 };
     let records = vec![GrassRecord { scale: 1.0, ..Default::default() }; 20224];
     let encoded = EncodedRecords::new(&records);
     queue.push(chunk, 10.0, 100, encoded.bytes.clone());
@@ -198,8 +198,8 @@ fn veg_large_grass_chunk_is_split_across_frames_by_sub_ranges() {
         if writes.is_empty() {
             break;
         }
-        assert!(writes.iter().map(|write| write.bytes.len()).sum::<usize>() <= 512 * 1024);
-        assert!(writes.iter().all(|write| write.bytes.len() % 64 == 0 && write.byte_offset % 64 == 0));
+        assert!(writes.iter().map(|write| write.bytes().len()).sum::<usize>() <= 512 * 1024);
+        assert!(writes.iter().all(|write| write.bytes().len() % 64 == 0 && write.byte_offset % 64 == 0));
         apply(&mut gpu, &writes);
         frames += 1;
     }
@@ -211,7 +211,7 @@ fn veg_large_grass_chunk_is_split_across_frames_by_sub_ranges() {
 fn veg_unload_bumps_the_generation_drops_pending_uploads_and_frees_the_range() {
     let mut store = VegStore::new(&VegGpuConfig::default());
     let origin = FloatingOrigin::default();
-    let chunk = store.add_chunk(DVec3::ZERO, Quat::IDENTITY).unwrap();
+    let chunk = store.add_chunk(VegKind::Tree, DVec3::ZERO, Quat::IDENTITY).unwrap();
     store.upload(chunk, 1.0, trees(3000, 0)).unwrap();
     let first_frame = store.frame(&origin);
     assert!(!first_frame.writes[0].is_empty());
@@ -224,7 +224,7 @@ fn veg_unload_bumps_the_generation_drops_pending_uploads_and_frees_the_range() {
     assert_eq!(store.resident_records(VegKind::Tree), 0);
     assert_eq!(store.frame(&origin).writes[0], Vec::new());
     assert_eq!(store.upload(chunk, 1.0, trees(1, 0)), Err(UploadError::StaleChunk));
-    let next = store.add_chunk(DVec3::ZERO, Quat::IDENTITY).unwrap();
+    let next = store.add_chunk(VegKind::Tree, DVec3::ZERO, Quat::IDENTITY).unwrap();
     assert_ne!(next.packed(), chunk.packed());
     assert_eq!(store.frame(&origin).instance_counts[0], 0);
 }
@@ -233,10 +233,10 @@ fn veg_unload_bumps_the_generation_drops_pending_uploads_and_frees_the_range() {
 fn veg_store_refuses_double_upload_and_overflow() {
     let config = VegGpuConfig { instance_capacity: [100, 100, 100], ..Default::default() };
     let mut store = VegStore::new(&config);
-    let chunk = store.add_chunk(DVec3::ZERO, Quat::IDENTITY).unwrap();
+    let chunk = store.add_chunk(VegKind::Tree, DVec3::ZERO, Quat::IDENTITY).unwrap();
     assert_eq!(store.upload(chunk, 1.0, trees(60, 0)), Ok(()));
     assert_eq!(store.upload(chunk, 1.0, trees(1, 0)), Err(UploadError::AlreadyUploaded));
-    let second = store.add_chunk(DVec3::ZERO, Quat::IDENTITY).unwrap();
+    let second = store.add_chunk(VegKind::Tree, DVec3::ZERO, Quat::IDENTITY).unwrap();
     assert_eq!(store.upload(second, 1.0, trees(60, 0)), Err(UploadError::NoRoom));
     assert_eq!(store.upload(second, 1.0, trees(40, 0)), Ok(()));
 }
@@ -323,7 +323,7 @@ struct Probe {
 }
 
 fn probe() -> Probe {
-    let mut table = ChunkTable::default();
+    let mut table = ChunkTable::new(VegKind::Tree, 16);
     let chunk = table.load(DVec3::ZERO, Quat::IDENTITY).unwrap();
     table.publish_chunk(chunk);
     let origin = FloatingOrigin::default();
@@ -331,7 +331,7 @@ fn probe() -> Probe {
     Probe {
         config: VegGpuConfig::default(),
         settings: TreeCullSettings::reference(640.0),
-        chunks: (0..super::store::CHUNK_SLOTS).map(|slot| table.record(slot, &origin)).collect(),
+        chunks: table.records(&origin),
         packed: chunk.packed(),
         view: CullView::new(Vec3::ZERO, wide_projection() * view_from_world),
     }
@@ -370,7 +370,7 @@ fn an_idle_store_publishes_nothing_until_a_chunk_an_upload_or_the_origin_changes
     let origin = FloatingOrigin::default();
     assert!(store.publish(&origin).is_some(), "the first frame carries the chunk table");
     assert!(store.publish(&origin).is_none(), "an idle frame publishes nothing");
-    let chunk = store.add_chunk(DVec3::ZERO, Quat::IDENTITY).unwrap();
+    let chunk = store.add_chunk(VegKind::Tree, DVec3::ZERO, Quat::IDENTITY).unwrap();
     assert!(store.publish(&origin).is_some(), "a new chunk is published");
     store.upload(chunk, 1.0, trees(3, 0)).unwrap();
     assert!(store.publish(&origin).is_some(), "an upload is published");
@@ -383,7 +383,7 @@ fn an_idle_store_publishes_nothing_until_a_chunk_an_upload_or_the_origin_changes
 #[test]
 fn the_main_world_frame_drops_its_writes_once_they_are_published() {
     let mut store = VegStore::new(&VegGpuConfig::default());
-    let chunk = store.add_chunk(DVec3::ZERO, Quat::IDENTITY).unwrap();
+    let chunk = store.add_chunk(VegKind::Tree, DVec3::ZERO, Quat::IDENTITY).unwrap();
     store.upload(chunk, 1.0, trees(3, 0)).unwrap();
     let mut app = App::new();
     app.insert_resource(store).init_resource::<VegFrame>().insert_resource(FloatingOrigin::default()).add_systems(Update, publish_frame);
@@ -404,13 +404,15 @@ fn veg_occupancy_counts_resident_records_per_tree_geometry_and_rock_kind() {
     let origin = FloatingOrigin::default();
     let empty = store.frame(&origin).occupied;
     assert_eq!((empty[0].len(), empty[1].len(), empty[2].len()), (config.tree_geo_count() as usize, config.rock_kinds as usize, 0));
-    assert!(empty.iter().flatten().all(|count| *count == 0));
-    let first = store.add_chunk(DVec3::ZERO, Quat::IDENTITY).unwrap();
-    let second = store.add_chunk(DVec3::X, Quat::IDENTITY).unwrap();
+    assert!(empty.iter().flat_map(|counts| counts.iter()).all(|count| *count == 0));
+    let first = store.add_chunk(VegKind::Tree, DVec3::ZERO, Quat::IDENTITY).unwrap();
+    let second = store.add_chunk(VegKind::Tree, DVec3::X, Quat::IDENTITY).unwrap();
+    let stones = store.add_chunk(VegKind::Rock, DVec3::ZERO, Quat::IDENTITY).unwrap();
     let pine = TreeRecord { species: 4, shape: 2, ..tree(0) };
     store.upload(first, 1.0, EncodedRecords::new(&[pine, pine, TreeRecord { species: 1, shape: 0, ..tree(0) }])).unwrap();
     store.upload(second, 1.0, EncodedRecords::new(&[pine])).unwrap();
-    store.upload(first, 1.0, EncodedRecords::new(&[rock(5), rock(5), rock(0)])).unwrap();
+    store.upload(stones, 1.0, EncodedRecords::new(&[rock(5), rock(5), rock(0)])).unwrap();
+    assert_eq!(store.upload(first, 1.0, EncodedRecords::new(&[rock(1)])), Err(UploadError::StaleChunk), "a tree chunk holds only trees");
     let pine_geo = (2 * config.tree_species + 4) as usize;
     let occupied = store.frame(&origin).occupied;
     assert_eq!(occupied[0][pine_geo], 3);
@@ -418,6 +420,7 @@ fn veg_occupancy_counts_resident_records_per_tree_geometry_and_rock_kind() {
     assert_eq!(occupied[0].iter().sum::<u32>(), 4);
     assert_eq!((occupied[1][5], occupied[1][0], occupied[1].iter().sum::<u32>()), (2, 1, 3));
     assert!(store.remove_chunk(first));
+    assert!(store.remove_chunk(stones));
     let occupied = store.frame(&origin).occupied;
     assert_eq!((occupied[0][pine_geo], occupied[0][1], occupied[1].iter().sum::<u32>()), (1, 0, 0));
 }
@@ -447,7 +450,7 @@ fn veg_occupancy_change_alone_publishes_a_frame() {
     let config = VegGpuConfig::default();
     app.insert_resource(VegStore::new(&config)).insert_resource(FloatingOrigin::default()).init_resource::<VegFrame>().add_systems(Update, publish_frame);
     app.update();
-    let chunk = app.world_mut().resource_mut::<VegStore>().add_chunk(DVec3::ZERO, Quat::IDENTITY).unwrap();
+    let chunk = app.world_mut().resource_mut::<VegStore>().add_chunk(VegKind::Rock, DVec3::ZERO, Quat::IDENTITY).unwrap();
     app.world_mut().resource_mut::<VegStore>().upload(chunk, 1.0, EncodedRecords::new(&[rock(3)])).unwrap();
     app.update();
     assert_eq!(app.world().resource::<VegFrame>().occupied[1][3], 1);
@@ -516,23 +519,28 @@ fn reach_scene(config: &VegGpuConfig) -> ReachScene {
     for ((x, z), (trees, rocks, blades)) in &cells {
         let rotation = Quat::from_rotation_y(rng.range(-0.2, 0.2)) * Quat::from_rotation_x(rng.range(-0.1, 0.1));
         let centre = DVec3::new((f64::from(*x) + 0.5) * f64::from(cell), 3.0, (f64::from(*z) + 0.5) * f64::from(cell));
-        let chunk = scene.store.add_chunk(origin.position + centre, rotation).unwrap();
-        let packed = chunk.packed();
+        let anchor = origin.position + centre;
         if !trees.is_empty() {
+            let chunk = scene.store.add_chunk(VegKind::Tree, anchor, rotation).unwrap();
+            let packed = chunk.packed();
             scene.store.upload(chunk, 1.0, EncodedRecords::new(trees)).unwrap();
-            let first = scene.store.chunk_range(chunk, VegKind::Tree).unwrap().0 as usize;
+            let first = scene.store.chunk_range(chunk).unwrap().0 as usize;
             scene.trees.resize(scene.trees.len().max(first + trees.len()), TwinTree { record: TreeRecord::default(), chunk: u32::MAX });
             trees.iter().enumerate().for_each(|(at, record)| scene.trees[first + at] = TwinTree { record: *record, chunk: packed });
         }
         if !rocks.is_empty() {
+            let chunk = scene.store.add_chunk(VegKind::Rock, anchor, rotation).unwrap();
+            let packed = chunk.packed();
             scene.store.upload(chunk, 1.0, EncodedRecords::new(rocks)).unwrap();
-            let first = scene.store.chunk_range(chunk, VegKind::Rock).unwrap().0 as usize;
+            let first = scene.store.chunk_range(chunk).unwrap().0 as usize;
             scene.rocks.resize(scene.rocks.len().max(first + rocks.len()), TwinRock { record: RockRecord::default(), chunk: u32::MAX });
             rocks.iter().enumerate().for_each(|(at, record)| scene.rocks[first + at] = TwinRock { record: *record, chunk: packed });
         }
         if !blades.is_empty() {
+            let chunk = scene.store.add_chunk(VegKind::Grass, anchor, rotation).unwrap();
+            let packed = chunk.packed();
             scene.store.upload(chunk, 1.0, EncodedRecords::new(blades)).unwrap();
-            let first = scene.store.chunk_range(chunk, VegKind::Grass).unwrap().0 as usize;
+            let first = scene.store.chunk_range(chunk).unwrap().0 as usize;
             scene.blades.resize(scene.blades.len().max(first + blades.len()), TwinBlade { record: GrassRecord::default(), chunk: u32::MAX });
             blades.iter().enumerate().for_each(|(at, record)| scene.blades[first + at] = TwinBlade { record: *record, chunk: packed });
         }
@@ -562,9 +570,9 @@ fn reach_path() -> Vec<(Vec3, Vec3)> {
 fn veg_reach_covers_every_slot_the_cull_fills_and_skips_the_rest() {
     let config = VegGpuConfig::default();
     let settings = VegCullSettings::default();
-    let scene = reach_scene(&config);
-    let chunks: Vec<_> = (0..super::store::CHUNK_SLOTS).map(|slot| scene.store.table().record(slot, &scene.origin)).collect();
-    let extents = scene.store.extents(&scene.origin);
+    let mut scene = reach_scene(&config);
+    let chunks = VegKind::ALL.map(|kind| scene.store.table(kind).records(&scene.origin));
+    let extents = scene.store.frame(&scene.origin).extents.expect("the store publishes its reach");
     let projection = PerspectiveProjection { fov: 1.0, aspect_ratio: 16.0 / 9.0, near: 0.3, ..Default::default() }.get_clip_from_view();
     let (mut tree_states, mut rock_states) = (vec![0; scene.trees.len()], vec![0; scene.rocks.len()]);
     let mut filled = [0u32; 3];
@@ -573,9 +581,9 @@ fn veg_reach_covers_every_slot_the_cull_fills_and_skips_the_rest() {
     let shadow = |slot: usize| slot < config.impostor_slot() as usize && slot as u32 % super::buffers::TREE_SLOTS_PER_GEO == super::buffers::SHADOW_TIER;
     for (step, (eye, direction)) in reach_path().into_iter().enumerate() {
         let view = CullView::new(eye, projection * Transform::from_translation(eye).looking_to(direction, Vec3::Y).to_matrix().inverse());
-        let trees = cull_trees(&scene.trees, &chunks, &scene.bounds.tree_geometry, &config, &settings.tree, &view, &tree_states);
-        let rocks = cull_rocks(&scene.rocks, &chunks, &scene.bounds.rock_kind, &config, &settings.rock, &view, &rock_states);
-        let grass = cull_grass(&scene.blades, &chunks, &settings.grass, &view);
+        let trees = cull_trees(&scene.trees, &chunks[0], &scene.bounds.tree_geometry, &config, &settings.tree, &view, &tree_states);
+        let rocks = cull_rocks(&scene.rocks, &chunks[1], &scene.bounds.rock_kind, &config, &settings.rock, &view, &rock_states);
+        let grass = cull_grass(&scene.blades, &chunks[2], &settings.grass, &view);
         let reach = reach_slots(&config, &settings, &view, &scene.bounds, &extents);
         for (kind, outcome) in [(VegKind::Tree, &trees), (VegKind::Rock, &rocks), (VegKind::Grass, &grass)] {
             for (slot, list) in outcome.lists.iter().enumerate() {
@@ -608,7 +616,7 @@ fn veg_extents_follow_the_origin_and_leave_with_their_chunk() {
     let config = VegGpuConfig::default();
     let mut store = VegStore::new(&config);
     let anchor = DVec3::new(1000.0, 0.0, 0.0);
-    let chunk = store.add_chunk(anchor, Quat::IDENTITY).unwrap();
+    let chunk = store.add_chunk(VegKind::Tree, anchor, Quat::IDENTITY).unwrap();
     let pine = TreeRecord { species: 4, shape: 2, ..tree(0) };
     store.upload(chunk, 1.0, EncodedRecords::new(&[TreeRecord { local_position: [-3.0, 0.0, 0.0], ..pine }, TreeRecord { local_position: [5.0, 0.0, 0.0], ..pine }])).unwrap();
     let origin = FloatingOrigin { position: DVec3::new(990.0, 0.0, 0.0) };
@@ -621,7 +629,7 @@ fn veg_extents_follow_the_origin_and_leave_with_their_chunk() {
     near(extent.max_scale, 1.5);
     let moved = FloatingOrigin { position: DVec3::new(1000.0, 0.0, 0.0) };
     near(store.extents(&moved)[0][0].centre.x, 1.0);
-    assert!(store.publish(&moved).is_some_and(|frame| frame.extents.is_some_and(|extents| extents[0].len() == 1)));
+    assert!(store.publish(&moved).is_some_and(|frame| frame.extents.is_some_and(|extents| extents[0].iter().flatten().count() == 1)));
     assert!(store.remove_chunk(chunk));
     assert!(store.extents(&moved)[0].is_empty());
 }
@@ -638,4 +646,13 @@ fn veg_reach_tier_bands_hold_every_tier_the_hysteresis_can_keep() {
             assert!(*distance >= from && *distance < to, "tier {tier} at {distance} m lies outside its band {from}..{to}");
         }
     }
+}
+
+#[test]
+fn veg_cull_stats_compile_only_into_the_stats_variant() {
+    let (plain, stats) = (super::cull::cull_source(false), super::cull::cull_source(true));
+    assert!(!plain.contains('#') && !stats.contains('#'));
+    assert!(!plain.contains("&stats."), "the plain cull still counts stats");
+    assert!(stats.matches("&stats.").count() >= 10);
+    assert!(stats.lines().count() > plain.lines().count());
 }

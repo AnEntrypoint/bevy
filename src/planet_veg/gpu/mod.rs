@@ -15,7 +15,7 @@ use bevy::render::renderer::RenderGraph;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 
 use buffers::{VegBounds, VegGpuConfig, apply_bounds, apply_frame};
-use cull::{CULL_SHADER, CULL_SHADER_PATH, CULL_SOURCE, VegCullSettings, VegWitness, init_cull, poll_draws, poll_stats, prepare_cull, run_cull};
+use cull::{CULL_SHADER, CULL_SHADER_PATH, CULL_STATS_SHADER, CULL_STATS_SHADER_PATH, VegCullSettings, VegWitness, init_cull, poll_draws, poll_stats, prepare_cull, run_cull};
 use draw::{VegCamera, VegDrawPipeline, VegDrawSet, VegEnvironment, VegMaterialGroups, init_draw, prepare_draws, render_vegetation};
 use store::{VegFrame, VegStore, publish_frame};
 
@@ -26,7 +26,11 @@ pub struct VegGpuPlugin {
 
 impl Plugin for VegGpuPlugin {
     fn build(&self, app: &mut App) {
-        draw::insert_veg_shader(app, &CULL_SHADER, CULL_SOURCE, CULL_SHADER_PATH);
+        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<bevy::shader::Shader>>() {
+            for (handle, stats, path) in [(CULL_SHADER, false, CULL_SHADER_PATH), (CULL_STATS_SHADER, true, CULL_STATS_SHADER_PATH)] {
+                let _ = shaders.insert(handle.id(), bevy::shader::Shader::from_wgsl(cull::cull_source(stats), path));
+            }
+        }
         let witness = VegWitness::default();
         app.insert_resource(self.config.clone())
             .insert_resource(VegStore::new(&self.config))
@@ -44,6 +48,8 @@ impl Plugin for VegGpuPlugin {
                 ExtractComponentPlugin::<VegDrawSet>::default(),
             ))
             .add_systems(PostUpdate, publish_frame);
+        #[cfg(target_arch = "wasm32")]
+        app.add_systems(Update, cull::follow_inspector);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .insert_resource(self.config.clone())

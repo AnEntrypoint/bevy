@@ -1,8 +1,8 @@
 use super::context::PlacementContext;
-use super::gpu::buffers::{EncodedRecords, GrassRecord, RockRecord, TreeRecord, VegKind, tint_rgb8};
+use super::gpu::buffers::{EncodedRecords, GpuRecord, GrassRecord, RecordEncoder, RockRecord, TreeRecord, VegKind, tint_rgb8};
 use super::gpu::draw::VegCamera;
 use super::gpu::store::{ChunkRef, VegStore};
-use super::grass::{GrassBlade, grass_rank, place_grass_chunk_sliced};
+use super::grass::{GrassBlade, grass_rank, place_grass_chunk_with};
 use super::grass_render::GrassLook;
 use super::rock::{RockInstance, place_rock_chunk_sliced};
 use super::tree::{self, TreeInstance, place_tree_chunk_sliced};
@@ -10,11 +10,14 @@ use crate::height::placement::PlacementLattice;
 use crate::height::planet_frame::anchor_basis;
 use crate::height::{HashVersion, Planet};
 use crate::planet_lod::origin::FloatingOrigin;
+use crate::planet_lod::yield_slice::sliced;
 use bevy::math::{DMat3, DVec2, DVec3};
+use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 const CHUNK_M: f64 = 32.0;
 const RING_MARGIN_M: f64 = 40.0;
@@ -24,7 +27,10 @@ const GRASS_RENDER_DISTANCE_M: f64 = 88.0;
 const GRASS_DROP_MARGIN_M: f64 = 16.0;
 const TASKS_PER_THREAD: usize = 4;
 const MAX_VEG_TASKS_IN_FLIGHT: usize = 48;
-const RING_WORK_PER_FRAME: usize = 64;
+pub const SPAWNS_PER_FRAME: usize = 16;
+pub const DROPS_PER_FRAME: usize = 128;
+pub const FINISHES_PER_FRAME: usize = 16;
+pub const STREAM_SLICE: Duration = Duration::from_micros(1500);
 const NEAREST_KIND_FIRST: [VegKind; 3] = [VegKind::Grass, VegKind::Rock, VegKind::Tree];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,8 +97,10 @@ fn grass_record(blade: &GrassBlade) -> GrassRecord {
     }
 }
 
-fn encode<I, R: super::gpu::buffers::GpuRecord>(instances: Vec<I>, record: fn(&I) -> R) -> EncodedRecords {
-    EncodedRecords::new(&instances.iter().map(record).collect::<Vec<_>>())
+fn encode<I, R: GpuRecord>(instances: Vec<I>, record: fn(&I) -> R) -> EncodedRecords {
+    let mut encoder = RecordEncoder::with_capacity(instances.len());
+    instances.iter().for_each(|instance| encoder.push(&record(instance)));
+    encoder.finish()
 }
 
 pub async fn place_chunk(source: &VegSource, kind: VegKind, key: u64) -> PlacedChunk {
@@ -100,7 +108,11 @@ pub async fn place_chunk(source: &VegSource, kind: VegKind, key: u64) -> PlacedC
     let records = match kind {
         VegKind::Tree => encode(place_tree_chunk_sliced(&ctx, key).await, tree_record),
         VegKind::Rock => encode(place_rock_chunk_sliced(&ctx, key).await, rock_record),
-        VegKind::Grass => encode(place_grass_chunk_sliced(&ctx, key).await, grass_record),
+        VegKind::Grass => {
+            let mut encoder = RecordEncoder::with_capacity(0);
+            place_grass_chunk_with(&ctx, key, |blade| encoder.push(&grass_record(blade))).await;
+            encoder.finish()
+        }
     };
     let frame = ctx.chunk_frame(&ctx.lattice(CHUNK_M, tree::GRID), key);
     let axes = [frame.basis.east, frame.basis.up, frame.basis.north].map(DVec3::from);
@@ -110,10 +122,6 @@ pub async fn place_chunk(source: &VegSource, kind: VegKind, key: u64) -> PlacedC
 
 fn chord_sq_within(radius_m: f64, planet_radius: f64) -> f64 {
     4.0 * (radius_m / planet_radius / 2.0).sin().powi(2)
-}
-
-fn has_room(work: usize, scale: usize) -> bool {
-    work < RING_WORK_PER_FRAME * scale
 }
 
 #[derive(Resource)]
@@ -140,6 +148,28 @@ pub fn update_stream_budget(camera: Query<&Transform, With<VegCamera>>, mut budg
     budget.scale = if still >= STILL_FRAMES { STILL_SCALE } else { 1 };
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StreamWork {
+    pub spawned: usize,
+    pub dropped: usize,
+    pub finished: usize,
+}
+
+struct WorkSlice {
+    start: Instant,
+    frame: Option<Instant>,
+}
+
+impl WorkSlice {
+    fn open() -> Self {
+        Self { start: Instant::now(), frame: crate::frame_clock::budget_start() }
+    }
+
+    fn allows(&self, done: usize, cap: usize) -> bool {
+        done < cap && (done == 0 || (self.start.elapsed() < STREAM_SLICE && crate::frame_clock::within_budget(self.frame)))
+    }
+}
+
 struct RingPlan {
     ring: Vec<u64>,
     dropped: Vec<u64>,
@@ -158,8 +188,8 @@ fn plan_rings(lattice: &PlacementLattice, dir: [f64; 3], streamed: [Vec<u64>; 3]
     })
 }
 
-#[derive(Default)]
 struct KindStream {
+    kind: VegKind,
     ring: Vec<u64>,
     cursor: usize,
     loaded: HashMap<u64, Option<ChunkRef>>,
@@ -169,6 +199,10 @@ struct KindStream {
 }
 
 impl KindStream {
+    fn new(kind: VegKind) -> Self {
+        Self { kind, ring: Vec::new(), cursor: 0, loaded: HashMap::new(), building: HashMap::new(), dropping: Vec::new(), refused: 0 }
+    }
+
     fn is_streamed(&self, key: u64) -> bool {
         self.loaded.contains_key(&key) || self.building.contains_key(&key)
     }
@@ -183,24 +217,34 @@ impl KindStream {
         self.dropping = plan.dropped;
     }
 
-    fn drop_some(&mut self, work: &mut usize, store: &mut VegStore, scale: usize) {
-        while has_room(*work, scale) {
+    fn drop_some(&mut self, work: &mut StreamWork, store: &mut VegStore, slice: &WorkSlice) {
+        while slice.allows(work.dropped, DROPS_PER_FRAME) {
             let Some(key) = self.dropping.pop() else { return };
-            *work += 1;
-            self.building.remove(&key);
-            if let Some(Some(chunk)) = self.loaded.remove(&key) {
+            let building = self.building.remove(&key).is_some();
+            let loaded = self.loaded.remove(&key);
+            if let Some(Some(chunk)) = loaded {
                 store.remove_chunk(chunk);
             }
+            work.dropped += usize::from(building || loaded.is_some());
         }
     }
 
-    fn finish(&mut self, store: &mut VegStore, centre: DVec3, eye: DVec3) {
-        let (loaded, refused) = (&mut self.loaded, &mut self.refused);
-        self.building.retain(|key, task| {
-            let Some(placed) = check_ready(task) else { return true };
+    fn finish(&mut self, work: &mut StreamWork, store: &mut VegStore, centre: DVec3, eye: DVec3, slice: &WorkSlice) {
+        let mut ready = Vec::new();
+        for (key, task) in self.building.iter_mut() {
+            if !slice.allows(work.finished + ready.len(), FINISHES_PER_FRAME) {
+                break;
+            }
+            if let Some(placed) = check_ready(task) {
+                ready.push((*key, placed));
+            }
+        }
+        for (key, placed) in ready {
+            self.building.remove(&key);
+            work.finished += 1;
             let chunk = (placed.records.len() > 0).then(|| {
                 let anchor = centre + placed.anchor;
-                let chunk = store.add_chunk(anchor, placed.rotation)?;
+                let chunk = store.add_chunk(self.kind, anchor, placed.rotation)?;
                 match store.upload(chunk, (anchor - centre - eye).length() as f32, placed.records) {
                     Ok(()) => Some(chunk),
                     Err(_) => {
@@ -209,10 +253,9 @@ impl KindStream {
                     }
                 }
             });
-            *refused += usize::from(matches!(chunk, Some(None)));
-            loaded.insert(*key, chunk.flatten());
-            false
-        });
+            self.refused += usize::from(matches!(chunk, Some(None)));
+            self.loaded.insert(key, chunk.flatten());
+        }
     }
 }
 
@@ -223,6 +266,7 @@ pub struct VegStreamStats {
     pub refused_chunks: usize,
     pub tasks_in_flight: usize,
     pub ring_work: usize,
+    pub work: StreamWork,
 }
 
 struct WindChart {
@@ -255,75 +299,77 @@ impl VegStream {
         let basis = anchor_basis(plugin.anchor_dir);
         let wind = WindChart { point: plugin.centre + DVec3::from(basis.up) * source.radius, east: DVec3::from(basis.east), north: DVec3::from(basis.north) };
         let lattice = PlacementLattice::new(source.radius, CHUNK_M, tree::GRID).expect("a placement lattice over a finite planet radius always builds");
-        Self { source, centre: plugin.centre, lattice, wind, focus: None, planning: None, kinds: Default::default() }
+        Self { source, centre: plugin.centre, lattice, wind, focus: None, planning: None, kinds: VegKind::ALL.map(KindStream::new) }
     }
 
-    fn advance(&mut self, eye: DVec3, store: &mut VegStore, scale: usize) -> usize {
+    fn advance(&mut self, eye: DVec3, store: &mut VegStore) -> StreamWork {
         let dir = eye.normalize().to_array();
         let focus = self.lattice.chunk_key_of_dir(dir);
         if self.planning.is_none() && self.focus != Some(focus) {
             self.focus = Some(focus);
             let (lattice, streamed) = (self.lattice.clone(), self.kinds.each_ref().map(KindStream::streamed_keys));
-            self.planning = Some(AsyncComputeTaskPool::get().spawn(async move { plan_rings(&lattice, dir, streamed) }));
+            self.planning = Some(AsyncComputeTaskPool::get().spawn(sliced(async move { plan_rings(&lattice, dir, streamed) })));
         }
         if let Some(plans) = self.planning.as_mut().and_then(check_ready) {
             self.planning = None;
             self.kinds.iter_mut().zip(plans).for_each(|(kind, plan)| kind.replan(plan));
         }
+        let slice = WorkSlice::open();
+        let mut work = StreamWork::default();
+        self.drop_due(&mut work, store, &slice);
         let centre = self.centre;
         for kind in &mut self.kinds {
-            kind.finish(store, centre, eye);
+            kind.finish(&mut work, store, centre, eye, &slice);
         }
-        let mut work = 0;
-        self.drop_due(&mut work, store, scale);
         if self.planning.is_none() {
-            self.spawn(&mut work, scale);
+            self.spawn(&mut work, &slice);
         }
         work
     }
 
-    fn drop_due(&mut self, work: &mut usize, store: &mut VegStore, scale: usize) {
+    fn drop_due(&mut self, work: &mut StreamWork, store: &mut VegStore, slice: &WorkSlice) {
         for kind in &mut self.kinds {
-            kind.drop_some(work, store, scale);
+            kind.drop_some(work, store, slice);
         }
     }
 
-    fn spawn(&mut self, work: &mut usize, scale: usize) {
+    fn task_room(&self) -> usize {
+        (AsyncComputeTaskPool::get().thread_num() * TASKS_PER_THREAD).min(MAX_VEG_TASKS_IN_FLIGHT)
+    }
+
+    fn spawn(&mut self, work: &mut StreamWork, slice: &WorkSlice) {
         let pool = AsyncComputeTaskPool::get();
-        let mut room = (pool.thread_num() * TASKS_PER_THREAD * scale).min(MAX_VEG_TASKS_IN_FLIGHT).saturating_sub(self.kinds.iter().map(|kind| kind.building.len()).sum());
-        let time_budget = crate::frame_clock::budget_start();
-        let mut spawned_now = 0usize;
+        let mut room = self.task_room().saturating_sub(self.kinds.iter().map(|kind| kind.building.len()).sum());
         for kind in NEAREST_KIND_FIRST {
             let stream = &mut self.kinds[kind.index()];
-            while room > 0 && has_room(*work, scale) && stream.cursor < stream.ring.len() && (spawned_now == 0 || crate::frame_clock::within_budget(time_budget)) {
+            while room > 0 && slice.allows(work.spawned, SPAWNS_PER_FRAME) && stream.cursor < stream.ring.len() {
                 let key = stream.ring[stream.cursor];
                 stream.cursor += 1;
-                *work += 1;
                 if stream.is_streamed(key) {
                     continue;
                 }
                 let source = self.source.clone();
-                stream.building.insert(key, pool.spawn(async move { place_chunk(&source, kind, key).await }));
+                stream.building.insert(key, pool.spawn(sliced(async move { place_chunk(&source, kind, key).await })));
                 room -= 1;
-                spawned_now += 1;
+                work.spawned += 1;
             }
         }
     }
 
-    fn stats(&self, ring_work: usize) -> VegStreamStats {
+    fn stats(&self, work: StreamWork) -> VegStreamStats {
         VegStreamStats {
             resident_chunks: self.kinds.each_ref().map(|kind| kind.loaded.values().filter(|chunk| chunk.is_some()).count()),
             queued_chunks: self.kinds.each_ref().map(|kind| kind.ring.len() - kind.cursor),
             refused_chunks: self.kinds.iter().map(|kind| kind.refused).sum(),
             tasks_in_flight: self.kinds.iter().map(|kind| kind.building.len()).sum::<usize>() + usize::from(self.planning.is_some()),
-            ring_work,
+            ring_work: work.spawned + work.dropped,
+            work,
         }
     }
 }
 
 fn stream_vegetation(
     mut stream: ResMut<VegStream>,
-    budget: Res<StreamBudget>,
     mut store: ResMut<VegStore>,
     mut stats: ResMut<VegStreamStats>,
     mut look: Option<ResMut<GrassLook>>,
@@ -338,8 +384,8 @@ fn stream_vegetation(
         look.set_if_neq(anchored);
     }
     let eye = eye_world - stream.centre;
-    let ring_work = stream.advance(eye, &mut store, budget.scale);
-    stats.set_if_neq(stream.stats(ring_work));
+    let work = stream.advance(eye, &mut store);
+    stats.set_if_neq(stream.stats(work));
 });
 }
 

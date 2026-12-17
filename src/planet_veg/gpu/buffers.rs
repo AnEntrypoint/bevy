@@ -59,6 +59,7 @@ pub struct VegGpuConfig {
     pub rock_slot_capacity: u32,
     pub grass_slot_capacity: u32,
     pub instance_capacity: [u32; 3],
+    pub chunk_slots: [u32; 3],
 }
 
 impl Default for VegGpuConfig {
@@ -72,6 +73,7 @@ impl Default for VegGpuConfig {
             rock_slot_capacity: 12288,
             grass_slot_capacity: 540_000,
             instance_capacity: [32768, 12288, 540_000],
+            chunk_slots: [3072, 1024, 128],
         }
     }
 }
@@ -211,6 +213,9 @@ pub trait GpuRecord {
     fn draw_class(&self) -> Option<u32> {
         None
     }
+    fn width_key(&self) -> f32 {
+        0.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -218,16 +223,7 @@ pub struct LocalExtent {
     pub centre: Vec3,
     pub radius: f32,
     pub max_scale: f32,
-}
-
-impl LocalExtent {
-    pub fn enclosing(points: &[(Vec3, f32)]) -> Option<Self> {
-        let (first, _) = *points.first()?;
-        let (low, high, max_scale) = points.iter().fold((first, first, 0.0f32), |(low, high, max_scale), (point, scale)| (low.min(*point), high.max(*point), max_scale.max(*scale)));
-        let centre = (low + high) * 0.5;
-        let radius = points.iter().map(|(point, _)| point.distance(centre)).fold(0.0, f32::max);
-        Some(Self { centre, radius, max_scale })
-    }
+    pub max_width_key: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -335,6 +331,10 @@ impl GpuRecord for GrassRecord {
     fn reach_scale(&self) -> f32 {
         self.scale
     }
+
+    fn width_key(&self) -> f32 {
+        self.tint
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -346,19 +346,85 @@ pub struct EncodedRecords {
 }
 
 impl EncodedRecords {
+    #[cfg(test)]
     pub fn new<R: GpuRecord>(records: &[R]) -> Self {
-        let mut bytes = Vec::with_capacity(records.len() * R::KIND.record_bytes());
-        records.iter().for_each(|record| record.write(&mut bytes));
-        let mut classes: std::collections::BTreeMap<u32, u32> = std::collections::BTreeMap::new();
-        records.iter().filter_map(GpuRecord::draw_class).for_each(|class| *classes.entry(class).or_default() += 1);
-        let mut members: std::collections::BTreeMap<u32, Vec<(Vec3, f32)>> = std::collections::BTreeMap::new();
-        records.iter().for_each(|record| members.entry(record.draw_class().unwrap_or(0)).or_default().push((Vec3::from(record.local_position()), record.reach_scale())));
-        let extents = members.into_iter().filter_map(|(class, points)| LocalExtent::enclosing(&points).map(|extent| (class, extent))).collect();
-        Self { kind: R::KIND, bytes, classes: classes.into_iter().collect(), extents }
+        let mut encoder = RecordEncoder::<R>::with_capacity(records.len());
+        records.iter().for_each(|record| encoder.push(record));
+        encoder.finish()
     }
 
     pub fn len(&self) -> u32 {
         (self.bytes.len() / self.kind.record_bytes()) as u32
+    }
+}
+
+struct ClassAccumulator {
+    class: u32,
+    drawn: bool,
+    count: u32,
+    low: Vec3,
+    high: Vec3,
+    max_scale: f32,
+    max_width_key: f32,
+}
+
+pub struct RecordEncoder<R: GpuRecord> {
+    bytes: Vec<u8>,
+    classes: Vec<ClassAccumulator>,
+    record_class: Vec<u8>,
+    last: usize,
+    record: std::marker::PhantomData<R>,
+}
+
+impl<R: GpuRecord> RecordEncoder<R> {
+    pub fn with_capacity(records: usize) -> Self {
+        Self { bytes: Vec::with_capacity(records * R::KIND.record_bytes()), classes: Vec::new(), record_class: Vec::with_capacity(records), last: 0, record: std::marker::PhantomData }
+    }
+
+    fn class_index(&mut self, class: u32, drawn: bool, point: Vec3) -> usize {
+        if self.classes.get(self.last).is_some_and(|known| known.class == class) {
+            return self.last;
+        }
+        self.last = self.classes.iter().position(|known| known.class == class).unwrap_or_else(|| {
+            self.classes.push(ClassAccumulator { class, drawn, count: 0, low: point, high: point, max_scale: 0.0, max_width_key: 0.0 });
+            self.classes.len() - 1
+        });
+        self.last
+    }
+
+    pub fn push(&mut self, record: &R) {
+        record.write(&mut self.bytes);
+        let point = Vec3::from(record.local_position());
+        let index = self.class_index(record.draw_class().unwrap_or(0), record.draw_class().is_some(), point);
+        let class = &mut self.classes[index];
+        class.count += 1;
+        class.low = class.low.min(point);
+        class.high = class.high.max(point);
+        class.max_scale = class.max_scale.max(record.reach_scale());
+        class.max_width_key = class.max_width_key.max(record.width_key());
+        self.record_class.push(index as u8);
+    }
+
+    pub fn finish(self) -> EncodedRecords {
+        let stride = R::KIND.record_bytes();
+        let centres: Vec<Vec3> = self.classes.iter().map(|class| (class.low + class.high) * 0.5).collect();
+        let mut radii = vec![0.0f32; self.classes.len()];
+        for (record, class) in self.bytes.chunks_exact(stride).zip(&self.record_class) {
+            let word = |at: usize| f32::from_le_bytes(record[at * 4..at * 4 + 4].try_into().unwrap());
+            let class = usize::from(*class);
+            radii[class] = radii[class].max(Vec3::new(word(0), word(1), word(2)).distance(centres[class]));
+        }
+        let mut order: Vec<usize> = (0..self.classes.len()).collect();
+        order.sort_by_key(|index| self.classes[*index].class);
+        let classes = order.iter().map(|index| &self.classes[*index]).filter(|class| class.drawn).map(|class| (class.class, class.count)).collect();
+        let extents = order
+            .iter()
+            .map(|index| {
+                let class = &self.classes[*index];
+                (class.class, LocalExtent { centre: centres[*index], radius: radii[*index], max_scale: class.max_scale, max_width_key: class.max_width_key })
+            })
+            .collect();
+        EncodedRecords { kind: R::KIND, bytes: self.bytes, classes, extents }
     }
 }
 
@@ -378,7 +444,8 @@ impl ChunkRecord {
 #[derive(Resource)]
 pub struct VegGpu {
     pub instances: [Buffer; 3],
-    pub chunks: Buffer,
+    pub chunks: [Buffer; 3],
+    pub ranges: [Buffer; 3],
     pub tree_state: Buffer,
     pub rock_state: Buffer,
     pub tree_bounds: Buffer,
@@ -387,6 +454,8 @@ pub struct VegGpu {
     pub tree_slot_layout: Buffer,
     pub draws: [Buffer; 3],
     pub visible: [Buffer; 3],
+    pub grass_chunk_list: Buffer,
+    pub grass_dispatch: Buffer,
     pub stats: Buffer,
     pub cull_params: [Buffer; 3],
     pub view: Buffer,
@@ -418,8 +487,9 @@ pub const VIEW_UNIFORM_BYTES: u64 = 160;
 pub const LIGHT_UNIFORM_BYTES: u64 = 80;
 pub const TREE_PARAMS_BYTES: u64 = 176;
 pub const ROCK_PARAMS_BYTES: u64 = 128;
-pub const GRASS_PARAMS_BYTES: u64 = 144;
+pub const GRASS_PARAMS_BYTES: u64 = 160;
 pub const STATS_BYTES: u64 = 48;
+pub const GRASS_DISPATCH_BYTES: u64 = 16;
 
 impl VegGpu {
     pub fn new(device: &RenderDevice, config: &VegGpuConfig) -> Self {
@@ -445,7 +515,8 @@ impl VegGpu {
         };
         Self {
             instances: VegKind::ALL.map(instance),
-            chunks: storage(device, "veg_chunks", super::store::CHUNK_TABLE_BYTES as u64, BufferUsages::empty()),
+            chunks: VegKind::ALL.map(|kind| storage(device, "veg_chunks", u64::from(config.chunk_slots[kind.index()]) * super::store::CHUNK_RECORD_BYTES as u64, BufferUsages::empty())),
+            ranges: VegKind::ALL.map(|kind| storage(device, "veg_chunk_ranges", u64::from(config.chunk_slots[kind.index()]) * super::store::RANGE_RECORD_BYTES as u64, BufferUsages::empty())),
             tree_state: storage(device, "veg_tree_state", u64::from(config.instance_capacity[0]) * 4, BufferUsages::empty()),
             rock_state: storage(device, "veg_rock_state", u64::from(config.instance_capacity[1]) * 4, BufferUsages::empty()),
             tree_bounds: storage(device, "veg_tree_bounds", u64::from(config.tree_geo_count()) * 16, BufferUsages::empty()),
@@ -454,6 +525,8 @@ impl VegGpu {
             tree_slot_layout,
             draws: VegKind::ALL.map(draws),
             visible: VegKind::ALL.map(visible),
+            grass_chunk_list: storage(device, "veg_grass_chunk_list", u64::from(config.chunk_slots[VegKind::Grass.index()]) * 4, BufferUsages::empty()),
+            grass_dispatch: storage(device, "veg_grass_dispatch", GRASS_DISPATCH_BYTES, BufferUsages::INDIRECT),
             stats: storage(device, "veg_cull_stats", STATS_BYTES, BufferUsages::empty()),
             cull_params: [uniform(device, "veg_tree_cull_params", TREE_PARAMS_BYTES), uniform(device, "veg_rock_cull_params", ROCK_PARAMS_BYTES), uniform(device, "veg_grass_cull_params", GRASS_PARAMS_BYTES)],
             view: uniform(device, "veg_view", VIEW_UNIFORM_BYTES),
@@ -470,12 +543,12 @@ pub fn apply_frame(frame: Option<Res<VegFrame>>, gpu: Option<ResMut<VegGpu>>, qu
     if !frame.is_changed() {
         return;
     }
-    if !frame.chunk_table.is_empty() {
-        queue.write_buffer(&gpu.chunks, 0, &frame.chunk_table);
-    }
     for kind in VegKind::ALL {
-        for write in &frame.writes[kind.index()] {
-            queue.write_buffer(&gpu.instances[kind.index()], write.byte_offset, &write.bytes);
+        let index = kind.index();
+        for (buffer, writes) in [(&gpu.chunks[index], &frame.chunk_tables[index]), (&gpu.ranges[index], &frame.range_tables[index]), (&gpu.instances[index], &frame.writes[index])] {
+            for write in writes {
+                queue.write_buffer(buffer, write.byte_offset, write.bytes());
+            }
         }
     }
     gpu.instance_counts = frame.instance_counts;

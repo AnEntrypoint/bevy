@@ -114,7 +114,7 @@ impl Rig {
             })
             .collect();
         let mut store = self.app.world_mut().resource_mut::<VegStore>();
-        let chunk = store.add_chunk(self.origin.position, Quat::IDENTITY).unwrap();
+        let chunk = store.add_chunk(VegKind::Tree, self.origin.position, Quat::IDENTITY).unwrap();
         store.upload(chunk, 10.0, EncodedRecords::new(&records)).unwrap();
         for _ in 0..PUMP_LIMIT {
             if self.app.world().resource::<VegStore>().pending_bytes(VegKind::Tree) == 0 {

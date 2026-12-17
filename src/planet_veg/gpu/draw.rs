@@ -213,7 +213,7 @@ pub fn init_draw(mut commands: Commands, device: Res<RenderDevice>, cache: Res<P
     let kind_group = |kind: VegKind| {
         let mut entries = vec![
             BindGroupEntry { binding: 0, resource: whole(&gpu.instances[kind.index()]) },
-            BindGroupEntry { binding: 1, resource: whole(&gpu.chunks) },
+            BindGroupEntry { binding: 1, resource: whole(&gpu.chunks[kind.index()]) },
             BindGroupEntry { binding: 2, resource: whole(&gpu.visible[kind.index()]) },
         ];
         if kind == VegKind::Tree {
@@ -279,7 +279,18 @@ struct QueuedDraw {
 }
 
 #[derive(Component)]
-pub struct VegViewDraws(Vec<QueuedDraw>);
+pub struct VegViewDraws(std::sync::Arc<Vec<QueuedDraw>>);
+
+#[derive(Clone, PartialEq)]
+struct DrawsKey {
+    target_format: TextureFormat,
+    samples: u32,
+    groups: usize,
+    meshes: Vec<(bevy::asset::AssetId<Mesh>, u32)>,
+}
+
+#[derive(Default)]
+pub struct CachedViewDraws(HashMap<Entity, (DrawsKey, std::sync::Arc<Vec<QueuedDraw>>)>);
 
 pub fn prepare_draws(
     mut commands: Commands,
@@ -295,19 +306,37 @@ pub fn prepare_draws(
     groups: Option<Res<VegMaterialGroups>>,
     queue: Res<RenderQueue>,
     mut written_args: Local<HashMap<(VegKind, u32), [u32; 3]>>,
+    mut cached: Local<CachedViewDraws>,
 ) {
     let (Some(pipeline), Some(gpu)) = (pipeline, gpu) else { return };
     let environment = environment.map(|environment| *environment).unwrap_or_default();
+    let light = environment.light_bytes();
+    let meshes_key: Vec<_> = sets.iter().flat_map(|set| set.tiers.iter().map(|tier| (tier.mesh.id(), tier.slot))).collect();
+    let groups_len = groups.as_ref().map_or(0, |groups| groups.0.len());
     for (entity, view, msaa) in &views {
         queue.write_buffer(&gpu.view, 0, &environment.view_bytes(view));
-        queue.write_buffer(&gpu.light, 0, &environment.light_bytes());
+        queue.write_buffer(&gpu.light, 0, &light);
+        let key = DrawsKey { target_format: view.target_format, samples: msaa.samples(), groups: groups_len, meshes: meshes_key.clone() };
+        if let Some((known, draws)) = cached.0.get(&entity)
+            && *known == key
+        {
+            commands.entity(entity).insert(VegViewDraws(draws.clone()));
+            continue;
+        }
         let mut draws = Vec::new();
+        let mut complete = true;
         for set in &sets {
             for tier in &set.tiers {
                 let id = tier.mesh.id();
-                let Some(mesh) = meshes.get(id) else { continue };
+                let Some(mesh) = meshes.get(id) else {
+                    complete = false;
+                    continue;
+                };
                 let RenderMeshBufferInfo::Indexed { index_format, count } = mesh.buffer_info else { continue };
-                let (Some(vertices), Some(indices)) = (allocator.mesh_vertex_slice(&id), allocator.mesh_index_slice(&id)) else { continue };
+                let (Some(vertices), Some(indices)) = (allocator.mesh_vertex_slice(&id), allocator.mesh_index_slice(&id)) else {
+                    complete = false;
+                    continue;
+                };
                 let args = [count, indices.range.start, vertices.range.start];
                 if written_args.insert((set.kind, tier.slot), args) != Some(args) {
                     let at = u64::from(tier.slot) * DRAW_ARGS_BYTES;
@@ -318,8 +347,18 @@ pub fn prepare_draws(
                 let key = VegPipelineKey { target_format: view.target_format, samples: msaa.samples(), kind: set.kind, material: set.material.clone() };
                 let Ok(pipeline_id) = pipelines.specialize(&cache, &pipeline, key, &mesh.layout) else { continue };
                 let group2 = groups.as_ref().and_then(|groups| groups.0.get(&set.material.shader.id()).cloned());
+                if set.material.group2.is_some() && group2.is_none() {
+                    complete = false;
+                    continue;
+                }
                 draws.push(QueuedDraw { pipeline: pipeline_id, mesh: id, kind: set.kind, slot: tier.slot, index_format, group2 });
             }
+        }
+        let draws = std::sync::Arc::new(draws);
+        if complete {
+            cached.0.insert(entity, (key, draws.clone()));
+        } else {
+            cached.0.remove(&entity);
         }
         commands.entity(entity).insert(VegViewDraws(draws));
     }
@@ -356,10 +395,9 @@ pub fn render_vegetation(
     }
     let mut issued = 0;
     let mut issued_slots: Vec<(usize, u32)> = Vec::new();
-    let no_occupancy: [Vec<u32>; 3] = Default::default();
-    let occupied = frame.as_deref().map_or(&no_occupancy, |frame| &frame.occupied);
-    for draw in &draws.0 {
-        if !config.slot_may_draw(draw.kind, draw.slot, gpu.instance_counts[draw.kind.index()], &occupied[draw.kind.index()]) || !reach.may_draw(draw.kind, draw.slot) {
+    let occupied = |kind: VegKind| frame.as_deref().map_or(&[][..], |frame| frame.occupied[kind.index()].as_slice());
+    for draw in draws.0.iter() {
+        if !config.slot_may_draw(draw.kind, draw.slot, gpu.instance_counts[draw.kind.index()], occupied(draw.kind)) || !reach.may_draw(draw.kind, draw.slot) {
             continue;
         }
         let Some(pipeline) = cache.get_render_pipeline(draw.pipeline) else { continue };
@@ -377,10 +415,12 @@ pub fn render_vegetation(
     }
     witness.draws.store(issued, Ordering::SeqCst);
     let frame = witness.frame_seq.load(Ordering::SeqCst);
-    if let Ok(mut history) = witness.issued.lock() {
-        history.push((frame, issued_slots));
+    if witness.draws_readback.load(Ordering::Relaxed)
+        && let Ok(mut history) = witness.issued.lock()
+    {
+        history.push_back((frame, issued_slots));
         if history.len() > 8 {
-            history.remove(0);
+            history.pop_front();
         }
     }
     for kind in VegKind::ALL {

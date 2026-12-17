@@ -14,7 +14,6 @@ use crate::planet_veg::tree::place_tree_chunk;
 use crate::planet_veg::gpu::buffers::{GRASS_SLOTS, VegBounds, VegGpuConfig};
 use crate::planet_veg::gpu::cull::{CullStats, CullView, GrassCullSettings, VegCullSettings, VegWitness, frustum_planes};
 use crate::planet_veg::gpu::draw::VegDrawSet;
-use crate::planet_veg::gpu::store::CHUNK_SLOTS;
 use crate::planet_veg::gpu::twin::{TwinBlade, TwinRock, TwinTree, cull_grass, cull_rocks, cull_trees};
 use crate::planet_veg::trees_render::TreesWitness;
 use crate::testkit::{cases, parse};
@@ -114,9 +113,9 @@ fn refocus_now(stream: &mut VegStream, position: DVec3, store: &mut VegStore) {
     let plans = plan_rings(&stream.lattice, position.normalize().to_array(), stream.kinds.each_ref().map(KindStream::streamed_keys));
     stream.kinds.iter_mut().zip(plans).for_each(|(kind, plan)| kind.replan(plan));
     while stream.kinds.iter().any(|kind| !kind.dropping.is_empty()) {
-        let mut work = 0;
-        stream.drop_due(&mut work, store, 1);
-        assert!(work <= RING_WORK_PER_FRAME);
+        let mut work = StreamWork::default();
+        stream.drop_due(&mut work, store, &WorkSlice::open());
+        assert!(work.dropped <= DROPS_PER_FRAME);
     }
 }
 
@@ -157,7 +156,7 @@ fn chunks_stay_until_they_pass_the_drop_radius() {
 }
 
 #[test]
-fn a_refocus_spreads_its_ring_work_over_frames_under_the_cap() {
+fn a_refocus_spreads_its_ring_work_over_frames_under_the_budgets() {
     AsyncComputeTaskPool::get_or_init(TaskPool::new);
     let mut stream = bare_stream();
     let mut store = VegStore::new(&VegGpuConfig::default());
@@ -167,18 +166,28 @@ fn a_refocus_spreads_its_ring_work_over_frames_under_the_cap() {
         kind.loaded.extend(keys.iter().map(|key| (*key, None)));
     }
     let kept: usize = RINGS.iter().zip(&streamed).map(|(ring, keys)| within(near, ring.drop_m, keys).len()).sum();
-    let ring_slots: usize = RINGS.iter().map(|ring| ring_around(near, ring.load_m).len()).sum();
-    let total = streamed.iter().map(BTreeSet::len).sum::<usize>() - kept + ring_slots;
-    let settled = |stream: &VegStream| stream.focus.is_some() && stream.stats(0).tasks_in_flight == 0 && stream.stats(0).queued_chunks == [0; 3];
+    let dropped_total = streamed.iter().map(BTreeSet::len).sum::<usize>() - kept;
+    let settled = |stream: &VegStream| stream.focus.is_some() && stream.stats(StreamWork::default()).tasks_in_flight == 0 && stream.stats(StreamWork::default()).queued_chunks == [0; 3] && stream.kinds.iter().all(|kind| kind.dropping.is_empty());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let mut busy = Vec::new();
     while !settled(&stream) {
         assert!(std::time::Instant::now() < deadline, "the refocus did not finish");
-        busy.extend(Some(stream.advance(near, &mut store, 1)).filter(|work| *work > 0));
+        busy.extend(Some(stream.advance(near, &mut store)).filter(|work| *work != StreamWork::default()));
     }
-    assert!(total > RING_WORK_PER_FRAME && busy.iter().all(|work| *work <= RING_WORK_PER_FRAME), "{busy:?}");
-    assert_eq!((busy.iter().sum::<usize>(), busy.len()), (total, total.div_ceil(RING_WORK_PER_FRAME)));
-    assert_eq!(stream.kinds.iter().map(|kind| kind.loaded.len()).sum::<usize>(), kept);
+    assert!(busy.iter().all(|work| work.spawned <= SPAWNS_PER_FRAME && work.dropped <= DROPS_PER_FRAME && work.finished <= FINISHES_PER_FRAME), "{busy:?}");
+    assert_eq!(busy.iter().map(|work| work.dropped).sum::<usize>(), dropped_total);
+    assert!(dropped_total > DROPS_PER_FRAME && busy.iter().filter(|work| work.dropped > 0).count() >= dropped_total.div_ceil(DROPS_PER_FRAME));
+    assert_eq!(busy.iter().map(|work| work.spawned).sum::<usize>(), busy.iter().map(|work| work.finished).sum::<usize>());
+    assert_eq!(stream.kinds.iter().map(|kind| kind.loaded.len()).sum::<usize>(), kept + busy.iter().map(|work| work.spawned).sum::<usize>());
+}
+
+#[test]
+fn the_chunk_tables_hold_every_chunk_inside_the_drop_rings() {
+    let config = VegGpuConfig::default();
+    for (kind, ring) in VegKind::ALL.into_iter().zip(RINGS) {
+        let inside = ring_around(player_world(), ring.drop_m + CHUNK_M).len();
+        assert!(inside <= config.chunk_slots[kind.index()] as usize, "{kind:?}: {inside} chunks within {} m, {} slots", ring.drop_m + CHUNK_M, config.chunk_slots[kind.index()]);
+    }
 }
 
 #[test]
@@ -213,7 +222,7 @@ fn records_keep_the_reference_rank_and_rotation_order() {
 struct Census {
     app: App,
     camera: Entity,
-    peak_ring_work: usize,
+    peak: StreamWork,
 }
 
 impl Census {
@@ -230,7 +239,7 @@ impl Census {
         spawn_view(&mut app, &target, SKY_COLOUR, &frame, 1.0);
         let camera = app.world_mut().query_filtered::<Entity, With<Camera3d>>().single(app.world()).unwrap();
         app.world().resource::<VegWitness>().readback.store(true, Ordering::SeqCst);
-        let mut census = Self { app, camera, peak_ring_work: 0 };
+        let mut census = Self { app, camera, peak: StreamWork::default() };
         census.place(player);
         census
     }
@@ -259,9 +268,9 @@ impl Census {
 
     fn pump(&mut self) {
         pump(&mut self.app);
-        let ring_work = self.app.world().resource::<VegStreamStats>().ring_work;
-        assert!(ring_work <= RING_WORK_PER_FRAME, "{ring_work} ring work in one frame");
-        self.peak_ring_work = self.peak_ring_work.max(ring_work);
+        let work = self.app.world().resource::<VegStreamStats>().work;
+        assert!(work.spawned <= SPAWNS_PER_FRAME && work.dropped <= DROPS_PER_FRAME && work.finished <= FINISHES_PER_FRAME, "{work:?} in one frame");
+        self.peak = StreamWork { spawned: self.peak.spawned.max(work.spawned), dropped: self.peak.dropped.max(work.dropped), finished: self.peak.finished.max(work.finished) };
     }
 
     fn settle(&mut self, label: &str) -> CullStats {
@@ -292,21 +301,21 @@ impl Census {
         let (store, config, settings, bounds) = (world.resource::<VegStore>(), world.resource::<VegGpuConfig>(), world.resource::<VegCullSettings>(), world.resource::<VegBounds>());
         let view = world.resource::<VegWitness>().latest_view().expect("the cull saw a view");
         let origin = world.resource::<FloatingOrigin>();
-        let chunks: Vec<_> = (0..CHUNK_SLOTS).map(|slot| store.table().record(slot, origin)).collect();
+        let chunks = VegKind::ALL.map(|kind| store.table(kind).records(origin));
         let planet = planet();
         let ctx = PlacementContext::new(&planet, fixture::SEED, fixture::RADIUS, HashVersion::Integer);
         let resident = |kind: VegKind| self.stream().kinds[kind.index()].loaded.iter().filter_map(|(key, chunk)| chunk.map(|chunk| (*key, chunk.packed()))).collect::<Vec<_>>();
         let trees: Vec<_> = resident(VegKind::Tree).into_iter().flat_map(|(key, chunk)| place_tree_chunk(&ctx, key).iter().map(move |tree| TwinTree { record: tree_record(tree), chunk }).collect::<Vec<_>>()).collect();
         let rocks: Vec<_> = resident(VegKind::Rock).into_iter().flat_map(|(key, chunk)| place_rock_chunk(&ctx, key).iter().map(move |rock| TwinRock { record: rock_record(rock), chunk }).collect::<Vec<_>>()).collect();
         let blades: Vec<_> = resident(VegKind::Grass).into_iter().flat_map(|(key, chunk)| place_grass_chunk(&ctx, key).iter().map(move |blade| TwinBlade { record: grass_record(blade), chunk }).collect::<Vec<_>>()).collect();
-        let first = cull_trees(&trees, &chunks, &bounds.tree_geometry, config, &settings.tree, &view, &vec![0; trees.len()]);
-        let trees = cull_trees(&trees, &chunks, &bounds.tree_geometry, config, &settings.tree, &view, &first.states);
-        let first_rocks = cull_rocks(&rocks, &chunks, &bounds.rock_kind, config, &settings.rock, &view, &vec![0; rocks.len()]);
-        let rocks = cull_rocks(&rocks, &chunks, &bounds.rock_kind, config, &settings.rock, &view, &first_rocks.states);
+        let first = cull_trees(&trees, &chunks[0], &bounds.tree_geometry, config, &settings.tree, &view, &vec![0; trees.len()]);
+        let trees = cull_trees(&trees, &chunks[0], &bounds.tree_geometry, config, &settings.tree, &view, &first.states);
+        let first_rocks = cull_rocks(&rocks, &chunks[1], &bounds.rock_kind, config, &settings.rock, &view, &vec![0; rocks.len()]);
+        let rocks = cull_rocks(&rocks, &chunks[1], &bounds.rock_kind, config, &settings.rock, &view, &first_rocks.states);
         let grass_with = |nudge_m: f32| {
             let grass = GrassCullSettings { near_m: settings.grass.near_m + nudge_m, fade_m: settings.grass.fade_m + nudge_m, edge_cap_m: settings.grass.edge_cap_m + nudge_m, ..settings.grass };
             let view = CullView { planes: view.planes.map(|plane| plane + Vec4::W * nudge_m), ..view };
-            cull_grass(&blades, &chunks, &grass, &view)
+            cull_grass(&blades, &chunks[2], &grass, &view)
         };
         let grass = grass_with(0.0);
         let overflow = trees.overflow_for(config, VegKind::Tree) + rocks.overflow_for(config, VegKind::Rock) + grass.overflow_for(config, VegKind::Grass);
@@ -368,7 +377,7 @@ fn the_forest_census_streams_the_reference_rings_onto_the_gpu() {
     let store = census.app.world().resource::<VegStore>();
     let rock_kind = &stream.kinds[VegKind::Rock.index()];
     eprintln!("census: rock records in the 360 m ring {}", store.resident_records(VegKind::Rock));
-    let rocks_in_fixture_ring: u32 = ring_keys(rocks_fixture()).iter().filter_map(|key| rock_kind.loaded[key]).filter_map(|chunk| store.chunk_range(chunk, VegKind::Rock)).map(|(_, len)| len).sum();
+    let rocks_in_fixture_ring: u32 = ring_keys(rocks_fixture()).iter().filter_map(|key| rock_kind.loaded[key]).filter_map(|chunk| store.chunk_range(chunk)).map(|(_, len)| len).sum();
     assert_eq!((store.resident_records(VegKind::Tree), rocks_in_fixture_ring, store.resident_records(VegKind::Grass)), (TREE_RING_PLACED, ROCK_RING_PLACED, GRASS_RING_PLACED));
     assert_eq!(census.app.world().resource::<VegStreamStats>().refused_chunks, 0);
     assert_eq!(stats.tree_resident, TREE_RING_RESIDENT);
@@ -387,7 +396,9 @@ fn the_forest_census_streams_the_reference_rings_onto_the_gpu() {
     let ring = ring_around(second, REFERENCE_TREE_RING_M);
     assert_eq!(loaded_keys(census.stream(), VegKind::Tree), ring.union(&within(second, REFERENCE_TREE_DROP_M, &first_trees)).copied().collect());
     assert_ne!(moved, stats);
-    assert_eq!(census.peak_ring_work, RING_WORK_PER_FRAME);
+    let task_room = census.stream().task_room();
+    assert_eq!(census.peak.spawned, SPAWNS_PER_FRAME.min(task_room), "the spawn budget was never exercised");
+    assert!(census.peak.dropped > 0 && census.peak.finished > 0, "{:?}", census.peak);
     let store = census.app.world().resource::<VegStore>();
     let resident = VegKind::ALL.map(|kind| store.resident_records(kind));
     eprintln!("census: anchor {stats:?}, draws {draws}, entities {entities}, second pose {moved:?}, records {resident:?}, stream {:?}", census.app.world().resource::<VegStreamStats>());

@@ -9,6 +9,12 @@ const STATE_NO_MESH: u32 = 512u;
 const STATE_SHADOW: u32 = 1024u;
 const STATE_IN_RING: u32 = 2048u;
 const STATE_TIER_MASK: u32 = 3u;
+const FREE_GENERATION: u32 = 4294967295u;
+const GRASS_GROUPS_PER_CHUNK: u32 = 16u;
+const GRASS_LANES: u32 = 64u;
+const GRASS_NO_SLOT: u32 = 2u;
+const CHUNK_MARGIN_M: f32 = 0.05;
+const CHUNK_MARGIN_PER_M: f32 = 1.0e-5;
 
 struct DrawArgs {
     index_count: u32,
@@ -22,6 +28,21 @@ struct ChunkRecord {
     origin: vec3<f32>,
     generation: u32,
     rotation: vec4<f32>,
+}
+
+struct ChunkRange {
+    first: u32,
+    count: u32,
+    max_scale: f32,
+    max_width_key: f32,
+    centre: vec3<f32>,
+    radius: f32,
+}
+
+struct DispatchArgs {
+    x: atomic<u32>,
+    y: u32,
+    z: u32,
 }
 
 struct CullStats {
@@ -119,6 +140,10 @@ struct GrassCullParams {
     width_min: f32,
     width_span: f32,
     height_scale: f32,
+    chunk_slot_count: u32,
+    reserved0: u32,
+    reserved1: u32,
+    reserved2: u32,
 }
 
 @group(0) @binding(0) var<uniform> tree_params: TreeCullParams;
@@ -142,6 +167,13 @@ struct GrassCullParams {
 @group(0) @binding(21) var<storage, read> blades: array<GrassInstance>;
 @group(0) @binding(22) var<storage, read_write> grass_draws: array<DrawArgs>;
 @group(0) @binding(23) var<storage, read_write> grass_visible: array<u32>;
+@group(0) @binding(24) var<storage, read> grass_ranges: array<ChunkRange>;
+@group(0) @binding(25) var<storage, read_write> grass_chunk_list: array<u32>;
+@group(0) @binding(26) var<storage, read_write> grass_dispatch: DispatchArgs;
+
+var<workgroup> grass_lane_counts: array<atomic<u32>, 2>;
+var<workgroup> grass_lane_base: array<u32, 2>;
+var<workgroup> grass_rounds: u32;
 
 fn quat_mul(a: vec4<f32>, b: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(
@@ -245,7 +277,9 @@ fn append_tree(slot: u32, tree_index: u32) {
     if (n < slot_layout.y) {
         tree_visible[slot_layout.x + n] = tree_index;
     } else {
+#ifdef VEG_STATS
         atomicAdd(&stats.overflow, 1u);
+#endif
     }
 }
 
@@ -281,10 +315,14 @@ fn cull_trees(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if (distance > tree_params.falloff_near_m && tree_coin(tree.trunk_id) >= keep_probability(distance)) {
         tree_state[i] = 0u;
+#ifdef VEG_STATS
         atomicAdd(&stats.tree_thinned, 1u);
+#endif
         return;
     }
+#ifdef VEG_STATS
     atomicAdd(&stats.tree_resident, 1u);
+#endif
 
     let ready = (flags & STATE_READY) != 0u;
     let was_no_mesh = (flags & STATE_NO_MESH) != 0u;
@@ -313,23 +351,31 @@ fn cull_trees(@builtin(global_invocation_id) id: vec3<u32>) {
 
     if (shadow_wanted) {
         append_tree(geo * SLOTS_PER_GEO + SHADOW_TIER, i);
+#ifdef VEG_STATS
         atomicAdd(&stats.tree_shadow, 1u);
+#endif
     }
 
     let rotation = quat_mul(chunk.rotation, tree.tilt);
     let bounds = tree_geo_bounds[geo];
     let sphere_centre = base + quat_rotate(rotation, bounds.xyz * tree.scale);
     if (!sphere_in_frustum(tree_params.planes, sphere_centre - tree_params.eye, bounds.w * tree.scale)) {
+#ifdef VEG_STATS
         atomicAdd(&stats.tree_frustum_culled, 1u);
+#endif
         return;
     }
     if (tier != TIER_NONE) {
         append_tree(geo * SLOTS_PER_GEO + tier, i);
+#ifdef VEG_STATS
         atomicAdd(&stats.tree_mesh, 1u);
+#endif
     }
     if (distance >= tree_params.impostor_start_m) {
         append_tree(tree_params.impostor_slot, i);
+#ifdef VEG_STATS
         atomicAdd(&stats.tree_impostor, 1u);
+#endif
     }
 }
 
@@ -382,9 +428,13 @@ fn cull_rocks(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = atomicAdd(&rock_draws[rock.kind].instance_count, 1u);
     if (n < rock_params.slot_capacity) {
         rock_visible[rock.kind * rock_params.slot_capacity + n] = i;
+#ifdef VEG_STATS
         atomicAdd(&stats.rock_visible, 1u);
+#endif
     } else {
+#ifdef VEG_STATS
         atomicAdd(&stats.overflow, 1u);
+#endif
     }
 }
 
@@ -401,24 +451,52 @@ fn reset_grass_draws(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x < 2u) {
         atomicStore(&grass_draws[id.x].instance_count, 0u);
     }
+    if (id.x == 0u) {
+        atomicStore(&grass_dispatch.x, 0u);
+        grass_dispatch.y = GRASS_GROUPS_PER_CHUNK;
+        grass_dispatch.z = 1u;
+    }
 }
 
 @compute @workgroup_size(64)
-fn cull_grass(@builtin(global_invocation_id) id: vec3<u32>) {
-    let i = id.x;
-    if (i >= grass_params.instance_count) {
+fn select_grass_chunks(@builtin(global_invocation_id) id: vec3<u32>) {
+    let slot = id.x;
+    if (slot >= grass_params.chunk_slot_count) {
         return;
     }
-    let blade = blades[i];
-    let chunk = chunks[blade.chunk & CHUNK_SLOT_MASK];
-    if (chunk.generation != (blade.chunk >> CHUNK_GENERATION_SHIFT)) {
+    let range = grass_ranges[slot];
+    let chunk = chunks[slot];
+    if (range.count == 0u || chunk.generation == FREE_GENERATION) {
         return;
+    }
+    let scale = max(dot(chunk.rotation, chunk.rotation), 1.0);
+    let centre = chunk.origin + quat_rotate(chunk.rotation, range.centre) - grass_params.eye;
+    let spread = range.radius * scale;
+    let distance = length(centre);
+    let margin = CHUNK_MARGIN_M + CHUNK_MARGIN_PER_M * (distance + spread);
+    if (distance - spread - margin >= grass_params.edge_cap_m) {
+        return;
+    }
+    let height = range.max_scale * grass_params.height_scale;
+    let width = grass_params.width_min + grass_params.width_span * range.max_width_key;
+    let blade_reach = (height * 0.5 + 0.5 * length(vec2<f32>(width, height))) * scale * scale;
+    if (!sphere_in_frustum(grass_params.planes, centre, spread + blade_reach + margin)) {
+        return;
+    }
+    let n = atomicAdd(&grass_dispatch.x, 1u);
+    grass_chunk_list[n] = slot;
+}
+
+fn grass_slot_for(i: u32, packed: u32, chunk: ChunkRecord) -> u32 {
+    let blade = blades[i];
+    if (blade.chunk != packed) {
+        return GRASS_NO_SLOT;
     }
     let base = chunk.origin + quat_rotate(chunk.rotation, blade.local_position);
     let distance = length(base - grass_params.eye);
     let edge = min(grass_params.full_radius_m / blade.rank + grass_params.fade_m, grass_params.edge_cap_m);
     if (distance >= edge) {
-        return;
+        return GRASS_NO_SLOT;
     }
     let rotation = quat_mul(chunk.rotation, blade.rotation);
     let width = grass_params.width_min + grass_params.width_span * blade.tint;
@@ -426,22 +504,64 @@ fn cull_grass(@builtin(global_invocation_id) id: vec3<u32>) {
     let centre = base + quat_rotate(rotation, vec3<f32>(0.0, height * 0.5, 0.0));
     let radius = 0.5 * length(vec2<f32>(width, height));
     if (!sphere_in_frustum(grass_params.planes, centre - grass_params.eye, radius)) {
-        return;
+        return GRASS_NO_SLOT;
     }
-    var slot = 1u;
     if (distance <= grass_params.near_m) {
-        slot = 0u;
+        return 0u;
     }
-    let n = atomicAdd(&grass_draws[slot].instance_count, 1u);
-    if (n < grass_params.slot_capacity) {
-        grass_visible[slot * grass_params.slot_capacity + n] = i;
-        if (slot == 0u) {
-            atomicAdd(&stats.grass_near, 1u);
-        } else {
-            atomicAdd(&stats.grass_mid, 1u);
+    return 1u;
+}
+
+@compute @workgroup_size(64)
+fn cull_grass(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let slot = grass_chunk_list[group.x];
+    let range = grass_ranges[slot];
+    let chunk = chunks[slot];
+    let packed = slot | (chunk.generation << CHUNK_GENERATION_SHIFT);
+    let stride = GRASS_LANES * GRASS_GROUPS_PER_CHUNK;
+    if (lane == 0u) {
+        grass_rounds = (range.count + stride - 1u) / stride;
+    }
+    if (lane < 2u) {
+        atomicStore(&grass_lane_counts[lane], 0u);
+    }
+    let rounds = workgroupUniformLoad(&grass_rounds);
+    for (var round = 0u; round < rounds; round = round + 1u) {
+        let at = round * stride + group.y * GRASS_LANES + lane;
+        var want = GRASS_NO_SLOT;
+        var place = 0u;
+        if (at < range.count && range.first + at < grass_params.instance_count) {
+            want = grass_slot_for(range.first + at, packed, chunk);
+            if (want != GRASS_NO_SLOT) {
+                place = atomicAdd(&grass_lane_counts[want], 1u);
+            }
         }
-    } else {
-        atomicAdd(&stats.overflow, 1u);
+        workgroupBarrier();
+        if (lane < 2u) {
+            let total = atomicLoad(&grass_lane_counts[lane]);
+            if (total > 0u) {
+                grass_lane_base[lane] = atomicAdd(&grass_draws[lane].instance_count, total);
+            }
+            atomicStore(&grass_lane_counts[lane], 0u);
+        }
+        workgroupBarrier();
+        if (want != GRASS_NO_SLOT) {
+            let n = grass_lane_base[want] + place;
+            if (n < grass_params.slot_capacity) {
+                grass_visible[want * grass_params.slot_capacity + n] = range.first + at;
+#ifdef VEG_STATS
+                if (want == 0u) {
+                    atomicAdd(&stats.grass_near, 1u);
+                } else {
+                    atomicAdd(&stats.grass_mid, 1u);
+                }
+#endif
+            } else {
+#ifdef VEG_STATS
+                atomicAdd(&stats.overflow, 1u);
+#endif
+            }
+        }
     }
 }
 

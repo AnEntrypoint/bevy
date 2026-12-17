@@ -9,8 +9,8 @@ use bevy::render::render_resource::{
     BindGroup, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer, BufferBinding, BufferBindingType, BufferInitDescriptor,
     BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState, DepthStencilState, Extent3d, FilterMode, FragmentState, IndexFormat, LoadOp, MipmapFilterMode,
     MultisampleState, Operations, PipelineCache, PrimitiveState, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType,
-    Sampler, SamplerDescriptor, ShaderStages, StencilState, StoreOp, Texture, TextureDataOrder, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewDescriptor,
-    TextureViewDimension, VertexAttribute, VertexState, VertexStepMode, TextureView,
+    Sampler, SamplerDescriptor, ShaderStages, StencilState, StoreOp, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewDescriptor,
+    TextureViewDimension, VertexAttribute, VertexState, VertexStepMode, TextureView, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, TextureAspect,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use std::num::NonZeroU64;
@@ -47,11 +47,23 @@ struct BakeGpu {
     depth: Texture,
 }
 
+struct LayerUpload {
+    texture: Texture,
+    size_px: u32,
+    mips: u32,
+    next_layer: u32,
+    layers: u32,
+    stack: usize,
+}
+
 #[derive(Resource)]
 pub struct TreeGpu {
     pub atlas: AtlasTextures,
     impostor_params: Buffer,
     bake: Option<BakeGpu>,
+    bake_step: u32,
+    uploads: Vec<LayerUpload>,
+    material_group: Option<BindGroup>,
 }
 
 fn entry(binding: u32, ty: BindingType) -> BindGroupLayoutEntry {
@@ -100,23 +112,53 @@ fn uniform_buffer(device: &RenderDevice, label: &str, contents: &[u8]) -> Buffer
     device.create_buffer_with_data(&BufferInitDescriptor { label: Some(label), contents, usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST })
 }
 
-fn array_view(device: &RenderDevice, queue: &RenderQueue, label: &str, size_px: u32, layers: u32, mips: u32, data: &[u8]) -> TextureView {
-    let texture = device.create_texture_with_data(
-        queue,
-        &TextureDescriptor {
-            label: Some(label),
-            size: Extent3d { width: size_px, height: size_px, depth_or_array_layers: layers },
-            mip_level_count: mips,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format: TextureFormat::Rgba8UnormSrgb,
-            usage: TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        },
-        TextureDataOrder::LayerMajor,
-        data,
-    );
-    texture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() })
+fn layer_stack_texture(device: &RenderDevice, label: &str, stack: &super::assets::LayerStack, index: usize) -> (TextureView, LayerUpload) {
+    let texture = device.create_texture(&TextureDescriptor {
+        label: Some(label),
+        size: Extent3d { width: stack.size_px, height: stack.size_px, depth_or_array_layers: stack.layers },
+        mip_level_count: stack.mips,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba8UnormSrgb,
+        usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&TextureViewDescriptor { dimension: Some(TextureViewDimension::D2Array), ..default() });
+    (view, LayerUpload { texture, size_px: stack.size_px, mips: stack.mips, next_layer: 0, layers: stack.layers, stack: index })
+}
+
+fn mip_bytes(size_px: u32, mip: u32) -> usize {
+    let side = (size_px >> mip).max(1) as usize;
+    side * side * 4
+}
+
+fn upload_layer(queue: &RenderQueue, upload: &mut LayerUpload, data: &[u8]) {
+    let layer_bytes: usize = (0..upload.mips).map(|mip| mip_bytes(upload.size_px, mip)).sum();
+    let mut at = upload.next_layer as usize * layer_bytes;
+    for mip in 0..upload.mips {
+        let side = (upload.size_px >> mip).max(1);
+        let bytes = mip_bytes(upload.size_px, mip);
+        queue.write_texture(
+            TexelCopyTextureInfo { texture: &upload.texture, mip_level: mip, origin: Origin3d { x: 0, y: 0, z: upload.next_layer }, aspect: TextureAspect::All },
+            &data[at..at + bytes],
+            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(side * 4), rows_per_image: Some(side) },
+            Extent3d { width: side, height: side, depth_or_array_layers: 1 },
+        );
+        at += bytes;
+    }
+    upload.next_layer += 1;
+}
+
+pub fn upload_tree_layers(gpu: Option<ResMut<TreeGpu>>, data: Option<Res<TreeRenderData>>, queue: Res<RenderQueue>, groups: Option<ResMut<VegMaterialGroups>>) {
+    let (Some(mut gpu), Some(data), Some(mut groups)) = (gpu, data, groups) else { return };
+    let stacks = [&data.assets.bark, &data.assets.leaf];
+    if let Some(upload) = gpu.uploads.iter_mut().find(|upload| upload.next_layer < upload.layers) {
+        upload_layer(&queue, upload, &stacks[upload.stack].data);
+        return;
+    }
+    if let Some(group) = gpu.material_group.take() {
+        groups.0.insert(TREE_SHADER.id(), group);
+    }
 }
 
 fn atlas_texture(device: &RenderDevice, label: &str) -> Texture {
@@ -219,14 +261,13 @@ pub fn create_tree_gpu(
     data: Option<Res<TreeRenderData>>,
     existing: Option<Res<TreeGpu>>,
     device: Res<RenderDevice>,
-    queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     groups: Option<ResMut<VegMaterialGroups>>,
 ) {
     let (Some(data), None, Some(mut groups)) = (data, existing, groups) else { return };
     let assets = &data.assets;
-    let bark = array_view(&device, &queue, "veg_bark_textures", assets.bark.size_px, assets.bark.layers, assets.bark.mips, &assets.bark.data);
-    let leaf = array_view(&device, &queue, "veg_leaf_textures", assets.leaf.size_px, assets.leaf.layers, assets.leaf.mips, &assets.leaf.data);
+    let (bark, bark_upload) = layer_stack_texture(&device, "veg_bark_textures", &assets.bark, 0);
+    let (leaf, leaf_upload) = layer_stack_texture(&device, "veg_leaf_textures", &assets.leaf, 1);
     let repeat = sampler(&device, bevy::render::render_resource::AddressMode::Repeat, FilterMode::Linear, MipmapFilterMode::Linear, 1);
     let clamp = sampler(&device, bevy::render::render_resource::AddressMode::ClampToEdge, FilterMode::Linear, MipmapFilterMode::Linear, 1);
     let table = uniform_buffer(&device, "veg_tree_material_table", &assets.table_bytes());
@@ -241,7 +282,6 @@ pub fn create_tree_gpu(
             BindGroupEntry { binding: 4, resource: table.as_entire_binding() },
         ],
     );
-    groups.0.insert(TREE_SHADER.id(), material_group.clone());
 
     let atlas = AtlasTextures { albedo: atlas_texture(&device, "veg_atlas_albedo"), normal_depth: atlas_texture(&device, "veg_atlas_normal_depth") };
     let albedo_view = atlas.albedo.create_view(&TextureViewDescriptor::default());
@@ -279,7 +319,7 @@ pub fn create_tree_gpu(
             index_counts,
             cell_group,
             empty_group,
-            material_group,
+            material_group: material_group.clone(),
             depth: device.create_texture(&TextureDescriptor {
                 label: Some("veg_capture_depth"),
                 size: Extent3d { width: ATLAS_PX, height: ATLAS_PX, depth_or_array_layers: 1 },
@@ -292,7 +332,7 @@ pub fn create_tree_gpu(
             }),
         }
     });
-    commands.insert_resource(TreeGpu { atlas, impostor_params, bake });
+    commands.insert_resource(TreeGpu { atlas, impostor_params, bake, bake_step: 0, uploads: vec![bark_upload, leaf_upload], material_group: Some(material_group) });
 }
 
 pub fn write_impostor_params(gpu: Option<Res<TreeGpu>>, settings: Option<Res<VegCullSettings>>, queue: Res<RenderQueue>) {
@@ -317,25 +357,32 @@ fn sprite_rect(species: u32, row: u32, column: u32) -> (f32, f32) {
 
 pub fn run_atlas_bake(mut ctx: RenderContext, gpu: Option<ResMut<TreeGpu>>, cache: Res<PipelineCache>, witness: Res<TreesWitness>) {
     let Some(mut gpu) = gpu else { return };
+    let uploaded = gpu.material_group.is_none() && gpu.uploads.iter().all(|upload| upload.next_layer >= upload.layers);
     let ready = gpu.bake.as_ref().is_some_and(|bake| cache.get_render_pipeline(bake.capture).is_some() && cache.get_render_pipeline(bake.mip).is_some());
-    if !ready {
+    if !ready || !uploaded {
         if let Some(bake) = gpu.bake.as_ref() {
             let describe = |id| match cache.get_render_pipeline_state(id) {
                 CachedPipelineState::Queued => "queued".to_string(),
                 CachedPipelineState::Ok(_) => "ok".to_string(),
                 CachedPipelineState::Err(error) => format!("err({error})"),
             };
-            *witness.bake_state.lock().unwrap() = format!("capture={} mip={}", describe(bake.capture), describe(bake.mip));
+            *witness.bake_state.lock().unwrap() = format!("capture={} mip={} uploaded={uploaded}", describe(bake.capture), describe(bake.mip));
         }
         return;
     }
-    let Some(bake) = gpu.bake.take() else { return };
+    let step = gpu.bake_step;
+    gpu.bake_step += 1;
+    let Some(bake) = gpu.bake.as_ref() else { return };
     let (Some(capture), Some(mip)) = (cache.get_render_pipeline(bake.capture), cache.get_render_pipeline(bake.mip)) else { return };
-    let albedo = mip_view(&gpu.atlas.albedo, 0);
-    let normal_depth = mip_view(&gpu.atlas.normal_depth, 0);
-    let depth = bake.depth.create_view(&TextureViewDescriptor::default());
-    {
-        let attachments = [clear_attachment(&albedo), clear_attachment(&normal_depth)];
+    let species_count = bake.index_counts.len() as u32;
+    if step < species_count {
+        let species = step as usize;
+        let albedo = mip_view(&gpu.atlas.albedo, 0);
+        let normal_depth = mip_view(&gpu.atlas.normal_depth, 0);
+        let depth = bake.depth.create_view(&TextureViewDescriptor::default());
+        let load = if step == 0 { LoadOp::Clear(default()) } else { LoadOp::Load };
+        let attachment = |view| Some(RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: Operations { load, store: StoreOp::Store } });
+        let attachments = [attachment(&albedo), attachment(&normal_depth)];
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("veg_atlas_capture"),
             color_attachments: &attachments,
@@ -349,31 +396,32 @@ pub fn run_atlas_bake(mut ctx: RenderContext, gpu: Option<ResMut<TreeGpu>>, cach
         pass.set_bind_group(2, &bake.material_group, &[]);
         pass.set_vertex_buffer(0, bake.vertices.slice(..));
         pass.set_index_buffer(bake.indices.slice(..), IndexFormat::Uint32);
-        let mut first_index = 0;
-        for (species, index_count) in bake.index_counts.iter().enumerate() {
-            for row in 0..SPRITES_PER_SIDE {
-                for column in 0..SPRITES_PER_SIDE {
-                    let (x, y) = sprite_rect(species as u32, row, column);
-                    pass.set_viewport(x, y, SPRITE_PX as f32, SPRITE_PX as f32, 0.0, 1.0);
-                    pass.set_scissor_rect(x as u32, y as u32, SPRITE_PX, SPRITE_PX);
-                    let cell = (species as u32 * SPRITES_PER_SIDE + row) * SPRITES_PER_SIDE + column;
-                    pass.set_bind_group(0, &bake.cell_group, &[cell * CELL_STRIDE as u32]);
-                    pass.draw_indexed(first_index..first_index + index_count, 0, 0..1);
-                }
+        let first_index: u32 = bake.index_counts[..species].iter().sum();
+        let index_count = bake.index_counts[species];
+        for row in 0..SPRITES_PER_SIDE {
+            for column in 0..SPRITES_PER_SIDE {
+                let (x, y) = sprite_rect(species as u32, row, column);
+                pass.set_viewport(x, y, SPRITE_PX as f32, SPRITE_PX as f32, 0.0, 1.0);
+                pass.set_scissor_rect(x as u32, y as u32, SPRITE_PX, SPRITE_PX);
+                let cell = (species as u32 * SPRITES_PER_SIDE + row) * SPRITES_PER_SIDE + column;
+                pass.set_bind_group(0, &bake.cell_group, &[cell * CELL_STRIDE as u32]);
+                pass.draw_indexed(first_index..first_index + index_count, 0, 0..1);
             }
-            first_index += index_count;
         }
+        *witness.bake_state.lock().unwrap() = format!("species {}/{species_count}", species + 1);
+        return;
     }
+    let level = step - species_count + 1;
     let mip_layout = cache.get_bind_group_layout(&mip_layout());
-    for level in 1..ATLAS_MIPS {
-        let sources = [mip_view(&gpu.atlas.albedo, level - 1), mip_view(&gpu.atlas.normal_depth, level - 1)];
-        let group = ctx.render_device().create_bind_group(
-            "veg_capture_mip_group",
-            &mip_layout,
-            &[BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&sources[0]) }, BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&sources[1]) }],
-        );
-        let targets = [mip_view(&gpu.atlas.albedo, level), mip_view(&gpu.atlas.normal_depth, level)];
-        let attachments = [clear_attachment(&targets[0]), clear_attachment(&targets[1])];
+    let sources = [mip_view(&gpu.atlas.albedo, level - 1), mip_view(&gpu.atlas.normal_depth, level - 1)];
+    let group = ctx.render_device().create_bind_group(
+        "veg_capture_mip_group",
+        &mip_layout,
+        &[BindGroupEntry { binding: 1, resource: BindingResource::TextureView(&sources[0]) }, BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&sources[1]) }],
+    );
+    let targets = [mip_view(&gpu.atlas.albedo, level), mip_view(&gpu.atlas.normal_depth, level)];
+    let attachments = [clear_attachment(&targets[0]), clear_attachment(&targets[1])];
+    {
         let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
             label: Some("veg_atlas_mip"),
             color_attachments: &attachments,
@@ -386,6 +434,10 @@ pub fn run_atlas_bake(mut ctx: RenderContext, gpu: Option<ResMut<TreeGpu>>, cach
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
     }
+    if level + 1 < ATLAS_MIPS {
+        return;
+    }
+    gpu.bake = None;
     *witness.bake_state.lock().unwrap() = "baked".to_string();
     witness.baked.store(true, Ordering::SeqCst);
 }

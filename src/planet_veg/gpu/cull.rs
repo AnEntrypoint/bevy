@@ -18,18 +18,41 @@ use std::sync::{Arc, Mutex};
 
 pub const CULL_SHADER: Handle<Shader> = uuid_handle!("6d1c4a52-0b7e-4f3a-9a58-2e8f61c7d3b4");
 pub const CULL_SHADER_PATH: &str = "shaders/planet/cull_vegetation.wgsl";
+pub const CULL_STATS_SHADER: Handle<Shader> = uuid_handle!("9e2b7c41-3d58-4a06-b1f7-6c0d8e5a2f93");
+pub const CULL_STATS_SHADER_PATH: &str = "shaders/planet/cull_vegetation_stats.wgsl";
 pub const CULL_SOURCE: &str = include_str!("../../../assets/shaders/planet/cull_vegetation.wgsl");
+const STATS_OPEN: &str = "#ifdef VEG_STATS";
+const STATS_CLOSE: &str = "#endif";
+
+pub fn cull_source(stats: bool) -> String {
+    let mut inside = false;
+    let mut out = String::with_capacity(CULL_SOURCE.len());
+    for line in CULL_SOURCE.lines() {
+        match line.trim() {
+            STATS_OPEN => inside = true,
+            STATS_CLOSE if inside => inside = false,
+            _ if inside && !stats => {}
+            _ => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
 pub const WORKGROUP_SIZE: u32 = 64;
 
 const STAGING_IDLE: u8 = 0;
 const STAGING_COPIED: u8 = 1;
 const STAGING_MAPPING: u8 = 2;
 
-const CULL_ENTRIES: [[&str; 3]; 3] = [
-    ["reset_tree_draws", "cull_trees", "finish_tree_draws"],
-    ["reset_rock_draws", "cull_rocks", "finish_rock_draws"],
-    ["reset_grass_draws", "cull_grass", "finish_grass_draws"],
-];
+const TREE_ENTRIES: [&str; 3] = ["reset_tree_draws", "cull_trees", "finish_tree_draws"];
+const ROCK_ENTRIES: [&str; 3] = ["reset_rock_draws", "cull_rocks", "finish_rock_draws"];
+const GRASS_ENTRIES: [&str; 4] = ["reset_grass_draws", "select_grass_chunks", "cull_grass", "finish_grass_draws"];
+const GRASS_INDIRECT_ENTRY: &str = "cull_grass";
+const GRASS_INDIRECT_GROUP: usize = 3;
+const CULL_ENTRIES: [&[&str]; 3] = [&TREE_ENTRIES, &ROCK_ENTRIES, &GRASS_ENTRIES];
+
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TreeCullSettings {
@@ -171,11 +194,11 @@ pub fn rock_params_bytes(view: &CullView, settings: &RockCullSettings, config: &
 pub fn grass_params_bytes(view: &CullView, settings: &GrassCullSettings, config: &VegGpuConfig, instance_count: u32) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(GRASS_PARAMS_BYTES as usize);
     view.write(&mut bytes, instance_count);
-    Packer(&mut bytes).f32s(&[settings.full_radius_m, settings.fade_m, settings.edge_cap_m, settings.near_m]).u32s(&[config.grass_slot_capacity]).f32s(&[
-        settings.width_min,
-        settings.width_span,
-        settings.height_scale,
-    ]);
+    Packer(&mut bytes)
+        .f32s(&[settings.full_radius_m, settings.fade_m, settings.edge_cap_m, settings.near_m])
+        .u32s(&[config.grass_slot_capacity])
+        .f32s(&[settings.width_min, settings.width_span, settings.height_scale])
+        .u32s(&[config.chunk_slots[VegKind::Grass.index()], 0, 0, 0]);
     bytes
 }
 
@@ -222,8 +245,9 @@ pub struct VegWitness {
     pub stats: Arc<Mutex<Option<CullStats>>>,
     pub view: Arc<Mutex<Option<CullView>>>,
     pub readback: Arc<AtomicBool>,
+    pub draws_readback: Arc<AtomicBool>,
     pub frame_seq: Arc<AtomicU64>,
-    pub issued: Arc<Mutex<Vec<(u64, Vec<(usize, u32)>)>>>,
+    pub issued: Arc<Mutex<std::collections::VecDeque<(u64, Vec<(usize, u32)>)>>>,
 }
 
 #[cfg(test)]
@@ -292,8 +316,8 @@ pub fn draws_summary(bytes: &[u8]) -> (u32, u32, u64) {
 
 #[derive(Resource)]
 pub struct VegCullPipelines {
-    pub ids: [[CachedComputePipelineId; 3]; 3],
-    pub groups: [BindGroup; 3],
+    pub ids: [Vec<[CachedComputePipelineId; 2]>; 3],
+    pub groups: [BindGroup; 4],
 }
 
 #[derive(Clone, Copy)]
@@ -317,7 +341,7 @@ pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<P
     let tree: [(u32, Binding, &Buffer); 9] = [
         (0, Binding::Uniform, &gpu.cull_params[0]),
         (1, Binding::ReadOnly, &gpu.instances[0]),
-        (2, Binding::ReadOnly, &gpu.chunks),
+        (2, Binding::ReadOnly, &gpu.chunks[0]),
         (3, Binding::ReadOnly, &gpu.tree_bounds),
         (4, Binding::ReadWrite, &gpu.tree_state),
         (5, Binding::ReadOnly, &gpu.tree_slot_layout),
@@ -326,7 +350,7 @@ pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<P
         (8, Binding::ReadWrite, &gpu.stats),
     ];
     let rock: [(u32, Binding, &Buffer); 8] = [
-        (2, Binding::ReadOnly, &gpu.chunks),
+        (2, Binding::ReadOnly, &gpu.chunks[1]),
         (8, Binding::ReadWrite, &gpu.stats),
         (10, Binding::Uniform, &gpu.cull_params[1]),
         (11, Binding::ReadOnly, &gpu.instances[1]),
@@ -335,15 +359,18 @@ pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<P
         (14, Binding::ReadWrite, &gpu.draws[1]),
         (15, Binding::ReadWrite, &gpu.visible[1]),
     ];
-    let grass: [(u32, Binding, &Buffer); 6] = [
-        (2, Binding::ReadOnly, &gpu.chunks),
+    let grass: [(u32, Binding, &Buffer); 9] = [
+        (2, Binding::ReadOnly, &gpu.chunks[2]),
         (8, Binding::ReadWrite, &gpu.stats),
         (20, Binding::Uniform, &gpu.cull_params[2]),
         (21, Binding::ReadOnly, &gpu.instances[2]),
         (22, Binding::ReadWrite, &gpu.draws[2]),
         (23, Binding::ReadWrite, &gpu.visible[2]),
+        (24, Binding::ReadOnly, &gpu.ranges[2]),
+        (25, Binding::ReadWrite, &gpu.grass_chunk_list),
+        (26, Binding::ReadWrite, &gpu.grass_dispatch),
     ];
-    let specs: [&[(u32, Binding, &Buffer)]; 3] = [&tree, &rock, &grass];
+    let specs: [&[(u32, Binding, &Buffer)]; 4] = [&tree, &rock, &grass, &grass[..8]];
     let layouts = specs.map(|spec| {
         let entries: Vec<_> = spec.iter().map(|(binding, kind, _)| layout_entry(*binding, *kind)).collect();
         BindGroupLayoutDescriptor::new("veg_cull_layout", &entries)
@@ -353,15 +380,20 @@ pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<P
         device.create_bind_group("veg_cull_group", &cache.get_bind_group_layout(&layouts[index]), &entries)
     });
     let ids = std::array::from_fn(|kind| {
-        std::array::from_fn(|step| {
-            cache.queue_compute_pipeline(ComputePipelineDescriptor {
-                label: Some(CULL_ENTRIES[kind][step].into()),
-                layout: vec![layouts[kind].clone()],
-                shader: CULL_SHADER,
-                entry_point: Some(CULL_ENTRIES[kind][step].into()),
-                ..default()
+        CULL_ENTRIES[kind]
+            .iter()
+            .map(|entry| {
+                [false, true].map(|stats| {
+                    cache.queue_compute_pipeline(ComputePipelineDescriptor {
+                        label: Some((*entry).into()),
+                        layout: vec![layouts[if *entry == GRASS_INDIRECT_ENTRY { GRASS_INDIRECT_GROUP } else { kind }].clone()],
+                        shader: if stats { CULL_STATS_SHADER } else { CULL_SHADER },
+                        entry_point: Some((*entry).into()),
+                        ..default()
+                    })
+                })
             })
-        })
+            .collect()
     });
     let staging = device.create_buffer(&BufferDescriptor { label: Some("veg_stats_staging"), size: STATS_BYTES, usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST, mapped_at_creation: false });
     commands.insert_resource(StatsStaging { buffer: staging, phase: Arc::new(AtomicU8::new(STAGING_IDLE)) });
@@ -457,41 +489,65 @@ pub fn run_cull(mut ctx: RenderContext, gpu: Option<Res<VegGpu>>, pipelines: Opt
         return;
     }
     witness.frame_seq.fetch_add(1, Ordering::SeqCst);
-    let compute: Vec<_> = pipelines.ids.iter().flatten().filter_map(|id| cache.get_compute_pipeline(*id)).collect();
-    if compute.len() != 9 {
-        return;
-    }
+    let stats = witness.readback.load(Ordering::SeqCst);
+    let variant = usize::from(stats);
+    let Some(compute) = pipelines.ids.each_ref().map(|steps| steps.iter().map(|ids| cache.get_compute_pipeline(ids[variant])).collect::<Option<Vec<_>>>()).into_iter().collect::<Option<Vec<_>>>() else { return };
     let encoder = ctx.command_encoder();
-    encoder.clear_buffer(&gpu.stats, 0, None);
+    if stats {
+        encoder.clear_buffer(&gpu.stats, 0, None);
+    }
     {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("veg_cull"), timestamp_writes: None });
         for kind in VegKind::ALL {
+            let steps = &compute[kind.index()];
             let slots = groups_for(config.slot_count(kind));
             let instances = groups_for(gpu.instance_counts[kind.index()]);
             pass.set_bind_group(0, &pipelines.groups[kind.index()], &[]);
-            pass.set_pipeline(compute[kind.index() * 3]);
+            pass.set_pipeline(steps[0]);
             pass.dispatch_workgroups(slots, 1, 1);
-            if instances > 0 {
-                pass.set_pipeline(compute[kind.index() * 3 + 1]);
+            if kind == VegKind::Grass {
+                pass.set_pipeline(steps[1]);
+                pass.dispatch_workgroups(groups_for(config.chunk_slots[kind.index()]), 1, 1);
+                if instances > 0 {
+                    pass.set_bind_group(0, &pipelines.groups[GRASS_INDIRECT_GROUP], &[]);
+                    pass.set_pipeline(steps[2]);
+                    pass.dispatch_workgroups_indirect(&gpu.grass_dispatch, 0);
+                    pass.set_bind_group(0, &pipelines.groups[kind.index()], &[]);
+                }
+            } else if instances > 0 {
+                pass.set_pipeline(steps[1]);
                 pass.dispatch_workgroups(instances, 1, 1);
             }
-            pass.set_pipeline(compute[kind.index() * 3 + 2]);
+            pass.set_pipeline(steps[steps.len() - 1]);
             pass.dispatch_workgroups(slots, 1, 1);
         }
     }
     witness.dispatches.fetch_add(1, Ordering::SeqCst);
-    if let Some(draws) = draws_staging.as_deref() {
-        if draws.phase.compare_exchange(STAGING_IDLE, STAGING_COPIED, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
-            draws.copied.store(witness.frame_seq.load(Ordering::SeqCst), Ordering::SeqCst);
-            for kind in VegKind::ALL {
-                encoder.copy_buffer_to_buffer(&gpu.draws[kind.index()], 0, &draws.buffers[kind.index()], 0, draws.sizes[kind.index()]);
-            }
+    if let Some(draws) = draws_staging.as_deref()
+        && witness.draws_readback.load(Ordering::SeqCst)
+        && draws.phase.compare_exchange(STAGING_IDLE, STAGING_COPIED, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    {
+        draws.copied.store(witness.frame_seq.load(Ordering::SeqCst), Ordering::SeqCst);
+        for kind in VegKind::ALL {
+            encoder.copy_buffer_to_buffer(&gpu.draws[kind.index()], 0, &draws.buffers[kind.index()], 0, draws.sizes[kind.index()]);
         }
     }
     if let Some(staging) = staging
-        && witness.readback.load(Ordering::SeqCst)
+        && stats
         && staging.phase.compare_exchange(STAGING_IDLE, STAGING_COPIED, Ordering::SeqCst, Ordering::SeqCst).is_ok()
     {
         encoder.copy_buffer_to_buffer(&gpu.stats, 0, &staging.buffer, 0, STATS_BYTES);
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn follow_inspector(witness: Res<VegWitness>, mut frames: Local<u32>) {
+    *frames = frames.wrapping_add(1);
+    if *frames % 30 != 1 {
+        return;
+    }
+    let Some(window) = web_sys::window() else { return };
+    let flag = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("__BEVY_INSPECTOR_ENABLED")).ok().and_then(|value| value.as_bool()).unwrap_or(false);
+    let query = window.location().search().is_ok_and(|search| search.contains("inspector="));
+    witness.draws_readback.store(flag || query, Ordering::SeqCst);
 }

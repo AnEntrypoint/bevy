@@ -146,7 +146,7 @@ impl Plugin for TreesRenderPlugin {
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .insert_resource(witness)
-            .add_systems(Render, (gpu::create_tree_gpu, gpu::write_impostor_params).chain().in_set(RenderSystems::PrepareResources))
+            .add_systems(Render, (gpu::create_tree_gpu, gpu::upload_tree_layers, gpu::write_impostor_params).chain().in_set(RenderSystems::PrepareResources))
             .add_systems(RenderGraph, gpu::run_atlas_bake.before(camera_driver));
     }
 }
