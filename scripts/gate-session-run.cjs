@@ -30,13 +30,13 @@ function exec(s, code, timeoutMs) {
 function readJsonVia(s, prepareCode, label) {
   let len = 'RESULT_TIMEOUT';
   for (let attempt = 0; attempt < 3 && !/^\d+$/.test(len); attempt++) len = exec(s, prepareCode, 240000);
-  if (!/^\d+$/.test(len)) return { error: 'no RESULT line for ' + label + ' after 3 attempts (exec output cap or page evaluate failed)', raw: String(lastRaw).slice(-200) };
+  if (!/^\d+$/.test(len)) return { error: 'no RESULT line for ' + label + ' after 3 attempts (exec output cap or page evaluate failed)', raw: String(lastRaw).split('\n').slice(0, 4).join(' | ').slice(0, 400) };
   const total = Number(len);
   let enc = '';
   for (let at = 0; at < total; at += 1200) {
     let piece = 'RESULT_TIMEOUT';
-    for (let attempt = 0; attempt < 3 && piece === 'RESULT_TIMEOUT'; attempt++) piece = exec(s, 'return "RESULT " + window.__chunkEnc.slice(' + at + ', ' + (at + 1200) + ');', 120000);
-    if (piece === 'RESULT_TIMEOUT') return { error: 'chunk at ' + at + ' of ' + label + ' got no RESULT line', raw: String(lastRaw).slice(-200) };
+    for (let attempt = 0; attempt < 3 && piece === 'RESULT_TIMEOUT'; attempt++) piece = exec(s, 'return "RESULT " + await state.page.evaluate((r) => window.__chunkEnc.slice(r[0], r[1]), [' + at + ', ' + (at + 1200) + ']);', 120000);
+    if (piece === 'RESULT_TIMEOUT') return { error: 'chunk at ' + at + ' of ' + label + ' got no RESULT line', raw: String(lastRaw).split('\n').slice(0, 4).join(' | ').slice(0, 400) };
     enc += piece;
   }
   if (enc.length !== total) return { error: 'chunked length ' + enc.length + ' differs from ' + total + ' for ' + label };

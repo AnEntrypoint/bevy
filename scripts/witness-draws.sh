@@ -5,6 +5,7 @@ out=/workspace/tmp/bevy/next/witness-draws
 rm -rf "$out"
 mkdir -p "$out"
 touch "$out/.start"
+node scripts/check-inspector-reader.cjs > "$out/reader-check.txt" 2>&1 || { echo "READER_CHECK failed before capture: see reader-check.txt" > "$out/summary.txt"; exit 1; }
 INSPECTOR_SHOT="$out/inspector-performance.png" FAST_POSES_NVIDIA=flight FAST_POSES_AMD= FAST_QUERY='&inspector=1&atlas=1' FAST_OUT="$out" FLIGHT_SECONDS=60 timeout 900 bash scripts/planet-capture-fast.sh draws > "$out/run.txt" 2>&1
 capture=$?
 : > "$out/window.log"
