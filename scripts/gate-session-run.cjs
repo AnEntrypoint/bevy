@@ -156,7 +156,10 @@ return 'RESULT started';
     const r = exec(s, poll("() => document.getElementById('app-status')?.dataset.appReady === 'true'", 'APP'));
     if (r.includes('APP_READY')) break;
   }
-  for (let fit = 0; fit < 6 && live(); fit++) {
+  if (process.env.STABLE_SHOT === '1') {
+    exec(s, "await state.page.setViewportSize({ width: 960, height: 1000 }); return 'RESULT pinned';");
+    exec(s, "await new Promise(r => setTimeout(r, 1500)); return 'RESULT settled';");
+  } else for (let fit = 0; fit < 6 && live(); fit++) {
     const cur = exec(s, `const d = await state.page.evaluate(() => { const c = document.querySelector('canvas'); if (!c) return null; const b = c.getBoundingClientRect(); return { w: b.width, h: b.height, vh: window.innerHeight }; }); return 'RESULT ' + JSON.stringify(d);`);
     const d = cur.startsWith('{') ? JSON.parse(cur) : null;
     if (!d || Math.abs(d.h - 540) < 1) break;

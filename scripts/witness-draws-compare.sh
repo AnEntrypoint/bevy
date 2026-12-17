@@ -81,16 +81,10 @@ for pose in poses:
         print(f"IMAGE-POSE {pose} INVALID-CAPTURE")
         verdicts.append("INVALID-CAPTURE")
         continue
-    bh, bw = base_img.shape[0], base_img.shape[1]
-    nh, nw = new_img.shape[0], new_img.shape[1]
-    if abs(bh - nh) <= 1 and abs(bw - nw) <= 1 and (bh, bw) != (nh, nw):
-        print(f"IMAGE-ALIGNED {pose} {base_arm}={bw}x{bh} new={nw}x{nh}; compared the {min(bw, nw)}x{min(bh, nh)} overlap aligned on the bottom edge")
-        base_img = base_img[bh - min(bh, nh):, :min(bw, nw)]
-        new_img = new_img[nh - min(bh, nh):, :min(bw, nw)]
     if base_img.shape != new_img.shape:
-        print(f"IMAGE-SIZE-MISMATCH {pose} {base_arm}={base_img.shape[1]}x{base_img.shape[0]} new={new_img.shape[1]}x{new_img.shape[0]}")
-        print(f"IMAGE-POSE {pose} SIZE-MISMATCH")
-        verdicts.append("SIZE-MISMATCH")
+        print(f"HARNESS-ERROR size-mismatch {pose} {base_arm}={base_img.shape[1]}x{base_img.shape[0]} new={new_img.shape[1]}x{new_img.shape[0]}")
+        print(f"IMAGE-POSE {pose} HARNESS-ERROR")
+        verdicts.append("HARNESS-ERROR")
         continue
     d = np.abs(base_img - new_img).max(axis=2)
     changed, over8, mx = int((d > 0).sum()), int((d > 8).sum()), int(d.max())
@@ -100,4 +94,5 @@ for pose in poses:
     verdicts.append(verdict)
 print("IMAGE-RESULT " + ("pass" if all(v == "pass" for v in verdicts) else "FAIL " + ",".join(verdicts)))
 PY
+grep -q "^HARNESS-ERROR" "$out/summary.txt" && exit 2
 grep -q "^IMAGE-RESULT pass" "$out/summary.txt" && [ "$ready" -eq 0 ]
