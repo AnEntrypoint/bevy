@@ -1,0 +1,383 @@
+import glob, json, os, shutil, subprocess, time
+
+ARMS = dict(json.loads('__ARMS__'))
+BASE = list(ARMS.values())[0] if ARMS else None
+NEW = list(ARMS.values())[-1] if ARMS else None
+TESTS = json.loads('__TESTS__')
+REPEATS = int("__REPEATS__")
+REQUIRE_GPU = "__REQUIRE_GPU__" == "1"
+NVIDIA_URLS = ("https://us.download.nvidia.com/tesla/%s/NVIDIA-Linux-x86_64-%s.run", "https://download.nvidia.com/XFree86/Linux-x86_64/%s/NVIDIA-Linux-x86_64-%s.run")
+REPO = "https://github.com/AnEntrypoint/bevy"
+WORK = os.environ.get("BEVY_BENCH_WORK", "/tmp/bevy-bench")
+OUT = os.environ.get("BEVY_BENCH_OUT", "/kaggle/working")
+RUN_LIMIT_S = 1800
+BENCH_ARGS = json.loads('__BENCH_ARGS__')
+BENCH_ICD = "/tmp/bench_vk_icd.json"
+NVIDIA_ICD = "/etc/vulkan/icd.d/nvidia_icd.json"
+SESSION_LIMIT_S = 11 * 3600
+LAVAPIPE_ICD = "/usr/share/vulkan/icd.d/lvp_icd.json"
+SPIKE_MS = (16.7, 33.3, 50.0)
+TAIL = 3000
+STARTED = time.time()
+ENV = dict(os.environ, CARGO_HOME="/tmp/cargo", RUSTUP_HOME="/tmp/rustup", CARGO_TARGET_DIR=WORK + "/target", CARGO_TERM_COLOR="never",
+           DEBIAN_FRONTEND="noninteractive", XDG_RUNTIME_DIR="/tmp", MESA_SHADER_CACHE_DISABLE="true", RUST_BACKTRACE="1")
+ENV["PATH"] = "/tmp/cargo/bin:" + ENV["PATH"]
+
+SHORT = "__SHORT__" == "1"
+LENGTHS = [] if not SHORT else [
+    ("const LEG_FRAMES: usize = 600;", "const LEG_FRAMES: usize = 200;"),
+    ("const LANDED_HOLD_FRAMES: usize = 300;", "const LANDED_HOLD_FRAMES: usize = 100;"),
+    ("const GROUND_FRAMES: usize = 4800;", "const GROUND_FRAMES: usize = 1200;"),
+    ("const SETTLE_LIMIT: usize = 4000;", "const SETTLE_LIMIT: usize = 900;"),
+    ("const REFERENCE_FRAMES: usize = 300;", "const REFERENCE_FRAMES: usize = 60;"),
+]
+ICD_PATCH = ('const LAVAPIPE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";', 'const LAVAPIPE_ICD: &str = "%s";' % BENCH_ICD)
+
+PATCHES = LENGTHS + [
+    ('            "frames": self.frames.len(), "settleFrames": self.settle_frames,\n',
+     '            "frames": self.frames.len(), "settleFrames": self.settle_frames, "mainFrames": self.main_ms(), "cpuFrames": self.cpu_ms(), "renderFrames": render.clone(), "idleFrames": self.idle_ms.clone(), "spawnedFrames": self.frames.iter().map(|frame| frame.spawned_patches).collect::<Vec<_>>(), "vegQueuedFrames": self.frames.iter().map(|frame| frame.veg_queued).collect::<Vec<_>>(),\n'),
+    ('        let start = self.pose(ScriptedPath::Flight, 0);\n        self.settle(&start, lengths.settle_frames);\n',
+     '        let start = self.pose(ScriptedPath::Flight, 0);\n        let cold_wall = std::time::Instant::now();\n        let cold_cpu = thread_cpu_ms();\n        let mut cold_last: std::collections::BTreeMap<&\'static str, usize> = std::collections::BTreeMap::new();\n        let mut cold_streak = 0;\n        let cold_frames = (1..=lengths.settle_frames).find(|frame| {\n            self.step(&start);\n            let reasons = crate::planet_scene::unsettled(self.app.world());\n            for reason in &reasons {\n                cold_last.insert(*reason, *frame);\n            }\n            cold_streak = if reasons.is_empty() { cold_streak + 1 } else { 0 };\n            cold_streak == SETTLED_STREAK\n        });\n        eprintln!("STARTUP {}", json!({ "coldLastUnsettled": cold_last, "coldSettleFrames": cold_frames, "coldSettleWallMs": cold_wall.elapsed().as_secs_f64() * 1e3, "coldSettleCpuMs": thread_cpu_ms().zip(cold_cpu).map(|(end, start)| end - start) }));\n'),
+    ('    let watch = Watch::start(bench_host::SAMPLE_INTERVAL);\n    let mut bench = Bench::new();\n',
+     '    let watch = Watch::start(bench_host::SAMPLE_INTERVAL);\n    let build_wall = std::time::Instant::now();\n    let mut bench = Bench::new();\n    eprintln!("APPBUILD {}", json!({ "appBuildMs": build_wall.elapsed().as_secs_f64() * 1e3 }));\n'),
+]
+
+
+def log(message):
+    print("[%7.1fs] %s" % (time.time() - STARTED, message), flush=True)
+
+
+def sh(command, cwd=None, timeout=None):
+    began = time.time()
+    done = subprocess.run(command, shell=True, cwd=cwd, env=ENV, capture_output=True, text=True, timeout=timeout)
+    if done.returncode != 0:
+        raise RuntimeError("%s exited %d: %s %s" % (command, done.returncode, done.stdout[-TAIL:], done.stderr[-TAIL:]))
+    return done.stdout.strip(), round(time.time() - began, 1)
+
+
+def save(name, value):
+    os.makedirs(OUT, exist_ok=True)
+    with open(os.path.join(OUT, name), "w") as handle:
+        if isinstance(value, str):
+            handle.write(value)
+        else:
+            json.dump(value, handle)
+
+
+def setup(results):
+    sh("(apt-get update -qq || true) && apt-get install -y -qq mesa-vulkan-drivers libvulkan1 vulkan-tools libasound2-dev libudev-dev pkg-config git curl", timeout=1800)
+    if not os.path.exists(LAVAPIPE_ICD):
+        found = sorted(glob.glob("/usr/share/vulkan/icd.d/lvp_icd*.json"))
+        if not found:
+            raise RuntimeError("no lavapipe ICD after installing mesa-vulkan-drivers")
+        os.symlink(found[0], LAVAPIPE_ICD)
+    results["device"] = choose_device(results)
+    ENV["VK_ICD_FILENAMES"] = BENCH_ICD
+    summary, _ = sh("vulkaninfo --summary 2>&1 | grep -E 'deviceName|driverName|driverInfo|apiVersion' || true")
+    results["vulkan"] = summary
+    _, results["rustupS"] = sh("curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable --no-modify-path", timeout=1800)
+    results["rustc"], _ = sh("rustc --version")
+    shutil.rmtree(WORK, ignore_errors=True)
+    os.makedirs(WORK + "/bin")
+    sh("git clone -q %s %s/repo" % (REPO, WORK), timeout=1800)
+    checkouts = dict(ARMS)
+    if TESTS:
+        checkouts["tests"] = TESTS["commit"]
+    for arm, commit in checkouts.items():
+        sh("git -C %s/repo worktree add -q -f %s/%s %s" % (WORK, WORK, arm, commit))
+        full, _ = sh("git -C %s/%s rev-parse HEAD" % (WORK, arm))
+        results["commits"][arm] = full
+        if arm != "tests":
+            patch(os.path.join(WORK, arm, "src/bench_planet.rs"), PATCHES)
+        patch(os.path.join(WORK, arm, "src/offscreen.rs"), [ICD_PATCH])
+
+
+def vulkan_device(icd):
+    done = subprocess.run("VK_ICD_FILENAMES=%s vulkaninfo --summary 2>&1 | grep -E 'deviceName|ERROR|error' | head -8 || true" % icd, shell=True, env=ENV, capture_output=True, text=True, timeout=120)
+    return done.stdout.strip()
+
+
+def install_nvidia_userspace(driver, results):
+    for url in NVIDIA_URLS:
+        fetched = subprocess.run("curl -sfL -o /tmp/nvidia.run %s" % (url % (driver, driver)), shell=True, capture_output=True, text=True, timeout=1800)
+        if fetched.returncode == 0:
+            break
+    else:
+        return "the NVIDIA %s package could not be downloaded" % driver
+    installed = subprocess.run("sh /tmp/nvidia.run --no-kernel-module --no-x-check --no-nouveau-check --silent --install-libglvnd --no-questions --accept-license --no-backup --no-systemd --no-check-for-alternate-installs --skip-depmod", shell=True, env=ENV, capture_output=True, text=True, timeout=2400)
+    results["nvidiaInstaller"] = installed.returncode
+    if installed.returncode != 0:
+        return "the NVIDIA %s installer exited %d: %s" % (driver, installed.returncode, (installed.stdout + installed.stderr)[-400:])
+    subprocess.run("ldconfig", shell=True, capture_output=True)
+    return None
+
+
+def nvidia_icd(results):
+    smi = subprocess.run("nvidia-smi --query-gpu=name,driver_version --format=csv,noheader", shell=True, capture_output=True, text=True)
+    results["gpu"] = (smi.stdout.strip() or "none")
+    if smi.returncode != 0 or not smi.stdout.strip():
+        return "no NVIDIA GPU in this session"
+    driver = smi.stdout.strip().splitlines()[0].split(",")[-1].strip()
+    refused = install_nvidia_userspace(driver, results)
+    if refused:
+        return refused
+    results["deviceNodes"] = sorted(name for name in os.listdir("/dev") if name.startswith("nvidia"))
+    results["driverCapabilities"] = os.environ.get("NVIDIA_DRIVER_CAPABILITIES")
+    found = vulkan_device(NVIDIA_ICD)
+    results["nvidiaVulkan"] = found
+    if "NVIDIA" in found or "Tesla" in found:
+        return None
+    return "the NVIDIA Vulkan driver did not load (driver %s): %s" % (driver, found[-300:])
+
+
+def choose_device(results):
+    refusal = nvidia_icd(results)
+    if os.path.lexists(BENCH_ICD):
+        os.remove(BENCH_ICD)
+    if refusal is None:
+        os.symlink(NVIDIA_ICD, BENCH_ICD)
+        return "nvidia"
+    results["gpuRefusal"] = refusal
+    if REQUIRE_GPU:
+        raise RuntimeError("GPU required: " + refusal + " " + json.dumps({key: results.get(key) for key in ("gpu", "nvidiaVulkan", "nvidiaInstaller", "deviceNodes", "driverCapabilities")}))
+    os.symlink(LAVAPIPE_ICD, BENCH_ICD)
+    return "lavapipe"
+
+
+def patch(path, patches):
+    with open(path) as handle:
+        source = handle.read()
+    for old, new in patches:
+        if source.count(old) != 1:
+            raise RuntimeError("%s: patch anchor found %d times: %s" % (path, source.count(old), old[:80]))
+        source = source.replace(old, new)
+    with open(path, "w") as handle:
+        handle.write(source)
+
+
+def build(arm, results):
+    directory = os.path.join(WORK, arm)
+    log("build %s" % arm)
+    try:
+        _, seconds = sh("cargo build --release --locked --bin bevy-jayzee", cwd=directory, timeout=4 * 3600)
+        locked = True
+    except RuntimeError as error:
+        log("locked build of %s failed, retrying unlocked: %s" % (arm, str(error)[-600:]))
+        _, seconds = sh("cargo build --release --bin bevy-jayzee", cwd=directory, timeout=4 * 3600)
+        locked = False
+    shutil.copy(os.path.join(WORK, "target/release/bevy-jayzee"), os.path.join(WORK, "bin", arm))
+    results["builds"][arm] = {"seconds": seconds, "locked": locked}
+    log("built %s in %.0f s" % (arm, seconds))
+
+
+def run_tests(results):
+    directory = os.path.join(WORK, "tests")
+    log("build tests at %s" % results["commits"]["tests"])
+    began = time.time()
+    built = subprocess.run("cargo test --no-run -p bevy-jayzee --bin bevy-jayzee", shell=True, cwd=directory, env=ENV, capture_output=True, text=True, timeout=4 * 3600)
+    results["tests"] = {"commit": results["commits"]["tests"], "filter": TESTS["filter"], "buildS": round(time.time() - began, 1), "buildExit": built.returncode, "devices": {}}
+    if built.returncode != 0:
+        results["tests"]["buildTail"] = built.stderr[-TAIL:]
+        return
+    devices = [("nvidia", NVIDIA_ICD)] if results.get("device") == "nvidia" else []
+    devices.append(("lavapipe", LAVAPIPE_ICD))
+    for name, icd in devices:
+        if os.path.lexists(BENCH_ICD):
+            os.remove(BENCH_ICD)
+        os.symlink(icd, BENCH_ICD)
+        began = time.time()
+        done = subprocess.run("cargo test -p bevy-jayzee --bin bevy-jayzee %s" % TESTS["filter"], shell=True, cwd=directory, env=ENV, capture_output=True, text=True, timeout=3 * 3600)
+        text = done.stdout + done.stderr
+        lines = [line for line in text.splitlines() if line.startswith("test ") and (line.endswith(" ok") or line.endswith("FAILED") or line.endswith("ignored"))]
+        summary = [line for line in text.splitlines() if line.startswith("test result:")]
+        failures = [block[:1500] for block in text.split("---- ")[1:]]
+        results["tests"]["devices"][name] = {"exit": done.returncode, "seconds": round(time.time() - began, 1), "result": summary[-1] if summary else None,
+                                             "failed": [line[5:].split(" ... ")[0] for line in lines if line.endswith("FAILED")], "passed": sum(1 for line in lines if line.endswith(" ok")), "failureText": failures}
+        log("TESTS %s %s" % (name, summary[-1] if summary else text[-400:]))
+        save("results.json", results)
+    if results.get("device") == "nvidia":
+        os.remove(BENCH_ICD)
+        os.symlink(NVIDIA_ICD, BENCH_ICD)
+
+
+def pick(sorted_values, q):
+    return sorted_values[int(round((len(sorted_values) - 1) * q))]
+
+
+def spread(values):
+    ordered = sorted(values)
+    return {"p50": pick(ordered, 0.5), "p95": pick(ordered, 0.95), "p99": pick(ordered, 0.99), "max": ordered[-1], "mean": sum(ordered) / len(ordered)}
+
+
+def tagged(stderr, tag):
+    lines = [line[len(tag) + 1:] for line in stderr.splitlines() if line.startswith(tag + " ")]
+    return json.loads(lines[-1]) if lines else None
+
+
+def digest(report):
+    out = {"verdict": report.get("verdict"), "mainThreadBuilds": report.get("mainThreadBuilds"), "maxPatchesPerFrame": report.get("maxPatchesPerFrame"),
+           "referenceMedianMs": report.get("referenceMedianMs"), "budgetSwing": report.get("budgetSwing"), "threads": report.get("threads"), "idleBefore": report.get("idleBefore")}
+    for path in ("flight", "ground"):
+        run = report.get(path)
+        if not run:
+            continue
+        cpu = run.pop("cpuFrames")
+        main = run.pop("mainFrames")
+        render = run.pop("renderFrames")
+        idle = run.pop("idleFrames")
+        spawned = run.pop("spawnedFrames")
+        veg = run.pop("vegQueuedFrames")
+        run.pop("overTwiceIdleFrames", None)
+        out[path] = {"frames": len(cpu), "cpu": spread(cpu), "main": spread(main), "render": spread(render), "idleCpu": spread(idle),
+                     "overTwiceIdle": run.get("overTwiceIdle"), "twiceIdleP99Ms": run.get("twiceIdleP99Ms"),
+                     "over": {str(ms): sum(1 for value in cpu if value > ms) for ms in SPIKE_MS},
+                     "spawnFrames": sum(1 for value in spawned if value > 0), "vegQueuedFrames": sum(1 for value in veg if value > 0),
+                     "settleFrames": run.get("settleFrames"), "idleSettleFrames": run.get("idle", {}).get("settleFrames"),
+                     "sectionMeanMs": run.get("sectionMeanMs"), "overTwiceIdleSectionMeanMs": run.get("overTwiceIdleSectionMeanMs"),
+                     "rawCpu": cpu}
+    return out
+
+
+def bench(arm, repeat):
+    began = time.time()
+    entry = {"arm": arm, "repeat": repeat, "startedAtS": round(began - STARTED, 1)}
+    try:
+        done = subprocess.run([os.path.join(WORK, "bin", arm)] + BENCH_ARGS, cwd=os.path.join(WORK, arm), env=ENV, capture_output=True, text=True, timeout=RUN_LIMIT_S)
+        entry["exit"] = done.returncode
+        lines = [line for line in done.stdout.splitlines() if line.startswith('{"') and '"bench-planet"' in line]
+        if lines:
+            entry.update(digest(json.loads(lines[-1])))
+        else:
+            entry["error"] = "no bench-planet JSON"
+        entry["startup"] = tagged(done.stderr, "STARTUP")
+        entry["appBuild"] = tagged(done.stderr, "APPBUILD")
+        entry["stderrTail"] = done.stderr[-1200:]
+    except subprocess.TimeoutExpired:
+        entry["error"] = "timeout after %d s" % RUN_LIMIT_S
+    entry["wallS"] = round(time.time() - began, 1)
+    return entry
+
+
+def median(values):
+    values = sorted(value for value in values if value is not None)
+    return values[len(values) // 2] if values else None
+
+
+def summarise(runs):
+    rows = []
+    for arm in ARMS:
+        mine = [run for run in runs if run["arm"] == arm and not run.get("error")]
+        for path in ("flight", "ground"):
+            got = [run[path] for run in mine if path in run]
+            if not got:
+                continue
+            row = {"arm": arm, "path": path, "repeats": len(got)}
+            for clock in ("cpu", "main"):
+                for stat in ("p50", "p95", "p99", "max", "mean"):
+                    row[clock + stat.capitalize()] = median([run[clock][stat] for run in got])
+                    row[clock + stat.capitalize() + "Range"] = [min(run[clock][stat] for run in got), max(run[clock][stat] for run in got)]
+            row["renderP99"] = median([run["render"]["p99"] for run in got])
+            row["idleCpuP99"] = median([run["idleCpu"]["p99"] for run in got])
+            row["overTwiceIdle"] = median([run["overTwiceIdle"] for run in got])
+            row["overTwiceIdleEach"] = [run["overTwiceIdle"] for run in got]
+            for ms in SPIKE_MS:
+                row["over" + str(ms)] = median([run["over"][str(ms)] for run in got])
+            row["spawnFrames"] = median([run["spawnFrames"] for run in got])
+            row["settleFrames"] = median([run["settleFrames"] for run in got])
+            rows.append(row)
+        startup = [run for run in mine if run.get("startup")]
+        if startup:
+            rows.append({"arm": arm, "path": "startup", "repeats": len(startup),
+                         "appBuildMs": median([run["appBuild"]["appBuildMs"] for run in startup if run.get("appBuild")]),
+                         "coldSettleFrames": median([run["startup"]["coldSettleFrames"] for run in startup]),
+                         "coldSettleWallMs": median([run["startup"]["coldSettleWallMs"] for run in startup]),
+                         "coldSettleWallMsRange": [min(run["startup"]["coldSettleWallMs"] for run in startup), max(run["startup"]["coldSettleWallMs"] for run in startup)],
+                         "coldSettleCpuMs": median([run["startup"]["coldSettleCpuMs"] for run in startup]),
+                         "runWallS": median([run["wallS"] for run in startup])})
+    return rows
+
+
+def fmt(value, digits=2):
+    if value is None:
+        return "-"
+    if isinstance(value, float):
+        return ("%." + str(digits) + "f") % value
+    return str(value)
+
+
+def table(rows, results):
+    lines = ["arms: " + ", ".join("%s=%s" % (name, commit[:7]) for name, commit in ARMS.items()),
+             "machine: %s, %s CPUs; %s; bench device: %s (%s); gpu: %s %s" % (results["cpuModel"], results["nproc"], results.get("rustc"), results.get("device"), results.get("vulkan", "").replace("\n", " "), results.get("gpu"), results.get("gpuRefusal") or ""),
+             "lengths: %s; args %s" % ("; ".join(results.get("lengths", [])), " ".join(results.get("benchArgs", []))),
+             "commits: %s; builds %s" % (json.dumps(results["commits"]), json.dumps(results["builds"])), "",
+             "| arm | path | n | cpu p50 | cpu p95 | cpu p99 | cpu max | main p50 | main p99 | over 2x idle | >16.7 | >33.3 | >50 | spawn frames | settle frames |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for row in rows:
+        if row["path"] == "startup":
+            continue
+        lines.append("| %s | %s | %d | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            row["arm"], row["path"], row["repeats"], fmt(row["cpuP50"]), fmt(row["cpuP95"]), fmt(row["cpuP99"]), fmt(row["cpuMax"]),
+            fmt(row["mainP50"]), fmt(row["mainP99"]), fmt(row["overTwiceIdle"]), fmt(row["over16.7"]), fmt(row["over33.3"]), fmt(row["over50.0"]),
+            fmt(row["spawnFrames"]), fmt(row["settleFrames"])))
+    lines += ["", "| arm | n | app build ms | cold settle frames | cold settle wall ms | cold settle main CPU ms | run wall s |", "|---|---|---|---|---|---|---|"]
+    for row in rows:
+        if row["path"] == "startup":
+            lines.append("| %s | %d | %s | %s | %s | %s | %s |" % (row["arm"], row["repeats"], fmt(row["appBuildMs"], 0), fmt(row["coldSettleFrames"]),
+                                                                fmt(row["coldSettleWallMs"], 0), fmt(row["coldSettleCpuMs"], 0), fmt(row["runWallS"], 0)))
+    tests = results.get("tests")
+    if tests:
+        lines += ["", "tests %s at %s (build %s s, exit %s)" % (tests["filter"], tests["commit"], tests["buildS"], tests["buildExit"])]
+        for name, device in tests["devices"].items():
+            lines.append("- %s: %s; failed: %s" % (name, device["result"], ", ".join(device["failed"]) or "none"))
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    cpu = next((line.split(":", 1)[1].strip() for line in open("/proc/cpuinfo") if line.startswith("model name")), "unknown")
+    results = {"startedAtEpochS": STARTED, "base": BASE, "new": NEW, "repeats": REPEATS, "cpuModel": cpu, "nproc": os.cpu_count(), "commits": {}, "builds": {}, "runs": [], "order": [], "lengths": [new for _, new in LENGTHS], "benchArgs": BENCH_ARGS}
+    try:
+        setup(results)
+        log("setup done: %s" % json.dumps({key: results.get(key) for key in ("rustc", "vulkan", "gpu", "device", "gpuRefusal", "nvidiaVulkan", "commits")}))
+        if TESTS:
+            run_tests(results)
+            save("results.json", results)
+        for arm in reversed(list(ARMS)):
+            build(arm, results)
+            save("results.json", results)
+        last = 0.0
+        for repeat in range(REPEATS):
+            order = list(ARMS) if repeat % 2 == 0 else list(reversed(list(ARMS)))
+            for arm in order:
+                if time.time() - STARTED + 1.5 * last > SESSION_LIMIT_S:
+                    results["stoppedEarly"] = "session limit before repeat %d %s" % (repeat, arm)
+                    break
+                entry = bench(arm, repeat)
+                last = entry["wallS"]
+                results["order"].append(arm)
+                results["runs"].append(entry)
+                brief = {key: entry.get(key) for key in ("arm", "repeat", "wallS", "exit", "error", "startup", "appBuild")}
+                for path in ("flight", "ground"):
+                    if path in entry:
+                        brief[path] = {"cpu": entry[path]["cpu"], "overTwiceIdle": entry[path]["overTwiceIdle"], "over": entry[path]["over"]}
+                log("RUN " + json.dumps(brief))
+                save("results.json", results)
+            if results.get("stoppedEarly"):
+                break
+    except Exception as error:
+        results["error"] = str(error)[-TAIL:]
+        log("ERROR " + results["error"])
+    results["totalS"] = round(time.time() - STARTED, 1)
+    rows = summarise(results["runs"])
+    compact = {key: results[key] for key in ("base", "new", "commits", "builds", "tests", "cpuModel", "nproc", "rustc", "vulkan", "gpu", "device", "gpuRefusal", "lengths", "benchArgs", "order", "totalS", "stoppedEarly") if key in results}
+    compact["error"] = results.get("error")
+    compact["rows"] = rows
+    save("summary.json", compact)
+    save("results.json", results)
+    if "rustc" in results:
+        text = table(rows, results)
+        save("summary.md", text)
+        print(text, flush=True)
+    log("DONE")
+
+
+main()
