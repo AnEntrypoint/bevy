@@ -45,11 +45,9 @@ rm -rf "$gate/chrome-profile/Default/DawnWebGPUCache" "$gate/chrome-profile/GPUP
 capture "$root/cold" cold
 cold_capture=$?
 collect "$root/cold"
-stop_browser
 capture "$root/warm" warm
 warm_capture=$?
 collect "$root/warm"
-stop_browser
 mkdir -p "$root/profile"
 timeout 600 env FAST_OUT="$root/profile" FAST_POSES_NVIDIA=flight FAST_POSES_AMD= FAST_QUERY='&inspector=1&atlas=1' FAST_PROFILE=only bash scripts/planet-capture-fast.sh profile > "$root/profile/run.txt" 2>&1
 echo "profile rc=$?" >> "$root/summary.txt"

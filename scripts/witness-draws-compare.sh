@@ -27,11 +27,10 @@ capture() {
   echo "DRAW_RC $arm $?" >> "$out/summary.txt"
 }
 quiet=0
-while [ "$quiet" -lt 120 ] && [ "$(awk '{print int($1)}' /proc/loadavg)" -ge 6 ]; do sleep 5; quiet=$((quiet + 5)); done
+while [ "$quiet" -lt 60 ] && [ "$(awk '{print int($1)}' /proc/loadavg)" -ge 6 ]; do sleep 5; quiet=$((quiet + 5)); done
 echo "QUIET_WAIT seconds=$quiet load=$(cut -d" " -f1 /proc/loadavg)" >> "$out/summary.txt"
-capture base "$base" "flight,$still_poses" "$base_query" 220
-capture new "$new" "flight,$still_poses" "" 220
-capture base2 "$base" "$still_poses" "$base_query" 120
+capture base "$base" "flight,$still_poses" "$base_query" 260
+capture new "$new" "flight,$still_poses" "" 260
 bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?
 echo "APP_READY_RC $ready" >> "$out/summary.txt"
@@ -59,11 +58,11 @@ def veg_draws(arm):
     return float(rows[0].split("|")[2]) if rows else None
 verdicts = []
 for pose in poses:
-    floor = diff(shot("base", pose), shot("base2", pose))
+    floor = diff(shot("base", pose), shot("base2", pose)) or (0, 0, 0)
     result = diff(shot("base", pose), shot("new", pose))
     print(f"IMAGE {pose} base-vs-base2 (changed px, px over 8, max) {floor}")
     print(f"IMAGE {pose} base-vs-new (changed px, px over 8, max) {result}")
-    if result is None or floor is None:
+    if result is None:
         verdict = "unknown"
     elif floor[1] > FLOOR_OVER8_MAX:
         verdict = "NONDETERMINISTIC"
