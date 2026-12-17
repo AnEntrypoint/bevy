@@ -47,12 +47,13 @@ function planetOne(s, url, doneAttr, shot, name) {
   const live = () => Date.now() < deadline;
   const started = Date.now();
   const phase = (label) => process.stderr.write('PHASE ' + name + ' ' + label + ' ' + (Date.now() - started) + 'ms\n');
+  const TRACE_START = process.env.TRACE_OUT ? "if (true) { const trCdp = await context.newCDPSession(page); state.trEvents = []; trCdp.on('Tracing.dataCollected', (e) => { for (const ev of e.value) state.trEvents.push(ev); }); await trCdp.send('Tracing.start', { categories: 'devtools.timeline,disabled-by-default-devtools.timeline,v8.execute,toplevel,blink.user_timing,loading', transferMode: 'ReportEvents' }); state.trCdp = trCdp; }\n" : '';
   exec(s, `
 await context.addInitScript({ content: ${JSON.stringify(probe.RECORDER)} });
 await context.addInitScript({ content: ${JSON.stringify(probe.MARKS)} });
 const page = await context.newPage();
 state.page = page;
-await page.setViewportSize({ width: 960, height: 736 });
+${TRACE_START}await page.setViewportSize({ width: 960, height: 736 });
 state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
 return 'RESULT started';
 `);
@@ -103,6 +104,10 @@ return 'RESULT started';
       const tabsInFlight = exec(s, `return 'RESULT ' + await state.page.evaluate(async () => { const out = {}; for (const t of ['Terrain', 'Jobs', 'Frame Graph', 'GPU Passes', 'Memory', 'Textures', 'World', 'Fields', 'Physics', 'Vibes', 'Multiplayer']) { const b = document.querySelector('[data-tab="' + t + '"]'); if (b) { b.click(); await new Promise(r => setTimeout(r, 300)); } out[t] = document.getElementById('inspector-note')?.textContent ?? 'none'; } return JSON.stringify(out); });`);
       process.stderr.write('INSPECTOR-WINDOW ' + name + ' ' + tabsInFlight + '\n');
     }
+  }
+  if (process.env.TRACE_OUT) {
+    const summary = exec(s, "const cdp = state.trCdp; const done = new Promise((r) => cdp.once('Tracing.tracingComplete', r)); await cdp.send('Tracing.end'); await done; const ev = state.trEvents || []; state.trEvents = []; const t0 = ev.reduce((m, e) => Math.min(m, typeof e.ts === 'number' ? e.ts : Infinity), Infinity); const durs = ev.filter((e) => e.ph === 'X' && typeof e.dur === 'number' && e.dur >= 40000); const topLong = durs.slice().sort((a, b) => b.dur - a.dur).slice(0, 25).map((e) => ({ name: e.name, durMs: +(e.dur / 1000).toFixed(1), atMs: +((e.ts - t0) / 1000).toFixed(0), fn: e.args && e.args.data ? (e.args.data.functionName || e.args.data.url || e.args.data.reason || null) : null })); const byName = {}; for (const e of ev) { if (e.ph === 'X' && typeof e.dur === 'number' && e.dur >= 4000) byName[e.name] = (byName[e.name] || 0) + e.dur / 1000; } const msByName = Object.entries(byName).sort((a, b) => b[1] - a[1]).slice(0, 14).map(([n, ms]) => [n, +ms.toFixed(0)]); const gcMs = ev.filter((e) => e.ph === 'X' && /GC/.test(e.name)).reduce((sum, e) => sum + e.dur / 1000, 0); return 'RESULT ' + JSON.stringify({ events: ev.length, longTasks: durs.length, msByName, gcMs: +gcMs.toFixed(0), topLong });");
+    process.stderr.write('TRACE-SUMMARY ' + name + ' ' + summary + '\n');
   }
   phase('settled');
   const planetAtSettle = exec(s, `return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); const v = el ? el.getAttribute('data-planet-state') : null; return v || 'none'; });`);
