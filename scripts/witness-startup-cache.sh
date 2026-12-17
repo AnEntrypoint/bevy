@@ -5,6 +5,7 @@ root=/workspace/tmp/bevy/next/witness-startup-cache
 gate=/data/workspace/tmp/gate-nv-bevy
 rm -rf "$root"
 mkdir -p "$root/cold" "$root/warm"
+node scripts/check-boot-order.mjs > "$root/boot-order.txt" 2>&1 || { echo "BOOT_ORDER failed before capture: see boot-order.txt" > "$root/summary.txt"; exit 1; }
 stop_browser() {
   lock="$gate/chrome-profile/SingletonLock"
   target=$(readlink "$lock" 2>/dev/null || true)
@@ -21,7 +22,7 @@ capture() {
   setsid timeout 900 env FAST_OUT="$1" FAST_POSES_NVIDIA=flight FAST_POSES_AMD= FAST_QUERY='&inspector=1&atlas=1' FLIGHT_SECONDS=20 bash scripts/planet-capture-fast.sh "$2" > "$1/run.txt" 2>&1 &
   cap=$!
   while kill -0 "$cap" 2>/dev/null; do
-    if grep -qs "PAGE ERROR\|panicked\|RuntimeError\|unreachable" "$1/run.txt" "$1"/batch-*.txt 2>/dev/null; then
+    if grep -qs "wasm boot failed\|PAGE ERROR\|panicked\|RuntimeError\|unreachable" "$1/run.txt" "$1"/batch-*.txt 2>/dev/null; then
       echo "PAGE_PANIC: the page reported an error; capture stopped early" >> "$1/summary.txt"
       kill -- -"$cap" 2>/dev/null || true
       sleep 2
@@ -56,6 +57,8 @@ for arm in cold warm; do
   srv=0; node scripts/startup-summary.cjs "$dir/window.log" > "$dir/startup.txt" 2>&1 || srv=$?
   echo "$arm capture=$capture_rc draw=$rc startup=$srv" >> "$root/summary.txt"
   cat "$dir/draw-check.txt" "$dir/startup.txt" >> "$root/summary.txt"
-  if [ "$capture_rc" -ne 0 ] || [ "$srv" -ne 0 ]; then verdict=1; fi
+  ar=0; bash scripts/check-app-ready.sh "$dir" > "$dir/app-ready.txt" 2>&1 || ar=$?
+  cat "$dir/app-ready.txt" >> "$root/summary.txt"
+  if [ "$capture_rc" -ne 0 ] || [ "$srv" -ne 0 ] || [ "$ar" -ne 0 ]; then verdict=1; fi
 done
 exit $verdict

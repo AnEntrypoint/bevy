@@ -5,6 +5,7 @@ root=/workspace/tmp/bevy/next/witness-clearonly
 gate=/data/workspace/tmp/gate-nv-bevy
 rm -rf "$root"
 mkdir -p "$root/flight" "$root/clear"
+node scripts/check-boot-order.mjs > "$root/boot-order.txt" 2>&1 || { echo "BOOT_ORDER failed before capture: see boot-order.txt" > "$root/summary.txt"; exit 1; }
 stop_browser() {
   lock="$gate/chrome-profile/SingletonLock"
   target=$(readlink "$lock" 2>/dev/null || true)
@@ -32,6 +33,9 @@ FAST_OUT="$root/clear" FAST_INSPECTOR=0 FAST_POSES_NVIDIA=flight FAST_POSES_AMD=
 clear_capture=$?
 collect "$root/clear"
 verdict=0
+for arm_dir in "$root/flight" "$root/clear"; do
+  bash scripts/check-app-ready.sh "$arm_dir" >> "$root/summary.txt" 2>&1 || verdict=1
+done
 node scripts/clearonly-summary.cjs "$root/flight/window.log" > "$root/flight/summary.txt" 2>&1 || true
 node scripts/clearonly-summary.cjs "$root/clear/window.log" > "$root/clear/summary.txt" 2>&1 || true
 {
