@@ -153,12 +153,20 @@ pub fn start() {
     } else {
         app.add_systems(Startup, setup);
     }
+    app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeRun"));
     app.run();
 }
 
 fn add_planet(app: &mut App, pose: Option<Pose>) {
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforePhysics"));
-    app.add_plugins(avian3d::prelude::PhysicsPlugins::default())
+    app.add_plugins(
+        avian3d::prelude::PhysicsPlugins::default()
+            .build()
+            .disable::<avian3d::prelude::PhysicsInterpolationPlugin>()
+            .disable::<avian3d::dynamics::rigid_body::body_size_metrics::BodySizeMetricsPlugin<avian3d::prelude::Collider>>()
+            .add_after::<avian3d::prelude::BvhBroadPhasePlugin>(crate::planet_lod::yield_slice::BuildMark("afterBvh"))
+            .add_after::<avian3d::prelude::ColliderBackendPlugin<avian3d::prelude::Collider>>(crate::planet_lod::yield_slice::BuildMark("afterColliderBackend")),
+    )
         .insert_resource(Time::<Fixed>::from_hz(60.0))
         .insert_resource(GlobeWorld::default())
         .add_systems(Startup, spawn_planet_camera);
