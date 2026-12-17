@@ -102,17 +102,13 @@ return 'RESULT started';
     process.stderr.write('GC-WINDOW ' + name + ' ' + gcWin + '\n');
     if (i === 0) {
       const INSPECTOR_TABS = ['Performance', 'GPU Passes', 'Frame Graph', 'Scene', 'Memory', 'Textures', 'Multiplayer', 'Log', 'Jobs', 'Terrain', 'Fields', 'World', 'ECS', 'Physics', 'Vibes', 'Parameters', 'Diagnostic'];
-      const chunks = [INSPECTOR_TABS.slice(0, 9), INSPECTOR_TABS.slice(9)];
-      for (const chunk of chunks) {
+      for (const t of INSPECTOR_TABS) {
         let text = 'RESULT_TIMEOUT';
-        for (let attempt = 0; attempt < 3 && !text.startsWith('['); attempt++) {
-          text = exec(s, `return 'RESULT ' + await state.page.evaluate((tabs) => { const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; const out = []; for (const tab of tabs) { const gc0 = window.__gpuCallsSnapshot ?? null; const veg0 = read('data-veg'); const atlas0 = read('data-atlas-cull'); const b = document.querySelector('[data-tab="' + tab + '"]'); if (b) b.click(); const metrics = [...document.querySelectorAll('#inspector-metrics [data-metric], #inspector-strip [data-metric], #inspector-bars [data-bar]')].map(el => ({ name: el.dataset.metric || el.dataset.bar, text: el.textContent.trim() })); out.push({ tab, title: document.getElementById('inspector-tab-title')?.textContent ?? null, note: document.getElementById('inspector-note')?.textContent ?? null, metrics, gc: gc0, veg: veg0, atlas: atlas0 }); } return JSON.stringify(out); }, ${JSON.stringify(chunk)});`, 240000);
+        for (let attempt = 0; attempt < 3 && !text.startsWith('{'); attempt++) {
+          text = exec(s, `return 'RESULT ' + await state.page.evaluate((tab) => { const read = (n) => document.getElementById('app-status')?.getAttribute(n) ?? null; const gc0 = window.__gpuCallsSnapshot ?? null; const veg0 = read('data-veg'); const atlas0 = read('data-atlas-cull'); const b = document.querySelector('[data-tab="' + tab + '"]'); if (b) b.click(); const metrics = [...document.querySelectorAll('#inspector-metrics [data-metric], #inspector-strip [data-metric], #inspector-bars [data-bar]')].map(el => ({ name: el.dataset.metric || el.dataset.bar, text: el.textContent.trim() })); return JSON.stringify({ tab, title: document.getElementById('inspector-tab-title')?.textContent ?? null, note: document.getElementById('inspector-note')?.textContent ?? null, metrics, gc: gc0, veg: veg0, atlas: atlas0 }); }, ${JSON.stringify(t)});`, 240000);
         }
-        if (text.startsWith('[')) {
-          for (const rec of JSON.parse(text)) process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify(rec) + '\n');
-        } else {
-          for (const tab of chunk) process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify({ tab, error: 'RESULT_TIMEOUT', raw: String(lastRaw).slice(-300) }) + '\n');
-        }
+        if (text.startsWith('{')) process.stderr.write('INSPECTOR-TAB ' + name + ' ' + text + '\n');
+        else process.stderr.write('INSPECTOR-TAB ' + name + ' ' + JSON.stringify({ tab: t, error: 'RESULT_TIMEOUT', raw: String(lastRaw).slice(-300) }) + '\n');
       }
       if (process.env.INSPECTOR_SHOT) {
         let shot = 'RESULT_TIMEOUT';

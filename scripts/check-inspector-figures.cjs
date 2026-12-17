@@ -79,6 +79,7 @@ const truth = (gc, vegText, atlasText) => {
 };
 
 const records = [];
+const truncated = [];
 const shotLines = [];
 for (const line of lines) {
   if (line.startsWith('INSPECTOR-SHOT ')) shotLines.push(line.slice('INSPECTOR-SHOT '.length));
@@ -86,9 +87,12 @@ for (const line of lines) {
   const at = line.indexOf('{');
   if (at < 0) continue;
   const body = parseJson(line.slice(at));
-  if (body && body.tab) records.push({ window: line.slice('INSPECTOR-TAB '.length, at).trim(), body });
+  const window = line.slice('INSPECTOR-TAB '.length, at).trim();
+  if (body && body.tab) records.push({ window, body });
+  else truncated.push({ window, length: line.length });
 }
 
+for (const t of truncated) record(t.window, 'INSPECTOR-TAB line (' + t.length + ' chars): parse', 'truncated JSON', 'complete record', 'FAIL');
 const windows = [...new Set(records.map((r) => r.window))];
 if (windows.length === 0) windows.push('no-window');
 for (const window of windows) {
