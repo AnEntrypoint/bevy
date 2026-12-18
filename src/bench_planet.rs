@@ -685,3 +685,129 @@ mod tests {
         assert!(world.contains_resource::<TreesWitness>(), "the trees are missing");
     }
 }
+
+const PASS_POSES: [(&str, Pose); 2] = [("low", Pose::Low), ("ground", Pose::Ground)];
+
+fn variant_mask(variant: &str) -> u8 {
+    match variant {
+        "fetch" => 32,
+        "alu" => 16,
+        _ => 0,
+    }
+}
+
+fn gpu_pass_ms(world: &bevy::ecs::world::World) -> Vec<(String, f64)> {
+    world
+        .resource::<bevy::diagnostic::DiagnosticsStore>()
+        .iter()
+        .filter(|d| crate::render_stats::is_gpu_pass(d.path().as_str()))
+        .filter_map(|d| d.value().map(|ms| (d.path().as_str().to_string(), ms)))
+        .collect()
+}
+
+impl Bench {
+    fn with_globe_passes(globe: GlobeWorld) -> Self {
+        let (planet, radius) = (globe.planet.clone(), f64::from(globe.radius));
+        let mut app = headless_app();
+        app.add_plugins((RenderStatsPlugin, bevy::render::diagnostic::RenderDiagnosticsPlugin))
+            .insert_resource(globe)
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(STEP_S)));
+        globe::register(&mut app);
+        add_schedule_marks(&mut app);
+        app.edit_schedule(Update, |update| {
+            update.set_executor(SingleThreadedExecutor::new());
+        });
+        app.finish();
+        app.cleanup();
+        let target = add_target(&mut app, TextureFormat::Rgba8UnormSrgb);
+        let start = ScriptedPath::Flight.pose(radius, |dir| planet.height(dir.to_array(), radius), 0);
+        spawn_view(&mut app, &target, Color::BLACK, &start, 1.0);
+        let camera = app.world_mut().query_filtered::<Entity, With<Camera3d>>().single(app.world()).expect("one bench camera");
+        let body = app.world_mut().spawn((NearBody, Transform::default())).id();
+        Self { app, camera, body, planet, radius, #[cfg(test)] target }
+    }
+}
+
+fn passes_windows(variant: &str, windows: usize, frames: usize, only: &[String]) -> Vec<serde_json::Value> {
+    let mut bench = Bench::with_globe_passes(GlobeWorld { bodies: Vec::new(), ..default() });
+    let (planet, radius) = (bench.planet.clone(), bench.radius);
+    let ground = |dir: DVec3| planet.height(dir.to_array(), radius);
+    let settle_frames = std::env::var("BENCH_SETTLE_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(600usize);
+    let mut out = Vec::new();
+    for (name, pose) in PASS_POSES {
+        if !only.is_empty() && !only.iter().any(|wanted| wanted == name) {
+            continue;
+        }
+        let frame = pose.frame(radius, &ground);
+        let settled = {
+            for _ in 0..settle_frames {
+                bench.step(&frame);
+            }
+            Some(settle_frames)
+        };
+        let mut window_values = Vec::new();
+        for _ in 0..windows {
+            let mut sums: std::collections::BTreeMap<String, (f64, usize)> = std::collections::BTreeMap::new();
+            for _ in 0..frames {
+                bench.step(&frame);
+                for (path, ms) in gpu_pass_ms(bench.app.world()) {
+                    let entry = sums.entry(path).or_insert((0.0, 0));
+                    entry.0 += ms;
+                    entry.1 += 1;
+                }
+            }
+            let passes: serde_json::Map<String, Value> = sums.into_iter().map(|(path, (total, n))| (path, json!(total / n as f64))).collect();
+            window_values.push(json!({ "passes": passes }));
+        }
+        out.push(json!({ "bench-planet": "passes", "variant": variant, "pose": name, "settleFrames": settled, "windows": window_values }));
+    }
+    out
+}
+
+pub fn passes_main() {
+    let number = |name: &str, default: usize| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+    let windows = number("BENCH_WINDOWS", 3);
+    let frames = number("BENCH_FRAMES", 60);
+    let only: Vec<String> = std::env::var("BENCH_PASS_POSES").map(|v| v.split(',').map(str::to_string).collect()).unwrap_or_default();
+    if std::env::var("BENCH_PASS_CHILD").is_ok() {
+        let variant = std::env::var("BEVY_SPLAT_VARIANT").unwrap_or_else(|_| "none".to_string());
+        for value in passes_windows(&variant, windows, frames, &only) {
+            println!("{value}");
+        }
+        return;
+    }
+    let exe = std::env::current_exe().expect("the binary path");
+    let variants = std::env::var("BENCH_PASS_VARIANTS").unwrap_or_else(|_| "none,fetch,alu".to_string());
+    let mut collected = String::new();
+    for variant in variants.split(',') {
+        let child = std::process::Command::new(&exe)
+            .arg("bench-passes")
+            .env("BENCH_PASS_CHILD", "1")
+            .env("BEVY_SPLAT_VARIANT", variant)
+            .output()
+            .expect("the variant child");
+        for line in String::from_utf8_lossy(&child.stdout).lines().filter(|l| l.starts_with("{\"")) {
+            println!("{line}");
+            collected.push_str(line);
+            collected.push('\n');
+        }
+        if !child.status.success() {
+            let tail: Vec<String> = String::from_utf8_lossy(&child.stderr).lines().rev().take(12).map(str::to_string).collect::<Vec<_>>().into_iter().rev().collect();
+            println!("{}", json!({ "bench-planet": "child-error", "variant": variant, "status": child.status.code(), "stderr": tail }));
+            let last: Vec<String> = String::from_utf8_lossy(&child.stderr).lines().filter(|l| !l.trim().is_empty()).rev().take(3).map(str::to_string).collect::<Vec<_>>().into_iter().rev().collect();
+            for line in last {
+                eprintln!("CHILD-ERROR {variant} {line}");
+            }
+        }
+    }
+    let stem = exe.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "bench".to_string());
+    let out = std::env::var("BENCH_PASSES_OUT").unwrap_or_else(|_| format!("/kaggle/working/passes-{stem}.jsonl"));
+    if let Some(dir) = std::path::Path::new(&out).parent() {
+        if dir.is_dir() {
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&out) {
+                let _ = file.write_all(collected.as_bytes());
+            }
+        }
+    }
+}
