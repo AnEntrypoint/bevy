@@ -4,8 +4,16 @@ const path = require('node:path');
 const { withGateWitness } = require('./lib/playwriter-witness.cjs');
 
 const repo = path.resolve(__dirname, '..');
+const gateDir = process.env.GATE_PROJECT_DIR || '/data/workspace/tmp/gate-nv-bevy';
+process.env.GATE_PROJECT_DIR = gateDir;
+process.env.PLAYWRITER_BIN = process.env.PLAYWRITER_BIN || '/data/workspace/tools/gm/.gmnew/pw/versions/30e9ee948473dc21571876dac306ed067d7a0f83/bin';
+process.env.GPU_CHROME_ICD = process.env.GPU_CHROME_ICD || '/usr/share/vulkan/icd.d/nvidia_icd.json';
+process.env.PLAYWRITER_BROWSER_PATH = process.env.PLAYWRITER_BROWSER_PATH || '/data/cache/bin/chromium';
+process.env.DISPLAY = process.env.DISPLAY || ':1.0';
+process.env.PLAYWRITER_CLIENTLESS_MS = process.env.PLAYWRITER_CLIENTLESS_MS || '900000';
+process.env.XAUTHORITY = process.env.XAUTHORITY || '/data/cache/srt-desktop/instances/desk1/xauth';
 const port = Number(process.env.PORT || 8092);
-const models = (process.env.GLTF_MODELS || 'aid-cane-blind.glb,abaddon-skinned.glb').split(',');
+const models = (process.env.GLTF_MODELS || 'abaddon-skinned.glb,ancient-of-lore-lowpoly.glb').split(',');
 const cacheDir = process.env.GLTF_CACHE || 'gltf-cache-rgba8';
 const query = process.env.GLTF_QUERY || '&still=1';
 const outPath = path.join(repo, 'target', 'witness', 'gltf-witness.json');
@@ -13,11 +21,11 @@ const outPath = path.join(repo, 'target', 'witness', 'gltf-witness.json');
 const snippet = (pageBase, name) => {
   const model = '/target/' + cacheDir + '/' + name;
   const url = pageBase + '?model=' + encodeURIComponent(model) + query;
-  return "return 'RESULT ' + JSON.stringify(await (async () => { const page = await context.newPage(); const started = Date.now(); let last = null; try { await page.goto(" + JSON.stringify(url) + ", { waitUntil: 'domcontentloaded' }); while (Date.now() - started < 150000) { last = await page.evaluate(() => { const el = document.querySelector('#app-status'); return { ready: window.__BEVY_WASM_READY === true, model: el ? el.getAttribute('data-model-state') : null, path: el ? el.getAttribute('data-model-path') : null }; }).catch(() => null); if (last && (last.model === 'loaded' || last.model === 'failed')) break; await new Promise((resolve) => setTimeout(resolve, 1000)); } } finally { await page.close().catch(() => {}); } return { name: " + JSON.stringify(name) + ", ms: Date.now() - started, last }; })());";
+  return "return 'RESULT ' + JSON.stringify(await (async () => { const page = await context.newPage(); const started = Date.now(); let last = null; try { await page.goto(" + JSON.stringify(url) + ", { waitUntil: 'domcontentloaded' }); while (Date.now() - started < 150000) { last = await page.evaluate(() => { const el = document.querySelector('#app-status'); return { ready: window.__BEVY_WASM_READY === true, model: el ? el.getAttribute('data-model-state') : null, path: el ? el.getAttribute('data-model-path') : null, appReady: el ? el.getAttribute('data-app-ready') : null, status: el ? el.textContent.trim().slice(0, 160) : null, blocker: document.querySelector('#boot-error') ? document.querySelector('#boot-error').textContent.slice(0, 200) : null }; }).catch(() => null); if (last && (last.model === 'loaded' || last.model === 'failed')) break; await new Promise((resolve) => setTimeout(resolve, 1000)); } } finally { await page.close().catch(() => {}); } return { name: " + JSON.stringify(name) + ", ms: Date.now() - started, last }; })());";
 };
 
 (async () => {
-  const { value } = await withGateWitness({ repo, port }, async (ctx) => {
+  const { value } = await withGateWitness({ repo, port, direct: false }, async (ctx) => {
     const rows = [];
     for (const name of models) {
       const out = ctx.run(snippet(ctx.pageBase, name), 170000);

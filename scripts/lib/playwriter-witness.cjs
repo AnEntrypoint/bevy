@@ -45,12 +45,13 @@ function gateCli(repo, args, timeout) {
         encoding: 'utf8',
         timeout,
         maxBuffer: 64 * 1024 * 1024,
-        env: { ...process.env, PATH: gatePath(), PLAYWRITER_PROJECT_DIR: repo, PLAYWRITER_WEBGPU: '1' },
+        env: { ...process.env, PATH: gatePath(), PLAYWRITER_PROJECT_DIR: process.env.GATE_PROJECT_DIR || repo, PLAYWRITER_WEBGPU: '1' },
     });
 }
 
 function gateStatus(repo) {
-    return JSON.parse(gateCli(repo, ['status', '--json'], 30000));
+    const status = JSON.parse(gateCli(repo, ['status', '--json'], 30000));
+    return { ...status, browser: status.browser ?? { pid: status.browserPid ?? null, running: status.browserRunning }, gate: status.gate ?? { pid: status.gatePid ?? null } };
 }
 
 async function waitFor(check, limitMs) {
@@ -70,7 +71,7 @@ async function listening(url) {
     }
 }
 
-async function withGateWitness({ repo, port }, body) {
+async function withGateWitness({ repo, port, direct = true }, body) {
     const pageBase = `http://127.0.0.1:${port}/web/wasm/index.html`;
     if (await listening(pageBase)) throw new Error(`port ${port} already serves ${pageBase}; refusing to run a second server`);
     const before = gateStatus(repo);
@@ -84,7 +85,7 @@ async function withGateWitness({ repo, port }, body) {
         const status = gateStatus(repo);
         if (!status.browser?.pid || !status.debugPort) throw new Error(`gate browser not running: ${JSON.stringify(status.browser)}`);
         const wsUrl = (await (await fetch(`http://127.0.0.1:${status.debugPort}/json/version`)).json()).webSocketDebuggerUrl;
-        const created = gateCli(repo, ['session', 'new', '--direct', wsUrl], 60000);
+        const created = gateCli(repo, direct ? ['session', 'new', '--direct', wsUrl] : ['session'], 60000);
         session = /Session (\d+)/.exec(created)?.[1];
         if (!session) throw new Error(`no session id in: ${created.trim()}`);
         ctx.run = (code, timeout) => gateCli(repo, ['-s', session, '--timeout', String(timeout), '-e', code], timeout + 60000);
