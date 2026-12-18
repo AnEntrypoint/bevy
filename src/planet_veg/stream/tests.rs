@@ -114,7 +114,7 @@ fn refocus_now(stream: &mut VegStream, position: DVec3, store: &mut VegStore) {
     stream.kinds.iter_mut().zip(plans).for_each(|(kind, plan)| kind.replan(plan));
     while stream.kinds.iter().any(|kind| !kind.dropping.is_empty()) {
         let mut work = StreamWork::default();
-        stream.drop_due(&mut work, store, &WorkSlice::open());
+        stream.drop_due(&mut work, store, &WorkSlice::open(1));
         assert!(work.dropped <= DROPS_PER_FRAME);
     }
 }
@@ -167,18 +167,42 @@ fn a_refocus_spreads_its_ring_work_over_frames_under_the_budgets() {
     }
     let kept: usize = RINGS.iter().zip(&streamed).map(|(ring, keys)| within(near, ring.drop_m, keys).len()).sum();
     let dropped_total = streamed.iter().map(BTreeSet::len).sum::<usize>() - kept;
-    let settled = |stream: &VegStream| stream.focus.is_some() && stream.stats(StreamWork::default()).tasks_in_flight == 0 && stream.stats(StreamWork::default()).queued_chunks == [0; 3] && stream.kinds.iter().all(|kind| kind.dropping.is_empty());
+    let settled = |stream: &VegStream| stream.focus.is_some() && stream.stats(Default::default()).tasks_in_flight == 0 && stream.stats(Default::default()).queued_chunks == [0; 3] && stream.kinds.iter().all(|kind| kind.dropping.is_empty());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let mut busy = Vec::new();
     while !settled(&stream) {
         assert!(std::time::Instant::now() < deadline, "the refocus did not finish");
-        busy.extend(Some(stream.advance(near, &mut store)).filter(|work| *work != StreamWork::default()));
+        busy.extend(Some(stream.advance(near, &mut store, 1).0).filter(|work| *work != StreamWork::default()));
     }
     assert!(busy.iter().all(|work| work.spawned <= SPAWNS_PER_FRAME && work.dropped <= DROPS_PER_FRAME && work.finished <= FINISHES_PER_FRAME), "{busy:?}");
     assert_eq!(busy.iter().map(|work| work.dropped).sum::<usize>(), dropped_total);
     assert!(dropped_total > DROPS_PER_FRAME && busy.iter().filter(|work| work.dropped > 0).count() >= dropped_total.div_ceil(DROPS_PER_FRAME));
     assert_eq!(busy.iter().map(|work| work.spawned).sum::<usize>(), busy.iter().map(|work| work.finished).sum::<usize>());
     assert_eq!(stream.kinds.iter().map(|kind| kind.loaded.len()).sum::<usize>(), kept + busy.iter().map(|work| work.spawned).sum::<usize>());
+}
+
+#[test]
+fn a_still_camera_fills_the_rings_with_more_tasks_in_flight_under_scaled_caps() {
+    AsyncComputeTaskPool::get_or_init(TaskPool::new);
+    let first_spawn = |scale: usize| {
+        let mut stream = bare_stream();
+        let mut store = VegStore::new(&VegGpuConfig::default());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "the first ring plan never arrived");
+            let (work, caps) = stream.advance(player_world(), &mut store, scale);
+            assert_eq!(caps, StreamWork::caps(scale));
+            assert!(work.within(&caps), "{work:?} under {caps:?}");
+            if work.spawned > 0 {
+                return (work.spawned, stream.task_room(scale));
+            }
+        }
+    };
+    let (moving, moving_room) = first_spawn(1);
+    let (still, still_room) = first_spawn(STILL_SCALE);
+    assert_eq!(moving, SPAWNS_PER_FRAME.min(moving_room));
+    assert_eq!(still, StreamWork::caps(STILL_SCALE).spawned.min(still_room));
+    assert!(still > moving && still_room <= MAX_VEG_TASKS_IN_FLIGHT, "still camera spawned {still} (room {still_room}), moving {moving} (room {moving_room})");
 }
 
 #[test]
@@ -268,8 +292,8 @@ impl Census {
 
     fn pump(&mut self) {
         pump(&mut self.app);
-        let work = self.app.world().resource::<VegStreamStats>().work;
-        assert!(work.spawned <= SPAWNS_PER_FRAME && work.dropped <= DROPS_PER_FRAME && work.finished <= FINISHES_PER_FRAME, "{work:?} in one frame");
+        let VegStreamStats { work, caps, .. } = *self.app.world().resource::<VegStreamStats>();
+        assert!(work.within(&caps) && caps.within(&StreamWork::caps(STILL_SCALE)), "{work:?} in one frame under {caps:?}");
         self.peak = StreamWork { spawned: self.peak.spawned.max(work.spawned), dropped: self.peak.dropped.max(work.dropped), finished: self.peak.finished.max(work.finished) };
     }
 
@@ -396,8 +420,8 @@ fn the_forest_census_streams_the_reference_rings_onto_the_gpu() {
     let ring = ring_around(second, REFERENCE_TREE_RING_M);
     assert_eq!(loaded_keys(census.stream(), VegKind::Tree), ring.union(&within(second, REFERENCE_TREE_DROP_M, &first_trees)).copied().collect());
     assert_ne!(moved, stats);
-    let task_room = census.stream().task_room();
-    assert_eq!(census.peak.spawned, SPAWNS_PER_FRAME.min(task_room), "the spawn budget was never exercised");
+    let task_room = census.stream().task_room(1);
+    assert!(census.peak.spawned >= SPAWNS_PER_FRAME.min(task_room), "the spawn budget was never exercised: {:?}", census.peak);
     assert!(census.peak.dropped > 0 && census.peak.finished > 0, "{:?}", census.peak);
     let store = census.app.world().resource::<VegStore>();
     let resident = VegKind::ALL.map(|kind| store.resident_records(kind));

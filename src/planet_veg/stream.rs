@@ -155,14 +155,25 @@ pub struct StreamWork {
     pub finished: usize,
 }
 
+impl StreamWork {
+    pub const fn caps(scale: usize) -> Self {
+        Self { spawned: SPAWNS_PER_FRAME * scale, dropped: DROPS_PER_FRAME, finished: FINISHES_PER_FRAME * scale }
+    }
+
+    pub const fn within(&self, caps: &StreamWork) -> bool {
+        self.spawned <= caps.spawned && self.dropped <= caps.dropped && self.finished <= caps.finished
+    }
+}
+
 struct WorkSlice {
     start: Instant,
     frame: Option<Instant>,
+    caps: StreamWork,
 }
 
 impl WorkSlice {
-    fn open() -> Self {
-        Self { start: Instant::now(), frame: crate::frame_clock::budget_start() }
+    fn open(scale: usize) -> Self {
+        Self { start: Instant::now(), frame: crate::frame_clock::budget_start(), caps: StreamWork::caps(scale) }
     }
 
     fn allows(&self, done: usize, cap: usize) -> bool {
@@ -218,7 +229,7 @@ impl KindStream {
     }
 
     fn drop_some(&mut self, work: &mut StreamWork, store: &mut VegStore, slice: &WorkSlice) {
-        while slice.allows(work.dropped, DROPS_PER_FRAME) {
+        while slice.allows(work.dropped, slice.caps.dropped) {
             let Some(key) = self.dropping.pop() else { return };
             let building = self.building.remove(&key).is_some();
             let loaded = self.loaded.remove(&key);
@@ -232,7 +243,7 @@ impl KindStream {
     fn finish(&mut self, work: &mut StreamWork, store: &mut VegStore, centre: DVec3, eye: DVec3, slice: &WorkSlice) {
         let mut ready = Vec::new();
         for (key, task) in self.building.iter_mut() {
-            if !slice.allows(work.finished + ready.len(), FINISHES_PER_FRAME) {
+            if !slice.allows(work.finished + ready.len(), slice.caps.finished) {
                 break;
             }
             if let Some(placed) = check_ready(task) {
@@ -267,6 +278,7 @@ pub struct VegStreamStats {
     pub tasks_in_flight: usize,
     pub ring_work: usize,
     pub work: StreamWork,
+    pub caps: StreamWork,
 }
 
 struct WindChart {
@@ -302,7 +314,7 @@ impl VegStream {
         Self { source, centre: plugin.centre, lattice, wind, focus: None, planning: None, kinds: VegKind::ALL.map(KindStream::new) }
     }
 
-    fn advance(&mut self, eye: DVec3, store: &mut VegStore) -> StreamWork {
+    fn advance(&mut self, eye: DVec3, store: &mut VegStore, scale: usize) -> (StreamWork, StreamWork) {
         let dir = eye.normalize().to_array();
         let focus = self.lattice.chunk_key_of_dir(dir);
         if self.planning.is_none() && self.focus != Some(focus) {
@@ -314,7 +326,7 @@ impl VegStream {
             self.planning = None;
             self.kinds.iter_mut().zip(plans).for_each(|(kind, plan)| kind.replan(plan));
         }
-        let slice = WorkSlice::open();
+        let slice = WorkSlice::open(scale);
         let mut work = StreamWork::default();
         self.drop_due(&mut work, store, &slice);
         let centre = self.centre;
@@ -322,9 +334,9 @@ impl VegStream {
             kind.finish(&mut work, store, centre, eye, &slice);
         }
         if self.planning.is_none() {
-            self.spawn(&mut work, &slice);
+            self.spawn(&mut work, &slice, scale);
         }
-        work
+        (work, slice.caps)
     }
 
     fn drop_due(&mut self, work: &mut StreamWork, store: &mut VegStore, slice: &WorkSlice) {
@@ -333,16 +345,16 @@ impl VegStream {
         }
     }
 
-    fn task_room(&self) -> usize {
-        (AsyncComputeTaskPool::get().thread_num() * TASKS_PER_THREAD).min(MAX_VEG_TASKS_IN_FLIGHT)
+    fn task_room(&self, scale: usize) -> usize {
+        (AsyncComputeTaskPool::get().thread_num() * TASKS_PER_THREAD * scale).min(MAX_VEG_TASKS_IN_FLIGHT)
     }
 
-    fn spawn(&mut self, work: &mut StreamWork, slice: &WorkSlice) {
+    fn spawn(&mut self, work: &mut StreamWork, slice: &WorkSlice, scale: usize) {
         let pool = AsyncComputeTaskPool::get();
-        let mut room = self.task_room().saturating_sub(self.kinds.iter().map(|kind| kind.building.len()).sum());
+        let mut room = self.task_room(scale).saturating_sub(self.kinds.iter().map(|kind| kind.building.len()).sum());
         for kind in NEAREST_KIND_FIRST {
             let stream = &mut self.kinds[kind.index()];
-            while room > 0 && slice.allows(work.spawned, SPAWNS_PER_FRAME) && stream.cursor < stream.ring.len() {
+            while room > 0 && slice.allows(work.spawned, slice.caps.spawned) && stream.cursor < stream.ring.len() {
                 let key = stream.ring[stream.cursor];
                 stream.cursor += 1;
                 if stream.is_streamed(key) {
@@ -356,7 +368,7 @@ impl VegStream {
         }
     }
 
-    fn stats(&self, work: StreamWork) -> VegStreamStats {
+    fn stats(&self, (work, caps): (StreamWork, StreamWork)) -> VegStreamStats {
         VegStreamStats {
             resident_chunks: self.kinds.each_ref().map(|kind| kind.loaded.values().filter(|chunk| chunk.is_some()).count()),
             queued_chunks: self.kinds.each_ref().map(|kind| kind.ring.len() - kind.cursor),
@@ -364,6 +376,7 @@ impl VegStream {
             tasks_in_flight: self.kinds.iter().map(|kind| kind.building.len()).sum::<usize>() + usize::from(self.planning.is_some()),
             ring_work: work.spawned + work.dropped,
             work,
+            caps,
         }
     }
 }
@@ -374,6 +387,7 @@ fn stream_vegetation(
     mut stats: ResMut<VegStreamStats>,
     mut look: Option<ResMut<GrassLook>>,
     origin: Res<FloatingOrigin>,
+    budget: Res<StreamBudget>,
     camera: Query<&Transform, With<VegCamera>>,
 ) {
     crate::frame_clock::timed(8, || {
@@ -384,8 +398,8 @@ fn stream_vegetation(
         look.set_if_neq(anchored);
     }
     let eye = eye_world - stream.centre;
-    let work = stream.advance(eye, &mut store);
-    stats.set_if_neq(stream.stats(work));
+    let done = stream.advance(eye, &mut store, budget.scale);
+    stats.set_if_neq(stream.stats(done));
 });
 }
 
