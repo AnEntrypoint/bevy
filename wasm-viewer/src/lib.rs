@@ -222,6 +222,7 @@ fn warmup_step(app: &mut App) -> bool {
 fn default_plugin_steps(asset_root: &'static str) -> Vec<BuildStep> {
     vec![
         Box::new(move |app: &mut App| {
+            crate::planet_material::terrain::TERM_SKIP.store(skip_mask(query_value("skip").as_deref()), std::sync::atomic::Ordering::Relaxed);
             crate::planet_material::terrain::FLAT_SHADE.store(query_value("shade").as_deref() == Some("flat"), std::sync::atomic::Ordering::Relaxed);
             let frame_latency = query_value("latency").and_then(|value| value.parse::<u32>().ok()).and_then(std::num::NonZero::new);
             app.add_plugins(
@@ -648,6 +649,18 @@ fn model_request() -> Option<String> {
     let model = web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("model")?;
     let path = model.trim_start_matches('/').to_string();
     (!path.is_empty() && !path.split('/').any(|part| part == "..")).then_some(path)
+}
+
+fn skip_mask(value: Option<&str>) -> u8 {
+    value.unwrap_or_default().split(',').fold(0, |mask, term| {
+        mask | match term {
+            "noise" => crate::planet_material::terrain::SKIP_NOISE,
+            "splat" => crate::planet_material::terrain::SKIP_SPLAT,
+            "atmo" => crate::planet_material::terrain::SKIP_ATMO,
+            "shadow" => crate::planet_material::terrain::SKIP_SHADOW,
+            _ => 0,
+        }
+    })
 }
 
 fn query_value(name: &str) -> Option<String> {

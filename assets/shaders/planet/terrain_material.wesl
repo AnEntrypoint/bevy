@@ -2,6 +2,7 @@ import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     mesh_view_bindings::view,
     pbr_fragment::pbr_input_from_standard_material,
+    pbr_types::PbrInput,
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
 };
 
@@ -147,6 +148,11 @@ fn lattice_hash(p: vec3<f32>) -> f32 {
     return f32(h >> 8u) * UNIT_24BIT * 2.0 - 1.0;
 }
 
+@if(SKIP_NOISE)
+fn snoise3(P: vec3<f32>) -> f32 {
+    return 0.0;
+}
+@else
 fn snoise3(P: vec3<f32>) -> f32 {
     let fl = floor(P);
     let f = P - fl;
@@ -486,6 +492,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let wt_dy = dpdy(wt);
 
     let biome_c = terrain_albedo_climate(h, rock_slope, temp, dir0, px_world, terrain.bc_rock);
+@if(SKIP_SPLAT)
+    let splat = SplatResult(0.0, biome_c, vec3<f32>(0.0), 0.0);
+@if(!SKIP_SPLAT)
     let splat = surface_splat(SplatInputs(n, h, slope, rock_slope, humid, temp, dir0, biome_c, px_world, cam_dist, wt, wt_dx, wt_dy));
 
     let pool_p = splat.pool * (1.0 - smoothstep(terrain.pool_spec.z, terrain.pool_spec.w, slope)) * wet;
@@ -506,9 +515,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     let lit = vec4<f32>(legacy_lit(pbr_input.material.base_color.rgb, pbr_input.N, dir0), 1.0);
     out.color = vec4<f32>(grade_output(lit.rgb, dir0, rel), 1.0);
+@if(!SKIP_ATMO)
+    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
 @if(LAYER_CENSUS)
     out.color = vec4<f32>(splat.top_layer, in.world_position.xyz);
-@if(!LAYER_CENSUS)
-    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

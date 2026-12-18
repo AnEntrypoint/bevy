@@ -372,7 +372,7 @@ const HIGH: Pose = Pose { name: "high", dir: RIDGE.dir, altitude_m: 40_000.0, pi
 const LOW: Pose = Pose { name: "low", dir: GRASSLAND.dir, altitude_m: 300.0, pitch_down_deg: 35.0, relief: REFERENCE_RELIEF };
 
 fn census_key(remove_layer: Option<u32>) -> TerrainKey {
-    TerrainKey { hash_float: false, census: Some(Census { remove_layer }), flat_shade: false }
+    TerrainKey { hash_float: false, census: Some(Census { remove_layer }), flat_shade: false, skip: 0 }
 }
 
 #[test]
@@ -432,7 +432,7 @@ fn the_float_hash_on_an_integer_planet_breaks_the_census() {
     let mut worst: f64 = 1.0;
     for pose in CENSUS_POSES {
         let patches = pose.patches();
-        let key = TerrainKey { hash_float: true, census: Some(Census::default()), flat_shade: false };
+        let key = TerrainKey { hash_float: true, census: Some(Census::default()), flat_shade: false, skip: 0 };
         let report = census(&pose, &patches, None, &render(&pose, &patches, Shot::census(key)));
         eprintln!("{} float hash agreement {:.4}", pose.name, report.agreement());
         worst = worst.min(report.agreement());
@@ -490,11 +490,11 @@ fn the_texture_camera_fraction_wraps_every_eight_tiles_and_scales_with_the_radiu
 #[test]
 fn the_shader_defs_follow_the_terrain_key() {
     assert!(TerrainKey::default().shader_defs().is_empty());
-    let hash = TerrainKey { hash_float: true, census: None, flat_shade: false };
+    let hash = TerrainKey { hash_float: true, census: None, flat_shade: false, skip: 0 };
     assert_eq!(hash.shader_defs(), vec![ShaderDefVal::Bool("HASH_FLOAT".into(), true)]);
-    let census = TerrainKey { hash_float: false, census: Some(Census { remove_layer: None }), flat_shade: false };
+    let census = TerrainKey { hash_float: false, census: Some(Census { remove_layer: None }), flat_shade: false, skip: 0 };
     assert_eq!(census.shader_defs(), vec![ShaderDefVal::Bool("LAYER_CENSUS".into(), true)]);
-    let removed = TerrainKey { hash_float: false, census: Some(Census { remove_layer: Some(0) }), flat_shade: false };
+    let removed = TerrainKey { hash_float: false, census: Some(Census { remove_layer: Some(0) }), flat_shade: false, skip: 0 };
     assert_eq!(removed.shader_defs(), vec![ShaderDefVal::Bool("LAYER_CENSUS".into(), true), ShaderDefVal::UInt("CENSUS_REMOVE_LAYER".into(), 0)]);
 }
 

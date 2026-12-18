@@ -219,7 +219,7 @@ fn ambient_light(hex: u32, intensity: f64) -> GlobalAmbientLight {
 fn spawn_lights(mut commands: Commands, quality: Res<Quality>) {
     commands.spawn((
         Sun,
-        DirectionalLight { illuminance: SCENE_SUN_INTENSITY, shadow_maps_enabled: quality.shadows_enabled(), ..default() },
+        DirectionalLight { illuminance: SCENE_SUN_INTENSITY, shadow_maps_enabled: quality.shadows_enabled() && crate::planet_material::terrain::TERM_SKIP.load(std::sync::atomic::Ordering::Relaxed) & crate::planet_material::terrain::SKIP_SHADOW == 0, ..default() },
         cascade_config(quality.cascade_count()),
         Transform::IDENTITY.looking_to(Vec3::NEG_Y, Vec3::Z),
     ));

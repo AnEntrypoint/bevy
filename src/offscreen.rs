@@ -52,7 +52,8 @@ impl Frame {
 fn use_lavapipe() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| unsafe {
-        std::env::set_var("VK_ICD_FILENAMES", LAVAPIPE_ICD);
+        let icd = std::env::var("BEVY_TEST_ICD").unwrap_or_else(|_| LAVAPIPE_ICD.to_string());
+        std::env::set_var("VK_ICD_FILENAMES", icd);
         std::env::set_var("WGPU_BACKEND", "vulkan");
     });
 }

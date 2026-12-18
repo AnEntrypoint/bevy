@@ -61,9 +61,17 @@ pub struct TerrainKey {
     pub hash_float: bool,
     pub census: Option<Census>,
     pub flat_shade: bool,
+    pub skip: u8,
 }
 
 pub static FLAT_SHADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub const SKIP_NOISE: u8 = 1;
+pub const SKIP_SPLAT: u8 = 2;
+pub const SKIP_ATMO: u8 = 4;
+pub const SKIP_SHADOW: u8 = 8;
+
+pub static TERM_SKIP: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 impl TerrainKey {
     fn shader_defs(self) -> Vec<ShaderDefVal> {
@@ -71,7 +79,10 @@ impl TerrainKey {
         let census = self.census.map(|_| ShaderDefVal::Bool("LAYER_CENSUS".into(), true));
         let removed = self.census.and_then(|c| c.remove_layer).map(|layer| ShaderDefVal::UInt("CENSUS_REMOVE_LAYER".into(), layer));
         let flat = self.flat_shade.then(|| ShaderDefVal::Bool("FLAT_SHADE".into(), true));
-        hash.into_iter().chain(census).chain(removed).chain(flat).collect()
+        let noise = (self.skip & SKIP_NOISE != 0).then(|| ShaderDefVal::Bool("SKIP_NOISE".into(), true));
+        let splat = (self.skip & SKIP_SPLAT != 0).then(|| ShaderDefVal::Bool("SKIP_SPLAT".into(), true));
+        let atmo = (self.skip & SKIP_ATMO != 0).then(|| ShaderDefVal::Bool("SKIP_ATMO".into(), true));
+        hash.into_iter().chain(census).chain(removed).chain(flat).chain(noise).chain(splat).chain(atmo).collect()
     }
 }
 
@@ -299,7 +310,7 @@ fn bind_atmosphere(luts: Res<AtmosphereLuts>, handle: Res<TerrainMaterialHandle>
 }
 
 fn insert_material(mut commands: Commands, mut materials: ResMut<Assets<TerrainMaterial>>, mut images: ResMut<Assets<Image>>) {
-    let material = terrain_material(TerrainKey { flat_shade: FLAT_SHADE.load(std::sync::atomic::Ordering::Relaxed), ..TerrainKey::default() }, &mut images);
+    let material = terrain_material(TerrainKey { flat_shade: FLAT_SHADE.load(std::sync::atomic::Ordering::Relaxed), skip: TERM_SKIP.load(std::sync::atomic::Ordering::Relaxed) & (SKIP_NOISE | SKIP_SPLAT | SKIP_ATMO), ..TerrainKey::default() }, &mut images);
     commands.insert_resource(crate::planet_lod::atlas::HeightAtlas::default());
     commands.init_resource::<TerrainFrameTerms>();
     commands.insert_resource(TerrainMaterialHandle(materials.add(material)));
