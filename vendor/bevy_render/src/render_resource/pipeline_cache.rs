@@ -1060,3 +1060,83 @@ fn create_pipeline_task(task: impl Future<Output = Result<Pipeline, ShaderCacheE
         Err(err) => CachedPipelineState::Err(err),
     }
 }
+
+#[cfg(test)]
+mod preparation_tests {
+    use super::*;
+    use crate::test_utils::create_dummy_device;
+
+    const SHADER: Handle<Shader> = bevy_asset::uuid_handle!("6f1a4c0e-2b7d-4e59-9c3a-0d8e5b7f1a21");
+
+    const ELSEWHERE: PipelineQueuePolicy = PipelineQueuePolicy { open: true, budget: None, prepare_elsewhere: true };
+
+    const IN_PLACE: PipelineQueuePolicy = PipelineQueuePolicy { open: true, budget: None, prepare_elsewhere: false };
+
+    fn compute(cache: &PipelineCache) -> CachedComputePipelineId {
+        cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            label: None,
+            layout: Vec::new(),
+            immediate_size: 0,
+            shader: SHADER,
+            shader_defs: Vec::new(),
+            entry_point: Some("main".into()),
+            zero_initialize_workgroup_memory: false,
+            constants: Vec::new(),
+        })
+    }
+
+    fn cache_with_broken_shader() -> PipelineCache {
+        let (device, _) = create_dummy_device();
+        let mut cache = PipelineCache::new(device);
+        cache.set_shader(SHADER.id(), Shader::from_wgsl("this is not a shader", "preparation_test.wgsl"));
+        cache
+    }
+
+    fn failed(cache: &PipelineCache, id: CachedComputePipelineId) -> bool {
+        matches!(cache.get_compute_pipeline_state(id), CachedPipelineState::Err(_))
+    }
+
+    fn queued(cache: &PipelineCache, id: CachedComputePipelineId) -> bool {
+        matches!(cache.get_compute_pipeline_state(id), CachedPipelineState::Queued)
+    }
+
+    #[test]
+    fn in_place_the_queue_compiles_the_shader_in_the_frame() {
+        let mut cache = cache_with_broken_shader();
+        let id = compute(&cache);
+        cache.process_queue_under(IN_PLACE);
+        assert!(failed(&cache, id));
+    }
+
+    #[test]
+    fn elsewhere_the_queue_waits_for_the_preparation_and_dispatches_it_once() {
+        let mut cache = cache_with_broken_shader();
+        let id = compute(&cache);
+        cache.process_queue_under(ELSEWHERE);
+        assert!(queued(&cache, id));
+        let preparations = cache.take_shader_preparations();
+        assert_eq!(preparations.iter().map(ShaderPreparation::pipeline).collect::<Vec<_>>(), vec![id.id()]);
+        assert!(cache.take_shader_preparations().is_empty());
+        cache.process_queue_under(ELSEWHERE);
+        assert!(queued(&cache, id));
+        preparations.into_iter().for_each(ShaderPreparation::run);
+        cache.process_queue_under(ELSEWHERE);
+        assert!(failed(&cache, id));
+    }
+
+    #[test]
+    fn a_preparation_that_meets_a_missing_shader_is_dispatched_again() {
+        let (device, _) = create_dummy_device();
+        let mut cache = PipelineCache::new(device);
+        let id = compute(&cache);
+        cache.take_shader_preparations().into_iter().for_each(ShaderPreparation::run);
+        cache.process_queue_under(ELSEWHERE);
+        assert!(queued(&cache, id));
+        cache.set_shader(SHADER.id(), Shader::from_wgsl("this is not a shader", "preparation_test.wgsl"));
+        let again = cache.take_shader_preparations();
+        assert_eq!(again.len(), 1);
+        again.into_iter().for_each(ShaderPreparation::run);
+        cache.process_queue_under(ELSEWHERE);
+        assert!(failed(&cache, id));
+    }
+}
