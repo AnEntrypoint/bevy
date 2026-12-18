@@ -1,4 +1,5 @@
 use bevy::app::{App, InternedAppLabel, SubApps};
+use bevy::ecs::error::{BevyError, ErrorContext, ErrorHandler, FallbackErrorHandler};
 use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel, Schedules, Stepping};
 use bevy::extract::{ExtractSchedule, MainWorld};
 use bevy::platform::time::Instant;
@@ -131,6 +132,29 @@ pub fn step(app: &mut App) -> bool {
     }
 }
 
+thread_local! {
+    static OUTER_HANDLER: std::cell::Cell<ErrorHandler> = std::cell::Cell::new(FallbackErrorHandler::default().0);
+}
+
+fn skip_unready_conditions(error: BevyError, context: ErrorContext) {
+    if matches!(context, ErrorContext::RunCondition { .. }) {
+        return;
+    }
+    OUTER_HANDLER.get()(error, context);
+}
+
+fn with_unready_conditions_skipped<R>(sub_app: &mut bevy::app::SubApp, run: impl FnOnce(&mut bevy::app::SubApp) -> R) -> R {
+    let previous = sub_app.world_mut().remove_resource::<FallbackErrorHandler>();
+    OUTER_HANDLER.set(previous.unwrap_or_default().0);
+    sub_app.world_mut().insert_resource(FallbackErrorHandler(skip_unready_conditions));
+    let output = run(sub_app);
+    sub_app.world_mut().remove_resource::<FallbackErrorHandler>();
+    if let Some(previous) = previous {
+        sub_app.world_mut().insert_resource(previous);
+    }
+    output
+}
+
 fn advance_one_step(world: &mut World) {
     world.resource_mut::<Stepping>().step_frame();
     let _ = world.run_system_cached(Stepping::begin_frame);
@@ -146,20 +170,22 @@ fn render_slice(sub_app: &mut bevy::app::SubApp, stepped: Option<InternedSchedul
         stepping.add_schedule(label).enable();
         sub_app.world_mut().insert_resource(stepping);
         advance_one_step(sub_app.world_mut());
-        sub_app.update();
+        with_unready_conditions_skipped(sub_app, |sub_app| sub_app.update());
     }
-    let world = sub_app.world_mut();
-    loop {
-        if world.resource::<Stepping>().cursor().is_none() {
-            world.remove_resource::<Stepping>();
-            return true;
+    with_unready_conditions_skipped(sub_app, |sub_app| {
+        let world = sub_app.world_mut();
+        loop {
+            if world.resource::<Stepping>().cursor().is_none() {
+                world.remove_resource::<Stepping>();
+                return true;
+            }
+            advance_one_step(world);
+            world.run_schedule(label);
+            if started.elapsed() >= slice {
+                return false;
+            }
         }
-        advance_one_step(world);
-        world.run_schedule(label);
-        if started.elapsed() >= slice {
-            return false;
-        }
-    }
+    })
 }
 
 pub fn stage_name(stage: Stage) -> &'static str {
@@ -234,6 +260,9 @@ mod tests {
         update: u32,
     }
 
+    #[derive(Resource)]
+    struct Prepared;
+
     #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
     struct RenderRuns {
         extracted_update: u32,
@@ -247,7 +276,11 @@ mod tests {
         app.init_resource::<Runs>()
             .add_systems(Startup, |mut runs: ResMut<Runs>| runs.startup += 1)
             .add_systems(Update, |mut runs: ResMut<Runs>| runs.update += 1)
-            .add_plugins(ExtractPlugin::<TestRenderApp>::new(|_, _| {}, || Schedule::new(TestRender), TestRender.intern(), TestSets::Extract.intern(), TestSets::Despawn.intern()));
+            .add_plugins(ExtractPlugin::<TestRenderApp>::new(|_, _| {}, || {
+                let mut schedule = Schedule::new(TestRender);
+                schedule.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
+                schedule
+            }, TestRender.intern(), TestSets::Extract.intern(), TestSets::Despawn.intern()));
         let sub_app = app.get_sub_app_mut(TestRenderApp).unwrap();
         sub_app.update_schedule = Some(TestRender.intern());
         sub_app
@@ -256,7 +289,18 @@ mod tests {
                 render.extracted_update = runs.update;
                 render.extracts += 1;
             })
-            .add_systems(TestRender, (|mut render: ResMut<RenderRuns>| render.renders += 1, |mut render: ResMut<RenderRuns>| render.steps += 1, |mut render: ResMut<RenderRuns>| render.steps += 1).chain());
+            .add_systems(
+                TestRender,
+                (
+                    |mut render: ResMut<RenderRuns>, mut commands: Commands| {
+                        render.renders += 1;
+                        commands.insert_resource(Prepared);
+                    },
+                    (|mut render: ResMut<RenderRuns>| render.steps += 1).run_if(|_: Res<Prepared>| true),
+                    |mut render: ResMut<RenderRuns>| render.steps += 1,
+                )
+                    .chain(),
+            );
         app.finish();
         app.cleanup();
         app
