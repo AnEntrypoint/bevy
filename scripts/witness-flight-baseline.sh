@@ -20,5 +20,15 @@ node scripts/startup-summary.cjs "$out/window.log" > "$out/startup.txt" 2>&1
 page_errors=0
 grep -q '^PAGE_ERRORS.*"count":[1-9]' "$out/window.log" && page_errors=1
 echo "CAPTURE_RC $capture DRAW_RC $draws FIGURES_RC $figures PAGE_ERRORS_RC $page_errors" > "$out/summary.txt"
+conn_fail=0
+for gpu in nvidia amd; do
+  batch="$out/batch-draws-$gpu.txt"
+  timeouts=$(grep -c "RESULT_TIMEOUT" "$batch" 2>/dev/null)
+  timeouts=${timeouts:-0}
+  if [ ! -f "$batch" ] || ! grep -q '^GATE_RUN' "$batch" || grep -q '^GATE_RUN.*"error":"RESULT_TIMEOUT"' "$batch"; then
+    echo "FAIL playwriter-connection $gpu: no flight GATE_RUN from the $gpu browser ($timeouts RESULT_TIMEOUT lines)" >> "$out/summary.txt"
+    conn_fail=1
+  fi
+done
 cat "$out/draw-check.txt" "$out/inspector-check.txt" >> "$out/summary.txt"
-[ "$capture" -eq 0 ] && [ "$draws" -eq 0 ] && [ "$figures" -eq 0 ] && [ "$page_errors" -eq 0 ]
+[ "$capture" -eq 0 ] && [ "$draws" -eq 0 ] && [ "$figures" -eq 0 ] && [ "$page_errors" -eq 0 ] && [ "$conn_fail" -eq 0 ]
