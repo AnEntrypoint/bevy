@@ -5,7 +5,7 @@ out=${FLIGHT_OUT:-/workspace/tmp/bevy/next/witness-flight-baseline}
 rm -rf "$out"
 mkdir -p "$out"
 node scripts/check-boot-order.mjs > "$out/boot-order.txt" 2>&1 || { echo "BOOT_ORDER failed before capture: see boot-order.txt" > "$out/summary.txt"; exit 1; }
-INSPECTOR_SHOT="$out/inspector-performance.png" FAST_POSES_NVIDIA=flight FAST_POSES_AMD=flight FAST_QUERY="${FLIGHT_QUERY:-&inspector=1&atlas=1}" FAST_OUT="$out" FLIGHT_SECONDS=60 timeout 600 bash scripts/planet-capture-fast.sh draws > "$out/run.txt" 2>&1
+INSPECTOR_SHOT="$out/inspector-performance.png" FAST_POSES_NVIDIA=flight FAST_POSES_AMD=flight FAST_QUERY="${FLIGHT_QUERY:-&inspector=1&atlas=1}" FAST_OUT="$out" FLIGHT_SECONDS=60 timeout 1500 bash scripts/planet-capture-fast.sh draws > "$out/run.txt" 2>&1
 capture=$?
 : > "$out/window.log"
 for f in $(find "$out" -maxdepth 1 -name 'batch-*.txt' 2>/dev/null); do
