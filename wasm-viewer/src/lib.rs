@@ -117,6 +117,7 @@ pub async fn start() {
     crate::frame_clock::set_budget_ms(budget_ms);
     crate::planet_lod::yield_slice::configure_pump(query_value("pump").as_deref() == Some("0"), budget_ms);
     crate::planet_lod::yield_slice::record_build("start", "call");
+    next_frame().await;
     let mut app = App::new();
     register_derived_types_sliced(&app).await;
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeDefaultPlugins"));
@@ -163,7 +164,7 @@ pub async fn start() {
     run_sliced(&mut app, steps).await;
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeRun"));
     crate::startup_warmup::begin_stepping(&mut app, bevy::ecs::schedule::ScheduleLabel::intern(&Render));
-    app.insert_resource(bevy::winit::WinitStartupWarmup(warmup_step)).insert_resource(bevy::winit::WinitUpdateGate(crate::planet_lod::yield_slice::frame_gate_open));
+    app.insert_resource(bevy::winit::WinitStartupWarmup(warmup_step)).insert_resource(bevy::winit::WinitUpdateGate { open: crate::planet_lod::yield_slice::frame_gate_open, finished: crate::planet_lod::yield_slice::frame_finished });
     app.run();
 }
 
@@ -190,7 +191,7 @@ async fn register_derived_types_sliced(app: &App) {
 
 const BUILD_SLICE_MS: f64 = 50.0;
 
-const REGISTRATION_SLICE: std::time::Duration = std::time::Duration::from_millis(20);
+const REGISTRATION_SLICE: std::time::Duration = std::time::Duration::from_millis(10);
 
 async fn run_sliced(app: &mut App, steps: Vec<BuildStep>) {
     let mut slice_start = js_sys::Date::now();
@@ -223,6 +224,7 @@ fn default_plugin_steps(asset_root: &'static str) -> Vec<BuildStep> {
         Box::new(move |app: &mut App| {
             app.add_plugins(
                 DefaultPlugins
+                    .set(bevy::log::LogPlugin { filter: format!("{},bevy_ecs::schedule::stepping=warn", bevy::log::DEFAULT_FILTER), ..default() })
                     .set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() })
                     .set(WindowPlugin {
                         primary_window: Some(Window {

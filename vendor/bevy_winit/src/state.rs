@@ -715,9 +715,8 @@ impl WinitAppRunnerState {
         self.forward_bevy_events();
 
         if self.app.plugins_state() == PluginsState::Cleaned {
-            if let Some(WinitUpdateGate(open)) = self.app.world().get_resource::<WinitUpdateGate>().copied()
-                && !open()
-            {
+            let gate = self.app.world().get_resource::<WinitUpdateGate>().copied();
+            if gate.is_some_and(|gate| !(gate.open)()) {
                 self.redraw_requested = true;
                 return;
             }
@@ -726,9 +725,12 @@ impl WinitAppRunnerState {
                     self.app.world_mut().remove_resource::<WinitStartupWarmup>();
                 }
                 self.redraw_requested = true;
-                return;
+            } else {
+                self.app.update();
             }
-            self.app.update();
+            if let Some(gate) = gate {
+                (gate.finished)();
+            }
         }
     }
 

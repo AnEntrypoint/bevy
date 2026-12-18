@@ -37,7 +37,7 @@ mod browser {
     const STALE_FRAME_MS: f64 = 100.0;
     const LONG_FRAME_MS: f64 = 50.0;
     const IDLE_GAP_MS: i32 = 4;
-    const LONG_WINDOW_MS: f64 = 25.0;
+    const LONG_WORK_MS: f64 = 40.0;
     const ADJOINING_MS: f64 = 3.0;
     const FRAME_HISTORY: usize = 120;
 
@@ -56,6 +56,9 @@ mod browser {
         deferred: bool,
         last_window_end: f64,
         last_window_work: f64,
+        frame_opened: f64,
+        last_frame_end: f64,
+        last_frame_work: f64,
         gate_skipped: bool,
         resolved: js_sys::Promise,
         parked: VecDeque<Rc<Slot>>,
@@ -112,6 +115,9 @@ mod browser {
                 deferred: false,
                 last_window_end: f64::NEG_INFINITY,
                 last_window_work: 0.0,
+                frame_opened: f64::NEG_INFINITY,
+                last_frame_end: f64::NEG_INFINITY,
+                last_frame_work: 0.0,
                 gate_skipped: false,
                 resolved: js_sys::Promise::resolve(&JsValue::NULL),
                 parked: VecDeque::new(),
@@ -237,10 +243,21 @@ mod browser {
 
     pub fn frame_gate_open() -> bool {
         with_pump(|pump| {
-            let adjoining = pump.last_window_work >= LONG_WINDOW_MS && now_ms() - pump.last_window_end < ADJOINING_MS;
+            let now = now_ms();
+            let follows = |work: f64, end: f64| work >= LONG_WORK_MS && now - end < ADJOINING_MS;
+            let adjoining = follows(pump.last_window_work, pump.last_window_end) || follows(pump.last_frame_work, pump.last_frame_end);
             pump.gate_skipped = adjoining && !pump.gate_skipped;
+            pump.frame_opened = now;
             !pump.gate_skipped
         })
+    }
+
+    pub fn frame_finished() {
+        with_pump(|pump| {
+            let now = now_ms();
+            pump.last_frame_end = now;
+            pump.last_frame_work = now - pump.frame_opened;
+        });
     }
 
     pub fn frame_begin() {
@@ -396,6 +413,14 @@ pub fn frame_gate_open() -> bool {
 pub fn frame_gate_open() -> bool {
     true
 }
+
+#[cfg(target_arch = "wasm32")]
+pub fn frame_finished() {
+    browser::frame_finished();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn frame_finished() {}
 
 #[cfg(target_arch = "wasm32")]
 pub fn pump_frame_begin() {

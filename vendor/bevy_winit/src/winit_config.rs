@@ -85,4 +85,7 @@ impl UpdateMode {
 pub struct WinitStartupWarmup(pub fn(&mut bevy_app::App) -> bool);
 
 #[derive(Resource, Clone, Copy)]
-pub struct WinitUpdateGate(pub fn() -> bool);
+pub struct WinitUpdateGate {
+    pub open: fn() -> bool,
+    pub finished: fn(),
+}
