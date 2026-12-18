@@ -200,16 +200,7 @@ fn terrain_albedo_climate(h: f32, rock_slope: f32, temp: f32, nwp: vec3<f32>, px
 
     let land0 = mix(mix(BC_SHORE, BC_LOWLAND, smoothstep(0.0, BAND_EDGES_LO.x, h)), BC_GRASS, smoothstep(BAND_EDGES_LO.x, BAND_EDGES_LO.y, h));
     let bww = nwp + vec3<f32>(snoise3(nwp * 130.0)) * 0.004;
-    var band_sum = snoise3(bww * 210.0);
-    let fade_560 = octave_fade(560.0, px_world);
-    if fade_560 > 0.0 {
-        band_sum = band_sum + snoise3(bww * 560.0) * 0.5 * fade_560;
-    }
-    let fade_1450 = octave_fade(1450.0, px_world);
-    if fade_1450 > 0.0 {
-        band_sum = band_sum + snoise3(bww * 1450.0) * 0.25 * fade_1450;
-    }
-    let band_warp = band_sum * BAND_WARP;
+    let band_warp = (snoise3(bww * 210.0) + snoise3(bww * 560.0) * 0.5 + snoise3(bww * 1450.0) * 0.25) * BAND_WARP;
     let land1 = mix(land0, bc_rock, smoothstep(band_warp + BAND_EDGES_HI.x, band_warp + BAND_EDGES_HI.y, h));
     let land2 = mix(land1, BC_SNOW, smoothstep(band_warp + SNOW_EDGES.x, band_warp + SNOW_EDGES.y, h));
     let land3 = mix(land2, bc_rock, smoothstep(SLOPE_ROCK.x, rock_widen + SLOPE_ROCK.y, rock_slope) * step(0.0, h));
@@ -230,24 +221,15 @@ fn terrain_albedo_climate(h: f32, rock_slope: f32, temp: f32, nwp: vec3<f32>, px
     return select(land_out, sea_out, h < 0.0);
 }
 
-fn octave_fade(freq: f32, px_world: f32) -> f32 {
-    return smoothstep(1.0, 2.0, (terrain.def_radius / freq) / px_world);
+fn splat_band_warp(dir0: vec3<f32>) -> f32 {
+    return (snoise3(dir0 * BAND_WARP_FREQ.x) + snoise3(dir0 * BAND_WARP_FREQ.y) * 0.5) * (BAND_WARP * BAND_WARP_SPLAT_SCALE);
 }
 
-fn splat_band_warp(dir0: vec3<f32>, px_world: f32) -> f32 {
-    var w = snoise3(dir0 * BAND_WARP_FREQ.x);
-    let fine = octave_fade(BAND_WARP_FREQ.y, px_world);
-    if fine > 0.0 {
-        w = w + snoise3(dir0 * BAND_WARP_FREQ.y) * 0.5 * fine;
-    }
-    return w * (BAND_WARP * BAND_WARP_SPLAT_SCALE);
-}
-
-fn splat_weights(h: f32, slope: f32, rock_slope: f32, humid: f32, temp: f32, dir0: vec3<f32>, px_world: f32) -> vec4<f32> {
+fn splat_weights(h: f32, slope: f32, rock_slope: f32, humid: f32, temp: f32, dir0: vec3<f32>) -> vec4<f32> {
     let sr_lo = max(SLOPE_ROCK.x, 0.05);
     let sr_hi = max(SLOPE_ROCK.y, sr_lo + 0.25);
     let dry_hot = smoothstep(DRY_HOT_ARIDITY.x, DRY_HOT_ARIDITY.y, 1.0 - humid) * smoothstep(DRY_HOT_TEMP.x, DRY_HOT_TEMP.y, temp);
-    let band_warp = splat_band_warp(dir0, px_world);
+    let band_warp = splat_band_warp(dir0);
     let bw_pos = max(band_warp, 0.0);
     let beach = (1.0 - smoothstep(bw_pos, bw_pos + BEACH_TOP * BEACH_WIDTH, h)) * (1.0 - smoothstep(SAND_REGION_SLOPE.x, SAND_REGION_SLOPE.y, slope));
     let sand_region = clamp(max(dry_hot, beach), 0.0, 1.0);
@@ -355,7 +337,7 @@ fn layer_sample(l: f32, g_fine: PlaneGrads, g_coarse: PlaneGrads, tw: vec3<f32>,
 fn surface_splat(s: SplatInputs) -> SplatResult {
     let rs = terrain.relief_scale;
     let tex_far_fade = 1.0 - smoothstep(rs * TEX_FAR.x, rs * TEX_FAR.y, s.px_world);
-    let w4 = remove_layer(splat_weights(s.h, s.slope, s.rock_slope, s.humid, s.temp, s.dir0, s.px_world));
+    let w4 = remove_layer(splat_weights(s.h, s.slope, s.rock_slope, s.humid, s.temp, s.dir0));
 
     var l_a = 0.0;
     var w_a = w4.x;
