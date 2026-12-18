@@ -1235,6 +1235,10 @@ fn install_schedule_markers(app: &mut App) {
         order.insert_before(Last, SchedMark::Begin(4));
         order.insert_after(Last, SchedMark::End(4));
     }
+    app.add_systems(PostUpdate, (|_: &mut World| frame_clock::mark(13)).before(bevy::transform::TransformSystems::Propagate));
+    app.add_systems(PostUpdate, (|_: &mut World| frame_clock::mark(15)).after(bevy::transform::TransformSystems::Propagate));
+    app.add_systems(PostUpdate, (|_: &mut World| frame_clock::mark(16)).after(bevy::camera::visibility::VisibilitySystems::CheckVisibility));
+    app.add_systems(Last, |_: &mut World| frame_clock::mark(14));
     app.add_systems(SchedMark::Begin(0), || sched_begin(0));
     app.add_systems(SchedMark::End(0), || sched_end(0));
     app.add_systems(SchedMark::Begin(1), || sched_begin(1));

@@ -745,6 +745,7 @@ fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_j
             bench.step(&frame);
         }
         let mut window_values = Vec::new();
+        let mut main_means = Vec::new();
         for _ in 0..windows {
             let mut sums: std::collections::BTreeMap<String, (f64, usize)> = std::collections::BTreeMap::new();
             for _ in 0..frames {
@@ -755,10 +756,23 @@ fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_j
                     entry.1 += 1;
                 }
             }
+            if let Some((total, n)) = sums.get("render/main_opaque_pass_3d/elapsed_gpu") {
+                main_means.push(total / *n as f64);
+            }
             let passes: serde_json::Map<String, Value> = sums.into_iter().map(|(path, (total, n))| (path, json!(total / n as f64))).collect();
             window_values.push(json!({ "passes": passes }));
         }
-        out.push(json!({ "bench-planet": "passes", "pose": name, "settleFrames": settle_frames, "windows": window_values }));
+        main_means.sort_by(|a, b| a.total_cmp(b));
+        let main_median = main_means.get(main_means.len() / 2).copied().unwrap_or(0.0);
+        let world = bench.app.world();
+        let live_patches = world.resource::<PlanetLodStats>().live_patches;
+        let forest_chunks: usize = world.resource::<VegStreamStats>().resident_chunks.iter().sum();
+        let settled_at_end = settled(world);
+        let drawn = main_median > 0.05 && live_patches > 0 && (name != "forest" || forest_chunks > 0);
+        if !drawn {
+            eprintln!("FRAME-CHECK FAIL {name}: main_opaque median {main_median:.4} ms, live patches {live_patches}, forest chunks {forest_chunks}");
+        }
+        out.push(json!({ "bench-planet": "passes", "pose": name, "settleFrames": settle_frames, "settledAtEnd": settled_at_end, "drawn": drawn, "mainOpaqueMedianMs": main_median, "livePatches": live_patches, "forestChunks": forest_chunks, "windows": window_values }));
     }
     out
 }
