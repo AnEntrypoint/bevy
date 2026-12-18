@@ -71,3 +71,13 @@ Cold settle, in frames (identical in every repeat) and wall time: base 111 frame
 ## Terrain GPU tests
 
 Five `planet_material::terrain` tests fail at a33b241 with the same figures on the T4 and on lavapipe: orbit image with 24 distinct colours, aerial perspective changing 0 px, GPU census `[0, 2304, 0, 0]` against the CPU's `[323, 193, 1321, 467]`. A single-checkout Kaggle run found the same five failing at b9af9d6, 73134da and a33b241, so they are pre-existing and not caused by the redesign. They were later root-caused in cb5ccf9 and 07afbd9 (a missing Sun marker, and NO_LAYER in the test mesh).
+
+## Vegetation settle (native bench, T4 GPU)
+
+Cold settle at the 100 km pose, from app start until the planet settles.
+
+| build | settle frames | settle wall s |
+|---|---|---|
+| base | 110 | 16.6 |
+| pre (before the fix) | 617 | 50.7 |
+| fix 84f6dac | 109 | 16.1 |

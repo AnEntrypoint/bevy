@@ -20,5 +20,10 @@ wait_green() {
   echo "CI $sha run=$id status=$state conclusion=$conclusion" >> "$log"
   [ "$conclusion" = success ]
 }
-for sha in "$@"; do wait_green "$sha" || { echo "chain $name stopped: CI not green for $sha" >> "$log"; exit 1; }; done
+resolved=()
+for sha in "$@"; do
+  full=$(git rev-parse --verify --quiet "$sha^{commit}") || { echo "chain $name stopped: $sha does not resolve to a commit" >> "$log"; exit 1; }
+  resolved+=("$full")
+done
+for sha in "${resolved[@]}"; do wait_green "$sha" || { echo "chain $name stopped: CI not green for $sha" >> "$log"; exit 1; }; done
 GATE_EXCLUSIVE=1 bash scripts/gate-queue.sh "$name" "$pin" "$queue_out" >> "$log" 2>&1

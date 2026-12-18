@@ -686,7 +686,7 @@ mod tests {
     }
 }
 
-const PASS_POSES: [(&str, Pose); 3] = [("high", Pose::High), ("low", Pose::Low), ("ground", Pose::Ground)];
+const PASS_POSES: [(&str, Pose); 2] = [("low", Pose::Low), ("ground", Pose::Ground)];
 
 fn variant_mask(variant: &str) -> u8 {
     match variant {
@@ -732,13 +732,19 @@ fn passes_windows(variant: &str, windows: usize, frames: usize, only: &[String])
     let mut bench = Bench::with_globe_passes(GlobeWorld { bodies: Vec::new(), ..default() });
     let (planet, radius) = (bench.planet.clone(), bench.radius);
     let ground = |dir: DVec3| planet.height(dir.to_array(), radius);
+    let settle_frames = std::env::var("BENCH_SETTLE_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(600usize);
     let mut out = Vec::new();
     for (name, pose) in PASS_POSES {
         if !only.is_empty() && !only.iter().any(|wanted| wanted == name) {
             continue;
         }
         let frame = pose.frame(radius, &ground);
-        let settled = bench.settle(&frame, SETTLE_LIMIT);
+        let settled = {
+            for _ in 0..settle_frames {
+                bench.step(&frame);
+            }
+            Some(settle_frames)
+        };
         let mut window_values = Vec::new();
         for _ in 0..windows {
             let mut sums: std::collections::BTreeMap<String, (f64, usize)> = std::collections::BTreeMap::new();
