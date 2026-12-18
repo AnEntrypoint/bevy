@@ -686,7 +686,7 @@ mod tests {
     }
 }
 
-const PASS_POSES: [(&str, Pose); 3] = [("forest", Pose::Forest), ("high", Pose::High), ("low", Pose::Low)];
+const PASS_POSES: [(&str, Pose); 3] = [("high", Pose::High), ("low", Pose::Low), ("ground", Pose::Ground)];
 
 fn variant_mask(variant: &str) -> u8 {
     match variant {
@@ -773,6 +773,7 @@ pub fn passes_main() {
     }
     let exe = std::env::current_exe().expect("the binary path");
     let variants = std::env::var("BENCH_PASS_VARIANTS").unwrap_or_else(|_| "none,fetch,alu".to_string());
+    let mut collected = String::new();
     for variant in variants.split(',') {
         let child = std::process::Command::new(&exe)
             .arg("bench-passes")
@@ -782,6 +783,8 @@ pub fn passes_main() {
             .expect("the variant child");
         for line in String::from_utf8_lossy(&child.stdout).lines().filter(|l| l.starts_with("{\"")) {
             println!("{line}");
+            collected.push_str(line);
+            collected.push('\n');
         }
         if !child.status.success() {
             let tail: Vec<String> = String::from_utf8_lossy(&child.stderr).lines().rev().take(12).map(str::to_string).collect::<Vec<_>>().into_iter().rev().collect();
@@ -790,6 +793,12 @@ pub fn passes_main() {
             for line in last {
                 eprintln!("CHILD-ERROR {variant} {line}");
             }
+        }
+    }
+    let out = std::env::var("BENCH_PASSES_OUT").unwrap_or_else(|_| "/kaggle/working/passes.jsonl".to_string());
+    if let Some(dir) = std::path::Path::new(&out).parent() {
+        if dir.is_dir() {
+            let _ = std::fs::write(&out, &collected);
         }
     }
 }
