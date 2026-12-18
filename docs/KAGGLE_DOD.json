@@ -1,0 +1,2483 @@
+{
+ "v3_lavapipe_base_vs_dfcc16a": {
+  "commits": {
+   "base": "b9af9d6",
+   "new": "dfcc16a"
+  },
+  "cpu": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+  "device": "lavapipe",
+  "order": [
+   "base",
+   "new",
+   "new",
+   "base",
+   "base",
+   "new",
+   "new",
+   "base"
+  ],
+  "rows": [
+   {
+    "arm": "base",
+    "path": "flight",
+    "repeats": 4,
+    "cpuP50": 5.799,
+    "cpuP50Range": [
+     5.759,
+     5.848
+    ],
+    "cpuP95": 6.993,
+    "cpuP95Range": [
+     6.845,
+     7.024
+    ],
+    "cpuP99": 7.479,
+    "cpuP99Range": [
+     7.368,
+     7.629
+    ],
+    "cpuMax": 9.048,
+    "cpuMaxRange": [
+     8.238,
+     9.158
+    ],
+    "cpuMean": 5.677,
+    "cpuMeanRange": [
+     5.663,
+     5.743
+    ],
+    "mainP50": 4.251,
+    "mainP50Range": [
+     4.218,
+     4.254
+    ],
+    "mainP95": 5.25,
+    "mainP95Range": [
+     5.171,
+     5.287
+    ],
+    "mainP99": 5.976,
+    "mainP99Range": [
+     5.648,
+     6.193
+    ],
+    "mainMax": 8.046,
+    "mainMaxRange": [
+     7.464,
+     9.411
+    ],
+    "mainMean": 4.282,
+    "mainMeanRange": [
+     4.259,
+     4.314
+    ],
+    "renderP99": 279.824,
+    "idleCpuP99": 6.851,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 304,
+    "settleFrames": 4
+   },
+   {
+    "arm": "base",
+    "path": "ground",
+    "repeats": 4,
+    "cpuP50": 6.258,
+    "cpuP50Range": [
+     6.188,
+     6.29
+    ],
+    "cpuP95": 7.121,
+    "cpuP95Range": [
+     6.994,
+     7.125
+    ],
+    "cpuP99": 7.717,
+    "cpuP99Range": [
+     7.634,
+     7.867
+    ],
+    "cpuMax": 9.452,
+    "cpuMaxRange": [
+     9.054,
+     10.089
+    ],
+    "cpuMean": 6.35,
+    "cpuMeanRange": [
+     6.265,
+     6.359
+    ],
+    "mainP50": 4.901,
+    "mainP50Range": [
+     4.862,
+     4.92
+    ],
+    "mainP95": 5.932,
+    "mainP95Range": [
+     5.869,
+     5.932
+    ],
+    "mainP99": 7.038,
+    "mainP99Range": [
+     6.678,
+     7.313
+    ],
+    "mainMax": 10.369,
+    "mainMaxRange": [
+     9.662,
+     10.959
+    ],
+    "mainMean": 4.993,
+    "mainMeanRange": [
+     4.942,
+     5.013
+    ],
+    "renderP99": 256.34,
+    "idleCpuP99": 6.783,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 401,
+    "settleFrames": 4
+   },
+   {
+    "arm": "base",
+    "path": "startup",
+    "repeats": 4,
+    "appBuildMs": 118.41,
+    "coldSettleFrames": 112,
+    "coldSettleWallMs": 13938.725,
+    "coldSettleWallMsRange": [
+     13632.744,
+     14014.867
+    ],
+    "coldSettleCpuMs": 566.116,
+    "runWallS": 490.7
+   },
+   {
+    "arm": "new",
+    "path": "flight",
+    "repeats": 4,
+    "cpuP50": 5.981,
+    "cpuP50Range": [
+     5.886,
+     6.01
+    ],
+    "cpuP95": 6.816,
+    "cpuP95Range": [
+     6.791,
+     6.874
+    ],
+    "cpuP99": 7.257,
+    "cpuP99Range": [
+     7.115,
+     7.258
+    ],
+    "cpuMax": 9.472,
+    "cpuMaxRange": [
+     8.542,
+     9.812
+    ],
+    "cpuMean": 5.817,
+    "cpuMeanRange": [
+     5.79,
+     5.86
+    ],
+    "mainP50": 4.576,
+    "mainP50Range": [
+     4.5,
+     4.677
+    ],
+    "mainP95": 5.552,
+    "mainP95Range": [
+     5.522,
+     5.731
+    ],
+    "mainP99": 7.086,
+    "mainP99Range": [
+     6.492,
+     7.292
+    ],
+    "mainMax": 9.581,
+    "mainMaxRange": [
+     8.518,
+     10.998
+    ],
+    "mainMean": 4.617,
+    "mainMeanRange": [
+     4.584,
+     4.641
+    ],
+    "renderP99": 267.778,
+    "idleCpuP99": 6.526,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 561,
+    "settleFrames": 4
+   },
+   {
+    "arm": "new",
+    "path": "ground",
+    "repeats": 4,
+    "cpuP50": 6.137,
+    "cpuP50Range": [
+     6.058,
+     6.156
+    ],
+    "cpuP95": 6.955,
+    "cpuP95Range": [
+     6.892,
+     7.011
+    ],
+    "cpuP99": 7.524,
+    "cpuP99Range": [
+     7.374,
+     7.553
+    ],
+    "cpuMax": 9.116,
+    "cpuMaxRange": [
+     8.617,
+     9.173
+    ],
+    "cpuMean": 6.213,
+    "cpuMeanRange": [
+     6.114,
+     6.228
+    ],
+    "mainP50": 4.843,
+    "mainP50Range": [
+     4.781,
+     4.891
+    ],
+    "mainP95": 5.853,
+    "mainP95Range": [
+     5.754,
+     5.865
+    ],
+    "mainP99": 6.709,
+    "mainP99Range": [
+     6.255,
+     7.499
+    ],
+    "mainMax": 11.75,
+    "mainMaxRange": [
+     7.949,
+     12.018
+    ],
+    "mainMean": 4.973,
+    "mainMeanRange": [
+     4.894,
+     4.977
+    ],
+    "renderP99": 267.955,
+    "idleCpuP99": 6.39,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 401,
+    "settleFrames": 4
+   },
+   {
+    "arm": "new",
+    "path": "startup",
+    "repeats": 4,
+    "appBuildMs": 118.524,
+    "coldSettleFrames": 633,
+    "coldSettleWallMs": 47846.343,
+    "coldSettleWallMsRange": [
+     47707.757,
+     48185.509
+    ],
+    "coldSettleCpuMs": 2610.226,
+    "runWallS": 521.8
+   }
+  ]
+ },
+ "v4_lavapipe_base_vs_1a0a9ad": {
+  "commits": {
+   "base": "b9af9d6",
+   "new": "1a0a9ad"
+  },
+  "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+  "device": "lavapipe",
+  "order": [
+   "base",
+   "new",
+   "new",
+   "base",
+   "base",
+   "new"
+  ],
+  "rows": [
+   {
+    "arm": "base",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 6.528,
+    "cpuP50Range": [
+     6.473,
+     6.581
+    ],
+    "cpuP95": 7.609,
+    "cpuP95Range": [
+     7.584,
+     8.397
+    ],
+    "cpuP99": 9.021,
+    "cpuP99Range": [
+     8.18,
+     9.115
+    ],
+    "cpuMax": 11.595,
+    "cpuMaxRange": [
+     9.58,
+     12.212
+    ],
+    "cpuMean": 6.405,
+    "cpuMeanRange": [
+     6.382,
+     6.491
+    ],
+    "mainP50": 4.833,
+    "mainP50Range": [
+     4.825,
+     4.855
+    ],
+    "mainP95": 5.797,
+    "mainP95Range": [
+     5.765,
+     6.022
+    ],
+    "mainP99": 6.969,
+    "mainP99Range": [
+     6.861,
+     7.003
+    ],
+    "mainMax": 8.977,
+    "mainMaxRange": [
+     8.653,
+     9.192
+    ],
+    "mainMean": 4.896,
+    "mainMeanRange": [
+     4.891,
+     4.948
+    ],
+    "renderP99": 318.162,
+    "idleCpuP99": 7.441,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 305,
+    "settleFrames": 4
+   },
+   {
+    "arm": "base",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 6.95,
+    "cpuP50Range": [
+     6.925,
+     6.964
+    ],
+    "cpuP95": 7.765,
+    "cpuP95Range": [
+     7.721,
+     7.838
+    ],
+    "cpuP99": 8.694,
+    "cpuP99Range": [
+     8.52,
+     9.174
+    ],
+    "cpuMax": 14.796,
+    "cpuMaxRange": [
+     11.133,
+     17.228
+    ],
+    "cpuMean": 7.04,
+    "cpuMeanRange": [
+     7.04,
+     7.071
+    ],
+    "mainP50": 5.623,
+    "mainP50Range": [
+     5.571,
+     5.644
+    ],
+    "mainP95": 6.65,
+    "mainP95Range": [
+     6.488,
+     6.655
+    ],
+    "mainP99": 7.519,
+    "mainP99Range": [
+     7.325,
+     7.884
+    ],
+    "mainMax": 12.592,
+    "mainMaxRange": [
+     11.5,
+     13.889
+    ],
+    "mainMean": 5.659,
+    "mainMeanRange": [
+     5.653,
+     5.67
+    ],
+    "renderP99": 292.859,
+    "idleCpuP99": 8.236,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     1,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 401,
+    "settleFrames": 4
+   },
+   {
+    "arm": "base",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 155.623,
+    "coldSettleFrames": 111,
+    "coldSettleWallMs": 18638.89,
+    "coldSettleWallMsRange": [
+     18427.916,
+     18765.464
+    ],
+    "coldSettleCpuMs": 638.711,
+    "runWallS": 559.5
+   },
+   {
+    "arm": "new",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 6.433,
+    "cpuP50Range": [
+     6.43,
+     6.524
+    ],
+    "cpuP95": 7.798,
+    "cpuP95Range": [
+     7.654,
+     7.9
+    ],
+    "cpuP99": 9.37,
+    "cpuP99Range": [
+     9.28,
+     9.434
+    ],
+    "cpuMax": 9.899,
+    "cpuMaxRange": [
+     9.449,
+     12.22
+    ],
+    "cpuMean": 6.366,
+    "cpuMeanRange": [
+     6.356,
+     6.441
+    ],
+    "mainP50": 4.966,
+    "mainP50Range": [
+     4.958,
+     4.98
+    ],
+    "mainP95": 6.109,
+    "mainP95Range": [
+     6.061,
+     6.128
+    ],
+    "mainP99": 6.86,
+    "mainP99Range": [
+     6.787,
+     7.181
+    ],
+    "mainMax": 9.19,
+    "mainMaxRange": [
+     7.878,
+     9.429
+    ],
+    "mainMean": 5.059,
+    "mainMeanRange": [
+     5.051,
+     5.063
+    ],
+    "renderP99": 312.276,
+    "idleCpuP99": 7.073,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 304,
+    "settleFrames": 4
+   },
+   {
+    "arm": "new",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 6.835,
+    "cpuP50Range": [
+     6.766,
+     6.856
+    ],
+    "cpuP95": 7.654,
+    "cpuP95Range": [
+     7.608,
+     7.729
+    ],
+    "cpuP99": 8.834,
+    "cpuP99Range": [
+     8.648,
+     8.843
+    ],
+    "cpuMax": 13.955,
+    "cpuMaxRange": [
+     13.418,
+     15.647
+    ],
+    "cpuMean": 6.935,
+    "cpuMeanRange": [
+     6.887,
+     6.976
+    ],
+    "mainP50": 5.538,
+    "mainP50Range": [
+     5.507,
+     5.606
+    ],
+    "mainP95": 6.563,
+    "mainP95Range": [
+     6.469,
+     6.572
+    ],
+    "mainP99": 7.312,
+    "mainP99Range": [
+     7.234,
+     7.524
+    ],
+    "mainMax": 11.542,
+    "mainMaxRange": [
+     11.026,
+     21.302
+    ],
+    "mainMean": 5.622,
+    "mainMeanRange": [
+     5.572,
+     5.634
+    ],
+    "renderP99": 306.13,
+    "idleCpuP99": 7.159,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     1,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 401,
+    "settleFrames": 4
+   },
+   {
+    "arm": "new",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 151.101,
+    "coldSettleFrames": 625,
+    "coldSettleWallMs": 59833.342,
+    "coldSettleWallMsRange": [
+     59736.151,
+     77822.794
+    ],
+    "coldSettleCpuMs": 2993.438,
+    "runWallS": 606.7
+   }
+  ]
+ },
+ "gpu_t4_stock_base_vs_1a0a9ad": {
+  "commits": {
+   "base": "b9af9d6",
+   "new": "1a0a9ad"
+  },
+  "cpu": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+  "device": "nvidia",
+  "order": [
+   "base",
+   "new",
+   "new",
+   "base",
+   "base",
+   "new"
+  ],
+  "rows": [
+   {
+    "arm": "base",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 4.594,
+    "cpuP50Range": [
+     4.493,
+     4.645
+    ],
+    "cpuP95": 5.435,
+    "cpuP95Range": [
+     5.409,
+     5.601
+    ],
+    "cpuP99": 6.0,
+    "cpuP99Range": [
+     5.943,
+     6.277
+    ],
+    "cpuMax": 7.931,
+    "cpuMaxRange": [
+     6.995,
+     7.96
+    ],
+    "cpuMean": 4.516,
+    "cpuMeanRange": [
+     4.479,
+     4.597
+    ],
+    "mainP50": 3.35,
+    "mainP50Range": [
+     3.295,
+     3.352
+    ],
+    "mainP95": 4.285,
+    "mainP95Range": [
+     4.2,
+     4.33
+    ],
+    "mainP99": 4.852,
+    "mainP99Range": [
+     4.696,
+     4.928
+    ],
+    "mainMax": 7.504,
+    "mainMaxRange": [
+     7.374,
+     8.384
+    ],
+    "mainMean": 3.434,
+    "mainMeanRange": [
+     3.366,
+     3.438
+    ],
+    "renderP99": 8.672,
+    "idleCpuP99": 5.542,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 672,
+    "settleFrames": 4
+   },
+   {
+    "arm": "base",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 4.962,
+    "cpuP50Range": [
+     4.917,
+     4.962
+    ],
+    "cpuP95": 5.809,
+    "cpuP95Range": [
+     5.737,
+     5.858
+    ],
+    "cpuP99": 6.29,
+    "cpuP99Range": [
+     6.204,
+     6.341
+    ],
+    "cpuMax": 7.911,
+    "cpuMaxRange": [
+     7.649,
+     8.148
+    ],
+    "cpuMean": 4.996,
+    "cpuMeanRange": [
+     4.954,
+     5.012
+    ],
+    "mainP50": 3.895,
+    "mainP50Range": [
+     3.865,
+     3.925
+    ],
+    "mainP95": 4.91,
+    "mainP95Range": [
+     4.782,
+     4.925
+    ],
+    "mainP99": 5.532,
+    "mainP99Range": [
+     5.357,
+     5.633
+    ],
+    "mainMax": 9.547,
+    "mainMaxRange": [
+     8.754,
+     11.056
+    ],
+    "mainMean": 3.97,
+    "mainMeanRange": [
+     3.93,
+     3.992
+    ],
+    "renderP99": 9.093,
+    "idleCpuP99": 5.46,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 1682,
+    "settleFrames": 4
+   },
+   {
+    "arm": "base",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 699.559,
+    "coldSettleFrames": 1294,
+    "coldSettleWallMs": 9226.08,
+    "coldSettleWallMsRange": [
+     8921.198,
+     9360.638
+    ],
+    "coldSettleCpuMs": 3638.587,
+    "runWallS": 140.9
+   },
+   {
+    "arm": "new",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 4.643,
+    "cpuP50Range": [
+     4.517,
+     4.785
+    ],
+    "cpuP95": 5.506,
+    "cpuP95Range": [
+     5.263,
+     5.598
+    ],
+    "cpuP99": 6.259,
+    "cpuP99Range": [
+     5.913,
+     6.589
+    ],
+    "cpuMax": 7.387,
+    "cpuMaxRange": [
+     7.229,
+     7.62
+    ],
+    "cpuMean": 4.555,
+    "cpuMeanRange": [
+     4.432,
+     4.652
+    ],
+    "mainP50": 3.515,
+    "mainP50Range": [
+     3.255,
+     3.564
+    ],
+    "mainP95": 4.362,
+    "mainP95Range": [
+     3.986,
+     4.386
+    ],
+    "mainP99": 4.97,
+    "mainP99Range": [
+     4.476,
+     5.306
+    ],
+    "mainMax": 7.332,
+    "mainMaxRange": [
+     5.953,
+     7.548
+    ],
+    "mainMean": 3.526,
+    "mainMeanRange": [
+     3.309,
+     3.569
+    ],
+    "renderP99": 9.407,
+    "idleCpuP99": 5.918,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 663,
+    "settleFrames": 4
+   },
+   {
+    "arm": "new",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 4.88,
+    "cpuP50Range": [
+     4.661,
+     5.067
+    ],
+    "cpuP95": 5.862,
+    "cpuP95Range": [
+     5.538,
+     6.0
+    ],
+    "cpuP99": 6.452,
+    "cpuP99Range": [
+     6.131,
+     6.509
+    ],
+    "cpuMax": 7.99,
+    "cpuMaxRange": [
+     7.881,
+     8.451
+    ],
+    "cpuMean": 4.918,
+    "cpuMeanRange": [
+     4.717,
+     5.108
+    ],
+    "mainP50": 3.788,
+    "mainP50Range": [
+     3.526,
+     4.065
+    ],
+    "mainP95": 4.831,
+    "mainP95Range": [
+     4.467,
+     4.966
+    ],
+    "mainP99": 5.285,
+    "mainP99Range": [
+     4.956,
+     5.527
+    ],
+    "mainMax": 8.173,
+    "mainMaxRange": [
+     7.069,
+     8.264
+    ],
+    "mainMean": 3.865,
+    "mainMeanRange": [
+     3.604,
+     4.111
+    ],
+    "renderP99": 9.748,
+    "idleCpuP99": 5.175,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 1682,
+    "settleFrames": 4
+   },
+   {
+    "arm": "new",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 709.438,
+    "coldSettleFrames": 1451,
+    "coldSettleWallMs": 11340.408,
+    "coldSettleWallMsRange": [
+     11071.263,
+     11420.345
+    ],
+    "coldSettleCpuMs": 4447.914,
+    "runWallS": 156.2
+   }
+  ]
+ },
+ "stages_lavapipe_cold": {
+  "commits": {
+   "base": "b9af9d6",
+   "s3pump": "3c85a18",
+   "s1height": "310fadf",
+   "s1terrain": "707613e",
+   "luts": "35e706f",
+   "sky": "d3132ea",
+   "water": "002a358",
+   "s2veg": "032ead8",
+   "fixed": "1a0a9ad"
+  },
+  "cpu": "Intel(R) Xeon(R) CPU @ 2.20GHz",
+  "device": "lavapipe",
+  "order": [
+   "base",
+   "s3pump",
+   "s1height",
+   "s1terrain",
+   "luts",
+   "sky",
+   "water",
+   "s2veg",
+   "fixed",
+   "fixed",
+   "s2veg",
+   "water",
+   "sky",
+   "luts",
+   "s1terrain",
+   "s1height",
+   "s3pump",
+   "base",
+   "base",
+   "s3pump",
+   "s1height",
+   "s1terrain",
+   "luts",
+   "sky",
+   "water",
+   "s2veg",
+   "fixed"
+  ],
+  "rows": [
+   {
+    "arm": "base",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 4.84,
+    "cpuP50Range": [
+     4.67,
+     5.104
+    ],
+    "cpuP95": 4.84,
+    "cpuP95Range": [
+     4.67,
+     5.104
+    ],
+    "cpuP99": 4.84,
+    "cpuP99Range": [
+     4.67,
+     5.104
+    ],
+    "cpuMax": 4.84,
+    "cpuMaxRange": [
+     4.67,
+     5.104
+    ],
+    "cpuMean": 4.84,
+    "cpuMeanRange": [
+     4.67,
+     5.104
+    ],
+    "mainP50": 3.58,
+    "mainP50Range": [
+     3.436,
+     3.72
+    ],
+    "mainP95": 3.58,
+    "mainP95Range": [
+     3.436,
+     3.72
+    ],
+    "mainP99": 3.58,
+    "mainP99Range": [
+     3.436,
+     3.72
+    ],
+    "mainMax": 3.58,
+    "mainMaxRange": [
+     3.436,
+     3.72
+    ],
+    "mainMean": 3.58,
+    "mainMeanRange": [
+     3.436,
+     3.72
+    ],
+    "renderP99": 80.667,
+    "idleCpuP99": 5.011,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 4
+   },
+   {
+    "arm": "base",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 7.427,
+    "cpuP50Range": [
+     6.953,
+     8.98
+    ],
+    "cpuP95": 7.427,
+    "cpuP95Range": [
+     6.953,
+     8.98
+    ],
+    "cpuP99": 7.427,
+    "cpuP99Range": [
+     6.953,
+     8.98
+    ],
+    "cpuMax": 7.427,
+    "cpuMaxRange": [
+     6.953,
+     8.98
+    ],
+    "cpuMean": 7.427,
+    "cpuMeanRange": [
+     6.953,
+     8.98
+    ],
+    "mainP50": 5.353,
+    "mainP50Range": [
+     5.245,
+     7.399
+    ],
+    "mainP95": 5.353,
+    "mainP95Range": [
+     5.245,
+     7.399
+    ],
+    "mainP99": 5.353,
+    "mainP99Range": [
+     5.245,
+     7.399
+    ],
+    "mainMax": 5.353,
+    "mainMaxRange": [
+     5.245,
+     7.399
+    ],
+    "mainMean": 5.353,
+    "mainMeanRange": [
+     5.245,
+     7.399
+    ],
+    "renderP99": 272.967,
+    "idleCpuP99": 6.759,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 128
+   },
+   {
+    "arm": "base",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 151.232,
+    "coldSettleFrames": 110,
+    "coldSettleWallMs": 18784.954,
+    "coldSettleWallMsRange": [
+     18585.949,
+     19937.849
+    ],
+    "coldSettleCpuMs": 750.418,
+    "runWallS": 79.2
+   },
+   {
+    "arm": "s3pump",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 5.268,
+    "cpuP50Range": [
+     4.606,
+     6.198
+    ],
+    "cpuP95": 5.268,
+    "cpuP95Range": [
+     4.606,
+     6.198
+    ],
+    "cpuP99": 5.268,
+    "cpuP99Range": [
+     4.606,
+     6.198
+    ],
+    "cpuMax": 5.268,
+    "cpuMaxRange": [
+     4.606,
+     6.198
+    ],
+    "cpuMean": 5.268,
+    "cpuMeanRange": [
+     4.606,
+     6.198
+    ],
+    "mainP50": 3.906,
+    "mainP50Range": [
+     3.809,
+     4.767
+    ],
+    "mainP95": 3.906,
+    "mainP95Range": [
+     3.809,
+     4.767
+    ],
+    "mainP99": 3.906,
+    "mainP99Range": [
+     3.809,
+     4.767
+    ],
+    "mainMax": 3.906,
+    "mainMaxRange": [
+     3.809,
+     4.767
+    ],
+    "mainMean": 3.906,
+    "mainMeanRange": [
+     3.809,
+     4.767
+    ],
+    "renderP99": 81.047,
+    "idleCpuP99": 5.65,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 4
+   },
+   {
+    "arm": "s3pump",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 7.14,
+    "cpuP50Range": [
+     6.244,
+     7.439
+    ],
+    "cpuP95": 7.14,
+    "cpuP95Range": [
+     6.244,
+     7.439
+    ],
+    "cpuP99": 7.14,
+    "cpuP99Range": [
+     6.244,
+     7.439
+    ],
+    "cpuMax": 7.14,
+    "cpuMaxRange": [
+     6.244,
+     7.439
+    ],
+    "cpuMean": 7.14,
+    "cpuMeanRange": [
+     6.244,
+     7.439
+    ],
+    "mainP50": 5.3,
+    "mainP50Range": [
+     5.033,
+     5.962
+    ],
+    "mainP95": 5.3,
+    "mainP95Range": [
+     5.033,
+     5.962
+    ],
+    "mainP99": 5.3,
+    "mainP99Range": [
+     5.033,
+     5.962
+    ],
+    "mainMax": 5.3,
+    "mainMaxRange": [
+     5.033,
+     5.962
+    ],
+    "mainMean": 5.3,
+    "mainMeanRange": [
+     5.033,
+     5.962
+    ],
+    "renderP99": 274.812,
+    "idleCpuP99": 7.379,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 128
+   },
+   {
+    "arm": "s3pump",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 147.382,
+    "coldSettleFrames": 110,
+    "coldSettleWallMs": 18405.952,
+    "coldSettleWallMsRange": [
+     18317.094,
+     20400.643
+    ],
+    "coldSettleCpuMs": 723.48,
+    "runWallS": 78.9
+   },
+   {
+    "arm": "s1height",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 5.038,
+    "cpuP50Range": [
+     4.642,
+     5.207
+    ],
+    "cpuP95": 5.038,
+    "cpuP95Range": [
+     4.642,
+     5.207
+    ],
+    "cpuP99": 5.038,
+    "cpuP99Range": [
+     4.642,
+     5.207
+    ],
+    "cpuMax": 5.038,
+    "cpuMaxRange": [
+     4.642,
+     5.207
+    ],
+    "cpuMean": 5.038,
+    "cpuMeanRange": [
+     4.642,
+     5.207
+    ],
+    "mainP50": 3.855,
+    "mainP50Range": [
+     3.622,
+     3.917
+    ],
+    "mainP95": 3.855,
+    "mainP95Range": [
+     3.622,
+     3.917
+    ],
+    "mainP99": 3.855,
+    "mainP99Range": [
+     3.622,
+     3.917
+    ],
+    "mainMax": 3.855,
+    "mainMaxRange": [
+     3.622,
+     3.917
+    ],
+    "mainMean": 3.855,
+    "mainMeanRange": [
+     3.622,
+     3.917
+    ],
+    "renderP99": 84.23,
+    "idleCpuP99": 4.796,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 4
+   },
+   {
+    "arm": "s1height",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 7.236,
+    "cpuP50Range": [
+     6.998,
+     9.05
+    ],
+    "cpuP95": 7.236,
+    "cpuP95Range": [
+     6.998,
+     9.05
+    ],
+    "cpuP99": 7.236,
+    "cpuP99Range": [
+     6.998,
+     9.05
+    ],
+    "cpuMax": 7.236,
+    "cpuMaxRange": [
+     6.998,
+     9.05
+    ],
+    "cpuMean": 7.236,
+    "cpuMeanRange": [
+     6.998,
+     9.05
+    ],
+    "mainP50": 5.648,
+    "mainP50Range": [
+     5.35,
+     9.018
+    ],
+    "mainP95": 5.648,
+    "mainP95Range": [
+     5.35,
+     9.018
+    ],
+    "mainP99": 5.648,
+    "mainP99Range": [
+     5.35,
+     9.018
+    ],
+    "mainMax": 5.648,
+    "mainMaxRange": [
+     5.35,
+     9.018
+    ],
+    "mainMean": 5.648,
+    "mainMeanRange": [
+     5.35,
+     9.018
+    ],
+    "renderP99": 293.859,
+    "idleCpuP99": 7.23,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 128
+   },
+   {
+    "arm": "s1height",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 196.352,
+    "coldSettleFrames": 110,
+    "coldSettleWallMs": 18889.054,
+    "coldSettleWallMsRange": [
+     18352.443,
+     20498.331
+    ],
+    "coldSettleCpuMs": 746.587,
+    "runWallS": 81.3
+   },
+   {
+    "arm": "s1terrain",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 6.535,
+    "cpuP50Range": [
+     4.808,
+     8.255
+    ],
+    "cpuP95": 6.535,
+    "cpuP95Range": [
+     4.808,
+     8.255
+    ],
+    "cpuP99": 6.535,
+    "cpuP99Range": [
+     4.808,
+     8.255
+    ],
+    "cpuMax": 6.535,
+    "cpuMaxRange": [
+     4.808,
+     8.255
+    ],
+    "cpuMean": 6.535,
+    "cpuMeanRange": [
+     4.808,
+     8.255
+    ],
+    "mainP50": 4.591,
+    "mainP50Range": [
+     3.808,
+     12.241
+    ],
+    "mainP95": 4.591,
+    "mainP95Range": [
+     3.808,
+     12.241
+    ],
+    "mainP99": 4.591,
+    "mainP99Range": [
+     3.808,
+     12.241
+    ],
+    "mainMax": 4.591,
+    "mainMaxRange": [
+     3.808,
+     12.241
+    ],
+    "mainMean": 4.591,
+    "mainMeanRange": [
+     3.808,
+     12.241
+    ],
+    "renderP99": 95.635,
+    "idleCpuP99": 6.173,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 4
+   },
+   {
+    "arm": "s1terrain",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 7.091,
+    "cpuP50Range": [
+     6.993,
+     10.75
+    ],
+    "cpuP95": 7.091,
+    "cpuP95Range": [
+     6.993,
+     10.75
+    ],
+    "cpuP99": 7.091,
+    "cpuP99Range": [
+     6.993,
+     10.75
+    ],
+    "cpuMax": 7.091,
+    "cpuMaxRange": [
+     6.993,
+     10.75
+    ],
+    "cpuMean": 7.091,
+    "cpuMeanRange": [
+     6.993,
+     10.75
+    ],
+    "mainP50": 5.235,
+    "mainP50Range": [
+     5.091,
+     14.034
+    ],
+    "mainP95": 5.235,
+    "mainP95Range": [
+     5.091,
+     14.034
+    ],
+    "mainP99": 5.235,
+    "mainP99Range": [
+     5.091,
+     14.034
+    ],
+    "mainMax": 5.235,
+    "mainMaxRange": [
+     5.091,
+     14.034
+    ],
+    "mainMean": 5.235,
+    "mainMeanRange": [
+     5.091,
+     14.034
+    ],
+    "renderP99": 285.045,
+    "idleCpuP99": 8.758,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 412
+   },
+   {
+    "arm": "s1terrain",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 157.921,
+    "coldSettleFrames": 110,
+    "coldSettleWallMs": 19067.065,
+    "coldSettleWallMsRange": [
+     18190.151,
+     19747.791
+    ],
+    "coldSettleCpuMs": 773.692,
+    "runWallS": 161.3
+   },
+   {
+    "arm": "luts",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 5.377,
+    "cpuP50Range": [
+     5.309,
+     5.638
+    ],
+    "cpuP95": 5.377,
+    "cpuP95Range": [
+     5.309,
+     5.638
+    ],
+    "cpuP99": 5.377,
+    "cpuP99Range": [
+     5.309,
+     5.638
+    ],
+    "cpuMax": 5.377,
+    "cpuMaxRange": [
+     5.309,
+     5.638
+    ],
+    "cpuMean": 5.377,
+    "cpuMeanRange": [
+     5.309,
+     5.638
+    ],
+    "mainP50": 4.165,
+    "mainP50Range": [
+     3.592,
+     4.677
+    ],
+    "mainP95": 4.165,
+    "mainP95Range": [
+     3.592,
+     4.677
+    ],
+    "mainP99": 4.165,
+    "mainP99Range": [
+     3.592,
+     4.677
+    ],
+    "mainMax": 4.165,
+    "mainMaxRange": [
+     3.592,
+     4.677
+    ],
+    "mainMean": 4.165,
+    "mainMeanRange": [
+     3.592,
+     4.677
+    ],
+    "renderP99": 82.605,
+    "idleCpuP99": 4.974,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 4
+   },
+   {
+    "arm": "luts",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 6.939,
+    "cpuP50Range": [
+     6.8,
+     6.985
+    ],
+    "cpuP95": 6.939,
+    "cpuP95Range": [
+     6.8,
+     6.985
+    ],
+    "cpuP99": 6.939,
+    "cpuP99Range": [
+     6.8,
+     6.985
+    ],
+    "cpuMax": 6.939,
+    "cpuMaxRange": [
+     6.8,
+     6.985
+    ],
+    "cpuMean": 6.939,
+    "cpuMeanRange": [
+     6.8,
+     6.985
+    ],
+    "mainP50": 5.355,
+    "mainP50Range": [
+     5.121,
+     5.665
+    ],
+    "mainP95": 5.355,
+    "mainP95Range": [
+     5.121,
+     5.665
+    ],
+    "mainP99": 5.355,
+    "mainP99Range": [
+     5.121,
+     5.665
+    ],
+    "mainMax": 5.355,
+    "mainMaxRange": [
+     5.121,
+     5.665
+    ],
+    "mainMean": 5.355,
+    "mainMeanRange": [
+     5.121,
+     5.665
+    ],
+    "renderP99": 283.313,
+    "idleCpuP99": 7.387,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 412
+   },
+   {
+    "arm": "luts",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 153.028,
+    "coldSettleFrames": 110,
+    "coldSettleWallMs": 18350.194,
+    "coldSettleWallMsRange": [
+     18294.371,
+     18411.9
+    ],
+    "coldSettleCpuMs": 741.046,
+    "runWallS": 158.1
+   },
+   {
+    "arm": "sky",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 5.285,
+    "cpuP50Range": [
+     4.975,
+     6.244
+    ],
+    "cpuP95": 5.285,
+    "cpuP95Range": [
+     4.975,
+     6.244
+    ],
+    "cpuP99": 5.285,
+    "cpuP99Range": [
+     4.975,
+     6.244
+    ],
+    "cpuMax": 5.285,
+    "cpuMaxRange": [
+     4.975,
+     6.244
+    ],
+    "cpuMean": 5.285,
+    "cpuMeanRange": [
+     4.975,
+     6.244
+    ],
+    "mainP50": 4.405,
+    "mainP50Range": [
+     3.728,
+     4.444
+    ],
+    "mainP95": 4.405,
+    "mainP95Range": [
+     3.728,
+     4.444
+    ],
+    "mainP99": 4.405,
+    "mainP99Range": [
+     3.728,
+     4.444
+    ],
+    "mainMax": 4.405,
+    "mainMaxRange": [
+     3.728,
+     4.444
+    ],
+    "mainMean": 4.405,
+    "mainMeanRange": [
+     3.728,
+     4.444
+    ],
+    "renderP99": 80.914,
+    "idleCpuP99": 5.039,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 4
+   },
+   {
+    "arm": "sky",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 7.714,
+    "cpuP50Range": [
+     6.689,
+     10.42
+    ],
+    "cpuP95": 7.714,
+    "cpuP95Range": [
+     6.689,
+     10.42
+    ],
+    "cpuP99": 7.714,
+    "cpuP99Range": [
+     6.689,
+     10.42
+    ],
+    "cpuMax": 7.714,
+    "cpuMaxRange": [
+     6.689,
+     10.42
+    ],
+    "cpuMean": 7.714,
+    "cpuMeanRange": [
+     6.689,
+     10.42
+    ],
+    "mainP50": 6.154,
+    "mainP50Range": [
+     5.189,
+     10.111
+    ],
+    "mainP95": 6.154,
+    "mainP95Range": [
+     5.189,
+     10.111
+    ],
+    "mainP99": 6.154,
+    "mainP99Range": [
+     5.189,
+     10.111
+    ],
+    "mainMax": 6.154,
+    "mainMaxRange": [
+     5.189,
+     10.111
+    ],
+    "mainMean": 6.154,
+    "mainMeanRange": [
+     5.189,
+     10.111
+    ],
+    "renderP99": 283.988,
+    "idleCpuP99": 7.535,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 412
+   },
+   {
+    "arm": "sky",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 168.416,
+    "coldSettleFrames": 110,
+    "coldSettleWallMs": 18455.719,
+    "coldSettleWallMsRange": [
+     18225.901,
+     31945.686
+    ],
+    "coldSettleCpuMs": 742.027,
+    "runWallS": 158.5
+   },
+   {
+    "arm": "water",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 5.471,
+    "cpuP50Range": [
+     4.598,
+     6.014
+    ],
+    "cpuP95": 5.471,
+    "cpuP95Range": [
+     4.598,
+     6.014
+    ],
+    "cpuP99": 5.471,
+    "cpuP99Range": [
+     4.598,
+     6.014
+    ],
+    "cpuMax": 5.471,
+    "cpuMaxRange": [
+     4.598,
+     6.014
+    ],
+    "cpuMean": 5.471,
+    "cpuMeanRange": [
+     4.598,
+     6.014
+    ],
+    "mainP50": 4.276,
+    "mainP50Range": [
+     3.944,
+     5.595
+    ],
+    "mainP95": 4.276,
+    "mainP95Range": [
+     3.944,
+     5.595
+    ],
+    "mainP99": 4.276,
+    "mainP99Range": [
+     3.944,
+     5.595
+    ],
+    "mainMax": 4.276,
+    "mainMaxRange": [
+     3.944,
+     5.595
+    ],
+    "mainMean": 4.276,
+    "mainMeanRange": [
+     3.944,
+     5.595
+    ],
+    "renderP99": 80.168,
+    "idleCpuP99": 4.922,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 4
+   },
+   {
+    "arm": "water",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 7.921,
+    "cpuP50Range": [
+     7.416,
+     7.99
+    ],
+    "cpuP95": 7.921,
+    "cpuP95Range": [
+     7.416,
+     7.99
+    ],
+    "cpuP99": 7.921,
+    "cpuP99Range": [
+     7.416,
+     7.99
+    ],
+    "cpuMax": 7.921,
+    "cpuMaxRange": [
+     7.416,
+     7.99
+    ],
+    "cpuMean": 7.921,
+    "cpuMeanRange": [
+     7.416,
+     7.99
+    ],
+    "mainP50": 5.965,
+    "mainP50Range": [
+     5.326,
+     6.299
+    ],
+    "mainP95": 5.965,
+    "mainP95Range": [
+     5.326,
+     6.299
+    ],
+    "mainP99": 5.965,
+    "mainP99Range": [
+     5.326,
+     6.299
+    ],
+    "mainMax": 5.965,
+    "mainMaxRange": [
+     5.326,
+     6.299
+    ],
+    "mainMean": 5.965,
+    "mainMeanRange": [
+     5.326,
+     6.299
+    ],
+    "renderP99": 294.004,
+    "idleCpuP99": 7.416,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 412
+   },
+   {
+    "arm": "water",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 165.089,
+    "coldSettleFrames": 110,
+    "coldSettleWallMs": 19453.337,
+    "coldSettleWallMsRange": [
+     18373.109,
+     19909.345
+    ],
+    "coldSettleCpuMs": 813.124,
+    "runWallS": 160.4
+   },
+   {
+    "arm": "s2veg",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 5.013,
+    "cpuP50Range": [
+     4.988,
+     5.558
+    ],
+    "cpuP95": 5.013,
+    "cpuP95Range": [
+     4.988,
+     5.558
+    ],
+    "cpuP99": 5.013,
+    "cpuP99Range": [
+     4.988,
+     5.558
+    ],
+    "cpuMax": 5.013,
+    "cpuMaxRange": [
+     4.988,
+     5.558
+    ],
+    "cpuMean": 5.013,
+    "cpuMeanRange": [
+     4.988,
+     5.558
+    ],
+    "mainP50": 3.744,
+    "mainP50Range": [
+     3.497,
+     4.458
+    ],
+    "mainP95": 3.744,
+    "mainP95Range": [
+     3.497,
+     4.458
+    ],
+    "mainP99": 3.744,
+    "mainP99Range": [
+     3.497,
+     4.458
+    ],
+    "mainMax": 3.744,
+    "mainMaxRange": [
+     3.497,
+     4.458
+    ],
+    "mainMean": 3.744,
+    "mainMeanRange": [
+     3.497,
+     4.458
+    ],
+    "renderP99": 77.348,
+    "idleCpuP99": 5.205,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 4
+   },
+   {
+    "arm": "s2veg",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 7.292,
+    "cpuP50Range": [
+     7.076,
+     7.343
+    ],
+    "cpuP95": 7.292,
+    "cpuP95Range": [
+     7.076,
+     7.343
+    ],
+    "cpuP99": 7.292,
+    "cpuP99Range": [
+     7.076,
+     7.343
+    ],
+    "cpuMax": 7.292,
+    "cpuMaxRange": [
+     7.076,
+     7.343
+    ],
+    "cpuMean": 7.292,
+    "cpuMeanRange": [
+     7.076,
+     7.343
+    ],
+    "mainP50": 5.671,
+    "mainP50Range": [
+     5.595,
+     5.722
+    ],
+    "mainP95": 5.671,
+    "mainP95Range": [
+     5.595,
+     5.722
+    ],
+    "mainP99": 5.671,
+    "mainP99Range": [
+     5.595,
+     5.722
+    ],
+    "mainMax": 5.671,
+    "mainMaxRange": [
+     5.595,
+     5.722
+    ],
+    "mainMean": 5.671,
+    "mainMeanRange": [
+     5.595,
+     5.722
+    ],
+    "renderP99": 281.9,
+    "idleCpuP99": 7.602,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 412
+   },
+   {
+    "arm": "s2veg",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 190.759,
+    "coldSettleFrames": 621,
+    "coldSettleWallMs": 61897.155,
+    "coldSettleWallMsRange": [
+     60084.456,
+     68628.554
+    ],
+    "coldSettleCpuMs": 3643.865,
+    "runWallS": 200.4
+   },
+   {
+    "arm": "fixed",
+    "path": "flight",
+    "repeats": 3,
+    "cpuP50": 5.085,
+    "cpuP50Range": [
+     4.929,
+     5.483
+    ],
+    "cpuP95": 5.085,
+    "cpuP95Range": [
+     4.929,
+     5.483
+    ],
+    "cpuP99": 5.085,
+    "cpuP99Range": [
+     4.929,
+     5.483
+    ],
+    "cpuMax": 5.085,
+    "cpuMaxRange": [
+     4.929,
+     5.483
+    ],
+    "cpuMean": 5.085,
+    "cpuMeanRange": [
+     4.929,
+     5.483
+    ],
+    "mainP50": 3.846,
+    "mainP50Range": [
+     3.514,
+     4.682
+    ],
+    "mainP95": 3.846,
+    "mainP95Range": [
+     3.514,
+     4.682
+    ],
+    "mainP99": 3.846,
+    "mainP99Range": [
+     3.514,
+     4.682
+    ],
+    "mainMax": 3.846,
+    "mainMaxRange": [
+     3.514,
+     4.682
+    ],
+    "mainMean": 3.846,
+    "mainMeanRange": [
+     3.514,
+     4.682
+    ],
+    "renderP99": 79.354,
+    "idleCpuP99": 4.833,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 4
+   },
+   {
+    "arm": "fixed",
+    "path": "ground",
+    "repeats": 3,
+    "cpuP50": 6.858,
+    "cpuP50Range": [
+     6.603,
+     9.097
+    ],
+    "cpuP95": 6.858,
+    "cpuP95Range": [
+     6.603,
+     9.097
+    ],
+    "cpuP99": 6.858,
+    "cpuP99Range": [
+     6.603,
+     9.097
+    ],
+    "cpuMax": 6.858,
+    "cpuMaxRange": [
+     6.603,
+     9.097
+    ],
+    "cpuMean": 6.858,
+    "cpuMeanRange": [
+     6.603,
+     9.097
+    ],
+    "mainP50": 5.705,
+    "mainP50Range": [
+     5.563,
+     7.683
+    ],
+    "mainP95": 5.705,
+    "mainP95Range": [
+     5.563,
+     7.683
+    ],
+    "mainP99": 5.705,
+    "mainP99Range": [
+     5.563,
+     7.683
+    ],
+    "mainMax": 5.705,
+    "mainMaxRange": [
+     5.563,
+     7.683
+    ],
+    "mainMean": 5.705,
+    "mainMeanRange": [
+     5.563,
+     7.683
+    ],
+    "renderP99": 291.54,
+    "idleCpuP99": 7.819,
+    "overTwiceIdle": 0,
+    "overTwiceIdleEach": [
+     0,
+     0,
+     0
+    ],
+    "over16.7": 0,
+    "over33.3": 0,
+    "over50.0": 0,
+    "spawnFrames": 0,
+    "settleFrames": 128
+   },
+   {
+    "arm": "fixed",
+    "path": "startup",
+    "repeats": 3,
+    "appBuildMs": 156.8,
+    "coldSettleFrames": 621,
+    "coldSettleWallMs": 60998.159,
+    "coldSettleWallMsRange": [
+     59858.757,
+     61063.433
+    ],
+    "coldSettleCpuMs": 3473.007,
+    "runWallS": 123.5
+   }
+  ],
+  "coldLastUnsettled": {
+   "base": {
+    "climate": 3,
+    "layers": 4,
+    "luts": 3,
+    "patch-tasks": 43,
+    "patches": 4,
+    "trees-baked": 2,
+    "trees-loaded": 2,
+    "veg-queued": 104,
+    "veg-tasks": 105,
+    "veg-uploads": 106
+   },
+   "s3pump": {
+    "climate": 3,
+    "layers": 4,
+    "luts": 3,
+    "patch-tasks": 43,
+    "patches": 4,
+    "trees-baked": 2,
+    "trees-loaded": 2,
+    "veg-queued": 104,
+    "veg-tasks": 105,
+    "veg-uploads": 106
+   },
+   "s1height": {
+    "climate": 3,
+    "layers": 4,
+    "luts": 3,
+    "patch-tasks": 43,
+    "patches": 4,
+    "trees-baked": 2,
+    "trees-loaded": 2,
+    "veg-queued": 104,
+    "veg-tasks": 105,
+    "veg-uploads": 106
+   },
+   "s1terrain": {
+    "climate": 3,
+    "layers": 4,
+    "luts": 3,
+    "patch-tasks": 82,
+    "patches": 4,
+    "trees-baked": 2,
+    "trees-loaded": 2,
+    "veg-queued": 104,
+    "veg-tasks": 105,
+    "veg-uploads": 106
+   },
+   "luts": {
+    "climate": 3,
+    "layers": 4,
+    "patch-tasks": 82,
+    "patches": 4,
+    "trees-baked": 2,
+    "trees-loaded": 2,
+    "veg-queued": 104,
+    "veg-tasks": 105,
+    "veg-uploads": 106
+   },
+   "sky": {
+    "climate": 2,
+    "layers": 3,
+    "patch-tasks": 81,
+    "patches": 3,
+    "trees-baked": 2,
+    "trees-loaded": 2,
+    "veg-queued": 105,
+    "veg-tasks": 106,
+    "veg-uploads": 107
+   },
+   "water": {
+    "climate": 3,
+    "layers": 3,
+    "patch-tasks": 82,
+    "patches": 4,
+    "trees-baked": 2,
+    "trees-loaded": 2,
+    "veg-queued": 104,
+    "veg-tasks": 105,
+    "veg-uploads": 106
+   },
+   "s2veg": {
+    "climate": 3,
+    "layers": 3,
+    "patch-tasks": 82,
+    "patches": 4,
+    "trees-baked": 34,
+    "trees-loaded": 2,
+    "veg-queued": 611,
+    "veg-tasks": 612,
+    "veg-uploads": 613
+   },
+   "fixed": {
+    "climate": 4,
+    "layers": 3,
+    "patch-tasks": 44,
+    "patches": 5,
+    "trees-baked": 34,
+    "trees-loaded": 2,
+    "veg-queued": 613,
+    "veg-tasks": 614,
+    "veg-uploads": 615
+   }
+  }
+ },
+ "terrain_test_bisect": {
+  "conclusion": "pre-existing: the tests already fail at 73134da0d23abf05a7261e2c9fe27055a3c94438",
+  "verdicts": [
+   {
+    "commit": "b9af9d6",
+    "verdict": "bad",
+    "result": "test result: FAILED. 9 passed; 5 failed; 0 ignored; 0 measured; 502 filtered out; finished in 78.45s"
+   },
+   {
+    "commit": "a33b241",
+    "verdict": "bad",
+    "result": "test result: FAILED. 9 passed; 5 failed; 0 ignored; 0 measured; 511 filtered out; finished in 65.26s"
+   },
+   {
+    "commit": "73134da",
+    "verdict": "bad",
+    "result": "test result: FAILED. 9 passed; 5 failed; 0 ignored; 0 measured; 510 filtered out; finished in 60.79s"
+   }
+  ]
+ }
+}

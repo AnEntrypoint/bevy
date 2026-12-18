@@ -53,6 +53,24 @@ const waitAndFetch = async (version, ref = KERNEL_REF) => {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [mode = 'push', ...rest] = process.argv.slice(2)
+  if (mode === 'bisect') {
+    const [good, bad, filter, names, also = ''] = rest
+    const ref = 'heclgang/bevy-test-bisect'
+    const dir = join(root, 'target/kaggle/kernel-' + ref.split('/')[1])
+    rmSync(dir, { recursive: true, force: true })
+    mkdirSync(dir, { recursive: true })
+    const source = readFileSync(join(root, 'scripts/kaggle/test-bisect.py'), 'utf8').replace('__GOOD__', git(['rev-parse', good])).replace('__BAD__', git(['rev-parse', bad]))
+      .replace('__FILTER__', filter).replace('__TESTS__', JSON.stringify(names.split(','))).replace('__ALSO__', JSON.stringify(also ? also.split(',').map((commit) => git(['rev-parse', commit])) : []))
+    writeFileSync(join(dir, 'kernel.py'), source)
+    writeFileSync(join(dir, 'kernel-metadata.json'), JSON.stringify({ id: ref, title: 'bevy test bisect', code_file: 'kernel.py', language: 'python', kernel_type: 'script', is_private: true, enable_gpu: false, enable_internet: true, dataset_sources: [], competition_sources: [], kernel_sources: [], model_sources: [] }, null, 2) + '\n')
+    const pushed = kaggle(['kernels', 'push', '-p', dir])
+    const version = /Kernel version (\d+) successfully pushed/.exec(pushed.text)
+    if (!version) throw new Error('bisect push failed: ' + pushed.text.slice(-600))
+    console.error(JSON.stringify({ pushed: ref, version: Number(version[1]), good, bad, filter }))
+    const meta = await waitAndFetch(version[1], ref)
+    console.log(JSON.stringify({ ...meta, ref }))
+    process.exit(0)
+  }
   if (mode === 'probe') {
     const shape = rest[0] ?? 'NvidiaTeslaT4'
     const ref = 'heclgang/bevy-gpu-probe-' + shape.replace('NvidiaTesla', '').toLowerCase()

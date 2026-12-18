@@ -80,16 +80,24 @@ def setup(results):
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(WORK + "/bin")
     sh("git clone -q %s %s/repo" % (REPO, WORK), timeout=1800)
-    checkouts = dict(ARMS)
-    if TESTS:
-        checkouts["tests"] = TESTS["commit"]
-    for arm, commit in checkouts.items():
-        sh("git -C %s/repo worktree add -q -f %s/%s %s" % (WORK, WORK, arm, commit))
-        full, _ = sh("git -C %s/%s rev-parse HEAD" % (WORK, arm))
+    for arm, commit in ARMS.items():
+        full, _ = sh("git -C %s/repo rev-parse %s^{commit}" % (WORK, commit))
         results["commits"][arm] = full
-        if arm != "tests":
-            patch(os.path.join(WORK, arm, "src/bench_planet.rs"), PATCHES)
-        patch(os.path.join(WORK, arm, "src/offscreen.rs"), [ICD_PATCH])
+    if TESTS:
+        sh("git -C %s/repo worktree add -q -f %s/tests %s" % (WORK, WORK, TESTS["commit"]))
+        results["commits"]["tests"], _ = sh("git -C %s/tests rev-parse HEAD" % WORK)
+        patch(os.path.join(WORK, "tests", "src/offscreen.rs"), [ICD_PATCH])
+
+
+def checkout(arm):
+    directory = os.path.join(WORK, "repo")
+    sh("git -C %s checkout -q -f %s" % (directory, ARMS[arm]))
+    head, _ = sh("git -C %s rev-parse HEAD" % directory)
+    if not ARMS[arm].startswith(head[:len(ARMS[arm])]) and head != ARMS[arm]:
+        raise RuntimeError("checkout of %s gave %s" % (ARMS[arm], head))
+    patch(os.path.join(directory, "src/bench_planet.rs"), PATCHES)
+    patch(os.path.join(directory, "src/offscreen.rs"), [ICD_PATCH])
+    return directory
 
 
 def vulkan_device(icd):
@@ -156,7 +164,7 @@ def patch(path, patches):
 
 
 def build(arm, results):
-    directory = os.path.join(WORK, arm)
+    directory = checkout(arm)
     log("build %s" % arm)
     try:
         _, seconds = sh("cargo build --release --locked --bin bevy-jayzee", cwd=directory, timeout=4 * 3600)
@@ -166,7 +174,8 @@ def build(arm, results):
         _, seconds = sh("cargo build --release --bin bevy-jayzee", cwd=directory, timeout=4 * 3600)
         locked = False
     shutil.copy(os.path.join(WORK, "target/release/bevy-jayzee"), os.path.join(WORK, "bin", arm))
-    results["builds"][arm] = {"seconds": seconds, "locked": locked}
+    digest, _ = sh("sha256sum %s" % os.path.join(WORK, "bin", arm))
+    results["builds"][arm] = {"seconds": seconds, "locked": locked, "sha256": digest.split()[0][:16]}
     log("built %s in %.0f s" % (arm, seconds))
 
 
@@ -242,7 +251,8 @@ def bench(arm, repeat):
     began = time.time()
     entry = {"arm": arm, "repeat": repeat, "startedAtS": round(began - STARTED, 1)}
     try:
-        done = subprocess.run([os.path.join(WORK, "bin", arm)] + BENCH_ARGS, cwd=os.path.join(WORK, arm), env=ENV, capture_output=True, text=True, timeout=RUN_LIMIT_S)
+        directory = checkout(arm)
+        done = subprocess.run([os.path.join(WORK, "bin", arm)] + BENCH_ARGS, cwd=directory, env=ENV, capture_output=True, text=True, timeout=RUN_LIMIT_S)
         entry["exit"] = done.returncode
         lines = [line for line in done.stdout.splitlines() if line.startswith('{"') and '"bench-planet"' in line]
         if lines:
@@ -344,6 +354,12 @@ def main():
         for arm in reversed(list(ARMS)):
             build(arm, results)
             save("results.json", results)
+        digests = {}
+        for arm, built in results["builds"].items():
+            if built["sha256"] in digests and results["commits"][digests[built["sha256"]]] != results["commits"][arm]:
+                results.setdefault("sameBinary", []).append([digests[built["sha256"]], arm])
+                log("WARNING arms %s and %s built the same binary %s from different commits" % (digests[built["sha256"]], arm, built["sha256"]))
+            digests[built["sha256"]] = arm
         last = 0.0
         for repeat in range(REPEATS):
             order = list(ARMS) if repeat % 2 == 0 else list(reversed(list(ARMS)))
