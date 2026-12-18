@@ -795,10 +795,14 @@ pub fn passes_main() {
             }
         }
     }
-    let out = std::env::var("BENCH_PASSES_OUT").unwrap_or_else(|_| "/kaggle/working/passes.jsonl".to_string());
+    let stem = exe.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "bench".to_string());
+    let out = std::env::var("BENCH_PASSES_OUT").unwrap_or_else(|_| format!("/kaggle/working/passes-{stem}.jsonl"));
     if let Some(dir) = std::path::Path::new(&out).parent() {
         if dir.is_dir() {
-            let _ = std::fs::write(&out, &collected);
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&out) {
+                let _ = file.write_all(collected.as_bytes());
+            }
         }
     }
 }
