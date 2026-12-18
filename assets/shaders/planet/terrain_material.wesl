@@ -194,6 +194,9 @@ fn terrain_albedo_climate(h: f32, rock_slope: f32, temp: f32, nwp: vec3<f32>, px
     let sea_floor = mix(bed, bc_rock, smoothstep(SLOPE_ROCK.x, SLOPE_ROCK.y, rock_slope));
     let sea_ice = 1.0 - smoothstep(0.12, 0.22, temp);
     let sea_out = mix(sea_floor, SEA_ICE_COLOUR, sea_ice * 0.9);
+    if h < 0.0 {
+        return sea_out;
+    }
 
     let land0 = mix(mix(BC_SHORE, BC_LOWLAND, smoothstep(0.0, BAND_EDGES_LO.x, h)), BC_GRASS, smoothstep(BAND_EDGES_LO.x, BAND_EDGES_LO.y, h));
     let bww = nwp + vec3<f32>(snoise3(nwp * 130.0)) * 0.004;
