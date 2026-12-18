@@ -54,8 +54,6 @@ fn frame_terms() -> FrameTerms {
 }
 
 const PLANET_RADIUS_M = 6360000.0;
-const SKIP_SPLAT_FETCH = 16u;
-const SKIP_SPLAT_ALU = 32u;
 const ATM_BOTTOM_KM = 6360.0;
 
 const BC_SHORE = vec3<f32>(0.82, 0.76, 0.52);
@@ -351,10 +349,7 @@ fn layer_sample(l: f32, g_fine: PlaneGrads, g_coarse: PlaneGrads, tw: vec3<f32>,
 fn surface_splat(s: SplatInputs) -> SplatResult {
     let rs = terrain.relief_scale;
     let tex_far_fade = 1.0 - smoothstep(rs * TEX_FAR.x, rs * TEX_FAR.y, s.px_world);
-    var w4 = vec4<f32>(0.5, 0.5, 0.0, 0.0);
-    if ((frame_terms().skip & SKIP_SPLAT_ALU) == 0u) {
-        w4 = remove_layer(splat_weights(s.h, s.slope, s.rock_slope, s.humid, s.temp, s.dir0, s.px_world));
-    }
+    let w4 = remove_layer(splat_weights(s.h, s.slope, s.rock_slope, s.humid, s.temp, s.dir0, s.px_world));
 
     var l_a = 0.0;
     var w_a = w4.x;
@@ -387,13 +382,10 @@ fn surface_splat(s: SplatInputs) -> SplatResult {
     let cross_fade = 1.0 - smoothstep(X_FADE.x, X_FADE.y, s.cam_dist);
 
     var albedo = s.biome_c;
-    if ((frame_terms().skip & SKIP_SPLAT_FETCH) != 0u) {
-        albedo = s.biome_c * (1.0 + 1.0e-6 * (w4.x + w4.y + w4.z + w4.w + w_a + w_b));
-    }
     var tex_dn = vec3<f32>(0.0);
     var pool = terrain.pool_cover;
     let k = tex_far_fade * TEX_MIX * terrain.surf_ready;
-    if (terrain.surf_ready > 0.5 && tex_far_fade > 0.001 && (frame_terms().skip & SKIP_SPLAT_FETCH) == 0u) {
+    if (terrain.surf_ready > 0.5 && tex_far_fade > 0.001) {
         let a = layer_sample(l_a, g_fine, g_coarse, tw, s.n, oct_far_fade, octaves_coincide, tex_fade);
         var detail = a.detail;
         var mat_color = a.mat_color;
