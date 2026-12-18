@@ -453,6 +453,8 @@ fn grade_output(lit: vec3<f32>, up: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
+@if(FLAT_SHADE)
+    return FragmentOutput(vec4<f32>(0.5, 0.5, 0.5, 1.0));
 
     let rel = in.world_position.xyz - view.world_position;
     let px_world = max(length(fwidth(rel)), 0.001);

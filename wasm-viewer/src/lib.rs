@@ -222,6 +222,7 @@ fn warmup_step(app: &mut App) -> bool {
 fn default_plugin_steps(asset_root: &'static str) -> Vec<BuildStep> {
     vec![
         Box::new(move |app: &mut App| {
+            crate::planet_material::terrain::FLAT_SHADE.store(query_value("shade").as_deref() == Some("flat"), std::sync::atomic::Ordering::Relaxed);
             let frame_latency = query_value("latency").and_then(|value| value.parse::<u32>().ok()).and_then(std::num::NonZero::new);
             app.add_plugins(
                 DefaultPlugins

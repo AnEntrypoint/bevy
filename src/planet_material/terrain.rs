@@ -60,14 +60,18 @@ pub struct Census {
 pub struct TerrainKey {
     pub hash_float: bool,
     pub census: Option<Census>,
+    pub flat_shade: bool,
 }
+
+pub static FLAT_SHADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 impl TerrainKey {
     fn shader_defs(self) -> Vec<ShaderDefVal> {
         let hash = self.hash_float.then(|| ShaderDefVal::Bool("HASH_FLOAT".into(), true));
         let census = self.census.map(|_| ShaderDefVal::Bool("LAYER_CENSUS".into(), true));
         let removed = self.census.and_then(|c| c.remove_layer).map(|layer| ShaderDefVal::UInt("CENSUS_REMOVE_LAYER".into(), layer));
-        hash.into_iter().chain(census).chain(removed).collect()
+        let flat = self.flat_shade.then(|| ShaderDefVal::Bool("FLAT_SHADE".into(), true));
+        hash.into_iter().chain(census).chain(removed).chain(flat).collect()
     }
 }
 
@@ -295,7 +299,7 @@ fn bind_atmosphere(luts: Res<AtmosphereLuts>, handle: Res<TerrainMaterialHandle>
 }
 
 fn insert_material(mut commands: Commands, mut materials: ResMut<Assets<TerrainMaterial>>, mut images: ResMut<Assets<Image>>) {
-    let material = terrain_material(TerrainKey::default(), &mut images);
+    let material = terrain_material(TerrainKey { flat_shade: FLAT_SHADE.load(std::sync::atomic::Ordering::Relaxed), ..TerrainKey::default() }, &mut images);
     commands.insert_resource(crate::planet_lod::atlas::HeightAtlas::default());
     commands.init_resource::<TerrainFrameTerms>();
     commands.insert_resource(TerrainMaterialHandle(materials.add(material)));
