@@ -2,7 +2,6 @@
 const { spawnSync } = require('child_process');
 const probe = require('./wasm-frame-probe.cjs');
 const pageErrors = require('./lib/page-errors.cjs');
-const poseMatrix = require('./lib/pose-matrix.cjs');
 const pw = '/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project';
 
 function sh(args, env, timeout = 120000) {
@@ -31,19 +30,6 @@ function collectErrors(s, name) {
   return verdict;
 }
 
-function startPoseCode(url, attachLines) {
-  return `
-await context.addInitScript({ content: ${JSON.stringify(probe.RECORDER)} });
-await context.addInitScript({ content: ${JSON.stringify(probe.MARKS)} });
-await context.addInitScript({ content: ${JSON.stringify(pageErrors.GPU_HOOK_SOURCE)} });
-const page = await context.newPage();
-state.page = page;
-${attachLines}
-await page.setViewportSize({ width: 960, height: 736 });
-state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
-return 'RESULT started';
-`;
-}
 
 function exec(s, code, timeoutMs) {
   for (let attempt = 1; ; attempt++) {
@@ -414,14 +400,6 @@ return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, events: state
 module.exports = { planetRun, planetBatch, spointRun, cameraRun, traceRun };
 if (require.main === module) {
   const [mode, projectDir, url, arg, shot, name] = process.argv.slice(2);
-  if (mode === 'pose-matrix') {
-    const spec = JSON.parse(require('fs').readFileSync(url, 'utf8'));
-    const matrixSession = session(projectDir);
-    const res = poseMatrix.runPoseMatrix({ exec, sess: matrixSession, settleProbe, startPose: startPoseCode, base: spec.base, poses: spec.poses, gpu: spec.gpu, log: (l) => process.stderr.write(l + '\n') });
-    require('fs').writeFileSync(spec.out, JSON.stringify(res, null, 2));
-    process.stdout.write('GATE_RUN ' + JSON.stringify({ name: 'matrix-' + spec.gpu, pass: res.pass, rows: res.rows.length, errors: res.errors.length }) + '\n');
-    process.exit(0);
-  }
   if (mode === 'planet-batch') {
     const runs = JSON.parse(require('fs').readFileSync(url, 'utf8'));
     const batchSession = session(projectDir);

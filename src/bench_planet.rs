@@ -686,15 +686,7 @@ mod tests {
     }
 }
 
-const PASS_POSES: [(&str, Pose); 2] = [("low", Pose::Low), ("ground", Pose::Ground)];
-
-fn variant_mask(variant: &str) -> u8 {
-    match variant {
-        "fetch" => 32,
-        "alu" => 16,
-        _ => 0,
-    }
-}
+const PASS_POSES: [(&str, Pose); 3] = [("forest", Pose::Forest), ("low", Pose::Low), ("ground", Pose::Ground)];
 
 fn gpu_pass_ms(world: &bevy::ecs::world::World) -> Vec<(String, f64)> {
     world
@@ -728,23 +720,30 @@ impl Bench {
     }
 }
 
-fn passes_windows(variant: &str, windows: usize, frames: usize, only: &[String]) -> Vec<serde_json::Value> {
+fn pass_frame(bench: &Bench, name: &str, pose: Pose) -> Frame {
+    let radius = bench.radius;
+    let ground = |dir: DVec3| bench.planet.height(dir.to_array(), radius);
+    if pose == Pose::Forest {
+        let dir = crate::planet_poses::forest_dir(bench.app.world().resource::<GlobeWorld>());
+        crate::planet_poses::forest_frame(dir, radius, &ground)
+    } else {
+        let _ = name;
+        pose.frame(radius, &ground)
+    }
+}
+
+fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_json::Value> {
     let mut bench = Bench::with_globe_passes(GlobeWorld { bodies: Vec::new(), ..default() });
-    let (planet, radius) = (bench.planet.clone(), bench.radius);
-    let ground = |dir: DVec3| planet.height(dir.to_array(), radius);
     let settle_frames = std::env::var("BENCH_SETTLE_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(600usize);
     let mut out = Vec::new();
     for (name, pose) in PASS_POSES {
         if !only.is_empty() && !only.iter().any(|wanted| wanted == name) {
             continue;
         }
-        let frame = pose.frame(radius, &ground);
-        let settled = {
-            for _ in 0..settle_frames {
-                bench.step(&frame);
-            }
-            Some(settle_frames)
-        };
+        let frame = pass_frame(&bench, name, pose);
+        for _ in 0..settle_frames {
+            bench.step(&frame);
+        }
         let mut window_values = Vec::new();
         for _ in 0..windows {
             let mut sums: std::collections::BTreeMap<String, (f64, usize)> = std::collections::BTreeMap::new();
@@ -759,7 +758,7 @@ fn passes_windows(variant: &str, windows: usize, frames: usize, only: &[String])
             let passes: serde_json::Map<String, Value> = sums.into_iter().map(|(path, (total, n))| (path, json!(total / n as f64))).collect();
             window_values.push(json!({ "passes": passes }));
         }
-        out.push(json!({ "bench-planet": "passes", "variant": variant, "pose": name, "settleFrames": settled, "windows": window_values }));
+        out.push(json!({ "bench-planet": "passes", "pose": name, "settleFrames": settle_frames, "windows": window_values }));
     }
     out
 }
@@ -769,39 +768,14 @@ pub fn passes_main() {
     let windows = number("BENCH_WINDOWS", 3);
     let frames = number("BENCH_FRAMES", 60);
     let only: Vec<String> = std::env::var("BENCH_PASS_POSES").map(|v| v.split(',').map(str::to_string).collect()).unwrap_or_default();
-    if std::env::var("BENCH_PASS_CHILD").is_ok() {
-        let variant = std::env::var("BEVY_SPLAT_VARIANT").unwrap_or_else(|_| "none".to_string());
-        crate::planet_material::terrain::TERM_SKIP.store(variant_mask(&variant), std::sync::atomic::Ordering::Relaxed);
-        for value in passes_windows(&variant, windows, frames, &only) {
-            println!("{value}");
-        }
-        return;
-    }
-    let exe = std::env::current_exe().expect("the binary path");
-    let variants = std::env::var("BENCH_PASS_VARIANTS").unwrap_or_else(|_| "none,fetch,alu".to_string());
     let mut collected = String::new();
-    for variant in variants.split(',') {
-        let child = std::process::Command::new(&exe)
-            .arg("bench-passes")
-            .env("BENCH_PASS_CHILD", "1")
-            .env("BEVY_SPLAT_VARIANT", variant)
-            .output()
-            .expect("the variant child");
-        for line in String::from_utf8_lossy(&child.stdout).lines().filter(|l| l.starts_with("{\"")) {
-            println!("{line}");
-            collected.push_str(line);
-            collected.push('\n');
-        }
-        if !child.status.success() {
-            let tail: Vec<String> = String::from_utf8_lossy(&child.stderr).lines().rev().take(12).map(str::to_string).collect::<Vec<_>>().into_iter().rev().collect();
-            println!("{}", json!({ "bench-planet": "child-error", "variant": variant, "status": child.status.code(), "stderr": tail }));
-            let last: Vec<String> = String::from_utf8_lossy(&child.stderr).lines().filter(|l| !l.trim().is_empty()).rev().take(3).map(str::to_string).collect::<Vec<_>>().into_iter().rev().collect();
-            for line in last {
-                eprintln!("CHILD-ERROR {variant} {line}");
-            }
-        }
+    for value in passes_windows(windows, frames, &only) {
+        let line = value.to_string();
+        println!("{line}");
+        collected.push_str(&line);
+        collected.push('\n');
     }
-    let stem = exe.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "bench".to_string());
+    let stem = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string())).unwrap_or_else(|| "bench".to_string());
     let out = std::env::var("BENCH_PASSES_OUT").unwrap_or_else(|_| format!("/kaggle/working/passes-{stem}.jsonl"));
     if let Some(dir) = std::path::Path::new(&out).parent() {
         if dir.is_dir() {

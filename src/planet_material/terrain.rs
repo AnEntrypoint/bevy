@@ -66,7 +66,6 @@ pub struct TerrainKey {
 pub static FLAT_SHADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub const SKIP_NOISE: u8 = 1;
-pub const SKIP_SPLAT: u8 = 2;
 pub const SKIP_ATMO: u8 = 4;
 pub const SKIP_SHADOW: u8 = 8;
 

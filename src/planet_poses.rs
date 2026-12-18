@@ -151,6 +151,21 @@ pub fn on_ground(radius: f64, ground: impl Fn(DVec3) -> f64, metres_north: f64) 
 pub const FOREST_HALF_CHUNKS: i64 = 64;
 pub const FOREST_STRIDE_CHUNKS: usize = 8;
 
+pub fn forest_dir(globe: &crate::globe::GlobeWorld) -> DVec3 {
+    let radius = f64::from(globe.radius);
+    let ctx = crate::planet_veg::context::PlacementContext::new(globe.planet.as_ref(), globe.seed as u32, radius, globe.hash_version);
+    let lattice = ctx.lattice(crate::planet_veg::tree::CHUNK_M, crate::planet_veg::tree::GRID);
+    densest_chunk_dir(
+        DVec3::from(globe.anchor_dir),
+        radius,
+        crate::planet_veg::tree::CHUNK_M,
+        |point| lattice.chunk_key_of_dir(point.to_array()) as u64,
+        |key| DVec3::from(lattice.chunk_centre_dir(key as f64)),
+        |key| crate::planet_veg::tree::place_tree_chunk(&ctx, key).len(),
+    )
+    .expect("the forest search finds trees within 64 chunks of the anchor")
+}
+
 pub fn densest_chunk_dir(anchor: DVec3, radius: f64, chunk_m: f64, key_of: impl Fn(DVec3) -> u64, centre_of: impl Fn(u64) -> DVec3, count: impl Fn(u64) -> usize) -> Option<DVec3> {
     let basis = crate::height::planet_frame::anchor_basis(anchor.normalize().to_array());
     let (up, east, north) = (DVec3::from(basis.up), DVec3::from(basis.east), DVec3::from(basis.north));

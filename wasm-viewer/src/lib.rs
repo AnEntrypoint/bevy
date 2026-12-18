@@ -100,9 +100,6 @@ fn report_panics() {
 
 #[wasm_bindgen]
 pub async fn start() {
-    let term_hook = Closure::<dyn Fn(u32)>::new(|mask: u32| crate::planet_material::terrain::TERM_SKIP.store(mask as u8, std::sync::atomic::Ordering::Relaxed));
-    let _ = js_sys::Reflect::set(&web_sys::window().expect("window"), &JsValue::from_str("__setTermSkip"), term_hook.as_ref().unchecked_ref());
-    term_hook.forget();
     report_panics();
     let inspector_enabled = js_sys::Reflect::get(
         &web_sys::window().expect("window"),
@@ -408,20 +405,7 @@ fn flight_frame(radius: f64, landing_m: f64, step: u32) -> Frame {
 }
 
 fn forest_dir(world: &World) -> DVec3 {
-    let globe = world.resource::<GlobeWorld>();
-    let radius = f64::from(globe.radius);
-    let ctx = PlacementContext::new(globe.planet.as_ref(), globe.seed as u32, radius, globe.hash_version);
-    let lattice = ctx.lattice(CHUNK_M, GRID);
-    let anchor = DVec3::from(globe.anchor_dir);
-    planet_poses::densest_chunk_dir(
-        anchor,
-        radius,
-        CHUNK_M,
-        |point| lattice.chunk_key_of_dir(point.to_array()) as u64,
-        |key| DVec3::from(lattice.chunk_centre_dir(key as f64)),
-        |key| place_tree_chunk(&ctx, key).len(),
-    )
-    .expect("the forest search finds trees within 64 chunks of the anchor")
+    planet_poses::forest_dir(world.resource::<GlobeWorld>())
 }
 
 fn drive_pose(world: &mut World) {
@@ -658,7 +642,6 @@ fn skip_mask(value: Option<&str>) -> u8 {
     value.unwrap_or_default().split(',').fold(0, |mask, term| {
         mask | match term {
             "noise" => crate::planet_material::terrain::SKIP_NOISE,
-            "splat" => crate::planet_material::terrain::SKIP_SPLAT,
             "atmo" => crate::planet_material::terrain::SKIP_ATMO,
             "shadow" => crate::planet_material::terrain::SKIP_SHADOW,
             _ => 0,
