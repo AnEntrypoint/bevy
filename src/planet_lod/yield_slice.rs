@@ -37,8 +37,9 @@ mod browser {
     const STALE_FRAME_MS: f64 = 100.0;
     const LONG_FRAME_MS: f64 = 50.0;
     const IDLE_GAP_MS: i32 = 4;
-    const LONG_WORK_MS: f64 = 40.0;
-    const ADJOINING_MS: f64 = 3.0;
+    const STRETCH_MS: f64 = 60.0;
+    const REST_MS: f64 = 10.0;
+    const QUIET_MS: f64 = 6.0;
     const FRAME_HISTORY: usize = 120;
 
     #[derive(Default)]
@@ -54,12 +55,8 @@ mod browser {
         _probe: Closure<dyn FnMut(JsValue)>,
         reopen: Closure<dyn FnMut()>,
         deferred: bool,
-        last_window_end: f64,
-        last_window_work: f64,
-        frame_opened: f64,
-        last_frame_end: f64,
-        last_frame_work: f64,
-        gate_skipped: bool,
+        activity_end: f64,
+        stretch_start: f64,
         resolved: js_sys::Promise,
         parked: VecDeque<Rc<Slot>>,
         legacy_posted: u64,
@@ -113,12 +110,8 @@ mod browser {
                 _probe: probe,
                 reopen: Closure::<dyn FnMut()>::new(open_window),
                 deferred: false,
-                last_window_end: f64::NEG_INFINITY,
-                last_window_work: 0.0,
-                frame_opened: f64::NEG_INFINITY,
-                last_frame_end: f64::NEG_INFINITY,
-                last_frame_work: 0.0,
-                gate_skipped: false,
+                activity_end: f64::NEG_INFINITY,
+                stretch_start: f64::NEG_INFINITY,
                 resolved: js_sys::Promise::resolve(&JsValue::NULL),
                 parked: VecDeque::new(),
                 legacy_posted: 0,
@@ -139,6 +132,16 @@ mod browser {
                 total_slices: 0,
                 max_parked: 0,
             }
+        }
+
+        fn begin_activity(&mut self, now: f64) {
+            if now - self.activity_end > QUIET_MS {
+                self.stretch_start = now;
+            }
+        }
+
+        fn rest_left(&self, now: f64) -> f64 {
+            if now - self.stretch_start >= STRETCH_MS { REST_MS - (now - self.activity_end) } else { 0.0 }
         }
 
         fn post_window(&mut self) {
@@ -167,12 +170,18 @@ mod browser {
             return;
         }
         let deferred = with_pump(|pump| {
-            if pump.deferred || now_ms() - pump.frame_start <= LONG_FRAME_MS {
+            let now = now_ms();
+            let rest = pump.rest_left(now);
+            let delay = if rest > 0.0 {
+                rest.ceil() as i32
+            } else if !pump.deferred && now - pump.frame_start > LONG_FRAME_MS {
+                IDLE_GAP_MS
+            } else {
                 return false;
-            }
+            };
             pump.deferred = true;
             let window = web_sys::window().expect("window");
-            window.set_timeout_with_callback_and_timeout_and_arguments_0(pump.reopen.as_ref().unchecked_ref(), IDLE_GAP_MS).is_ok()
+            window.set_timeout_with_callback_and_timeout_and_arguments_0(pump.reopen.as_ref().unchecked_ref(), delay).is_ok()
         });
         if !deferred {
             open_window();
@@ -184,6 +193,7 @@ mod browser {
             pump.window_posted = false;
             pump.deferred = false;
             let now = now_ms();
+            pump.begin_activity(now);
             pump.window_open = true;
             pump.window_start = now;
             let vsync = pump.frames.iter().map(|(_, _, interval)| f64::from(*interval)).fold(FRAME_MS, f64::min).max(MIN_FRAME_MS);
@@ -223,8 +233,7 @@ mod browser {
                 if pump.window_open {
                     pump.window_open = false;
                     pump.work_since_frame += now - pump.window_start;
-                    pump.last_window_end = now;
-                    pump.last_window_work = now - pump.window_start;
+                    pump.activity_end = now;
                     if !pump.parked.is_empty() && now - pump.frame_start > STALE_FRAME_MS {
                         pump.post_window();
                     }
@@ -244,20 +253,16 @@ mod browser {
     pub fn frame_gate_open() -> bool {
         with_pump(|pump| {
             let now = now_ms();
-            let follows = |work: f64, end: f64| work >= LONG_WORK_MS && now - end < ADJOINING_MS;
-            let adjoining = follows(pump.last_window_work, pump.last_window_end) || follows(pump.last_frame_work, pump.last_frame_end);
-            pump.gate_skipped = adjoining && !pump.gate_skipped;
-            pump.frame_opened = now;
-            !pump.gate_skipped
+            if pump.rest_left(now) > 0.0 {
+                return false;
+            }
+            pump.begin_activity(now);
+            true
         })
     }
 
     pub fn frame_finished() {
-        with_pump(|pump| {
-            let now = now_ms();
-            pump.last_frame_end = now;
-            pump.last_frame_work = now - pump.frame_opened;
-        });
+        with_pump(|pump| pump.activity_end = now_ms());
     }
 
     pub fn frame_begin() {
