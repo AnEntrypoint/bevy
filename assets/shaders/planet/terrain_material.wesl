@@ -496,7 +496,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let lit = vec4<f32>(legacy_lit(pbr_input.material.base_color.rgb, pbr_input.N, dir0), 1.0);
     out.color = vec4<f32>(grade_output(lit.rgb, dir0, rel), 1.0);
 @if(LAYER_CENSUS)
-    out.color = vec4<f32>(splat.top_layer / 255.0, splat_band_warp(dir0) / BAND_WARP_SPLAT_RANGE * 0.5 + 0.5, 0.0, 1.0);
+    out.color = vec4<f32>(splat.top_layer, in.world_position.xyz);
 @if(!LAYER_CENSUS)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     return out;

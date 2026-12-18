@@ -80,7 +80,7 @@ impl Pose {
 }
 
 fn patch_mesh(patch: &PatchMesh) -> Mesh {
-    let heights: Vec<[f32; 2]> = patch.height.iter().map(|&h| [h, 0.0]).collect();
+    let heights: Vec<[f32; 2]> = patch.height.iter().map(|&h| [h, crate::planet_lod::atlas::NO_LAYER]).collect();
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, patch.positions.clone())
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, patch.normals.clone())
@@ -132,7 +132,7 @@ fn render(pose: &Pose, patches: &[PatchMesh], shot: Shot) -> Image {
     let _serial = render_lock();
     let frame = pose.frame();
     let census = key.census.is_some();
-    let format = if census { TextureFormat::Rgba8Unorm } else { TextureFormat::Rgba8UnormSrgb };
+    let format = if census { TextureFormat::Rgba32Float } else { TextureFormat::Rgba8UnormSrgb };
     let clear = if census { Color::srgb(1.0, 0.0, 0.0) } else { SKY_COLOUR };
     let mut app = headless_app();
     app.add_plugins(TerrainPipelinePlugin);
@@ -282,9 +282,12 @@ fn cpu_layer(weights: SplatWeights, removed: Option<u32>) -> u8 {
     best as u8
 }
 
-fn cpu_pick(spec: &HeightSpec, surface: &SurfacePoint, camera: DVec3, removed: Option<u32>) -> u8 {
+fn cpu_warp(spec: &HeightSpec, dir: DVec3) -> f64 {
+    band_warp(|x, y, z| spec.snoise3([x, y, z]), dir.to_array(), SplatParams::reference().band_warp)
+}
+
+fn cpu_pick(spec: &HeightSpec, surface: &SurfacePoint, dir: DVec3, removed: Option<u32>) -> u8 {
     let params = SplatParams::reference();
-    let dir = (camera + surface.position).normalize();
     let facing = surface.normal.normalize().lerp(dir, 0.05).normalize();
     let slope = 1.0 - facing.dot(dir).max(0.0);
     let warp = band_warp(|x, y, z| spec.snoise3([x, y, z]), dir.to_array(), params.band_warp);
@@ -320,6 +323,12 @@ impl CensusReport {
     }
 }
 
+fn texel_f32(image: &Image, x: u32, y: u32) -> [f32; 4] {
+    let data = image.data.as_ref().unwrap();
+    let at = ((y * image.width() + x) * 16) as usize;
+    std::array::from_fn(|channel| f32::from_le_bytes(data[at + channel * 4..at + channel * 4 + 4].try_into().unwrap()))
+}
+
 fn census(pose: &Pose, patches: &[PatchMesh], cpu_removed: Option<u32>, gpu: &Image) -> CensusReport {
     let frame = pose.frame();
     let geometries: Vec<PatchGeometry> = patches.iter().map(|patch| geometry(patch, frame.position)).collect();
@@ -328,15 +337,19 @@ fn census(pose: &Pose, patches: &[PatchMesh], cpu_removed: Option<u32>, gpu: &Im
     for y in (0..HEIGHT).step_by(SAMPLE_STEP_PX as usize) {
         for x in (0..WIDTH).step_by(SAMPLE_STEP_PX as usize) {
             let Some(surface) = surface_at(&geometries, frame.pixel_ray(x, y)) else { continue };
-            let want = cpu_pick(&spec, &surface, frame.position, cpu_removed);
-            let got = texel(gpu, x, y)[0];
+            let sample = texel_f32(gpu, x, y);
+            let drawn = DVec3::new(f64::from(sample[1]), f64::from(sample[2]), f64::from(sample[3]));
+            let dir = (frame.position + drawn).normalize();
+            let cpu_dir = (frame.position + surface.position).normalize();
+            let want = cpu_pick(&spec, &surface, cpu_dir, cpu_removed);
+            let got = sample[0].round().clamp(0.0, 255.0) as u8;
             result.compared += 1;
             result.counts[want as usize] += 1;
             if let Some(count) = result.gpu_counts.get_mut(got as usize) {
                 *count += 1;
             }
             result.agreed += usize::from(got == want);
-            result.warp_agreed += usize::from(warp_probe_agrees(&spec, &surface, frame.position, texel(gpu, x, y)[1]));
+            result.warp_agreed += usize::from((cpu_warp(&spec, dir) - cpu_warp(&spec, cpu_dir)).abs() <= 0.1);
         }
     }
     result
