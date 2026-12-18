@@ -2,29 +2,32 @@
 
 const { ATTACH_LINES, COLLECT_CODE, errorVerdict } = require('./page-errors.cjs');
 
-const MASKS = { none: 0, noise: 1, splat: 2, atmo: 4, shadow: 8 };
 const SETTLE_MS = Number(process.env.MATRIX_SETTLE_MS || 240000);
-const TOGGLE_SETTLE_MS = Number(process.env.MATRIX_TOGGLE_SETTLE_MS || 60000);
-const WINDOW_MS = Number(process.env.MATRIX_WINDOW_MS || 12000);
+const WINDOW_MS = Number(process.env.MATRIX_WINDOW_MS || 6000);
+const WINDOWS = Number(process.env.MATRIX_WINDOWS || 3);
 
-function toggleCode(mask) {
-  return `await state.page.evaluate((m) => window.__setTermSkip(m), ${mask});
-await new Promise((r) => setTimeout(r, ${WINDOW_MS}));
+function sampleCode() {
+  return `await new Promise((r) => setTimeout(r, ${WINDOW_MS}));
 const snap = await state.page.evaluate(() => {
   const s = window.__gpuCallsSnapshot || {};
-  return { frames: s.frames || 0, sampled: s.gpuSampledFrames || 0, timing: s.gpuTimingEnabled === true, gpuMs: s.gpuMs || {}, pipes: window.__pipelineStats ? JSON.parse(JSON.stringify(window.__pipelineStats)) : null, skip: window.__termSkipApplied === undefined ? null : window.__termSkipApplied };
+  return { frames: s.frames || 0, sampled: s.gpuSampledFrames || 0, timing: s.gpuTimingEnabled === true, gpuMs: s.gpuMs || {} };
 });
 return 'RESULT ' + JSON.stringify(snap);`;
 }
 
-function row(gpu, pose, term, snap) {
-  const ms = snap.gpuMs || {};
-  const mainOpaque = typeof ms.main_opaque_pass_3d === 'number' ? ms.main_opaque_pass_3d : null;
-  const total = Object.values(ms).reduce((a, b) => a + (typeof b === 'number' ? b : 0), 0);
-  return { gpu, pose, term, mainOpaqueMs: mainOpaque, totalGpuMs: Math.round(total * 1000) / 1000, frames: snap.frames, sampled: snap.sampled, timing: snap.timing, pipes: snap.pipes };
+function median(values) {
+  const v = values.filter((x) => typeof x === 'number').sort((a, b) => a - b);
+  if (!v.length) return null;
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
 }
 
-function runPoseMatrix({ exec, sess, settleProbe, startPose, base, poses, terms, gpu, log }) {
+function mainOpaque(snap) {
+  const ms = snap.gpuMs || {};
+  return typeof ms.main_opaque_pass_3d === 'number' ? ms.main_opaque_pass_3d : null;
+}
+
+function runPoseMatrix({ exec, sess, settleProbe, startPose, base, poses, gpu, log }) {
   const rows = [];
   const errors = [];
   for (const pose of poses) {
@@ -36,21 +39,20 @@ function runPoseMatrix({ exec, sess, settleProbe, startPose, base, poses, terms,
       errors.push({ gpu, pose, error: 'UNSETTLED' });
       continue;
     }
-    for (const term of terms) {
-      const mask = MASKS[term];
-      if (mask === undefined) throw new Error('unknown term ' + term);
-      const snap = JSON.parse(exec(s, toggleCode(mask), WINDOW_MS + 90000));
-      const after = settleProbe(s, TOGGLE_SETTLE_MS);
-      const r = row(gpu, pose, term, snap);
-      r.settled = after.settled;
-      rows.push(r);
-      log('MATRIX-ROW ' + JSON.stringify(r));
+    const windows = [];
+    for (let w = 0; w < WINDOWS; w++) {
+      const snap = JSON.parse(exec(s, sampleCode(), WINDOW_MS + 90000));
+      windows.push({ mainOpaqueMs: mainOpaque(snap), frames: snap.frames, sampled: snap.sampled, timing: snap.timing });
     }
+    const med = median(windows.map((x) => x.mainOpaqueMs));
+    const row = { gpu, pose, medianMainOpaqueMs: med, windowsMs: windows.map((x) => x.mainOpaqueMs) };
+    rows.push(row);
+    log('MATRIX-ROW ' + JSON.stringify(row));
     const verdict = errorVerdict(JSON.parse(exec(s, COLLECT_CODE, 60000)));
     log('PAGE_ERRORS ' + gpu + ' ' + pose + ' ' + JSON.stringify(verdict));
     if (!verdict.pass) errors.push({ gpu, pose, errors: verdict.lines });
   }
-  return { rows, errors, pass: errors.length === 0 && rows.every((r) => r.settled && r.mainOpaqueMs !== null) };
+  return { rows, errors, pass: errors.length === 0 && rows.every((r) => r.medianMainOpaqueMs !== null) };
 }
 
-module.exports = { MASKS, runPoseMatrix, row };
+module.exports = { runPoseMatrix, median };

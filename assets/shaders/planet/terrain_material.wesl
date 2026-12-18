@@ -273,19 +273,41 @@ fn triplanar_grads(wt: vec3<f32>, wt_dx: vec3<f32>, wt_dy: vec3<f32>, scale: f32
     return PlaneGrads(p.yz, p.xz, p.xy, dx.yz, dx.xz, dx.xy, dy.yz, dy.xz, dy.xy);
 }
 
+struct BiTaps {
+    uv0: vec2<f32>, dx0: vec2<f32>, dy0: vec2<f32>, w0: f32,
+    uv1: vec2<f32>, dx1: vec2<f32>, dy1: vec2<f32>, w1: f32,
+    ax0: u32, ax1: u32,
+}
+
+fn bi_taps(g: PlaneGrads, bw: vec3<f32>) -> BiTaps {
+    let drop_x = bw.x <= min(bw.y, bw.z);
+    let drop_y = !drop_x && bw.y <= bw.z;
+    let ax0 = select(0u, 1u, drop_x);
+    let ax1 = select(2u, 1u, !drop_x && !drop_y);
+    let drop_w = select(select(bw.z, bw.y, drop_y), bw.x, drop_x);
+    let kept = max(1.0 - drop_w, 1e-4);
+    let uvs = array<vec2<f32>, 3>(g.p_yz, g.p_xz, g.p_xy);
+    let dxs = array<vec2<f32>, 3>(g.dx_yz, g.dx_xz, g.dx_xy);
+    let dys = array<vec2<f32>, 3>(g.dy_yz, g.dy_xz, g.dy_xy);
+    return BiTaps(uvs[ax0], dxs[ax0], dys[ax0], bw[ax0] / kept, uvs[ax1], dxs[ax1], dys[ax1], bw[ax1] / kept, ax0, ax1);
+}
+
 fn tri_tap(tex: texture_2d_array<f32>, samp: sampler, g: PlaneGrads, bw: vec3<f32>, layer: i32) -> vec4<f32> {
-    return textureSampleGrad(tex, samp, g.p_yz, layer, g.dx_yz, g.dy_yz) * bw.x
-        + textureSampleGrad(tex, samp, g.p_xz, layer, g.dx_xz, g.dy_xz) * bw.y
-        + textureSampleGrad(tex, samp, g.p_xy, layer, g.dx_xy, g.dy_xy) * bw.z;
+    let b = bi_taps(g, bw);
+    return textureSampleGrad(tex, samp, b.uv0, layer, b.dx0, b.dy0) * b.w0
+        + textureSampleGrad(tex, samp, b.uv1, layer, b.dx1, b.dy1) * b.w1;
+}
+
+fn axis_nrm(a: u32, p: vec2<f32>) -> vec3<f32> {
+    return select(select(vec3<f32>(p.x, p.y, 0.0), vec3<f32>(p.x, 0.0, p.y), a == 1u), vec3<f32>(0.0, p.x, p.y), a == 0u);
 }
 
 fn tri_nrm(g: PlaneGrads, bw: vec3<f32>, layer: i32, n: vec3<f32>) -> vec3<f32> {
-    let px = textureSampleGrad(surf_nrm, surf_nrm_sampler, g.p_yz, layer, g.dx_yz, g.dy_yz).rg * 2.0 - 1.0;
-    let py = textureSampleGrad(surf_nrm, surf_nrm_sampler, g.p_xz, layer, g.dx_xz, g.dy_xz).rg * 2.0 - 1.0;
-    let pz = textureSampleGrad(surf_nrm, surf_nrm_sampler, g.p_xy, layer, g.dx_xy, g.dy_xy).rg * 2.0 - 1.0;
-    return vec3<f32>(0.0, px.x, px.y) * (bw.x * sign(n.x))
-        + vec3<f32>(py.x, 0.0, py.y) * (bw.y * sign(n.y))
-        + vec3<f32>(pz.x, pz.y, 0.0) * (bw.z * sign(n.z));
+    let b = bi_taps(g, bw);
+    let p0 = textureSampleGrad(surf_nrm, surf_nrm_sampler, b.uv0, layer, b.dx0, b.dy0).rg * 2.0 - 1.0;
+    let p1 = textureSampleGrad(surf_nrm, surf_nrm_sampler, b.uv1, layer, b.dx1, b.dy1).rg * 2.0 - 1.0;
+    let sg = vec3<f32>(sign(n.x), sign(n.y), sign(n.z));
+    return axis_nrm(b.ax0, p0) * (b.w0 * sg[b.ax0]) + axis_nrm(b.ax1, p1) * (b.w1 * sg[b.ax1]);
 }
 
 struct LayerSample {
