@@ -12,7 +12,7 @@ function toggleCode(mask) {
 await new Promise((r) => setTimeout(r, ${WINDOW_MS}));
 const snap = await state.page.evaluate(() => {
   const s = window.__gpuCallsSnapshot || {};
-  return { frames: s.frames || 0, sampled: s.gpuSampledFrames || 0, timing: s.gpuTimingEnabled === true, gpuMs: s.gpuMs || {} };
+  return { frames: s.frames || 0, sampled: s.gpuSampledFrames || 0, timing: s.gpuTimingEnabled === true, gpuMs: s.gpuMs || {}, pipes: window.__pipelineStats ? JSON.parse(JSON.stringify(window.__pipelineStats)) : null, skip: window.__termSkipApplied === undefined ? null : window.__termSkipApplied };
 });
 return 'RESULT ' + JSON.stringify(snap);`;
 }
@@ -21,7 +21,7 @@ function row(gpu, pose, term, snap) {
   const ms = snap.gpuMs || {};
   const mainOpaque = typeof ms.main_opaque_pass_3d === 'number' ? ms.main_opaque_pass_3d : null;
   const total = Object.values(ms).reduce((a, b) => a + (typeof b === 'number' ? b : 0), 0);
-  return { gpu, pose, term, mainOpaqueMs: mainOpaque, totalGpuMs: Math.round(total * 1000) / 1000, frames: snap.frames, sampled: snap.sampled, timing: snap.timing };
+  return { gpu, pose, term, mainOpaqueMs: mainOpaque, totalGpuMs: Math.round(total * 1000) / 1000, frames: snap.frames, sampled: snap.sampled, timing: snap.timing, pipes: snap.pipes };
 }
 
 function runPoseMatrix({ exec, sess, settleProbe, startPose, base, poses, terms, gpu, log }) {

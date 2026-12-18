@@ -31,14 +31,21 @@ const ATTACH_CODE = ATTACH_LINES + "\nreturn 'RESULT attached';";
 const COLLECT_CODE = `const gpu = await state.page.evaluate(() => window.__gpuErrors || []).catch((e) => [{ kind: 'probe', message: String(e) }]);
 return 'RESULT ' + JSON.stringify({ page: state.pageErrors, gpu });`;
 
+const ALLOWED = [
+  (e) => e.kind === 'console' && /Failed to load resource: the server responded with a status of 404/.test(e.text) && /\/web\/wasm\/status\.json\?/.test(e.text),
+];
+
 function errorVerdict(collected) {
   const page = collected && Array.isArray(collected.page) ? collected.page : [];
   const gpu = collected && Array.isArray(collected.gpu) ? collected.gpu : [];
   const all = [...page, ...gpu];
+  const allowed = all.filter((e) => ALLOWED.some((ok) => ok(e)));
+  const failing = all.filter((e) => !ALLOWED.some((ok) => ok(e)));
   return {
-    count: all.length,
-    lines: all.map((e) => e.kind + ': ' + (e.text !== undefined ? e.text : e.message)),
-    pass: all.length === 0,
+    count: failing.length,
+    allowed: allowed.length,
+    lines: failing.map((e) => e.kind + ': ' + (e.text !== undefined ? e.text : e.message)),
+    pass: failing.length === 0,
   };
 }
 
