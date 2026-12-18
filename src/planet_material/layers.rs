@@ -166,6 +166,7 @@ pub async fn decode_layers_sliced(dir: &Path) -> Result<Layers, Refusal> {
     let linear = linear_table();
     let mut albedo = vec![0u8; LAYER_BYTES * LAYER_COUNT];
     let mut normal = vec![0u8; LAYER_BYTES * LAYER_COUNT];
+    yield_slice().await;
     for layer in 0..LAYER_COUNT {
         let mut colour = decode_rgba(&dir.join(format!("{}-color.jpg", MATERIALS[layer])))?;
         yield_slice().await;

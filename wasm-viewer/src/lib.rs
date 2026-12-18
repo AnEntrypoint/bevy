@@ -162,7 +162,7 @@ pub async fn start() {
     }
     run_sliced(&mut app, steps).await;
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeRun"));
-    crate::startup_warmup::begin(&mut app);
+    crate::startup_warmup::begin_stepping(&mut app, bevy::ecs::schedule::ScheduleLabel::intern(&Render));
     app.insert_resource(bevy::winit::WinitStartupWarmup(warmup_step));
     app.run();
 }
@@ -181,7 +181,7 @@ async fn register_derived_types_sliced(app: &App) {
     let mut pending = registrations.iter();
     loop {
         next_frame().await;
-        if crate::startup_warmup::register_some(app, &mut pending, std::time::Duration::from_millis(BUILD_SLICE_MS as u64)) {
+        if crate::startup_warmup::register_some(app, &mut pending, REGISTRATION_SLICE) {
             break;
         }
     }
@@ -189,6 +189,8 @@ async fn register_derived_types_sliced(app: &App) {
 }
 
 const BUILD_SLICE_MS: f64 = 50.0;
+
+const REGISTRATION_SLICE: std::time::Duration = std::time::Duration::from_millis(20);
 
 async fn run_sliced(app: &mut App, steps: Vec<BuildStep>) {
     let mut slice_start = js_sys::Date::now();

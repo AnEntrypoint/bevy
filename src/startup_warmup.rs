@@ -1,5 +1,5 @@
 use bevy::app::{App, InternedAppLabel, SubApps};
-use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel, Schedules};
+use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel, Schedules, Stepping};
 use bevy::extract::{ExtractSchedule, MainWorld};
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
@@ -44,10 +44,22 @@ pub struct Warmup {
     stage: Stage,
     pending: VecDeque<(Option<InternedAppLabel>, InternedScheduleLabel)>,
     initialized: usize,
+    slice: Duration,
+    stepped: Option<InternedScheduleLabel>,
+    rendered: Vec<InternedAppLabel>,
+    render_frames: usize,
 }
 
 pub fn begin(app: &mut App) {
-    app.insert_resource(Warmup { stage: Stage::Collect, pending: VecDeque::new(), initialized: 0 });
+    begin_with(app, SLICE, None);
+}
+
+pub fn begin_stepping(app: &mut App, stepped: InternedScheduleLabel) {
+    begin_with(app, SLICE, Some(stepped));
+}
+
+pub fn begin_with(app: &mut App, slice: Duration, stepped: Option<InternedScheduleLabel>) {
+    app.insert_resource(Warmup { stage: Stage::Collect, pending: VecDeque::new(), initialized: 0, slice, stepped, rendered: Vec::new(), render_frames: 0 });
 }
 
 pub fn current_stage(app: &App) -> Option<Stage> {
@@ -66,15 +78,18 @@ pub fn step(app: &mut App) -> bool {
             false
         }
         Stage::Initialize => {
-            while started.elapsed() < SLICE {
+            let slice = app.world().resource::<Warmup>().slice;
+            loop {
                 let Some((sub_app, label)) = app.world_mut().resource_mut::<Warmup>().pending.pop_front() else {
                     app.world_mut().resource_mut::<Warmup>().stage = Stage::Main;
                     return false;
                 };
                 initialize(app.sub_apps_mut(), sub_app, label);
                 app.world_mut().resource_mut::<Warmup>().initialized += 1;
+                if started.elapsed() >= slice {
+                    return false;
+                }
             }
-            false
         }
         Stage::Main => {
             app.main_mut().run_default_schedule();
@@ -90,13 +105,59 @@ pub fn step(app: &mut App) -> bool {
             false
         }
         Stage::Render => {
+            let mut warmup = app.world_mut().resource_mut::<Warmup>();
+            warmup.render_frames += 1;
+            let (slice, stepped, mut rendered) = (warmup.slice, warmup.stepped, std::mem::take(&mut warmup.rendered));
             let SubApps { main, sub_apps } = app.sub_apps_mut();
-            for sub_app in sub_apps.values_mut() {
-                sub_app.update();
+            let mut done = true;
+            for (label, sub_app) in sub_apps.iter_mut() {
+                if rendered.contains(label) {
+                    continue;
+                }
+                if render_slice(sub_app, stepped, started, slice) {
+                    rendered.push(*label);
+                } else {
+                    done = false;
+                }
+            }
+            if !done {
+                app.world_mut().resource_mut::<Warmup>().rendered = rendered;
+                return false;
             }
             main.world_mut().clear_trackers();
             app.world_mut().remove_resource::<Warmup>();
             true
+        }
+    }
+}
+
+fn advance_one_step(world: &mut World) {
+    world.resource_mut::<Stepping>().step_frame();
+    let _ = world.run_system_cached(Stepping::begin_frame);
+}
+
+fn render_slice(sub_app: &mut bevy::app::SubApp, stepped: Option<InternedScheduleLabel>, started: Instant, slice: Duration) -> bool {
+    let Some(label) = stepped.filter(|label| sub_app.world().get_resource::<Schedules>().is_some_and(|schedules| schedules.contains(*label))) else {
+        sub_app.update();
+        return true;
+    };
+    if !sub_app.world().contains_resource::<Stepping>() {
+        let mut stepping = Stepping::new();
+        stepping.add_schedule(label).enable();
+        sub_app.world_mut().insert_resource(stepping);
+        advance_one_step(sub_app.world_mut());
+        sub_app.update();
+    }
+    let world = sub_app.world_mut();
+    loop {
+        if world.resource::<Stepping>().cursor().is_none() {
+            world.remove_resource::<Stepping>();
+            return true;
+        }
+        advance_one_step(world);
+        world.run_schedule(label);
+        if started.elapsed() >= slice {
+            return false;
         }
     }
 }
@@ -178,6 +239,7 @@ mod tests {
         extracted_update: u32,
         extracts: u32,
         renders: u32,
+        steps: u32,
     }
 
     fn test_app() -> App {
@@ -194,7 +256,7 @@ mod tests {
                 render.extracted_update = runs.update;
                 render.extracts += 1;
             })
-            .add_systems(TestRender, |mut render: ResMut<RenderRuns>| render.renders += 1);
+            .add_systems(TestRender, (|mut render: ResMut<RenderRuns>| render.renders += 1, |mut render: ResMut<RenderRuns>| render.steps += 1, |mut render: ResMut<RenderRuns>| render.steps += 1).chain());
         app.finish();
         app.cleanup();
         app
@@ -222,7 +284,7 @@ mod tests {
         assert_eq!(&stages[stages.len() - 3..], &[Stage::Main, Stage::Extract, Stage::Render]);
         assert!(warmed.world().get_resource::<Warmup>().is_none());
         assert_eq!(counts(&warmed), counts(&plain));
-        assert_eq!(counts(&warmed), (Runs { startup: 1, update: 1 }, RenderRuns { extracted_update: 1, extracts: 1, renders: 1 }));
+        assert_eq!(counts(&warmed), (Runs { startup: 1, update: 1 }, RenderRuns { extracted_update: 1, extracts: 1, renders: 1, steps: 2 }));
         plain.update();
         warmed.update();
         assert_eq!(counts(&warmed), counts(&plain));
@@ -249,6 +311,41 @@ mod tests {
         whole_ids.sort();
         sliced_ids.sort();
         assert_eq!(sliced_ids, whole_ids);
+    }
+
+    fn stepping_is_compiled_in() -> bool {
+        let mut world = World::new();
+        let mut stepping = Stepping::new();
+        stepping.enable();
+        world.insert_resource(stepping);
+        let _ = world.run_system_cached(Stepping::begin_frame);
+        world.resource::<Stepping>().is_enabled()
+    }
+
+    #[test]
+    fn a_stepped_render_spreads_over_frames_and_still_equals_one_update() {
+        let mut plain = test_app();
+        plain.update();
+        let mut warmed = test_app();
+        begin_with(&mut warmed, Duration::ZERO, Some(TestRender.intern()));
+        let mut frames = 0;
+        while !step(&mut warmed) {
+            frames += 1;
+            assert!(frames < 256, "the warmup did not end");
+        }
+        assert!(warmed.get_sub_app(TestRenderApp).unwrap().world().get_resource::<Stepping>().is_none());
+        assert_eq!(counts(&warmed), counts(&plain));
+        plain.update();
+        warmed.update();
+        assert_eq!(counts(&warmed), counts(&plain));
+        assert_eq!(counts(&warmed).1.steps, 4);
+        let initialized = labels_in(warmed.world()).len() + labels_in(warmed.get_sub_app(TestRenderApp).unwrap().world()).len();
+        let render_frames = frames - 3 - initialized;
+        if stepping_is_compiled_in() {
+            assert!(render_frames > 1, "{render_frames} render frames");
+        } else {
+            assert_eq!(render_frames, 1);
+        }
     }
 
     #[test]
