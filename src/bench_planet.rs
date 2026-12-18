@@ -786,6 +786,8 @@ pub fn passes_main() {
         if !child.status.success() {
             let tail: Vec<String> = String::from_utf8_lossy(&child.stderr).lines().rev().take(12).map(str::to_string).collect::<Vec<_>>().into_iter().rev().collect();
             println!("{}", json!({ "bench-planet": "child-error", "variant": variant, "status": child.status.code(), "stderr": tail }));
+            let panic_line = String::from_utf8_lossy(&child.stderr).lines().find(|l| l.contains("panicked") || l.contains("Unable") || l.contains("error")).unwrap_or("no panic line").to_string();
+            eprintln!("CHILD-ERROR {variant} {panic_line}");
         }
     }
 }
