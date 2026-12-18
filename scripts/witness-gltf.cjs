@@ -13,7 +13,8 @@ process.env.DISPLAY = process.env.DISPLAY || ':1.0';
 process.env.PLAYWRITER_CLIENTLESS_MS = process.env.PLAYWRITER_CLIENTLESS_MS || '900000';
 process.env.XAUTHORITY = process.env.XAUTHORITY || '/data/cache/srt-desktop/instances/desk1/xauth';
 const port = Number(process.env.PORT || 8092);
-const models = (process.env.GLTF_MODELS || 'abaddon-skinned.glb,ancient-of-lore-lowpoly.glb').split(',');
+const expectations = (process.env.GLTF_MODELS || 'abaddon-skinned.glb:loaded,ancient-of-lore-lowpoly.glb:loaded,aid-cane-blind.glb:failed').split(',').map((entry) => { const [name, expected] = entry.split(':'); return { name, expected: expected || 'loaded' }; });
+const models = expectations.map((entry) => entry.name);
 const cacheDir = process.env.GLTF_CACHE || 'gltf-cache-rgba8';
 const query = process.env.GLTF_QUERY || '&still=1';
 const outPath = path.join(repo, 'target', 'witness', 'gltf-witness.json');
@@ -21,7 +22,7 @@ const outPath = path.join(repo, 'target', 'witness', 'gltf-witness.json');
 const snippet = (pageBase, name) => {
   const model = '/target/' + cacheDir + '/' + name;
   const url = pageBase + '?model=' + encodeURIComponent(model) + query;
-  return "return 'RESULT ' + JSON.stringify(await (async () => { const page = await context.newPage(); const started = Date.now(); let last = null; try { await page.goto(" + JSON.stringify(url) + ", { waitUntil: 'domcontentloaded' }); while (Date.now() - started < 150000) { last = await page.evaluate(() => { const el = document.querySelector('#app-status'); return { ready: window.__BEVY_WASM_READY === true, model: el ? el.getAttribute('data-model-state') : null, path: el ? el.getAttribute('data-model-path') : null, appReady: el ? el.getAttribute('data-app-ready') : null, status: el ? el.textContent.trim().slice(0, 160) : null, blocker: document.querySelector('#boot-error') ? document.querySelector('#boot-error').textContent.slice(0, 200) : null }; }).catch(() => null); if (last && (last.model === 'loaded' || last.model === 'failed')) break; await new Promise((resolve) => setTimeout(resolve, 1000)); } } finally { await page.close().catch(() => {}); } return { name: " + JSON.stringify(name) + ", ms: Date.now() - started, last }; })());";
+  return "return 'RESULT ' + JSON.stringify(await (async () => { const page = await context.newPage(); const started = Date.now(); let last = null; try { await page.goto(" + JSON.stringify(url) + ", { waitUntil: 'domcontentloaded' }); while (Date.now() - started < 150000) { last = await page.evaluate(() => { const el = document.querySelector('#app-status'); return { ready: window.__BEVY_WASM_READY === true, model: el ? el.getAttribute('data-model-state') : null, path: el ? el.getAttribute('data-model-path') : null, detail: el ? el.getAttribute('data-model-detail') : null, appReady: el ? el.getAttribute('data-app-ready') : null, status: el ? el.textContent.trim().slice(0, 160) : null, blocker: document.querySelector('#boot-error') ? document.querySelector('#boot-error').textContent.slice(0, 200) : null }; }).catch(() => null); if (last && (last.model === 'loaded' || last.model === 'failed')) break; await new Promise((resolve) => setTimeout(resolve, 1000)); } } finally { await page.close().catch(() => {}); } return { name: " + JSON.stringify(name) + ", ms: Date.now() - started, last }; })());";
 };
 
 (async () => {
@@ -37,10 +38,17 @@ const snippet = (pageBase, name) => {
     return rows;
   });
   const rows = value || [];
-  const ok = rows.length === models.length && rows.every((row) => row.last && row.last.model === 'loaded');
+  const verdicts = expectations.map((entry) => {
+    const row = rows.find((r) => r.name === entry.name) || {};
+    const state = row.last ? row.last.model : null;
+    const detail = row.last && row.last.detail ? row.last.detail : '';
+    const pass = state === entry.expected && (entry.expected !== 'failed' || detail.includes('colormap.ktx2'));
+    return { name: entry.name, expected: entry.expected, state, detail, pass };
+  });
+  const ok = verdicts.every((v) => v.pass);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, JSON.stringify({ ok, rows }, null, 1));
-  for (const row of rows) console.log('GLTF ' + (row.name || '?') + ' ' + (row.last ? row.last.model : 'no state') + ' ' + (row.ms ?? '') + 'ms');
+  fs.writeFileSync(outPath, JSON.stringify({ ok, verdicts, rows }, null, 1));
+  for (const v of verdicts) console.log('GLTF ' + v.name + ' expected ' + v.expected + ' got ' + (v.state ?? 'none') + (v.pass ? ' PASS' : ' FAIL') + (v.detail ? ' detail: ' + v.detail.slice(0, 160) : ''));
   console.log('GLTF-RESULT ' + (ok ? 'pass' : 'FAIL'));
   process.exit(ok ? 0 : 1);
 })().catch((error) => { console.error('GLTF-RESULT FAIL ' + error.message); process.exit(1); });

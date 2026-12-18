@@ -3,7 +3,7 @@ use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::app::{First, Last, MainScheduleOrder, PostUpdate, PreUpdate, Update};
 use bevy::platform::time::Instant;
 
-use bevy::asset::{AssetMetaCheck, AssetPlugin, LoadState};
+use bevy::asset::{AssetMetaCheck, AssetPlugin, LoadState, RecursiveDependencyLoadState};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::math::DVec3;
@@ -770,7 +770,9 @@ fn report_model(
     asset_server: Res<AssetServer>,
     model: Option<Res<ModelHandle>>,
     request: Res<ModelRequest>,
+    time: Res<Time>,
     mut reported: ResMut<ModelReported>,
+    mut waiting_since: Local<Option<f32>>,
 ) {
     let Some(model) = model else {
         return;
@@ -789,14 +791,29 @@ fn report_model(
             reported.0 = true;
             publish_model_state("loaded", &path);
         }
-        _ => {}
+        _ => match asset_server.get_recursive_dependency_load_state(id) {
+            Some(RecursiveDependencyLoadState::Failed(error)) => {
+                reported.0 = true;
+                publish_model_state("failed", &format!("{path}: {error}"));
+            }
+            _ => {
+                let since = *waiting_since.get_or_insert(time.elapsed_secs());
+                if time.elapsed_secs() - since > MODEL_DEPENDENCY_TIMEOUT_S {
+                    reported.0 = true;
+                    publish_model_state("failed", &format!("{path}: dependencies still loading after {MODEL_DEPENDENCY_TIMEOUT_S} s"));
+                }
+            }
+        },
     }
 }
+
+const MODEL_DEPENDENCY_TIMEOUT_S: f32 = 90.0;
 
 fn publish_model_state(state: &str, detail: &str) {
     let window = web_sys::window().expect("window");
     if let Some(element) = window.document().expect("document").get_element_by_id("app-status") {
         let _ = element.set_attribute("data-model-state", state);
+        let _ = element.set_attribute("data-model-detail", detail);
     }
     let line = JsValue::from_str(&format!("bevy-jayzee model {state}: {detail}"));
     if state == "loaded" {
