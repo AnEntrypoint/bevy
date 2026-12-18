@@ -206,6 +206,9 @@ impl Default for TimeOfDayClock {
 pub struct Sun;
 
 #[derive(Component)]
+pub struct ShadowsWanted(pub bool);
+
+#[derive(Component)]
 pub struct Fill;
 
 fn colour(linear: [f64; 3]) -> Color {
@@ -219,7 +222,8 @@ fn ambient_light(hex: u32, intensity: f64) -> GlobalAmbientLight {
 fn spawn_lights(mut commands: Commands, quality: Res<Quality>) {
     commands.spawn((
         Sun,
-        DirectionalLight { illuminance: SCENE_SUN_INTENSITY, shadow_maps_enabled: quality.shadows_enabled() && crate::planet_material::terrain::TERM_SKIP.load(std::sync::atomic::Ordering::Relaxed) & crate::planet_material::terrain::SKIP_SHADOW == 0, ..default() },
+        DirectionalLight { illuminance: SCENE_SUN_INTENSITY, shadow_maps_enabled: quality.shadows_enabled(), ..default() },
+        ShadowsWanted(quality.shadows_enabled()),
         cascade_config(quality.cascade_count()),
         Transform::IDENTITY.looking_to(Vec3::NEG_Y, Vec3::Z),
     ));
@@ -233,7 +237,7 @@ fn spawn_lights(mut commands: Commands, quality: Res<Quality>) {
 fn drive_lights(
     time: Res<Time>,
     mut clock: ResMut<TimeOfDayClock>,
-    mut sun: Query<(&mut DirectionalLight, &mut Transform), (With<Sun>, Without<Fill>)>,
+    mut sun: Query<(&mut DirectionalLight, &mut Transform, &ShadowsWanted), (With<Sun>, Without<Fill>)>,
     mut fill: Query<&mut DirectionalLight, (With<Fill>, Without<Sun>)>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut direction: ResMut<SkySun>,
@@ -244,7 +248,8 @@ fn drive_lights(
     let sky = evaluate(clock.fraction);
     let toward_sun = sky.direction.as_vec3();
     direction.0 = toward_sun;
-    for (mut light, mut transform) in &mut sun {
+    for (mut light, mut transform, wanted) in &mut sun {
+        light.shadow_maps_enabled = wanted.0 && crate::planet_material::terrain::TERM_SKIP.load(std::sync::atomic::Ordering::Relaxed) & crate::planet_material::terrain::SKIP_SHADOW == 0;
         light.color = colour(sky.sun_linear());
         light.illuminance = sky.sun_intensity as f32;
         *transform = Transform::IDENTITY.looking_to(-toward_sun, Vec3::Y);

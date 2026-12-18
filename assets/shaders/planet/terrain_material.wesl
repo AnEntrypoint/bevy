@@ -25,6 +25,7 @@ struct TerrainParams {
     relief_shade: f32,
     flat_normal: f32,
     atm_ready: f32,
+    skip: u32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> terrain: TerrainParams;
@@ -35,6 +36,7 @@ struct TerrainParams {
 
 struct FrameTerms {
     planet_center: vec3<f32>,
+    skip: u32,
     tex_cam_frac: vec3<f32>,
     sun_dir: vec3<f32>,
 }
@@ -48,7 +50,7 @@ fn frame_terms() -> FrameTerms {
 }
 @else
 fn frame_terms() -> FrameTerms {
-    return FrameTerms(terrain.planet_center, terrain.tex_cam_frac, terrain.sun_dir);
+    return FrameTerms(terrain.planet_center, terrain.skip, terrain.tex_cam_frac, terrain.sun_dir);
 }
 
 const PLANET_RADIUS_M = 6360000.0;
@@ -148,12 +150,10 @@ fn lattice_hash(p: vec3<f32>) -> f32 {
     return f32(h >> 8u) * UNIT_24BIT * 2.0 - 1.0;
 }
 
-@if(SKIP_NOISE)
 fn snoise3(P: vec3<f32>) -> f32 {
-    return 0.0;
-}
-@else
-fn snoise3(P: vec3<f32>) -> f32 {
+    if (frame_terms().skip & 1u) != 0u {
+        return 0.0;
+    }
     let fl = floor(P);
     let f = P - fl;
     let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -492,10 +492,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let wt_dy = dpdy(wt);
 
     let biome_c = terrain_albedo_climate(h, rock_slope, temp, dir0, px_world, terrain.bc_rock);
-@if(SKIP_SPLAT)
-    let splat = SplatResult(0.0, biome_c, vec3<f32>(0.0), 0.0);
-@if(!SKIP_SPLAT)
-    let splat = surface_splat(SplatInputs(n, h, slope, rock_slope, humid, temp, dir0, biome_c, px_world, cam_dist, wt, wt_dx, wt_dy));
+    var splat = SplatResult(0.0, biome_c, vec3<f32>(0.0), 0.0);
+    if (frame_terms().skip & 2u) == 0u {
+        splat = surface_splat(SplatInputs(n, h, slope, rock_slope, humid, temp, dir0, biome_c, px_world, cam_dist, wt, wt_dx, wt_dy));
+    }
 
     let pool_p = splat.pool * (1.0 - smoothstep(terrain.pool_spec.z, terrain.pool_spec.w, slope)) * wet;
     let albedo = mix(splat.albedo, terrain.albedo_override.rgb, terrain.albedo_override.a) * mix(1.0, WET_DARKEN, wet);
@@ -515,8 +515,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     let lit = vec4<f32>(legacy_lit(pbr_input.material.base_color.rgb, pbr_input.N, dir0), 1.0);
     out.color = vec4<f32>(grade_output(lit.rgb, dir0, rel), 1.0);
-@if(!SKIP_ATMO)
-    out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    if (frame_terms().skip & 4u) == 0u {
+        out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+    }
 @if(LAYER_CENSUS)
     out.color = vec4<f32>(splat.top_layer, in.world_position.xyz);
     return out;

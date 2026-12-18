@@ -329,7 +329,7 @@ fn upload_rows(queue: &RenderQueue, texture: &Texture, rows: &mut Vec<(u32, Row)
 
 fn terms_words(terms: &TerrainFrameTerms) -> [f32; 12] {
     let [c, t, s] = [terms.planet_center, terms.tex_cam_frac, terms.sun_dir];
-    [c.x, c.y, c.z, 0.0, t.x, t.y, t.z, 0.0, s.x, s.y, s.z, 0.0]
+    [c.x, c.y, c.z, f32::from_bits(terms.skip), t.x, t.y, t.z, 0.0, s.x, s.y, s.z, 0.0]
 }
 
 const WORD_BYTES: u64 = 4;
@@ -731,10 +731,10 @@ mod tests {
 
     #[test]
     fn the_frame_terms_follow_the_uniform_layout() {
-        let terms = TerrainFrameTerms { planet_center: Vec3::new(1.0, 2.0, 3.0), tex_cam_frac: Vec3::new(4.0, 5.0, 6.0), sun_dir: Vec3::new(7.0, 8.0, 9.0) };
+        let terms = TerrainFrameTerms { planet_center: Vec3::new(1.0, 2.0, 3.0), tex_cam_frac: Vec3::new(4.0, 5.0, 6.0), sun_dir: Vec3::new(7.0, 8.0, 9.0), skip: 5 };
         let words = terms_words(&terms);
         assert_eq!(words.len() as u64 * WORD_BYTES, FRAME_TERMS_BYTES);
-        assert_eq!(words, [1.0, 2.0, 3.0, 0.0, 4.0, 5.0, 6.0, 0.0, 7.0, 8.0, 9.0, 0.0]);
+        assert_eq!(words, [1.0, 2.0, 3.0, f32::from_bits(5), 4.0, 5.0, 6.0, 0.0, 7.0, 8.0, 9.0, 0.0]);
     }
 
     #[test]

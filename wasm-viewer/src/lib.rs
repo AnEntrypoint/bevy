@@ -100,6 +100,9 @@ fn report_panics() {
 
 #[wasm_bindgen]
 pub async fn start() {
+    let term_hook = Closure::<dyn Fn(u32)>::new(|mask: u32| crate::planet_material::terrain::TERM_SKIP.store(mask as u8, std::sync::atomic::Ordering::Relaxed));
+    let _ = js_sys::Reflect::set(&web_sys::window().expect("window"), &JsValue::from_str("__setTermSkip"), term_hook.as_ref().unchecked_ref());
+    term_hook.forget();
     report_panics();
     let inspector_enabled = js_sys::Reflect::get(
         &web_sys::window().expect("window"),

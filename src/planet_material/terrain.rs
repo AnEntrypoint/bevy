@@ -61,7 +61,6 @@ pub struct TerrainKey {
     pub hash_float: bool,
     pub census: Option<Census>,
     pub flat_shade: bool,
-    pub skip: u8,
 }
 
 pub static FLAT_SHADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -79,10 +78,7 @@ impl TerrainKey {
         let census = self.census.map(|_| ShaderDefVal::Bool("LAYER_CENSUS".into(), true));
         let removed = self.census.and_then(|c| c.remove_layer).map(|layer| ShaderDefVal::UInt("CENSUS_REMOVE_LAYER".into(), layer));
         let flat = self.flat_shade.then(|| ShaderDefVal::Bool("FLAT_SHADE".into(), true));
-        let noise = (self.skip & SKIP_NOISE != 0).then(|| ShaderDefVal::Bool("SKIP_NOISE".into(), true));
-        let splat = (self.skip & SKIP_SPLAT != 0).then(|| ShaderDefVal::Bool("SKIP_SPLAT".into(), true));
-        let atmo = (self.skip & SKIP_ATMO != 0).then(|| ShaderDefVal::Bool("SKIP_ATMO".into(), true));
-        hash.into_iter().chain(census).chain(removed).chain(flat).chain(noise).chain(splat).chain(atmo).collect()
+        hash.into_iter().chain(census).chain(removed).chain(flat).collect()
     }
 }
 
@@ -106,6 +102,7 @@ pub struct TerrainParams {
     pub relief_shade: f32,
     pub flat_normal: f32,
     pub atm_ready: f32,
+    pub skip: u32,
 }
 
 impl Default for TerrainParams {
@@ -125,6 +122,7 @@ impl Default for TerrainParams {
             pool_spec: Vec4::new(POOL_SPEC_EXP_ROUGH, POOL_SPEC_EXP_SHARP, POOL_SLOPE[0], POOL_SLOPE[1]),
             albedo_override: Vec4::ZERO,
             surf_ready: 0.0,
+            skip: 0,
             tex_nrm_k: TEX_NRM_K,
             relief_shade: RELIEF_SHADE,
             flat_normal: FLAT_NORMAL,
@@ -244,17 +242,19 @@ pub struct TerrainFrameTerms {
     pub planet_center: Vec3,
     pub tex_cam_frac: Vec3,
     pub sun_dir: Vec3,
+    pub skip: u32,
 }
 
 impl TerrainFrameTerms {
     pub fn of(params: &TerrainParams) -> Self {
-        Self { planet_center: params.planet_center, tex_cam_frac: params.tex_cam_frac, sun_dir: params.sun_dir }
+        Self { planet_center: params.planet_center, tex_cam_frac: params.tex_cam_frac, sun_dir: params.sun_dir, skip: TERM_SKIP.load(std::sync::atomic::Ordering::Relaxed) as u32 }
     }
 
     pub fn applied(self, mut params: TerrainParams) -> TerrainParams {
         params.planet_center = self.planet_center;
         params.tex_cam_frac = self.tex_cam_frac;
         params.sun_dir = self.sun_dir;
+        params.skip = self.skip;
         params
     }
 }
@@ -310,7 +310,7 @@ fn bind_atmosphere(luts: Res<AtmosphereLuts>, handle: Res<TerrainMaterialHandle>
 }
 
 fn insert_material(mut commands: Commands, mut materials: ResMut<Assets<TerrainMaterial>>, mut images: ResMut<Assets<Image>>) {
-    let material = terrain_material(TerrainKey { flat_shade: FLAT_SHADE.load(std::sync::atomic::Ordering::Relaxed), skip: TERM_SKIP.load(std::sync::atomic::Ordering::Relaxed) & (SKIP_NOISE | SKIP_SPLAT | SKIP_ATMO), ..TerrainKey::default() }, &mut images);
+    let material = terrain_material(TerrainKey { flat_shade: FLAT_SHADE.load(std::sync::atomic::Ordering::Relaxed), ..TerrainKey::default() }, &mut images);
     commands.insert_resource(crate::planet_lod::atlas::HeightAtlas::default());
     commands.init_resource::<TerrainFrameTerms>();
     commands.insert_resource(TerrainMaterialHandle(materials.add(material)));
