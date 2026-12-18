@@ -118,7 +118,7 @@ pub async fn start() {
     crate::planet_lod::yield_slice::configure_pump(query_value("pump").as_deref() == Some("0"), budget_ms);
     crate::planet_lod::yield_slice::record_build("start", "call");
     let mut app = App::new();
-    next_frame().await;
+    register_derived_types_sliced(&app).await;
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeDefaultPlugins"));
     install_pump_frame(&mut app);
     if inspector_enabled || query_value("inspector").is_some() {
@@ -168,6 +168,25 @@ pub async fn start() {
 }
 
 type BuildStep = Box<dyn FnOnce(&mut App)>;
+
+unsafe extern "C" {
+    fn __wasm_call_ctors();
+}
+
+async fn register_derived_types_sliced(app: &App) {
+    unsafe {
+        __wasm_call_ctors();
+    }
+    let registrations = crate::startup_warmup::derived_registrations();
+    let mut pending = registrations.iter();
+    loop {
+        next_frame().await;
+        if crate::startup_warmup::register_some(app, &mut pending, std::time::Duration::from_millis(BUILD_SLICE_MS as u64)) {
+            break;
+        }
+    }
+    next_frame().await;
+}
 
 const BUILD_SLICE_MS: f64 = 50.0;
 

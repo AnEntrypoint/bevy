@@ -35,6 +35,8 @@ mod browser {
     const MIN_FRAME_MS: f64 = 1000.0 / 240.0;
     const FRAME_MARGIN_MS: f64 = 2.0;
     const STALE_FRAME_MS: f64 = 100.0;
+    const LONG_FRAME_MS: f64 = 50.0;
+    const IDLE_GAP_MS: i32 = 4;
     const FRAME_HISTORY: usize = 120;
 
     #[derive(Default)]
@@ -48,6 +50,8 @@ mod browser {
         _receive: MessagePort,
         _listener: Closure<dyn FnMut(JsValue)>,
         _probe: Closure<dyn FnMut(JsValue)>,
+        reopen: Closure<dyn FnMut()>,
+        deferred: bool,
         resolved: js_sys::Promise,
         parked: VecDeque<Rc<Slot>>,
         legacy_posted: u64,
@@ -99,6 +103,8 @@ mod browser {
                 _receive: receive,
                 _listener: listener,
                 _probe: probe,
+                reopen: Closure::<dyn FnMut()>::new(open_window),
+                deferred: false,
                 resolved: js_sys::Promise::resolve(&JsValue::NULL),
                 parked: VecDeque::new(),
                 legacy_posted: 0,
@@ -146,8 +152,23 @@ mod browser {
             });
             return;
         }
+        let deferred = with_pump(|pump| {
+            if pump.deferred || now_ms() - pump.frame_start <= LONG_FRAME_MS {
+                return false;
+            }
+            pump.deferred = true;
+            let window = web_sys::window().expect("window");
+            window.set_timeout_with_callback_and_timeout_and_arguments_0(pump.reopen.as_ref().unchecked_ref(), IDLE_GAP_MS).is_ok()
+        });
+        if !deferred {
+            open_window();
+        }
+    }
+
+    fn open_window() {
         let wake = with_pump(|pump| {
             pump.window_posted = false;
+            pump.deferred = false;
             let now = now_ms();
             pump.window_open = true;
             pump.window_start = now;

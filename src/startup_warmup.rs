@@ -8,6 +8,28 @@ use std::time::Duration;
 
 const SLICE: Duration = Duration::from_millis(60);
 
+pub type Registration = fn(&mut bevy::reflect::TypeRegistry);
+
+pub fn derived_registrations() -> Vec<Registration> {
+    bevy::reflect::__macro_exports::auto_register::inventory::iter::<bevy::reflect::__macro_exports::auto_register::AutomaticReflectRegistrations>
+        .into_iter()
+        .map(|registration| registration.0)
+        .collect()
+}
+
+pub fn register_some(app: &App, registrations: &mut std::slice::Iter<'_, Registration>, budget: Duration) -> bool {
+    let started = Instant::now();
+    let registry = app.world().resource::<AppTypeRegistry>().clone();
+    let mut registry = registry.write();
+    while let Some(registration) = registrations.next() {
+        registration(&mut registry);
+        if started.elapsed() >= budget {
+            break;
+        }
+    }
+    registrations.len() == 0
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stage {
     Collect,
@@ -205,6 +227,28 @@ mod tests {
         warmed.update();
         assert_eq!(counts(&warmed), counts(&plain));
         assert_eq!(counts(&warmed).0, Runs { startup: 1, update: 2 });
+    }
+
+    #[test]
+    fn sliced_registration_registers_what_the_derived_registration_does() {
+        let mut whole = bevy::reflect::TypeRegistry::empty();
+        whole.register_derived_types();
+        let mut app = App::new();
+        app.insert_resource(AppTypeRegistry::default());
+        let registrations = derived_registrations();
+        assert!(!registrations.is_empty());
+        let mut iter = registrations.iter();
+        let mut slices = 0;
+        while !register_some(&app, &mut iter, Duration::ZERO) {
+            slices += 1;
+        }
+        assert!(slices > 1);
+        let sliced = app.world().resource::<AppTypeRegistry>().read();
+        let mut whole_ids: Vec<_> = whole.iter().map(|registration| registration.type_id()).collect();
+        let mut sliced_ids: Vec<_> = sliced.iter().map(|registration| registration.type_id()).filter(|id| whole.contains(*id)).collect();
+        whole_ids.sort();
+        sliced_ids.sort();
+        assert_eq!(sliced_ids, whole_ids);
     }
 
     #[test]

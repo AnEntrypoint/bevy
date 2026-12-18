@@ -78,6 +78,16 @@ pub struct TreeRenderData {
 }
 
 #[derive(Resource)]
+struct TreeRenderDataNextFrame(TreeRenderData);
+
+fn publish_tree_data(mut commands: Commands, pending: Option<Res<TreeRenderDataNextFrame>>, witness: Res<TreesWitness>) {
+    let Some(pending) = pending else { return };
+    commands.insert_resource(pending.0.clone());
+    commands.remove_resource::<TreeRenderDataNextFrame>();
+    witness.loaded.store(true, Ordering::SeqCst);
+}
+
+#[derive(Resource)]
 struct TreeLoad {
     task: Task<Result<TreeAssets, Refusal>>,
     bake_atlas: bool,
@@ -116,15 +126,17 @@ fn spawn_tree_draws(mut commands: Commands, assets: &TreeAssets, config: &VegGpu
     commands.spawn(VegDrawSet::impostor(config, meshes.add(corner_quad()), impostor_material()));
 }
 
-fn finish_load(mut commands: Commands, load: Option<ResMut<TreeLoad>>, config: Res<VegGpuConfig>, mut meshes: ResMut<Assets<Mesh>>, mut bounds: ResMut<VegBounds>, witness: Res<TreesWitness>) {
+fn finish_load(mut commands: Commands, load: Option<ResMut<TreeLoad>>, config: Res<VegGpuConfig>, mut meshes: ResMut<Assets<Mesh>>, mut bounds: ResMut<VegBounds>, witness: Res<TreesWitness>, frames: Option<Res<bevy::diagnostic::FrameCount>>) {
+    if frames.is_some_and(|frames| frames.0 == 0) {
+        return;
+    }
     let Some(mut load) = load else { return };
     let Some(result) = future::block_on(future::poll_once(&mut load.task)) else { return };
     commands.remove_resource::<TreeLoad>();
     match result {
         Ok(assets) if assets.species_count() as u32 == config.tree_species => {
             spawn_tree_draws(commands.reborrow(), &assets, &config, &mut meshes, &mut bounds);
-            commands.insert_resource(TreeRenderData { assets: Arc::new(assets), bake_atlas: load.bake_atlas });
-            witness.loaded.store(true, Ordering::SeqCst);
+            commands.insert_resource(TreeRenderDataNextFrame(TreeRenderData { assets: Arc::new(assets), bake_atlas: load.bake_atlas }));
         }
         Ok(assets) => *witness.refusal.lock().unwrap() = Some(Refusal { name: "tree-species-count", message: format!("{} species loaded for {} configured", assets.species_count(), config.tree_species) }),
         Err(refusal) => *witness.refusal.lock().unwrap() = Some(refusal),
@@ -142,7 +154,7 @@ impl Plugin for TreesRenderPlugin {
         app.insert_resource(TreeLoad { task, bake_atlas: self.bake_atlas })
             .insert_resource(witness.clone())
             .add_plugins(ExtractResourcePlugin::<TreeRenderData>::default())
-            .add_systems(Update, finish_load);
+            .add_systems(Update, (publish_tree_data, finish_load).chain());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .insert_resource(witness)
