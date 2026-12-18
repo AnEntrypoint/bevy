@@ -168,6 +168,7 @@ fn main() {
         Some("bench") => bench::run(number(1, 2000), number(2, 300)),
         Some("bench-phases") => bench::phases(number(1, 500), number(2, 300)),
         Some("bench-schedules") => bench::schedules(number(1, 500), number(2, 300)),
+        Some("bench-passes") => bench_planet::passes_main(),
         Some("bench-planet") => {
             let verdict = bench_planet::run(number(1, usize::MAX), number(2, bench_planet::IDLE_FRAMES));
             if verdict != bench_planet::Verdict::Pass {

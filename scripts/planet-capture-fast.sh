@@ -74,10 +74,10 @@ PY
   if [ "${FAST_PROFILE:-}" = only ]; then return 0; fi
   if [ -n "${FAST_MATRIX:-}" ]; then
     local mspec="$out/matrix-spec-$tag-$gpu.json"
-    FAST_MATRIX_BASE="http://127.0.0.1:$port/web/wasm/index.html?${FAST_MATRIX_QUERY:-inspector=1&atlas=1&latency=1}" FAST_MATRIX_POSES="$poses" FAST_MATRIX_SHOTS="$out" python3 - "$mspec" "$gpu" "$out/matrix-$tag-$gpu.json" <<'PY'
+    FAST_MATRIX_BASE="http://127.0.0.1:$port/web/wasm/index.html?${FAST_MATRIX_QUERY:-inspector=1&atlas=1&latency=1}" FAST_MATRIX_POSES="$poses" python3 - "$mspec" "$gpu" "$out/matrix-$tag-$gpu.json" <<'PY'
 import json, os, sys
 spec, gpu, out = sys.argv[1:4]
-json.dump({"base": os.environ["FAST_MATRIX_BASE"], "poses": os.environ["FAST_MATRIX_POSES"].split(","), "gpu": gpu, "out": out, "shotDir": os.environ["FAST_MATRIX_SHOTS"]}, open(spec, "w"))
+json.dump({"base": os.environ["FAST_MATRIX_BASE"], "poses": os.environ["FAST_MATRIX_POSES"].split(","), "gpu": gpu, "out": out}, open(spec, "w"))
 PY
     timeout "${BATCH_TIMEOUT:-1200}" node scripts/gate-session-run.cjs pose-matrix "$gate" "$mspec" > "$out/matrix-$tag-$gpu.txt" 2>&1 || echo "MATRIX_FAILED $gpu" >> "$out/summary.txt"
     grep -h "^MATRIX-ROW\|^PAGE_ERRORS\|^MATRIX-SETTLE" "$out/matrix-$tag-$gpu.txt" 2>/dev/null | sed "s/^/$gpu /" >> "$out/summary.txt" || true

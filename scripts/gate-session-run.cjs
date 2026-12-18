@@ -417,7 +417,7 @@ if (require.main === module) {
   if (mode === 'pose-matrix') {
     const spec = JSON.parse(require('fs').readFileSync(url, 'utf8'));
     const matrixSession = session(projectDir);
-    const res = poseMatrix.runPoseMatrix({ exec, sess: matrixSession, settleProbe, startPose: startPoseCode, base: spec.base, poses: spec.poses, gpu: spec.gpu, shotDir: spec.shotDir, log: (l) => process.stderr.write(l + '\n') });
+    const res = poseMatrix.runPoseMatrix({ exec, sess: matrixSession, settleProbe, startPose: startPoseCode, base: spec.base, poses: spec.poses, gpu: spec.gpu, log: (l) => process.stderr.write(l + '\n') });
     require('fs').writeFileSync(spec.out, JSON.stringify(res, null, 2));
     process.stdout.write('GATE_RUN ' + JSON.stringify({ name: 'matrix-' + spec.gpu, pass: res.pass, rows: res.rows.length, errors: res.errors.length }) + '\n');
     process.exit(0);

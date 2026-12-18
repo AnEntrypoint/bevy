@@ -27,12 +27,7 @@ function mainOpaque(snap) {
   return typeof ms.main_opaque_pass_3d === 'number' ? ms.main_opaque_pass_3d : null;
 }
 
-function shotCode(path) {
-  return `await state.page.locator('canvas').first().screenshot({ path: ${JSON.stringify(path)}, timeout: 120000 });
-return 'RESULT shot';`;
-}
-
-function runPoseMatrix({ exec, sess, settleProbe, startPose, base, poses, gpu, shotDir, log }) {
+function runPoseMatrix({ exec, sess, settleProbe, startPose, base, poses, gpu, log }) {
   const rows = [];
   const errors = [];
   for (const pose of poses) {
@@ -49,7 +44,6 @@ function runPoseMatrix({ exec, sess, settleProbe, startPose, base, poses, gpu, s
       const snap = JSON.parse(exec(s, sampleCode(), WINDOW_MS + 90000));
       windows.push({ mainOpaqueMs: mainOpaque(snap), frames: snap.frames, sampled: snap.sampled, timing: snap.timing });
     }
-    if (shotDir) exec(s, shotCode(shotDir + '/shot-' + gpu + '-' + pose + '.png'), 150000);
     const med = median(windows.map((x) => x.mainOpaqueMs));
     const row = { gpu, pose, medianMainOpaqueMs: med, windowsMs: windows.map((x) => x.mainOpaqueMs) };
     rows.push(row);
