@@ -784,7 +784,8 @@ pub fn passes_main() {
             println!("{line}");
         }
         if !child.status.success() {
-            eprintln!("variant {variant} failed: {}", String::from_utf8_lossy(&child.stderr).lines().last().unwrap_or(""));
+            let tail: Vec<String> = String::from_utf8_lossy(&child.stderr).lines().rev().take(12).map(str::to_string).collect::<Vec<_>>().into_iter().rev().collect();
+            println!("{}", json!({ "bench-planet": "child-error", "variant": variant, "status": child.status.code(), "stderr": tail }));
         }
     }
 }
