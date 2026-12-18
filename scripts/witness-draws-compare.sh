@@ -15,9 +15,6 @@ echo "COMPARE base_forest=$base_forest base_high=$base new=$new poses=$still_pos
 capture() {
   local arm=$1 sha=$2 poses=$3 query=$4 settle=$5
   local t0; t0=$(date +%s)
-  local waited=0
-  while [ "$(awk '{print int($1)}' /proc/loadavg)" -ge 8 ] && [ "$waited" -lt 300 ]; do sleep 10; waited=$((waited + 10)); done
-  echo "LOAD_WAIT $arm seconds=$waited load=$(cut -d' ' -f1 /proc/loadavg)" >> "$out/summary.txt"
   mkdir -p "$out/$arm"
   missing=1
   for attempt in 1 2; do
@@ -42,9 +39,7 @@ capture() {
   node scripts/check-draw-counts.cjs "$out/$arm/window.log" > "$out/$arm/draw-check.txt" 2>&1
   echo "DRAW_RC $arm $?" >> "$out/summary.txt"
 }
-quiet=0
-while [ "$quiet" -lt 60 ] && [ "$(awk '{print int($1)}' /proc/loadavg)" -ge 6 ]; do sleep 5; quiet=$((quiet + 5)); done
-echo "QUIET_WAIT seconds=$quiet load=$(cut -d' ' -f1 /proc/loadavg)" >> "$out/summary.txt"
+echo "HOST_LOAD_BEFORE $(cut -d' ' -f1 /proc/loadavg)" >> "$out/summary.txt"
 case ",$still_poses," in *,forest,*) capture base_forest "$base_forest" forest "$base_query" 600000 ;; esac
 case ",$still_poses," in *,high,*) capture base_high "$base" high "$base_query" 600000 ;; esac
 capture new "$new" "$still_poses" "" 240000

@@ -21,4 +21,4 @@ wait_green() {
   [ "$conclusion" = success ]
 }
 for sha in "$@"; do wait_green "$sha" || { echo "chain $name stopped: CI not green for $sha" >> "$log"; exit 1; }; done
-bash scripts/gate-queue.sh "$name" "$pin" "$queue_out" >> "$log" 2>&1
+GATE_EXCLUSIVE=1 bash scripts/gate-queue.sh "$name" "$pin" "$queue_out" >> "$log" 2>&1

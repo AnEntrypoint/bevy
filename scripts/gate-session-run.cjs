@@ -126,14 +126,9 @@ function planetBatch(projectDir, runs) {
 }
 
 function settleProbe(s, maxMs) {
-  const until = Date.now() + maxMs;
-  let last = 'unknown';
-  while (Date.now() < until) {
-    last = exec(s, "return 'RESULT ' + await state.page.evaluate(() => { const el = document.getElementById('app-status'); return el ? (el.getAttribute('data-unsettled') || 'none') : 'no-status'; });", 60000);
-    if (last === 'none') return { settled: true, unsettled: 'none' };
-    exec(s, "await new Promise(r => setTimeout(r, 3000)); return 'RESULT waited';", 30000);
-  }
-  return { settled: false, unsettled: last };
+  const code = "const cap = " + Number(maxMs) + "; const until = Date.now() + cap; let last = 'unknown'; while (Date.now() < until) { last = await state.page.evaluate(() => { const el = document.getElementById('app-status'); return el ? (el.getAttribute('data-unsettled') || 'none') : 'no-status'; }); if (last === 'none') return 'RESULT ' + JSON.stringify({ settled: true, unsettled: 'none' }); await new Promise((resolve) => setTimeout(resolve, 3000)); } return 'RESULT ' + JSON.stringify({ settled: false, unsettled: last });";
+  const out = exec(s, code, maxMs + 60000);
+  try { return JSON.parse(out); } catch (_) { return { settled: false, unsettled: out.slice(0, 200) }; }
 }
 
 function planetOne(s, url, doneAttr, shot, name) {
