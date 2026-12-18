@@ -56,13 +56,14 @@ for (const [name, gcWindow] of gc) {
   const gridIndices = GRID(atlasWindow);
 
   console.log('PASS-TABLE ' + name + ' frames=' + frames);
-  console.log('label | draws/frame | indirect/frame | atlas-draws/frame | dispatches/frame');
+  console.log('label | draws/frame | indirect/frame | atlas-draws/frame | dispatches/frame | gpu ms/frame');
   for (const [label, row] of Object.entries(calls.render)) {
     const indirect = row.indirect / frames;
     const drawsPerFrame = (row.calls - row.indirect) / frames;
     const atlasApplies = /main_opaque|cascade/.test(label);
     const atlasPerFrame = atlasApplies && gridIndices !== null && row.byCount ? (row.byCount[gridIndices] || 0) / frames : null;
-    console.log(label + ' | ' + drawsPerFrame.toFixed(2) + ' | ' + indirect.toFixed(2) + ' | ' + (atlasApplies ? (atlasPerFrame === null ? 'unknown' : atlasPerFrame.toFixed(2)) : 'n/a') + ' | -');
+    const gpuMs = calls.gpuMs && typeof calls.gpuMs[label] === 'number' ? (calls.gpuMs[label] / frames).toFixed(3) : 'unknown';
+    console.log(label + ' | ' + drawsPerFrame.toFixed(2) + ' | ' + indirect.toFixed(2) + ' | ' + (atlasApplies ? (atlasPerFrame === null ? 'unknown' : atlasPerFrame.toFixed(2)) : 'n/a') + ' | - | ' + gpuMs);
   }
   for (const [label, row] of Object.entries(calls.compute || {})) {
     console.log(label + ' | - | ' + (row.indirect / frames).toFixed(2) + ' | - | ' + (row.calls / frames).toFixed(2));
