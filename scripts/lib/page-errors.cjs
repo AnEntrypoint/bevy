@@ -23,7 +23,7 @@ const GPU_HOOK_SOURCE = `(() => {
 })();`;
 
 const ATTACH_LINES = `state.pageErrors = [];
-state.page.on('console', (m) => { if (m.type() === 'error') state.pageErrors.push({ kind: 'console', text: String(m.text()).slice(0, 400) }); });
+state.page.on('console', (m) => { if (m.type() === 'error') { const at = m.location() || {}; state.pageErrors.push({ kind: 'console', text: (String(m.text()) + ' @ ' + (at.url || '?') + ':' + (at.lineNumber == null ? '?' : at.lineNumber)).slice(0, 400) }); } });
 state.page.on('pageerror', (e) => state.pageErrors.push({ kind: 'pageerror', text: String(e && e.message ? e.message : e).slice(0, 400) }));
 state.page.on('crash', () => state.pageErrors.push({ kind: 'crash', text: 'page crashed' }));`;
 const ATTACH_CODE = ATTACH_LINES + "\nreturn 'RESULT attached';";
@@ -37,7 +37,7 @@ function errorVerdict(collected) {
   const all = [...page, ...gpu];
   return {
     count: all.length,
-    lines: all.map((e) => e.kind + ': ' + e.message),
+    lines: all.map((e) => e.kind + ': ' + (e.text !== undefined ? e.text : e.message)),
     pass: all.length === 0,
   };
 }

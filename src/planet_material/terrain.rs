@@ -254,7 +254,6 @@ impl TerrainFrameTerms {
         params.planet_center = self.planet_center;
         params.tex_cam_frac = self.tex_cam_frac;
         params.sun_dir = self.sun_dir;
-        params.skip = self.skip;
         params
     }
 }
@@ -310,7 +309,8 @@ fn bind_atmosphere(luts: Res<AtmosphereLuts>, handle: Res<TerrainMaterialHandle>
 }
 
 fn insert_material(mut commands: Commands, mut materials: ResMut<Assets<TerrainMaterial>>, mut images: ResMut<Assets<Image>>) {
-    let material = terrain_material(TerrainKey { flat_shade: FLAT_SHADE.load(std::sync::atomic::Ordering::Relaxed), ..TerrainKey::default() }, &mut images);
+    let mut material = terrain_material(TerrainKey { flat_shade: FLAT_SHADE.load(std::sync::atomic::Ordering::Relaxed), ..TerrainKey::default() }, &mut images);
+    material.extension.params.skip = TERM_SKIP.load(std::sync::atomic::Ordering::Relaxed) as u32;
     commands.insert_resource(crate::planet_lod::atlas::HeightAtlas::default());
     commands.init_resource::<TerrainFrameTerms>();
     commands.insert_resource(TerrainMaterialHandle(materials.add(material)));
