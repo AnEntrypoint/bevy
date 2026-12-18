@@ -37,6 +37,8 @@ mod browser {
     const STALE_FRAME_MS: f64 = 100.0;
     const LONG_FRAME_MS: f64 = 50.0;
     const IDLE_GAP_MS: i32 = 4;
+    const LONG_WINDOW_MS: f64 = 25.0;
+    const ADJOINING_MS: f64 = 3.0;
     const FRAME_HISTORY: usize = 120;
 
     #[derive(Default)]
@@ -52,6 +54,9 @@ mod browser {
         _probe: Closure<dyn FnMut(JsValue)>,
         reopen: Closure<dyn FnMut()>,
         deferred: bool,
+        last_window_end: f64,
+        last_window_work: f64,
+        gate_skipped: bool,
         resolved: js_sys::Promise,
         parked: VecDeque<Rc<Slot>>,
         legacy_posted: u64,
@@ -105,6 +110,9 @@ mod browser {
                 _probe: probe,
                 reopen: Closure::<dyn FnMut()>::new(open_window),
                 deferred: false,
+                last_window_end: f64::NEG_INFINITY,
+                last_window_work: 0.0,
+                gate_skipped: false,
                 resolved: js_sys::Promise::resolve(&JsValue::NULL),
                 parked: VecDeque::new(),
                 legacy_posted: 0,
@@ -209,6 +217,8 @@ mod browser {
                 if pump.window_open {
                     pump.window_open = false;
                     pump.work_since_frame += now - pump.window_start;
+                    pump.last_window_end = now;
+                    pump.last_window_work = now - pump.window_start;
                     if !pump.parked.is_empty() && now - pump.frame_start > STALE_FRAME_MS {
                         pump.post_window();
                     }
@@ -223,6 +233,14 @@ mod browser {
             Poll::<()>::Pending
         })
         .await
+    }
+
+    pub fn frame_gate_open() -> bool {
+        with_pump(|pump| {
+            let adjoining = pump.last_window_work >= LONG_WINDOW_MS && now_ms() - pump.last_window_end < ADJOINING_MS;
+            pump.gate_skipped = adjoining && !pump.gate_skipped;
+            !pump.gate_skipped
+        })
     }
 
     pub fn frame_begin() {
@@ -368,6 +386,16 @@ pub fn configure_pump(legacy: bool, floor_ms: f64) {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn configure_pump(_legacy: bool, _floor_ms: f64) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn frame_gate_open() -> bool {
+    browser::frame_gate_open()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn frame_gate_open() -> bool {
+    true
+}
 
 #[cfg(target_arch = "wasm32")]
 pub fn pump_frame_begin() {

@@ -163,7 +163,7 @@ pub async fn start() {
     run_sliced(&mut app, steps).await;
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeRun"));
     crate::startup_warmup::begin_stepping(&mut app, bevy::ecs::schedule::ScheduleLabel::intern(&Render));
-    app.insert_resource(bevy::winit::WinitStartupWarmup(warmup_step));
+    app.insert_resource(bevy::winit::WinitStartupWarmup(warmup_step)).insert_resource(bevy::winit::WinitUpdateGate(crate::planet_lod::yield_slice::frame_gate_open));
     app.run();
 }
 

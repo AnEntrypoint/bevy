@@ -177,13 +177,52 @@ impl BindGroupLayoutCache {
 pub struct PipelineQueuePolicy {
     pub open: bool,
     pub budget: Option<Duration>,
+    pub prepare_elsewhere: bool,
 }
 
 impl PipelineQueuePolicy {
     pub const UNLIMITED: Self = Self {
         open: true,
         budget: None,
+        prepare_elsewhere: false,
     };
+}
+
+type SharedShaderCache = Arc<Mutex<ShaderCache<WgpuShaderModule, RenderDevice>>>;
+
+#[derive(Default)]
+struct PreparationState {
+    dispatched: bevy_platform::collections::HashSet<CachedPipelineId>,
+    prepared: bevy_platform::collections::HashSet<CachedPipelineId>,
+}
+
+pub struct ShaderPreparation {
+    pipeline: CachedPipelineId,
+    cache: SharedShaderCache,
+    state: Arc<Mutex<PreparationState>>,
+    shaders: Vec<(AssetId<Shader>, Vec<ShaderDefVal>)>,
+}
+
+impl ShaderPreparation {
+    pub fn pipeline(&self) -> CachedPipelineId {
+        self.pipeline
+    }
+
+    pub fn run(self) {
+        let outcome = {
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            self.shaders.iter().try_for_each(|(shader, defs)| cache.get(self.pipeline, *shader, defs).map(drop))
+        };
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match outcome {
+            Err(ShaderCacheError::ShaderNotLoaded(_) | ShaderCacheError::ShaderImportNotYetAvailable) => {
+                state.dispatched.remove(&self.pipeline);
+            }
+            _ => {
+                state.prepared.insert(self.pipeline);
+            }
+        }
+    }
 }
 
 #[derive(Default, Clone, Copy)]
@@ -216,6 +255,7 @@ pub struct PipelineCache {
     pipelines: Vec<CachedPipeline>,
     pending: VecDeque<CachedPipelineId>,
     cost: StepCost,
+    preparation: Arc<Mutex<PreparationState>>,
     new_pipelines: Mutex<Vec<CachedPipeline>>,
     global_shader_defs: Vec<ShaderDefVal>,
     needs_shader_reload: bool,
@@ -265,6 +305,7 @@ impl PipelineCache {
             bindgroup_layout_cache: default(),
             pending: VecDeque::new(),
             cost: StepCost::default(),
+            preparation: default(),
             new_pipelines: default(),
             pipelines: default(),
             global_shader_defs,
@@ -750,6 +791,10 @@ impl PipelineCache {
             let Some(&id) = self.pending.front() else {
                 break;
             };
+            if policy.prepare_elsewhere && !self.preparation.lock().unwrap_or_else(PoisonError::into_inner).prepared.contains(&id) {
+                self.pending.rotate_left(1);
+                continue;
+            }
             if ran_step && !fits(policy.budget, started, self.cost.prepare_ms) {
                 break;
             }
@@ -766,6 +811,7 @@ impl PipelineCache {
                 break;
             }
             self.pending.pop_front();
+            self.forget_preparation(id);
             let began = Instant::now();
             self.create_pipeline(id);
             self.cost.create_ms = blend(self.cost.create_ms, began.elapsed());
@@ -784,7 +830,40 @@ impl PipelineCache {
         }
     }
 
+    fn forget_preparation(&self, id: CachedPipelineId) {
+        let mut state = self.preparation.lock().unwrap_or_else(PoisonError::into_inner);
+        state.dispatched.remove(&id);
+        state.prepared.remove(&id);
+    }
+
+    pub fn take_shader_preparations(&mut self) -> Vec<ShaderPreparation> {
+        self.admit_new_pipelines();
+        let mut state = self.preparation.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut preparations = Vec::new();
+        for &id in &self.pending {
+            if !state.dispatched.insert(id) {
+                continue;
+            }
+            let shaders = match &self.pipelines[id].descriptor {
+                PipelineDescriptor::RenderPipelineDescriptor(descriptor) => core::iter::once((descriptor.vertex.shader.id(), descriptor.vertex.shader_defs.clone()))
+                    .chain(descriptor.fragment.iter().map(|fragment| (fragment.shader.id(), fragment.shader_defs.clone())))
+                    .collect(),
+                PipelineDescriptor::ComputePipelineDescriptor(descriptor) => vec![(descriptor.shader.id(), descriptor.shader_defs.clone())],
+                PipelineDescriptor::MeshPipelineDescriptor(descriptor) => descriptor
+                    .task
+                    .iter()
+                    .map(|task| (task.shader.id(), task.shader_defs.clone()))
+                    .chain(core::iter::once((descriptor.mesh.shader.id(), descriptor.mesh.shader_defs.clone())))
+                    .chain(descriptor.fragment.iter().map(|fragment| (fragment.shader.id(), fragment.shader_defs.clone())))
+                    .collect(),
+            };
+            preparations.push(ShaderPreparation { pipeline: id, cache: self.shader_cache.clone(), state: self.preparation.clone(), shaders });
+        }
+        preparations
+    }
+
     fn enqueue(&mut self, id: CachedPipelineId) {
+        self.forget_preparation(id);
         if !self.pending.contains(&id) {
             self.pending.push_back(id);
         }

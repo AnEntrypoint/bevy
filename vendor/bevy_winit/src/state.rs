@@ -45,7 +45,7 @@ use crate::{
     create_windows,
     system::{create_monitors, CachedWindow, WinitWindowPressedKeys},
     AppSendEvent, CreateMonitorParams, CreateWindowParams, RawWinitWindowEvent, UpdateMode,
-    WinitSettings, WinitStartupWarmup, WinitUserEvent, WINIT_WINDOWS,
+    WinitSettings, WinitStartupWarmup, WinitUpdateGate, WinitUserEvent, WINIT_WINDOWS,
 };
 
 pub(crate) struct WinitAppRunnerState {
@@ -715,6 +715,12 @@ impl WinitAppRunnerState {
         self.forward_bevy_events();
 
         if self.app.plugins_state() == PluginsState::Cleaned {
+            if let Some(WinitUpdateGate(open)) = self.app.world().get_resource::<WinitUpdateGate>().copied()
+                && !open()
+            {
+                self.redraw_requested = true;
+                return;
+            }
             if let Some(WinitStartupWarmup(step)) = self.app.world().get_resource::<WinitStartupWarmup>().copied() {
                 if step(&mut self.app) {
                     self.app.world_mut().remove_resource::<WinitStartupWarmup>();
