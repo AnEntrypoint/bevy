@@ -69,7 +69,7 @@ PY
       sleep 1
     done
     url=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[0]["url"])' "$spec")
-    timeout 180 node scripts/profile-startup.cjs --gate="$gate" --port="$gate_port" --url="$url" --names="$names" --seconds=60 --out="$out/profile-$tag-$gpu" > "$out/profile-$tag-$gpu.txt" 2>&1 || echo "PROFILE_FAILED $gpu" >> "$out/summary.txt"
+    timeout $(( ${FAST_PROFILE_SECONDS:-60} + 120 )) node scripts/profile-startup.cjs --gate="$gate" --port="$gate_port" --url="$url" --names="$names" --seconds=${FAST_PROFILE_SECONDS:-60} --out="$out/profile-$tag-$gpu" > "$out/profile-$tag-$gpu.txt" 2>&1 || echo "PROFILE_FAILED $gpu" >> "$out/summary.txt"
   fi
   if [ "${FAST_PROFILE:-}" = only ]; then return 0; fi
     INSPECTOR_SHOT="$out/inspector-performance-$tag-$gpu.png" timeout "${BATCH_TIMEOUT:-480}" node scripts/gate-session-run.cjs planet-batch "$gate" "$spec" > "$out/batch-$tag-$gpu.txt" 2>&1 || echo "BATCH_FAILED $gpu" >> "$out/summary.txt"
