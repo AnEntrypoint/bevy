@@ -72,8 +72,19 @@ PY
     timeout 180 node scripts/profile-startup.cjs --gate="$gate" --port="$gate_port" --url="$url" --names="$names" --seconds=60 --out="$out/profile-$tag-$gpu" > "$out/profile-$tag-$gpu.txt" 2>&1 || echo "PROFILE_FAILED $gpu" >> "$out/summary.txt"
   fi
   if [ "${FAST_PROFILE:-}" = only ]; then return 0; fi
-  timeout "${BATCH_TIMEOUT:-480}" node scripts/gate-session-run.cjs planet-batch "$gate" "$spec" > "$out/batch-$tag-$gpu.txt" 2>&1 || echo "BATCH_FAILED $gpu" >> "$out/summary.txt"
-  { grep -c GATE_RUN "$out/batch-$tag-$gpu.txt" || true; } | sed "s/^/GATE_RUNS $gpu /" >> "$out/summary.txt"
+  if [ -n "${FAST_MATRIX:-}" ]; then
+    local mspec="$out/matrix-spec-$tag-$gpu.json"
+    FAST_MATRIX_BASE="http://127.0.0.1:$port/web/wasm/index.html?${FAST_MATRIX_QUERY:-inspector=1&atlas=1&latency=1}" FAST_MATRIX_POSES="$poses" FAST_MATRIX_TERMS="${FAST_MATRIX_TERMS:-none,noise,splat,atmo,shadow}" python3 - "$mspec" "$gpu" "$out/matrix-$tag-$gpu.json" <<'PY'
+import json, os, sys
+spec, gpu, out = sys.argv[1:4]
+json.dump({"base": os.environ["FAST_MATRIX_BASE"], "poses": os.environ["FAST_MATRIX_POSES"].split(","), "terms": os.environ["FAST_MATRIX_TERMS"].split(","), "gpu": gpu, "out": out}, open(spec, "w"))
+PY
+    timeout "${BATCH_TIMEOUT:-1200}" node scripts/gate-session-run.cjs pose-matrix "$gate" "$mspec" > "$out/matrix-$tag-$gpu.txt" 2>&1 || echo "MATRIX_FAILED $gpu" >> "$out/summary.txt"
+    grep -h "^MATRIX-ROW\|^PAGE_ERRORS\|^MATRIX-SETTLE" "$out/matrix-$tag-$gpu.txt" 2>/dev/null | sed "s/^/$gpu /" >> "$out/summary.txt" || true
+  else
+    timeout "${BATCH_TIMEOUT:-480}" node scripts/gate-session-run.cjs planet-batch "$gate" "$spec" > "$out/batch-$tag-$gpu.txt" 2>&1 || echo "BATCH_FAILED $gpu" >> "$out/summary.txt"
+    { grep -c GATE_RUN "$out/batch-$tag-$gpu.txt" || true; } | sed "s/^/GATE_RUNS $gpu /" >> "$out/summary.txt"
+  fi
   sleep 2
 }
 run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy "${FAST_POSES_NVIDIA-flight,orbit,high}"
@@ -102,4 +113,6 @@ elif grep -q "^INSPECTOR-TAB" "$window_lines"; then
 else
   echo "INSPECTOR_FIGURES_RC 1 no INSPECTOR-TAB records" >> "$out/summary.txt"
 fi
+if grep -h "^PAGE_ERRORS" "$out"/batch-*.txt "$out"/matrix-*.txt 2>/dev/null | grep -q '"count":[1-9]'; then echo "PAGE_ERRORS_FAIL" >> "$out/summary.txt"; fi
 echo FAST_DONE >> "$out/summary.txt"
+! grep -q "^PAGE_ERRORS_FAIL" "$out/summary.txt"

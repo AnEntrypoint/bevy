@@ -24,11 +24,11 @@ function row(gpu, pose, term, snap) {
   return { gpu, pose, term, mainOpaqueMs: mainOpaque, totalGpuMs: Math.round(total * 1000) / 1000, frames: snap.frames, sampled: snap.sampled, timing: snap.timing };
 }
 
-function runPoseMatrix({ exec, session, settleProbe, startPose, projectDir, base, poses, terms, gpu, log }) {
+function runPoseMatrix({ exec, sess, settleProbe, startPose, base, poses, terms, gpu, log }) {
   const rows = [];
   const errors = [];
   for (const pose of poses) {
-    const s = session(projectDir);
+    const s = sess;
     exec(s, startPose(base + '&pose=' + pose + '&still=1&freeze=1', ATTACH_LINES), 60000);
     const settle = settleProbe(s, SETTLE_MS);
     log('MATRIX-SETTLE ' + gpu + ' ' + pose + ' ' + JSON.stringify(settle));

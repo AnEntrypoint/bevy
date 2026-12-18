@@ -1,6 +1,8 @@
 'use strict';
 const { spawnSync } = require('child_process');
 const probe = require('./wasm-frame-probe.cjs');
+const pageErrors = require('./lib/page-errors.cjs');
+const poseMatrix = require('./lib/pose-matrix.cjs');
 const pw = '/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project';
 
 function sh(args, env, timeout = 120000) {
@@ -16,6 +18,32 @@ function session(projectDir) {
 }
 
 let lastRaw = '';
+
+function collectErrors(s, name) {
+  const raw = exec(s, pageErrors.COLLECT_CODE, 60000);
+  let verdict;
+  try {
+    verdict = pageErrors.errorVerdict(JSON.parse(raw));
+  } catch (_) {
+    verdict = { count: 1, lines: ['collect failed: ' + String(raw).slice(0, 200)], pass: false };
+  }
+  process.stderr.write('PAGE_ERRORS ' + name + ' ' + JSON.stringify(verdict) + '\n');
+  return verdict;
+}
+
+function startPoseCode(url, attachLines) {
+  return `
+await context.addInitScript({ content: ${JSON.stringify(probe.RECORDER)} });
+await context.addInitScript({ content: ${JSON.stringify(probe.MARKS)} });
+await context.addInitScript({ content: ${JSON.stringify(pageErrors.GPU_HOOK_SOURCE)} });
+const page = await context.newPage();
+state.page = page;
+${attachLines}
+await page.setViewportSize({ width: 960, height: 736 });
+state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
+return 'RESULT started';
+`;
+}
 
 function exec(s, code, timeoutMs) {
   for (let attempt = 1; ; attempt++) {
@@ -140,8 +168,10 @@ function planetOne(s, url, doneAttr, shot, name) {
   exec(s, `
 await context.addInitScript({ content: ${JSON.stringify(probe.RECORDER)} });
 await context.addInitScript({ content: ${JSON.stringify(probe.MARKS)} });
+await context.addInitScript({ content: ${JSON.stringify(pageErrors.GPU_HOOK_SOURCE)} });
 const page = await context.newPage();
 state.page = page;
+${pageErrors.ATTACH_LINES}
 ${TRACE_START}await page.setViewportSize({ width: 960, height: 736 });
 state.nav = page.goto(${JSON.stringify(url)}, { waitUntil: 'load', timeout: 120000 }).then(() => 'ok', e => String(e));
 return 'RESULT started';
@@ -268,10 +298,11 @@ const cvs = await state.page.evaluate(() => { const c = document.querySelector('
 const idle = await state.page.evaluate(() => { const raf = (window.__idleTs || []).slice(5); const d = []; for (let i = 1; i < raf.length; i++) d.push(raf[i] - raf[i - 1]); d.sort((a, b) => a - b); const p = q => d.length ? d[Math.min(d.length - 1, Math.floor(q * d.length))] : null; return { n: d.length, p50: p(0.5), p99: p(0.99), max: d.length ? d[d.length - 1] : null }; });
 return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, adapter, stats, idle, canvas: cvs, gaps: Array.isArray(gaps) ? gaps.slice(0, 20) : gaps });
 `);
+  const pageVerdict = collectErrors(s, name);
   exec(s, `await state.page.close().catch(() => {}); return 'RESULT closed';`);
   phase('stats');
-  if (res === 'RESULT_TIMEOUT') return { name, error: 'RESULT_TIMEOUT', raw: lastRaw.slice(-800) };
-  return JSON.parse(res);
+  if (res === 'RESULT_TIMEOUT') return { name, error: 'RESULT_TIMEOUT', raw: lastRaw.slice(-800), pageErrors: pageVerdict };
+  return { ...JSON.parse(res), pageErrors: pageVerdict };
 }
 
 function spointRun(projectDir, url, settleMs, shot, name) {
@@ -383,6 +414,14 @@ return 'RESULT ' + JSON.stringify({ name: ${JSON.stringify(name)}, events: state
 module.exports = { planetRun, planetBatch, spointRun, cameraRun, traceRun };
 if (require.main === module) {
   const [mode, projectDir, url, arg, shot, name] = process.argv.slice(2);
+  if (mode === 'pose-matrix') {
+    const spec = JSON.parse(require('fs').readFileSync(url, 'utf8'));
+    const matrixSession = session(projectDir);
+    const res = poseMatrix.runPoseMatrix({ exec, sess: matrixSession, settleProbe, startPose: startPoseCode, base: spec.base, poses: spec.poses, terms: spec.terms, gpu: spec.gpu, log: (l) => process.stderr.write(l + '\n') });
+    require('fs').writeFileSync(spec.out, JSON.stringify(res, null, 2));
+    process.stdout.write('GATE_RUN ' + JSON.stringify({ name: 'matrix-' + spec.gpu, pass: res.pass, rows: res.rows.length, errors: res.errors.length }) + '\n');
+    process.exit(0);
+  }
   if (mode === 'planet-batch') {
     const runs = JSON.parse(require('fs').readFileSync(url, 'utf8'));
     const batchSession = session(projectDir);
