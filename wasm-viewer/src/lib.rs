@@ -222,6 +222,7 @@ fn warmup_step(app: &mut App) -> bool {
 fn default_plugin_steps(asset_root: &'static str) -> Vec<BuildStep> {
     vec![
         Box::new(move |app: &mut App| {
+            let frame_latency = query_value("latency").and_then(|value| value.parse::<u32>().ok()).and_then(std::num::NonZero::new);
             app.add_plugins(
                 DefaultPlugins
                     .set(bevy::log::LogPlugin { filter: format!("{},bevy_ecs::schedule::stepping=warn", bevy::log::DEFAULT_FILTER), ..default() })
@@ -232,6 +233,7 @@ fn default_plugin_steps(asset_root: &'static str) -> Vec<BuildStep> {
                             canvas: Some("#bevy-canvas".to_string()),
                             fit_canvas_to_parent: true,
                             resolution: WindowResolution::new(960, 540),
+                            desired_maximum_frame_latency: frame_latency,
                             ..default()
                         }),
                         ..default()
