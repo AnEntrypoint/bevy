@@ -60,7 +60,13 @@ PY
   PLAYWRITER_CLIENTLESS_MS=900000 PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium \
     DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth "$pw" start >/dev/null 2>&1 || true
   sleep 3
-  if [ -n "${FAST_PROFILE:-}" ]; then
+  if [ "${FAST_PROFILE:-}" = attach ]; then
+    names="$cache-names/bevy-jayzee-wasm.names"
+    [ -f "$names" ] || gh run download "$run_id" -n planet-wasm-names -D "$cache-names" > /dev/null 2>&1 || echo "PROFILE_NO_NAMES run=$run_id" >> "$out/summary.txt"
+    ( sleep "${FAST_PROFILE_DELAY:-20}"; timeout $(( ${FAST_PROFILE_SECONDS:-80} + 60 )) node scripts/profile-startup.cjs --gate="$gate" --attachUrl=pose=flight --seconds="${FAST_PROFILE_SECONDS:-80}" --names="$names" --out="$out/profile-attach-$gpu" > "$out/profile-attach-$gpu.txt" 2>&1 || echo "PROFILE_ATTACH_FAILED $gpu" >> "$out/summary.txt" ) &
+    attach_pid=$!
+  fi
+  if [ -n "${FAST_PROFILE:-}" ] && [ "${FAST_PROFILE:-}" != attach ]; then
     names="$cache-names/bevy-jayzee-wasm.names"
     [ -f "$names" ] || gh run download "$run_id" -n planet-wasm-names -D "$cache-names" > /dev/null 2>&1 || echo "PROFILE_NO_NAMES run=$run_id" >> "$out/summary.txt"
     gate_port=$(cat "$gate/.playwriter/debug-port" 2>/dev/null)
@@ -73,7 +79,8 @@ PY
   fi
   if [ "${FAST_PROFILE:-}" = only ]; then return 0; fi
     INSPECTOR_SHOT="$out/inspector-performance-$tag-$gpu.png" timeout "${BATCH_TIMEOUT:-480}" node scripts/gate-session-run.cjs planet-batch "$gate" "$spec" > "$out/batch-$tag-$gpu.txt" 2>&1 || echo "BATCH_FAILED $gpu" >> "$out/summary.txt"
-    { grep -c GATE_RUN "$out/batch-$tag-$gpu.txt" || true; } | sed "s/^/GATE_RUNS $gpu /" >> "$out/summary.txt"
+    if [ -n "${attach_pid:-}" ]; then wait "$attach_pid" 2>/dev/null || true; attach_pid=; fi
+  { grep -c GATE_RUN "$out/batch-$tag-$gpu.txt" || true; } | sed "s/^/GATE_RUNS $gpu /" >> "$out/summary.txt"
   sleep 2
 }
 run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy "${FAST_POSES_NVIDIA-flight,orbit,high}"

@@ -123,7 +123,15 @@ async function capture() {
     pending.set(id, { resolve, reject });
     ws.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
   });
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  let targetId;
+  if (args.attachUrl) {
+    const { targetInfos } = await send('Target.getTargets');
+    const hit = targetInfos.filter((t) => t.type === 'page' && t.url.includes(args.attachUrl)).pop();
+    if (!hit) throw new Error('no page whose URL contains ' + args.attachUrl);
+    targetId = hit.targetId;
+  } else {
+    ({ targetId } = await send('Target.createTarget', { url: 'about:blank' }));
+  }
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   const on = (method, params) => send(method, params, sessionId);
   await on('Page.enable');
@@ -134,10 +142,13 @@ async function capture() {
   const started = Date.now();
   await on('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
   await on('Page.bringToFront').catch(() => {});
-  await on('Page.navigate', { url: args.url });
+  if (!args.attachUrl) await on('Page.navigate', { url: args.url });
   const seconds = Number(args.seconds || 40);
   let readyAt = null;
-  while (Date.now() - started < seconds * 1000) {
+  if (args.attachUrl) {
+    await sleep(seconds * 1000);
+  }
+  while (!args.attachUrl && Date.now() - started < seconds * 1000) {
     await sleep(500);
     const r = await on('Runtime.evaluate', { expression: 'window.__BEVY_WASM_READY === true || document.body?.dataset?.appReady === "true" || document.documentElement?.dataset?.appReady === "true"', returnByValue: true }).catch(() => null);
     if (r && r.result && r.result.value === true && readyAt === null) readyAt = Date.now();
@@ -145,7 +156,7 @@ async function capture() {
   }
   const { profile } = await on('Profiler.stop');
   const marks = await on('Runtime.evaluate', { expression: 'JSON.stringify({ boot: window.__bootMarks || null, ready: window.__BEVY_WASM_READY === true, timeOrigin: performance.timeOrigin })', returnByValue: true }).catch(() => null);
-  await send('Target.closeTarget', { targetId }).catch(() => {});
+  if (!args.attachUrl) await send('Target.closeTarget', { targetId }).catch(() => {});
   ws.close();
   return { profile, readyMs: readyAt === null ? null : readyAt - started, page: marks && marks.result ? marks.result.value : null };
 }
