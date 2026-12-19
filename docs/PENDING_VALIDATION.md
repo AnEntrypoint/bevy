@@ -6954,4 +6954,4 @@ Each witness compares bevy with spoint at the same commit (spoint is read-only; 
 | Commit change | File | Witness | Result |
 |---|---|---|---|
 | Directional-only lighting: CPU clustering with one cluster instead of per-frame GPU clustering | src/planet_sky/light.rs, src/globe.rs | `cargo test --bin bevy-jayzee planet_sky::light` (`one_cpu_cluster_draws_the_pixels_of_default_gpu_clustering`, `the_light_plugin_turns_gpu_clustering_off`); flight witness without inspector on both GPUs; `witness-draws-compare.sh` forest,high vs df61d61 | native: 10 passed; browser windows open |
-| Planet viewer without sprite, text, UI and gizmo plugins | wasm-viewer/src/lib.rs | wasm32 `cargo check`; CI planet-wasm; same flight and draws-compare windows | open |
+| Planet viewer without sprite, text, UI and gizmo plugins | wasm-viewer/src/lib.rs | wasm32 `cargo check`; CI planet-wasm; same flight and draws-compare windows | wasm32 check: Finished, no new warnings; browser windows open |

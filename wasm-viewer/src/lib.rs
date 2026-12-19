@@ -127,7 +127,7 @@ pub async fn start() {
     }
     app.insert_resource(crate::planet_lod::atlas::AtlasEnabled(atlas_flag_on())).insert_resource(VegBatchFlag(vegbatch_flag_on())).init_resource::<crate::planet_lod::atlas::InstanceTable>();
     publish_flags_at_start();
-    let mut steps = default_plugin_steps(asset_root);
+    let mut steps = default_plugin_steps(asset_root, planet);
     steps.push(Box::new(move |app: &mut App| {
         app.add_plugins((
             FrameTimeDiagnosticsPlugin::default(),
@@ -219,8 +219,8 @@ fn warmup_step(app: &mut App) -> bool {
     crate::startup_warmup::step(app)
 }
 
-fn default_plugin_steps(asset_root: &'static str) -> Vec<BuildStep> {
-    vec![
+fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep> {
+    let mut steps: Vec<BuildStep> = vec![
         Box::new(move |app: &mut App| {
             crate::planet_material::terrain::TERM_SKIP.store(skip_mask(query_value("skip").as_deref()), std::sync::atomic::Ordering::Relaxed);
             crate::planet_material::terrain::FLAT_SHADE.store(query_value("shade").as_deref() == Some("flat"), std::sync::atomic::Ordering::Relaxed);
@@ -279,6 +279,29 @@ fn default_plugin_steps(asset_root: &'static str) -> Vec<BuildStep> {
         Box::new(|app: &mut App| {
             app.add_plugins(bevy::core_pipeline::CorePipelinePlugin);
         }),
+    ];
+    if !planet {
+        steps.extend(overlay_plugin_steps());
+    }
+    steps.extend::<[BuildStep; 3]>([
+        Box::new(|app: &mut App| {
+            app.add_plugins(bevy::gltf::GltfPlugin::default());
+        }),
+        Box::new(|app: &mut App| {
+            app.add_plugins(bevy::pbr::PbrPlugin::default());
+        }),
+        Box::new(move |app: &mut App| {
+            if !planet {
+                app.add_plugins((bevy::gizmos::GizmoPlugin, bevy::gizmos_render::GizmoRenderPlugin));
+            }
+            app.add_plugins(bevy::state::app::StatesPlugin);
+        }),
+    ]);
+    steps
+}
+
+fn overlay_plugin_steps() -> [BuildStep; 5] {
+    [
         Box::new(|app: &mut App| {
             app.add_plugins(bevy::sprite::SpritePlugin);
         }),
@@ -293,15 +316,6 @@ fn default_plugin_steps(asset_root: &'static str) -> Vec<BuildStep> {
         }),
         Box::new(|app: &mut App| {
             app.add_plugins(bevy::ui_render::UiRenderPlugin::default());
-        }),
-        Box::new(|app: &mut App| {
-            app.add_plugins(bevy::gltf::GltfPlugin::default());
-        }),
-        Box::new(|app: &mut App| {
-            app.add_plugins(bevy::pbr::PbrPlugin::default());
-        }),
-        Box::new(|app: &mut App| {
-            app.add_plugins((bevy::gizmos::GizmoPlugin, bevy::gizmos_render::GizmoRenderPlugin, bevy::state::app::StatesPlugin));
         }),
     ]
 }
