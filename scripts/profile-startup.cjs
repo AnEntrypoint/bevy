@@ -162,6 +162,7 @@ async function capture() {
       if (!ready) await sleep(1000);
     }
     readyAt = Date.now();
+    await sleep(Number(args.delayAfterReadyMs || 0));
     await sleep(seconds * 1000);
   }
   while (!args.attachUrl && Date.now() - started < seconds * 1000) {

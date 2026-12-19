@@ -63,7 +63,7 @@ PY
   if [ "${FAST_PROFILE:-}" = attach ]; then
     names="$cache-names/bevy-jayzee-wasm.names"
     [ -f "$names" ] || gh run download "$run_id" -n planet-wasm-names -D "$cache-names" > /dev/null 2>&1 || echo "PROFILE_NO_NAMES run=$run_id" >> "$out/summary.txt"
-    ( sleep "${FAST_PROFILE_DELAY:-20}"; timeout $(( ${FAST_PROFILE_SECONDS:-80} + 60 )) node scripts/profile-startup.cjs --gate="$gate" --attachUrl=pose=flight --seconds="${FAST_PROFILE_SECONDS:-80}" --names="$names" --out="$out/profile-attach-$gpu" > "$out/profile-attach-$gpu.txt" 2>&1 || echo "PROFILE_ATTACH_FAILED $gpu" >> "$out/summary.txt" ) &
+    ( sleep "${FAST_PROFILE_DELAY:-20}"; timeout $(( ${FAST_PROFILE_SECONDS:-80} + ${FAST_PROFILE_DELAY:-0} + 1500 )) node scripts/profile-startup.cjs --gate="$gate" --attachUrl=pose=flight --delayAfterReadyMs=$(( ${FAST_PROFILE_DELAY:-0} * 1000 )) --seconds="${FAST_PROFILE_SECONDS:-80}" --names="$names" --out="$out/profile-attach-$gpu" > "$out/profile-attach-$gpu.txt" 2>&1 || echo "PROFILE_ATTACH_FAILED $gpu" >> "$out/summary.txt" ) &
     attach_pid=$!
   fi
   if [ -n "${FAST_PROFILE:-}" ] && [ "${FAST_PROFILE:-}" != attach ]; then
