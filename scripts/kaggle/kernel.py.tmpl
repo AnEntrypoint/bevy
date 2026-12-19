@@ -247,9 +247,40 @@ def digest(report):
     return out
 
 
+GPU_FIELDS = "clocks.sm,clocks.mem,temperature.gpu,power.draw,clocks_throttle_reasons.active"
+
+
+def gpu_sampler():
+    if shutil.which("nvidia-smi") is None:
+        return None
+    return subprocess.Popen(["nvidia-smi", "--query-gpu=" + GPU_FIELDS, "--format=csv,noheader,nounits", "-i", "0", "-lms", "2000"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+
+
+def gpu_samples(sampler):
+    if sampler is None:
+        return None
+    sampler.terminate()
+    out, _ = sampler.communicate(timeout=30)
+    rows = []
+    for line in out.splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) != 5:
+            continue
+        try:
+            rows.append((float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3]), parts[4]))
+        except ValueError:
+            continue
+    if not rows:
+        return None
+    column = lambda index: sorted(row[index] for row in rows)
+    spread = lambda values: {"min": values[0], "median": values[len(values) // 2], "max": values[-1]}
+    return {"samples": len(rows), "smMhz": spread(column(0)), "memMhz": spread(column(1)), "tempC": spread(column(2)), "powerW": spread(column(3)), "throttleReasons": sorted(set(row[4] for row in rows))}
+
+
 def bench(arm, repeat):
     began = time.time()
     entry = {"arm": arm, "repeat": repeat, "startedAtS": round(began - STARTED, 1)}
+    sampler = gpu_sampler()
     try:
         directory = checkout(arm)
         done = subprocess.run([os.path.join(WORK, "bin", arm)] + BENCH_ARGS, cwd=directory, env=ENV, capture_output=True, text=True, timeout=RUN_LIMIT_S)
@@ -264,6 +295,7 @@ def bench(arm, repeat):
         entry["stderrTail"] = done.stderr[-1200:]
     except subprocess.TimeoutExpired:
         entry["error"] = "timeout after %d s" % RUN_LIMIT_S
+    entry["gpuState"] = gpu_samples(sampler)
     entry["wallS"] = round(time.time() - began, 1)
     return entry
 
@@ -371,7 +403,7 @@ def main():
                 last = entry["wallS"]
                 results["order"].append(arm)
                 results["runs"].append(entry)
-                brief = {key: entry.get(key) for key in ("arm", "repeat", "wallS", "exit", "error", "startup", "appBuild")}
+                brief = {key: entry.get(key) for key in ("arm", "repeat", "wallS", "exit", "error", "startup", "appBuild", "gpuState")}
                 for path in ("flight", "ground"):
                     if path in entry:
                         brief[path] = {"cpu": entry[path]["cpu"], "overTwiceIdle": entry[path]["overTwiceIdle"], "over": entry[path]["over"]}
