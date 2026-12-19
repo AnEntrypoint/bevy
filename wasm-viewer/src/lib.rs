@@ -120,6 +120,7 @@ pub async fn start() {
     crate::planet_lod::yield_slice::configure_pump(query_value("pump").as_deref() == Some("0"), budget_ms);
     crate::planet_lod::yield_slice::record_build("start", "call");
     crate::systrace::ENABLED.store(query_value("systrace").as_deref() == Some("1"), std::sync::atomic::Ordering::Relaxed);
+    crate::systrace::install();
     next_frame().await;
     let mut app = App::new();
     register_derived_types_sliced(&app).await;
@@ -234,7 +235,7 @@ fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep
             let frame_latency = query_value("latency").and_then(|value| value.parse::<u32>().ok()).and_then(std::num::NonZero::new);
             app.add_plugins(
                 DefaultPlugins
-                    .set(bevy::log::LogPlugin { filter: crate::systrace::log_filter(), custom_layer: crate::systrace::layer, ..default() })
+                    .set(bevy::log::LogPlugin { filter: format!("{},bevy_ecs=warn", bevy::log::DEFAULT_FILTER), ..default() })
                     .set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() })
                     .set(WindowPlugin {
                         primary_window: Some(Window {

@@ -1,10 +1,10 @@
-use bevy::app::App;
 use bevy::log::tracing::field::{Field, Visit};
-use bevy::log::tracing::{span, Subscriber};
+use bevy::log::tracing::subscriber::Interest;
+use bevy::log::tracing::{span, Metadata, Subscriber};
 use bevy::log::tracing_subscriber::layer::Context;
 use bevy::log::tracing_subscriber::registry::LookupSpan;
-use bevy::log::tracing_subscriber::Layer;
-use bevy::log::BoxedLayer;
+use bevy::log::tracing_subscriber::layer::SubscriberExt;
+use bevy::log::tracing_subscriber::{Layer, Registry};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,7 +70,7 @@ impl Spikes {
 }
 
 thread_local! {
-    static OPEN: RefCell<Vec<(span::Id, f64)>> = const { RefCell::new(Vec::new()) };
+    static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
     static FRAME: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
     static SPIKES: RefCell<Spikes> = RefCell::new(Spikes::default());
     static PERFORMANCE: Option<web_sys::Performance> = web_sys::window().and_then(|window| window.performance());
@@ -80,9 +80,27 @@ fn now_ms() -> f64 {
     PERFORMANCE.with(|performance| performance.as_ref().map_or(0.0, web_sys::Performance::now))
 }
 
+struct Open {
+    id: span::Id,
+    started: f64,
+    children_ms: f64,
+}
+
+fn is_system_span(metadata: &Metadata<'_>) -> bool {
+    metadata.is_span() && matches!(metadata.name(), "system" | "system_commands")
+}
+
 pub struct SystemTimer;
 
 impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SystemTimer {
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        if is_system_span(metadata) { Interest::always() } else { Interest::never() }
+    }
+
+    fn enabled(&self, metadata: &Metadata<'_>, _ctx: Context<'_, S>) -> bool {
+        is_system_span(metadata)
+    }
+
     fn on_new_span(&self, attrs: &span::Attributes<'_>, id: &span::Id, ctx: Context<'_, S>) {
         let kind = attrs.metadata().name();
         if kind != "system" && kind != "system_commands" {
@@ -97,7 +115,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SystemTimer {
 
     fn on_enter(&self, id: &span::Id, ctx: Context<'_, S>) {
         if ctx.span(id).is_some_and(|span| span.extensions().get::<SystemName>().is_some()) {
-            OPEN.with_borrow_mut(|open| open.push((id.clone(), now_ms())));
+            OPEN.with_borrow_mut(|open| open.push(Open { id: id.clone(), started: now_ms(), children_ms: 0.0 }));
         }
     }
 
@@ -105,21 +123,33 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SystemTimer {
         let Some(span) = ctx.span(id) else { return };
         let extensions = span.extensions();
         let Some(SystemName(name)) = extensions.get::<SystemName>() else { return };
-        let started = OPEN.with_borrow_mut(|open| open.iter().rposition(|(open_id, _)| open_id == id).map(|at| open.remove(at).1));
-        if let Some(started) = started {
-            let ms = now_ms() - started;
+        let self_ms = OPEN.with_borrow_mut(|open| {
+            let at = open.iter().rposition(|entry| entry.id == *id)?;
+            let entry = open.remove(at);
+            let total = now_ms() - entry.started;
+            if let Some(parent) = open.last_mut() {
+                parent.children_ms += total;
+            }
+            Some(total - entry.children_ms)
+        });
+        if let Some(ms) = self_ms {
             FRAME.with_borrow_mut(|frame| *frame.entry(name.clone()).or_insert(0.0) += ms);
         }
     }
 }
 
-pub fn layer(_app: &mut App) -> Option<BoxedLayer> {
-    ENABLED.load(Ordering::Relaxed).then(|| Box::new(SystemTimer) as BoxedLayer)
+pub fn install() -> bool {
+    ENABLED.load(Ordering::Relaxed) && bevy::log::tracing::subscriber::set_global_default(Registry::default().with(SystemTimer)).is_ok()
 }
 
-pub fn log_filter() -> String {
-    let systems = if ENABLED.load(Ordering::Relaxed) { ",bevy_ecs::system=info" } else { "" };
-    format!("{},bevy_ecs=warn{}", bevy::log::DEFAULT_FILTER, systems)
+fn reset_requested() -> bool {
+    let Some(window) = web_sys::window() else { return false };
+    let key = wasm_bindgen::JsValue::from_str("__systraceReset");
+    let requested = js_sys::Reflect::get(&window, &key).ok().is_some_and(|value| value.is_truthy());
+    if requested {
+        let _ = js_sys::Reflect::set(&window, &key, &wasm_bindgen::JsValue::FALSE);
+    }
+    requested
 }
 
 pub fn frame_mark() {
@@ -129,6 +159,9 @@ pub fn frame_mark() {
     let (interval, pump) = crate::planet_lod::yield_slice::last_frame();
     let systems = FRAME.with_borrow_mut(std::mem::take);
     SPIKES.with_borrow_mut(|spikes| {
+        if reset_requested() {
+            *spikes = Spikes::default();
+        }
         spikes.frames += 1;
         spikes.since_publish += 1;
         if interval > SPIKE_MS {

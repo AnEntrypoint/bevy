@@ -180,6 +180,7 @@ return 'RESULT started';
   if (process.env.STABLE_SHOT === '1') exec(s, "await state.page.evaluate(() => { document.documentElement.style.overflow = 'hidden'; document.body.style.overflow = 'hidden'; }); return 'RESULT hidden';");
   phase('app-ready');
   exec(s, `await state.page.evaluate(${JSON.stringify('(' + probe.INSTALL + ')()')}); return 'RESULT installed';`);
+  exec(s, "await state.page.evaluate(() => { window.__systraceReset = true; }); return 'RESULT systrace-reset';");
   const fixedSeconds = doneAttr.startsWith('fixed:') ? Number(doneAttr.slice(6)) : 0;
   while (!fixedSeconds && step++ < 400 && live()) {
     const r = exec(s, poll(`() => document.getElementById('app-status')?.dataset[${JSON.stringify(doneAttr)}] === 'true'`, 'DONE'));
