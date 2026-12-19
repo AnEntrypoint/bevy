@@ -117,7 +117,8 @@ pub async fn start() {
     let asset_root = if model.is_some() { "/" } else { "assets" };
     let budget_ms = query_value("budget").and_then(|value| value.parse::<f64>().ok()).unwrap_or(DEFAULT_BUDGET_MS);
     crate::frame_clock::set_budget_ms(budget_ms);
-    crate::planet_lod::yield_slice::configure_pump(query_value("pump").as_deref() == Some("0"), budget_ms);
+    crate::planet_lod::yield_slice::configure_pump(query_value("pump").as_deref() == Some("0"), budget_ms, query_value("gate").as_deref() == Some("rest"));
+    crate::planet_lod::atlas::COARSE_LEVELS_FIRST.store(query_value("atlasorder").as_deref() == Some("level"), std::sync::atomic::Ordering::Relaxed);
     crate::planet_lod::yield_slice::record_build("start", "call");
     crate::systrace::ENABLED.store(cfg!(feature = "systrace") && query_value("systrace").as_deref() == Some("1"), std::sync::atomic::Ordering::Relaxed);
     crate::systrace::install();

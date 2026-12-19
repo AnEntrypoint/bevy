@@ -60,6 +60,7 @@ mod browser {
     const QUIET_MS: f64 = 6.0;
     const FRAME_HISTORY: usize = 120;
     const BACKGROUND_EVERY_WINDOWS: u32 = 4;
+    const PRESENT_TOLERANCE_MS: f64 = 1.0;
     const FIRST_VIEW_FLOOR_MS: f64 = 12.0;
 
     #[derive(Default)]
@@ -98,6 +99,9 @@ mod browser {
         resolved: js_sys::Promise,
         parked: VecDeque<Rc<Slot>>,
         background: VecDeque<Rc<Slot>>,
+        natural_intervals: VecDeque<f32>,
+        present_interval: f64,
+        gate_skipped: bool,
         parked_total: u64,
         windows_without_background: u32,
         legacy_posted: u64,
@@ -126,6 +130,9 @@ mod browser {
         static LAST_FRAME: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
         static BACKGROUND: Cell<bool> = const { Cell::new(false) };
         static FIRST_VIEW: Cell<bool> = const { Cell::new(true) };
+        static FIXED_REST: Cell<bool> = const { Cell::new(false) };
+        static PUMP_FRAMES: RefCell<Option<js_sys::Array>> = const { RefCell::new(None) };
+        static PERFORMANCE: Option<web_sys::Performance> = web_sys::window().and_then(|window| window.performance());
     }
 
     fn now_ms() -> f64 {
@@ -135,8 +142,9 @@ mod browser {
         ORIGIN.with(|origin| origin.elapsed().as_secs_f64() * 1000.0)
     }
 
-    pub fn configure(legacy: bool, floor_ms: f64) {
+    pub fn configure(legacy: bool, floor_ms: f64, fixed_rest: bool) {
         LEGACY.set(legacy);
+        FIXED_REST.set(fixed_rest);
         FLOOR_MS.set(floor_ms.max(0.25));
     }
 
@@ -159,6 +167,9 @@ mod browser {
                 resolved: js_sys::Promise::resolve(&JsValue::NULL),
                 parked: VecDeque::new(),
                 background: VecDeque::new(),
+                natural_intervals: VecDeque::with_capacity(FRAME_HISTORY),
+                present_interval: FRAME_MS,
+                gate_skipped: false,
                 parked_total: 0,
                 windows_without_background: 0,
                 legacy_posted: 0,
@@ -318,7 +329,10 @@ mod browser {
     pub fn frame_gate_open() -> bool {
         with_pump(|pump| {
             let now = now_ms();
-            if pump.rest_left(now) > 0.0 {
+            let vsync = pump.frames.iter().map(|(_, _, interval)| f64::from(*interval)).fold(FRAME_MS, f64::min).max(MIN_FRAME_MS);
+            let within_cadence = FIXED_REST.get() || now - pump.frame_start + vsync <= pump.present_interval + PRESENT_TOLERANCE_MS;
+            if pump.rest_left(now) > 0.0 && within_cadence {
+                pump.gate_skipped = true;
                 return false;
             }
             pump.begin_activity(now);
@@ -339,7 +353,19 @@ mod browser {
                     pump.frames.pop_front();
                 }
                 pump.frames.push_back((pump.work_since_frame as f32, pump.slices_since_frame.min(u32::from(u16::MAX)) as u16, (now - pump.frame_start) as f32));
+                publish_pump_frame(pump.work_since_frame);
+                if !pump.gate_skipped {
+                    if pump.natural_intervals.len() == FRAME_HISTORY {
+                        pump.natural_intervals.pop_front();
+                    }
+                    pump.natural_intervals.push_back((now - pump.frame_start) as f32);
+                    let mut sorted: Vec<f32> = pump.natural_intervals.iter().copied().collect();
+                    let middle = sorted.len() / 2;
+                    sorted.select_nth_unstable_by(middle, f32::total_cmp);
+                    pump.present_interval = f64::from(sorted[middle]);
+                }
             }
+            pump.gate_skipped = false;
             pump.frame_start = now;
             pump.work_since_frame = 0.0;
             pump.slices_since_frame = 0;
@@ -347,6 +373,27 @@ mod browser {
             if !LEGACY.get() && !(pump.parked.is_empty() && pump.background.is_empty()) {
                 pump.post_window();
             }
+        });
+    }
+
+    const PUMP_FRAMES_KEPT: u32 = 8192;
+
+    fn publish_pump_frame(work_ms: f64) {
+        let Some(at) = PERFORMANCE.with(|performance| performance.as_ref().map(web_sys::Performance::now)) else { return };
+        PUMP_FRAMES.with_borrow_mut(|frames| {
+            let frames = frames.get_or_insert_with(|| {
+                let created = js_sys::Array::new();
+                if let Some(window) = web_sys::window() {
+                    let _ = js_sys::Reflect::set(&window, &JsValue::from_str("__pumpFrames"), &created);
+                }
+                created
+            });
+            if frames.length() >= PUMP_FRAMES_KEPT * 2 {
+                frames.shift();
+                frames.shift();
+            }
+            frames.push(&JsValue::from_f64(at));
+            frames.push(&JsValue::from_f64(work_ms));
         });
     }
 
@@ -489,12 +536,12 @@ pub fn last_frame() -> (f64, f64) {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn configure_pump(legacy: bool, floor_ms: f64) {
-    browser::configure(legacy, floor_ms);
+pub fn configure_pump(legacy: bool, floor_ms: f64, fixed_rest: bool) {
+    browser::configure(legacy, floor_ms, fixed_rest);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn configure_pump(_legacy: bool, _floor_ms: f64) {}
+pub fn configure_pump(_legacy: bool, _floor_ms: f64, _fixed_rest: bool) {}
 
 #[cfg(target_arch = "wasm32")]
 pub fn frame_gate_open() -> bool {

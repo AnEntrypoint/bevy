@@ -257,19 +257,19 @@ if (typeof GPUAdapter !== 'undefined' && GPUAdapter.prototype.requestDevice) {
 }
 const TIMING_SLOTS = 128;
 const TIMING_POOL = 16;
-const SAMPLE_EVERY_FRAMES = 30;
+const SAMPLE_EVERY_FRAMES = Number(new URLSearchParams(location.search).get('gpusample')) || 8;
 const SAMPLE_EVERY_MS = 400;
 const timingByEncoder = new WeakMap();
 const timestampsOn = () => Boolean(window.__gpuDevice && window.__gpuDevice.features && window.__gpuDevice.features.has('timestamp-query'));
 let afterBevyFrame = null;
-window.__installGpuHooks = () => {
-  if (window.__gpuHooksInstalled || typeof GPURenderPassEncoder === 'undefined' || typeof GPUCommandEncoder === 'undefined') return;
-  window.__gpuHooksInstalled = true;
-  installSlowCallAttribution();
-  const current = { render: {}, compute: {}, gpuMs: {}, gpuSampled: 0 };
-  const empty = () => ({ calls: 0, indirect: 0, instances: 0, triangles: 0 });
-  const row = (table, label) => table[label] || (table[label] = empty());
-  const labelOf = (desc) => (desc && desc.label) || 'unlabeled';
+const passTimer = { window: { gpuMs: {}, sampled: 0 }, samples: [] };
+window.__gpuPassTimer = passTimer;
+const PASS_SAMPLES_KEPT = 4096;
+const passLabelOf = (desc) => (desc && desc.label) || 'unlabeled';
+const installPassTimer = () => {
+  if (window.__passTimerInstalled || typeof GPUCommandEncoder === 'undefined') return;
+  window.__passTimerInstalled = true;
+  const labelOf = passLabelOf;
   const pool = { device: null, free: [], made: 0 };
   const acquireSlot = (device) => {
     if (pool.device !== device) {
@@ -299,7 +299,7 @@ window.__installGpuHooks = () => {
       sampling.serial = bevyFrameSerial;
       const now = performance.now();
       const due = bevyFrameSerial - sampling.lastSerial >= SAMPLE_EVERY_FRAMES || now - sampling.lastAt >= SAMPLE_EVERY_MS;
-      sampling.sample = due ? { serial: bevyFrameSerial, reads: [], open: new Set(), failed: false, closed: false } : null;
+      sampling.sample = due ? { serial: bevyFrameSerial, at: now, reads: [], open: new Set(), failed: false, closed: false } : null;
       if (due) { sampling.lastSerial = bevyFrameSerial; sampling.lastAt = now; }
     }
     return sampling.sample;
@@ -374,8 +374,14 @@ window.__installGpuHooks = () => {
           timing.slot.read.unmap();
         }
         if (!sample.failed) {
-          for (const [label, ms] of Object.entries(frameMs)) current.gpuMs[label] = (current.gpuMs[label] || 0) + ms;
-          current.gpuSampled += 1;
+          let total = 0;
+          for (const [label, ms] of Object.entries(frameMs)) {
+            passTimer.window.gpuMs[label] = (passTimer.window.gpuMs[label] || 0) + ms;
+            total += ms;
+          }
+          passTimer.window.sampled += 1;
+          passTimer.samples.push({ serial: sample.serial, at: sample.at, total, passes: frameMs });
+          if (passTimer.samples.length > PASS_SAMPLES_KEPT) passTimer.samples.shift();
         }
       })
       .catch(() => {})
@@ -386,6 +392,15 @@ window.__installGpuHooks = () => {
         }
       });
   };
+};
+window.__installGpuHooks = () => {
+  if (window.__gpuHooksInstalled || typeof GPURenderPassEncoder === 'undefined' || typeof GPUCommandEncoder === 'undefined') return;
+  window.__gpuHooksInstalled = true;
+  installPassTimer();
+  installSlowCallAttribution();
+  const current = { render: {}, compute: {} };
+  const empty = () => ({ calls: 0, indirect: 0, instances: 0, triangles: 0 });
+  const row = (table, label) => table[label] || (table[label] = empty());
   const hook = (proto, name, record) => {
     const original = proto[name];
     proto[name] = function (...args) {
@@ -423,20 +438,21 @@ window.__installGpuHooks = () => {
   setInterval(() => {
     const frames = rafLog.frames - framesAtStart;
     framesAtStart = rafLog.frames;
-    if (current.gpuSampled > 0) {
+    const sampled = passTimer.window.sampled;
+    if (sampled > 0) {
       lastGpuMsPerFrame = {};
-      for (const [label, ms] of Object.entries(current.gpuMs)) lastGpuMsPerFrame[label] = ms / current.gpuSampled;
+      for (const [label, ms] of Object.entries(passTimer.window.gpuMs)) lastGpuMsPerFrame[label] = ms / sampled;
     }
     const gpuMs = {};
     for (const [label, ms] of Object.entries(lastGpuMsPerFrame)) gpuMs[label] = ms * frames;
-    window.__gpuCallsSnapshot = { frames, render: current.render, compute: current.compute, gpuMs, gpuSampledFrames: current.gpuSampled, gpuTimingEnabled: timestampsOn() };
+    window.__gpuCallsSnapshot = { frames, render: current.render, compute: current.compute, gpuMs, gpuSampledFrames: sampled, gpuTimingEnabled: timestampsOn() };
     current.render = {};
     current.compute = {};
-    current.gpuMs = {};
-    current.gpuSampled = 0;
+    passTimer.window = { gpuMs: {}, sampled: 0 };
   }, 1000);
 };
 const bootQuery = new URLSearchParams(location.search);
+if (bootQuery.get('gputimer') !== '0') installPassTimer();
 if (bootQuery.get('inspector') === '1' || bootQuery.has('inspector')) window.__installGpuHooks();
 
 function bootMark(label) {

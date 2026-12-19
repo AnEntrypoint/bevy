@@ -688,7 +688,7 @@ mod tests {
     }
 
     #[test]
-    fn every_view_draws_its_culled_slots_as_one_contiguous_range_in_level_order() {
+    fn every_view_draws_its_culled_slots_as_one_contiguous_range_finest_level_first() {
         let records = records(&[[0.0, 0.0, -20_000.0], [0.0, 0.0, 30_000.0], [200_000.0, 0.0, -20_000.0], [1_000.0, 0.0, -30_000.0], [0.0, 0.0, -300_000.0]]);
         let order = vec![(12, vec![0, 1, 2]), (13, vec![3, 4])];
         let planes = frustum_planes(cascade_clip_from_world(100_000.0, 100_000.0));
@@ -696,7 +696,7 @@ mod tests {
         let culls = cull_views(&records, &order, &EpochShifts::default(), &[planes, caster_planes(planes)], &mut visible);
         assert_eq!(culls.iter().map(|cull| cull.range.clone()).collect::<Vec<_>>(), vec![0..2, 2..5], "one range per view, back to back");
         assert_eq!(culls.iter().map(|cull| cull.levels).collect::<Vec<_>>(), vec![2, 2]);
-        assert_eq!(visible, vec![0, 3, 0, 1, 3], "a camera drops records past its near plane; a shadow caster toward the light is kept; records beside or beyond the far plane are dropped; order is the level order");
+        assert_eq!(visible, vec![3, 0, 3, 0, 1], "a camera drops records past its near plane; a shadow caster toward the light is kept; records beside or beyond the far plane are dropped; the finest level comes first");
     }
 
     #[test]

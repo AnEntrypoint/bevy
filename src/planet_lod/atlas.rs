@@ -158,9 +158,13 @@ impl Default for InstanceTable {
     }
 }
 
+pub static COARSE_LEVELS_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn select_visible(records: &[InstanceRecord], order: &[(u8, Vec<u32>)], shifts: &EpochShifts, planes: &[Vec4; 6], out: &mut Vec<u32>) -> u32 {
     let mut levels = 0;
-    for (level, slots) in order {
+    let coarse_first = COARSE_LEVELS_FIRST.load(std::sync::atomic::Ordering::Relaxed);
+    let ordered: Box<dyn Iterator<Item = &(u8, Vec<u32>)>> = if coarse_first { Box::new(order.iter()) } else { Box::new(order.iter().rev()) };
+    for (level, slots) in ordered {
         let radius = patch_radius(*level);
         let before = out.len();
         out.extend(slots.iter().copied().filter(|&slot| sphere_in_frustum(planes, records[slot as usize].centre(shifts), radius)));
@@ -379,14 +383,14 @@ mod tests {
     }
 
     #[test]
-    fn culling_keeps_only_the_records_in_view_in_level_order() {
+    fn culling_keeps_only_the_records_in_view_finest_level_first() {
         let planes = frustum_planes(Mat4::perspective_rh(1.0, 1.0, 0.1, 100_000.0));
         let mut table = InstanceTable::default();
         table.insert(NodeKey { face: 0, level: 13, x: 0, y: 0 }, [0.0, 0.0, -5_000.0], 0);
         table.insert(NodeKey { face: 0, level: 13, x: 1, y: 0 }, [0.0, 0.0, 10_000.0], 1);
         table.insert(NodeKey { face: 0, level: 12, x: 0, y: 0 }, [0.0, 0.0, -20_000.0], 2);
         let (visible, levels) = culled(&mut table, &planes);
-        assert_eq!(visible, vec![2, 0], "the record behind the camera is culled and level 12 comes first");
+        assert_eq!(visible, vec![0, 2], "the record behind the camera is culled and level 13, the nearer, comes first so its depth rejects the coarser fragments behind it");
         assert_eq!(levels, 2);
     }
 
