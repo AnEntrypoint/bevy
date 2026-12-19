@@ -741,9 +741,15 @@ fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_j
             continue;
         }
         let frame = pass_frame(&bench, name, pose);
+        let settle_cap = std::env::var("BENCH_SETTLE_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(6000usize);
+        let settled_after = bench.settle(&frame, settle_cap);
         for _ in 0..settle_frames {
             bench.step(&frame);
         }
+        let waiting_on_climate_at_settle_end = bench.app.world().resource::<PlanetLodStats>().waiting_on_climate;
+        let climate_baking = bench.app.world().resource::<crate::planet_lod::stream::ClimateBake>().is_baking();
+        let pool_threads = bevy::tasks::AsyncComputeTaskPool::get().thread_num();
+        let first_patch_frame = settled_after;
         let mut window_values = Vec::new();
         let mut main_means = Vec::new();
         for _ in 0..windows {
@@ -768,11 +774,15 @@ fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_j
         let live_patches = world.resource::<PlanetLodStats>().live_patches;
         let forest_chunks: usize = world.resource::<VegStreamStats>().resident_chunks.iter().sum();
         let settled_at_end = settled(world);
+        if settled_after.is_none() {
+            eprintln!("FRAME-CHECK FAIL {name}: never settled within the cap");
+        }
         let drawn = main_median > 0.05 && live_patches > 0 && (name != "forest" || forest_chunks > 0);
         if !drawn {
             eprintln!("FRAME-CHECK FAIL {name}: main_opaque median {main_median:.4} ms, live patches {live_patches}, forest chunks {forest_chunks}");
         }
-        out.push(json!({ "bench-planet": "passes", "pose": name, "settleFrames": settle_frames, "settledAtEnd": settled_at_end, "drawn": drawn, "mainOpaqueMedianMs": main_median, "livePatches": live_patches, "forestChunks": forest_chunks, "windows": window_values }));
+        let camera = frame.position.to_array();
+        out.push(json!({ "bench-planet": "passes", "pose": name, "cameraPosition": camera, "settleFrames": settle_frames, "settledAfterFrames": first_patch_frame, "waitingOnClimateAtSettleEnd": waiting_on_climate_at_settle_end, "climateBaking": climate_baking, "poolThreads": pool_threads, "settledAtEnd": settled_at_end, "drawn": drawn, "mainOpaqueMedianMs": main_median, "livePatches": live_patches, "forestChunks": forest_chunks, "windows": window_values }));
     }
     out
 }

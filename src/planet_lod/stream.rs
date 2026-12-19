@@ -72,6 +72,10 @@ impl ClimateBake {
     pub fn ready(&self) -> Option<&Arc<HpfFaces>> {
         self.ready.as_ref()
     }
+
+    pub fn is_baking(&self) -> bool {
+        self.baking.is_some()
+    }
 }
 
 async fn bake_climate(seed: i32) -> Arc<HpfFaces> {
