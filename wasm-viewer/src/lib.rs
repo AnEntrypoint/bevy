@@ -298,8 +298,9 @@ fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep
             app.add_plugins(bevy::pbr::PbrPlugin::default());
         }),
         Box::new(move |app: &mut App| {
+            app.add_plugins(bevy::gizmos::GizmoPlugin);
             if !planet {
-                app.add_plugins((bevy::gizmos::GizmoPlugin, bevy::gizmos_render::GizmoRenderPlugin));
+                app.add_plugins(bevy::gizmos_render::GizmoRenderPlugin);
             }
             app.add_plugins(bevy::state::app::StatesPlugin);
         }),
