@@ -41,6 +41,7 @@ mod globe;
 mod planet_scene;
 mod planet_poses;
 mod frame_clock;
+mod systrace;
 mod vec3;
 mod js_math;
 mod refusal;
@@ -118,6 +119,7 @@ pub async fn start() {
     crate::frame_clock::set_budget_ms(budget_ms);
     crate::planet_lod::yield_slice::configure_pump(query_value("pump").as_deref() == Some("0"), budget_ms);
     crate::planet_lod::yield_slice::record_build("start", "call");
+    crate::systrace::ENABLED.store(query_value("systrace").as_deref() == Some("1"), std::sync::atomic::Ordering::Relaxed);
     next_frame().await;
     let mut app = App::new();
     register_derived_types_sliced(&app).await;
@@ -148,7 +150,8 @@ pub async fn start() {
             ..default()
         })
         .insert_resource(InspectorState { enabled: inspector_enabled, last_update: 0.0, gpu_pass_timers: inspector_at_boot })
-        .add_systems(Update, (spawn_model, orbit, spin, mark_ready, report_model, publish_diagnostics));
+        .add_systems(Update, (spawn_model, orbit, spin, mark_ready, report_model, publish_diagnostics))
+        .add_systems(First, crate::systrace::frame_mark);
         if inspector_at_boot {
             app.add_plugins(RenderDiagnosticsPlugin);
         }
@@ -231,7 +234,7 @@ fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep
             let frame_latency = query_value("latency").and_then(|value| value.parse::<u32>().ok()).and_then(std::num::NonZero::new);
             app.add_plugins(
                 DefaultPlugins
-                    .set(bevy::log::LogPlugin { filter: format!("{},bevy_ecs::schedule::stepping=warn", bevy::log::DEFAULT_FILTER), ..default() })
+                    .set(bevy::log::LogPlugin { filter: crate::systrace::log_filter(), custom_layer: crate::systrace::layer, ..default() })
                     .set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() })
                     .set(WindowPlugin {
                         primary_window: Some(Window {

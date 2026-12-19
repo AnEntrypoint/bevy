@@ -82,6 +82,7 @@ mod browser {
         static PUMP: RefCell<Option<Pump>> = const { RefCell::new(None) };
         static LEGACY: Cell<bool> = const { Cell::new(false) };
         static FLOOR_MS: Cell<f64> = const { Cell::new(4.0) };
+        static LAST_FRAME: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
     }
 
     fn now_ms() -> f64 {
@@ -269,6 +270,7 @@ mod browser {
         with_pump(|pump| {
             let now = now_ms();
             if pump.frame_start.is_finite() {
+                LAST_FRAME.set((now - pump.frame_start, pump.work_since_frame));
                 if pump.frames.len() == FRAME_HISTORY {
                     pump.frames.pop_front();
                 }
@@ -282,6 +284,10 @@ mod browser {
                 pump.post_window();
             }
         });
+    }
+
+    pub fn last_frame() -> (f64, f64) {
+        LAST_FRAME.get()
     }
 
     pub async fn next_task() {
@@ -399,6 +405,16 @@ mod browser {
 pub async fn sliced<T>(work: impl std::future::Future<Output = T>) -> T {
     yield_slice().await;
     work.await
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn last_frame() -> (f64, f64) {
+    browser::last_frame()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn last_frame() -> (f64, f64) {
+    (0.0, 0.0)
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -9,7 +9,7 @@ INSPECTOR_SHOT="$out/inspector-performance.png" FAST_POSES_NVIDIA=flight FAST_PO
 capture=$?
 : > "$out/window.log"
 for f in $(find "$out" -maxdepth 1 -name 'batch-*.txt' 2>/dev/null); do
-  grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^SPIKES-WINDOW\|^INSPECTOR-READ\|^INSPECTOR-TAB\|^INSPECTOR-SHOT\|^STARTUP-READ\|^PAGE_ERRORS" "$f" >> "$out/window.log" || true
+  grep -h "^GC-WINDOW\|^VEG-WINDOW\|^ATLAS-CULL-WINDOW\|^SPIKES-WINDOW\|^INSPECTOR-READ\|^INSPECTOR-TAB\|^INSPECTOR-SHOT\|^STARTUP-READ\|^PAGE_ERRORS\|^SYSTRACE-WINDOW" "$f" >> "$out/window.log" || true
 done
 if ! bash scripts/check-app-ready.sh "$out" > "$out/app-ready.txt" 2>&1; then echo "APP_READY check failed before the checks: see app-ready.txt" >> "$out/summary.txt"; exit 1; fi
 node scripts/check-draw-counts.cjs "$out/window.log" > "$out/draw-check.txt" 2>&1
@@ -31,4 +31,5 @@ for gpu in nvidia amd; do
   fi
 done
 cat "$out/draw-check.txt" "$out/inspector-check.txt" >> "$out/summary.txt"
+node scripts/systrace-table.cjs "$out/window.log" >> "$out/summary.txt" 2>&1 || true
 [ "$capture" -eq 0 ] && [ "$draws" -eq 0 ] && [ "$figures" -eq 0 ] && [ "$page_errors" -eq 0 ] && [ "$conn_fail" -eq 0 ]

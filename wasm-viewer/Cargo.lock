@@ -444,6 +444,7 @@ version = "0.1.0"
 dependencies = [
  "avian3d",
  "bevy",
+ "bevy_ecs",
  "bevy_reflect",
  "bytemuck",
  "console_error_panic_hook",
@@ -835,6 +836,7 @@ dependencies = [
  "slotmap",
  "smallvec",
  "thiserror 2.0.21",
+ "tracing",
  "variadics_please",
 ]
 
