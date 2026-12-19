@@ -119,7 +119,7 @@ pub async fn start() {
     crate::frame_clock::set_budget_ms(budget_ms);
     crate::planet_lod::yield_slice::configure_pump(query_value("pump").as_deref() == Some("0"), budget_ms);
     crate::planet_lod::yield_slice::record_build("start", "call");
-    crate::systrace::ENABLED.store(query_value("systrace").as_deref() == Some("1"), std::sync::atomic::Ordering::Relaxed);
+    crate::systrace::ENABLED.store(cfg!(feature = "systrace") && query_value("systrace").as_deref() == Some("1"), std::sync::atomic::Ordering::Relaxed);
     crate::systrace::install();
     next_frame().await;
     let mut app = App::new();

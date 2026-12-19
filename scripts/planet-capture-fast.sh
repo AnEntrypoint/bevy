@@ -18,12 +18,13 @@ artifact_run() {
   done
 }
 cached=$(for d in "${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}"/*/; do [ -f "$d/.complete" ] && [ -f "$d/built" ] || continue; b=$(cat "$d/built"); if git cat-file -e "$b^{commit}" 2>/dev/null && git diff --quiet "$b" "$sha" -- $wasm_inputs; then echo "$(basename "$d") $b"; break; fi; done)
-found=${cached:-$(artifact_run)}
+found=${FAST_WASM_DIR:+local $sha}
+found=${found:-${cached:-$(artifact_run)}}
 [ -n "$found" ] || { echo "NO_ARTIFACT for $sha (single check, not polling)" >> "$out/summary.txt"; exit 3; }
 run_id=${found%% *}
 echo "ARTIFACT run=$run_id built=${found##* } head=$sha" >> "$out/summary.txt"
 stamp ARTIFACT_READY
-cache="${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}/$run_id"
+cache="${FAST_WASM_DIR:-${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}/$run_id}"
 rm -rf web/wasm
 if [ ! -f "$cache/.complete" ]; then
   rm -rf "$cache" && mkdir -p "$cache"

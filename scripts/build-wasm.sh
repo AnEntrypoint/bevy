@@ -3,17 +3,17 @@ bash "$(dirname "$0")/prune-target.sh" > /dev/null 2>&1 || true
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 profile=${WASM_PROFILE:-release}
-out="$root/web/wasm"
+out="${WASM_OUT:-$root/web/wasm}"
 cli="$root/target/tools-wasm/bin/wasm-bindgen"
 if [ ! -x "$cli" ]; then
   cargo install wasm-bindgen-cli --version 0.2.129 --offline --locked --root "$root/target/tools-wasm"
 fi
 export CARGO_TARGET_DIR="$root/target/wasm-viewer"
 if [ "$profile" = release ]; then
-  cargo build --manifest-path "$root/wasm-viewer/Cargo.toml" --release --target wasm32-unknown-unknown --locked
+  cargo build --manifest-path "$root/wasm-viewer/Cargo.toml" --release --target wasm32-unknown-unknown --locked ${WASM_FEATURES:+--features "$WASM_FEATURES"}
   wasm="$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/bevy_jayzee_wasm.wasm"
 else
-  cargo build --manifest-path "$root/wasm-viewer/Cargo.toml" --target wasm32-unknown-unknown --locked
+  cargo build --manifest-path "$root/wasm-viewer/Cargo.toml" --target wasm32-unknown-unknown --locked ${WASM_FEATURES:+--features "$WASM_FEATURES"}
   wasm="$CARGO_TARGET_DIR/wasm32-unknown-unknown/debug/bevy_jayzee_wasm.wasm"
 fi
 test -f "$wasm"
