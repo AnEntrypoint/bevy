@@ -141,7 +141,7 @@ async function capture() {
   await on('Page.enable');
   await on('Runtime.enable');
   await on('Profiler.enable');
-  await on('Profiler.setSamplingInterval', { interval: Number(args.intervalUs || 200) });
+  await on('Profiler.setSamplingInterval', { interval: Number(args.intervalUs || (args.attachUrl ? 1000 : 200)) });
   await on('Profiler.start');
   const started = Date.now();
   await on('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
@@ -150,6 +150,14 @@ async function capture() {
   const seconds = Number(args.seconds || 40);
   let readyAt = null;
   if (args.attachUrl) {
+    const until = Date.now() + 900000;
+    let ready = false;
+    while (!ready && Date.now() < until) {
+      const r = await on('Runtime.evaluate', { expression: 'document.getElementById("app-status")?.dataset.appReady === "true"', returnByValue: true }).catch(() => null);
+      ready = !!(r && r.result && r.result.value === true);
+      if (!ready) await sleep(1000);
+    }
+    readyAt = Date.now();
     await sleep(seconds * 1000);
   }
   while (!args.attachUrl && Date.now() - started < seconds * 1000) {
