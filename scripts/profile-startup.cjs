@@ -132,6 +132,8 @@ async function capture() {
   await on('Profiler.setSamplingInterval', { interval: Number(args.intervalUs || 200) });
   await on('Profiler.start');
   const started = Date.now();
+  await on('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
+  await on('Page.bringToFront').catch(() => {});
   await on('Page.navigate', { url: args.url });
   const seconds = Number(args.seconds || 40);
   let readyAt = null;
