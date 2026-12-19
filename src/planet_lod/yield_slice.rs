@@ -376,7 +376,7 @@ mod browser {
         });
     }
 
-    const PUMP_FRAMES_KEPT: u32 = 8192;
+    const PUMP_FRAMES_KEPT: u32 = 65536;
 
     fn publish_pump_frame(work_ms: f64) {
         let Some(at) = PERFORMANCE.with(|performance| performance.as_ref().map(web_sys::Performance::now)) else { return };
@@ -389,8 +389,11 @@ mod browser {
                 created
             });
             if frames.length() >= PUMP_FRAMES_KEPT * 2 {
-                frames.shift();
-                frames.shift();
+                let kept = frames.slice(PUMP_FRAMES_KEPT, frames.length());
+                if let Some(window) = web_sys::window() {
+                    let _ = js_sys::Reflect::set(&window, &JsValue::from_str("__pumpFrames"), &kept);
+                }
+                *frames = kept;
             }
             frames.push(&JsValue::from_f64(at));
             frames.push(&JsValue::from_f64(work_ms));
