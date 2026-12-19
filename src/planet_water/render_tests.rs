@@ -354,7 +354,7 @@ fn the_plugin_rewrites_one_water_mesh_off_the_main_thread_once_per_selection_cha
     let config = QuadtreeConfig::reference(RADIUS, f64::from(HEIGHT), FOV_Y);
     app.add_plugins(WaterPlugin { planet: planet_arc(), config, centre: DVec3::ZERO });
     app.insert_resource(FloatingOrigin { position: frame.position });
-    app.insert_resource(SelectedLeaves { keys: half.iter().copied().collect(), camera: frame.position + DVec3::X, generation: 1 });
+    app.insert_resource(SelectedLeaves { keys: half.iter().copied().collect(), camera: frame.position + DVec3::X, generation: 1, staged: false });
     app.finish();
     app.cleanup();
     let target = add_target(&mut app, TextureFormat::Rgba8UnormSrgb);
@@ -366,7 +366,7 @@ fn the_plugin_rewrites_one_water_mesh_off_the_main_thread_once_per_selection_cha
     assert_eq!(seen.len(), 1, "an unchanged selection keeps the one water mesh");
     assert_drawn_from(&app, &first_mesh, &half);
     let writes = app.world().resource::<MeshWrites>().0;
-    app.insert_resource(SelectedLeaves { keys: full.iter().copied().collect(), camera: frame.position, generation: 2 });
+    app.insert_resource(SelectedLeaves { keys: full.iter().copied().collect(), camera: frame.position, generation: 2, staged: false });
     let full_vertices = water_vertices(&full);
     let (second, second_mesh) = stream_until(&mut app, &mut seen, |app, waters| waters.len() == 1 && render_vertices(app, &waters[0].1) == Some(full_vertices));
     pump_steady(&mut app, &mut seen);

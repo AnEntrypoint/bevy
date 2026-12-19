@@ -25,16 +25,18 @@ run_id=${found%% *}
 echo "ARTIFACT run=$run_id built=${found##* } head=$sha" >> "$out/summary.txt"
 stamp ARTIFACT_READY
 cache="${FAST_WASM_DIR:-${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}/$run_id}"
-rm -rf web/wasm
 if [ ! -f "$cache/.complete" ]; then
   rm -rf "$cache" && mkdir -p "$cache"
   gh run download "$run_id" -n planet-wasm -D "$cache" && echo "${found##* }" > "$cache/built" && touch "$cache/.complete"
 fi
-mkdir -p web/wasm && cp -r "$cache"/. web/wasm/ && { [ -d web/wasm/assets ] || cp -r assets web/wasm/; }
+[ -d "$cache/assets" ] || cp -r assets "$cache/assets"
+serve_root=$(mktemp -d)
+mkdir -p "$serve_root/web"
+ln -s "$cache" "$serve_root/web/wasm"
 stamp ARTIFACT_DOWNLOADED
-PORT="$port" python3 scripts/serve-wasm.py > "$out/serve-$tag.log" 2>&1 &
+SERVE_ROOT="$serve_root" PORT="$port" python3 scripts/serve-wasm.py > "$out/serve-$tag.log" 2>&1 &
 srv=$!
-trap 'kill $srv 2>/dev/null || true' EXIT
+trap 'kill $srv 2>/dev/null || true; rm -rf "$serve_root"' EXIT
 for _ in $(seq 60); do
   [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/web/wasm/index.html")" = "200" ] && break
   sleep 1

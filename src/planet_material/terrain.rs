@@ -16,7 +16,7 @@ use bevy::render::render_resource::{
 };
 use bevy::shader::{Shader, ShaderDefVal, ShaderRef};
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
-use crate::planet_lod::yield_slice::timed_bake;
+use crate::planet_lod::yield_slice::{background, timed_bake};
 use std::path::Path;
 
 pub const PLANET_RADIUS_M: f64 = 6_360_000.0;
@@ -352,7 +352,7 @@ async fn decode_all() -> Result<DecodedLayers, Refusal> {
 }
 
 fn start_decode(mut commands: Commands) {
-    commands.insert_resource(LayerDecode(AsyncComputeTaskPool::get().spawn(timed_bake("terrainLayers", decode_all()))));
+    commands.insert_resource(LayerDecode(AsyncComputeTaskPool::get().spawn(background(timed_bake("terrainLayers", decode_all())))));
 }
 
 fn finish_decode(

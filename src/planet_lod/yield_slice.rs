@@ -9,6 +9,24 @@ pub async fn yield_slice() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub fn background<F: std::future::Future>(work: F) -> F {
+    work
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn background<F: std::future::Future>(work: F) -> browser::Background<F> {
+    browser::Background(Box::pin(work))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn set_first_view(_active: bool) {}
+
+#[cfg(target_arch = "wasm32")]
+pub fn set_first_view(active: bool) {
+    browser::set_first_view(active);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn timed_bake<T>(_name: &'static str, work: impl std::future::Future<Output = T>) -> T {
     work.await
 }
@@ -41,11 +59,31 @@ mod browser {
     const REST_MS: f64 = 10.0;
     const QUIET_MS: f64 = 6.0;
     const FRAME_HISTORY: usize = 120;
+    const BACKGROUND_EVERY_WINDOWS: u32 = 4;
+    const FIRST_VIEW_FLOOR_MS: f64 = 12.0;
 
     #[derive(Default)]
     struct Slot {
         granted: Cell<bool>,
         waker: RefCell<Option<Waker>>,
+        order: Cell<u64>,
+    }
+
+    pub struct Background<F>(pub std::pin::Pin<Box<F>>);
+
+    impl<F: std::future::Future> std::future::Future for Background<F> {
+        type Output = F::Output;
+
+        fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<F::Output> {
+            let outer = BACKGROUND.replace(true);
+            let polled = self.0.as_mut().poll(cx);
+            BACKGROUND.set(outer);
+            polled
+        }
+    }
+
+    pub fn set_first_view(active: bool) {
+        FIRST_VIEW.set(active);
     }
 
     struct Pump {
@@ -59,6 +97,9 @@ mod browser {
         stretch_start: f64,
         resolved: js_sys::Promise,
         parked: VecDeque<Rc<Slot>>,
+        background: VecDeque<Rc<Slot>>,
+        parked_total: u64,
+        windows_without_background: u32,
         legacy_posted: u64,
         legacy_delivered: u64,
         legacy_waiting: Vec<Waker>,
@@ -83,6 +124,8 @@ mod browser {
         static LEGACY: Cell<bool> = const { Cell::new(false) };
         static FLOOR_MS: Cell<f64> = const { Cell::new(4.0) };
         static LAST_FRAME: Cell<(f64, f64)> = const { Cell::new((0.0, 0.0)) };
+        static BACKGROUND: Cell<bool> = const { Cell::new(false) };
+        static FIRST_VIEW: Cell<bool> = const { Cell::new(true) };
     }
 
     fn now_ms() -> f64 {
@@ -115,6 +158,9 @@ mod browser {
                 stretch_start: f64::NEG_INFINITY,
                 resolved: js_sys::Promise::resolve(&JsValue::NULL),
                 parked: VecDeque::new(),
+                background: VecDeque::new(),
+                parked_total: 0,
+                windows_without_background: 0,
                 legacy_posted: 0,
                 legacy_delivered: 0,
                 legacy_waiting: Vec::new(),
@@ -143,6 +189,22 @@ mod browser {
 
         fn rest_left(&self, now: f64) -> f64 {
             if now - self.stretch_start >= STRETCH_MS { REST_MS - (now - self.activity_end) } else { 0.0 }
+        }
+
+        fn next_slot(&mut self) -> Option<Rc<Slot>> {
+            let background_due = self.windows_without_background >= BACKGROUND_EVERY_WINDOWS;
+            let take_background = match (self.parked.front(), self.background.front()) {
+                (None, None) => return None,
+                (None, Some(_)) => true,
+                (Some(_), None) => false,
+                (Some(urgent), Some(waiting)) => if FIRST_VIEW.get() { background_due } else { waiting.order.get() < urgent.order.get() },
+            };
+            if take_background {
+                self.windows_without_background = 0;
+                self.background.pop_front()
+            } else {
+                self.parked.pop_front()
+            }
         }
 
         fn post_window(&mut self) {
@@ -198,7 +260,9 @@ mod browser {
             pump.window_open = true;
             pump.window_start = now;
             let vsync = pump.frames.iter().map(|(_, _, interval)| f64::from(*interval)).fold(FRAME_MS, f64::min).max(MIN_FRAME_MS);
-            pump.deadline = (pump.frame_start + vsync - FRAME_MARGIN_MS).max(now + FLOOR_MS.get());
+            let floor = if FIRST_VIEW.get() { FLOOR_MS.get().max(FIRST_VIEW_FLOOR_MS) } else { FLOOR_MS.get() };
+            pump.deadline = (pump.frame_start + vsync - FRAME_MARGIN_MS).max(now + floor);
+            pump.windows_without_background = pump.windows_without_background.saturating_add(1);
             pump.windows_since_frame += 1;
             pump.total_windows += 1;
             if !pump.driver_spawned {
@@ -224,7 +288,7 @@ mod browser {
             let next = with_pump(|pump| {
                 let now = now_ms();
                 if pump.window_open && now < pump.deadline {
-                    if let Some(slot) = pump.parked.pop_front() {
+                    if let Some(slot) = pump.next_slot() {
                         slot.granted.set(true);
                         pump.slices_since_frame += 1;
                         pump.total_slices += 1;
@@ -235,7 +299,7 @@ mod browser {
                     pump.window_open = false;
                     pump.work_since_frame += now - pump.window_start;
                     pump.activity_end = now;
-                    if !pump.parked.is_empty() && now - pump.frame_start > STALE_FRAME_MS {
+                    if !(pump.parked.is_empty() && pump.background.is_empty()) && now - pump.frame_start > STALE_FRAME_MS {
                         pump.post_window();
                     }
                 }
@@ -280,7 +344,7 @@ mod browser {
             pump.work_since_frame = 0.0;
             pump.slices_since_frame = 0;
             pump.windows_since_frame = 0;
-            if !LEGACY.get() && !pump.parked.is_empty() {
+            if !LEGACY.get() && !(pump.parked.is_empty() && pump.background.is_empty()) {
                 pump.post_window();
             }
         });
@@ -303,9 +367,16 @@ mod browser {
             slot.waker.replace(Some(cx.waker().clone()));
             if !parked {
                 parked = true;
+                let background = BACKGROUND.get();
                 with_pump(|pump| {
-                    pump.parked.push_back(slot.clone());
-                    pump.max_parked = pump.max_parked.max(pump.parked.len());
+                    pump.parked_total += 1;
+                    slot.order.set(pump.parked_total);
+                    if background {
+                        pump.background.push_back(slot.clone());
+                    } else {
+                        pump.parked.push_back(slot.clone());
+                    }
+                    pump.max_parked = pump.max_parked.max(pump.parked.len() + pump.background.len());
                     if !pump.window_open && now_ms() - pump.frame_start > STALE_FRAME_MS {
                         pump.post_window();
                     }
@@ -361,12 +432,12 @@ mod browser {
                 percentile(&work, 0.95),
                 work.last().copied().unwrap_or(0.0),
                 f64::from(slices) / pump.frames.len().max(1) as f64,
-                pump.parked.len(),
+                pump.parked.len() + pump.background.len(),
                 pump.max_parked,
                 pump.total_windows,
                 pump.total_slices,
             );
-            pump.max_parked = pump.parked.len();
+            pump.max_parked = pump.parked.len() + pump.background.len();
             report
         })
     }

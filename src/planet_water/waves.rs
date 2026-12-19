@@ -120,6 +120,12 @@ pub fn sea_height_mean(choppy: f64, amplitude: f64) -> f64 {
     bevy::tasks::block_on(sea_height_mean_sliced(choppy, amplitude))
 }
 
+const SHIPPED_UNIT_SEA_MEAN_BITS: u64 = 0x3febadaa373b8ff2;
+
+pub fn shipped_sea_height_mean(choppy: f64, amplitude: f64) -> Option<f64> {
+    (choppy == DEFAULT_CHOPPINESS && SHIPPED_UNIT_SEA_MEAN_BITS != 0).then(|| f64::from_bits(SHIPPED_UNIT_SEA_MEAN_BITS) * amplitude)
+}
+
 pub async fn sea_height_mean_sliced(choppy: f64, amplitude: f64) -> f64 {
     let mut unit_mean = 0.0;
     let (mut amp, mut choppy) = (SEA_AMP_M, choppy);
@@ -136,4 +142,19 @@ pub async fn sea_height_mean_sliced(choppy: f64, amplitude: f64) -> f64 {
 
 pub fn wave_tile_offset(position: f64) -> f64 {
     position - (position / WAVE_TILE_M).floor() * WAVE_TILE_M
+}
+
+#[cfg(test)]
+mod shipped_tests {
+    use super::*;
+
+    #[test]
+    fn the_shipped_sea_mean_is_the_computed_mean() {
+        let unit = sea_height_mean(DEFAULT_CHOPPINESS, 1.0);
+        assert_eq!(unit.to_bits(), SHIPPED_UNIT_SEA_MEAN_BITS, "set SHIPPED_UNIT_SEA_MEAN_BITS to {:#x}", unit.to_bits());
+        for amplitude in [DEFAULT_AMPLITUDE, 0.5, 2.25] {
+            assert_eq!(shipped_sea_height_mean(DEFAULT_CHOPPINESS, amplitude).map(f64::to_bits), Some(sea_height_mean(DEFAULT_CHOPPINESS, amplitude).to_bits()));
+        }
+        assert_eq!(shipped_sea_height_mean(DEFAULT_CHOPPINESS + 0.1, 1.0), None);
+    }
 }

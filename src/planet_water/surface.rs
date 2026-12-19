@@ -1,11 +1,11 @@
 use super::leaves::{LandCache, water_instances_sliced};
 use super::mesh::{WaterMesh, build_water_mesh};
-use super::waves::{DEFAULT_AMPLITUDE, DEFAULT_CHOPPINESS, DEFAULT_FOAM, sea_height_mean_sliced, wave_tile_offset};
+use super::waves::{DEFAULT_AMPLITUDE, DEFAULT_CHOPPINESS, DEFAULT_FOAM, sea_height_mean_sliced, shipped_sea_height_mean, wave_tile_offset};
 use crate::height::Planet;
 use crate::planet_lod::guard::note_build;
 use crate::planet_lod::origin::{FloatingOrigin, rebase_system};
 use crate::planet_lod::quadtree::{NodeKey, QuadtreeConfig};
-use crate::planet_lod::stream::SelectedLeaves;
+use crate::planet_lod::stream::{SelectedLeaves, horizon_m};
 use crate::planet_lod::yield_slice::timed_bake;
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::NoFrustumCulling;
@@ -26,6 +26,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use std::sync::Arc;
 
 pub const UNDERWATER_BELOW_M: f64 = 2.0;
+const WAVE_MARGIN_M: f64 = 10.0;
 const HAZE_MUL: f32 = 0.4;
 const EXPOSURE: f32 = 1.0;
 const WATER_SHADER: Handle<Shader> = uuid_handle!("3b8f6c1e-94a2-4d0b-8c35-6a1d2e7f4b90");
@@ -284,6 +285,10 @@ fn spawn_sea_mean(mut mean: ResMut<SeaMean>, ocean: Res<WaterOcean>) {
         return;
     }
     let (choppiness, amplitude) = (ocean.choppiness, ocean.amplitude);
+    if let Some(value) = shipped_sea_height_mean(choppiness, amplitude) {
+        mean.value = Some(value);
+        return;
+    }
     mean.baking = Some(AsyncComputeTaskPool::get().spawn(timed_bake("seaMean", async move {
         note_build();
         sea_height_mean_sliced(choppiness, amplitude).await
@@ -303,13 +308,18 @@ fn start_water(source: Res<Source>, mean: Res<SeaMean>, selection: Res<SelectedL
     if mean.value.is_none() || streamer.pending.is_some() || streamer.generation == selection.generation {
         return;
     }
-    let (planet, radius, keys, position) = (source.planet.clone(), source.radius, selection.keys.clone(), selection.camera);
+    let (planet, radius, position) = (source.planet.clone(), source.radius, selection.camera);
+    let keys: Vec<NodeKey> = if selection.staged {
+        let sea_horizon = horizon_m(radius, position.length() - radius) + horizon_m(radius, WAVE_MARGIN_M);
+        selection.keys.iter().filter(|key| (key.centre_dir() * radius - position).length() <= sea_horizon + key.size_m(radius) * 0.75).copied().collect()
+    } else {
+        selection.keys.iter().copied().collect()
+    };
     let mut heights = std::mem::take(&mut streamer.heights);
     streamer.generation = selection.generation;
     streamer.pending = Some(AsyncComputeTaskPool::get().spawn(async move {
         note_build();
-        let leaves: Vec<NodeKey> = keys.into_iter().collect();
-        let instances = water_instances_sliced(&leaves, &mut heights, |dir| planet.height(dir.to_array(), radius)).await;
+        let instances = water_instances_sliced(&keys, &mut heights, |dir| planet.height(dir.to_array(), radius)).await;
         (position, water_mesh_asset(build_water_mesh(&instances, radius, position)), heights)
     }));
 });

@@ -10,7 +10,7 @@ use crate::height::placement::PlacementLattice;
 use crate::height::planet_frame::anchor_basis;
 use crate::height::{HashVersion, Planet};
 use crate::planet_lod::origin::FloatingOrigin;
-use crate::planet_lod::yield_slice::sliced;
+use crate::planet_lod::yield_slice::{background, sliced};
 use bevy::math::{DMat3, DVec2, DVec3};
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
@@ -320,7 +320,7 @@ impl VegStream {
         if self.planning.is_none() && self.focus != Some(focus) {
             self.focus = Some(focus);
             let (lattice, streamed) = (self.lattice.clone(), self.kinds.each_ref().map(KindStream::streamed_keys));
-            self.planning = Some(AsyncComputeTaskPool::get().spawn(sliced(async move { plan_rings(&lattice, dir, streamed) })));
+            self.planning = Some(AsyncComputeTaskPool::get().spawn(background(sliced(async move { plan_rings(&lattice, dir, streamed) }))));
         }
         if let Some(plans) = self.planning.as_mut().and_then(check_ready) {
             self.planning = None;
@@ -361,7 +361,7 @@ impl VegStream {
                     continue;
                 }
                 let source = self.source.clone();
-                stream.building.insert(key, pool.spawn(sliced(async move { place_chunk(&source, kind, key).await })));
+                stream.building.insert(key, pool.spawn(background(sliced(async move { place_chunk(&source, kind, key).await }))));
                 room -= 1;
                 work.spawned += 1;
             }

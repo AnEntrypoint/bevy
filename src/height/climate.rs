@@ -133,7 +133,19 @@ pub struct HpfFaces {
     faces: Vec<Vec<f32>>,
 }
 
+const SHIPPED_SEED: i64 = 1337;
+const SHIPPED_RES: usize = 128;
+const SHIPPED_MAX_LEVEL: u32 = 7;
+static SHIPPED_FACES: &[u8] = include_bytes!("climate_1337_128_7.bin");
+
 impl HpfFaces {
+    pub fn shipped(seed: i64, res: usize, max_level: u32) -> Option<Self> {
+        (seed == SHIPPED_SEED && res == SHIPPED_RES && max_level == SHIPPED_MAX_LEVEL && SHIPPED_FACES.len() == FACE_COUNT * res * res * HPF_CHANNELS * 4).then(|| Self {
+            res,
+            faces: SHIPPED_FACES.chunks_exact(res * res * HPF_CHANNELS * 4).map(|face| face.chunks_exact(4).map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])).collect()).collect(),
+        })
+    }
+
     #[cfg(test)]
     pub fn bake(seed: i64, res: usize, max_level: u32) -> Self {
         bevy::tasks::block_on(Self::bake_sliced(seed, res, max_level))
@@ -307,5 +319,18 @@ mod bake_timing {
         let started = std::time::Instant::now();
         let baked = HpfFaces::bake(1337, 128, 7);
         println!("BAKE_MS {} samples {}", started.elapsed().as_millis(), baked.faces.len() * 128 * 128);
+    }
+
+    #[test]
+    fn the_shipped_climate_faces_are_the_baked_faces() {
+        let baked = HpfFaces::bake(SHIPPED_SEED, SHIPPED_RES, SHIPPED_MAX_LEVEL);
+        let bytes: Vec<u8> = baked.faces.iter().flatten().flat_map(|value| value.to_le_bytes()).collect();
+        if std::env::var_os("BAKE_CLIMATE").is_some() {
+            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/height/climate_1337_128_7.bin"), &bytes).expect("write the climate table");
+        }
+        assert!(bytes == SHIPPED_FACES, "src/height/climate_1337_128_7.bin is stale: rerun this test with BAKE_CLIMATE=1");
+        let shipped = HpfFaces::shipped(SHIPPED_SEED, SHIPPED_RES, SHIPPED_MAX_LEVEL).expect("the shipped table");
+        assert_eq!(shipped.faces, baked.faces);
+        assert!(HpfFaces::shipped(SHIPPED_SEED + 1, SHIPPED_RES, SHIPPED_MAX_LEVEL).is_none());
     }
 }

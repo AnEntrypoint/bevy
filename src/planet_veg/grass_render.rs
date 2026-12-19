@@ -2,7 +2,7 @@ use super::gpu::buffers::Packer;
 use super::gpu::cull::{GrassCullSettings, VegCullSettings};
 use super::gpu::draw::{VegDrawSet, VegEnvironment, VegMaterial, VegMaterialGroups, insert_veg_shader, prepare_draws, veg_mesh};
 use crate::planet_lod::guard;
-use crate::planet_lod::yield_slice::{timed_bake, yield_slice};
+use crate::planet_lod::yield_slice::{background, timed_bake, yield_slice};
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
@@ -251,7 +251,7 @@ struct GrassBuild(Task<GrassAssets>);
 struct GrassEntries(&'static str, &'static str);
 
 fn start_bake(mut commands: Commands) {
-    commands.insert_resource(GrassBuild(AsyncComputeTaskPool::get().spawn(timed_bake("grassClump", build_assets()))));
+    commands.insert_resource(GrassBuild(AsyncComputeTaskPool::get().spawn(background(timed_bake("grassClump", build_assets())))));
 }
 
 fn group_layout() -> BindGroupLayoutDescriptor {

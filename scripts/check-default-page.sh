@@ -48,10 +48,10 @@ for pair in "nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/
   sleep 3
   sid=$(PLAYWRITER_PROJECT_DIR="$gate" "$pw" session 2>&1 | grep -o "Session [0-9]*" | grep -o "[0-9]*")
   shot="$out/default-$gpu.png"
-  PLAYWRITER_PROJECT_DIR="$gate" SHOT="$shot" URL="http://127.0.0.1:$port/web/wasm/index.html" timeout 260 playwriter -s "$sid" --timeout 240000 -e "const probeEnv = $(SHOT="$shot" URL="http://127.0.0.1:$port/web/wasm/index.html" HOLD="${DEFAULT_PAGE_HOLD_MS:-60000}" node -e 'console.log(JSON.stringify({ SHOT: process.env.SHOT, URL: process.env.URL, DEFAULT_PAGE_HOLD_MS: process.env.HOLD }))');
+  PLAYWRITER_PROJECT_DIR="$gate" SHOT="$shot" URL="http://127.0.0.1:$port/web/wasm/index.html" timeout 330 playwriter -s "$sid" --timeout 310000 -e "const probeEnv = $(SHOT="$shot" URL="http://127.0.0.1:$port/web/wasm/index.html" HOLD="${DEFAULT_PAGE_HOLD_MS:-60000}" node -e 'console.log(JSON.stringify({ SHOT: process.env.SHOT, URL: process.env.URL, DEFAULT_PAGE_HOLD_MS: process.env.HOLD }))');
 $(cat scripts/lib/default-page-probe.js)" > "$out/probe-$gpu.txt" 2>&1
   line=$(grep -o 'RESULT {.*' "$out/probe-$gpu.txt" | head -1 | cut -c8-)
-  verdict=$(node -e 'const r = JSON.parse(process.argv[1] || "{}"); const why = []; if (!r.ready) why.push("not app-ready"); if (r.panic) why.push("panic: " + r.panic.split("\n")[0]); if (!(r.distinct >= 24)) why.push("distinct colours " + r.distinct); if (!(r.lumaStd >= 0.03)) why.push("luma std " + r.lumaStd); if (!(r.lowerDarkFraction < 0.5)) why.push("lower half near-black " + r.lowerDarkFraction); console.log(why.length ? "FAIL " + why.join("; ") : "PASS");' "$line" 2>&1)
+  verdict=$(node -e 'const r = JSON.parse(process.argv[1] || "{}"); const why = []; if (!r.ready) why.push("not app-ready"); if (r.panic) why.push("panic: " + r.panic.split("\n")[0]); if (!(r.distinct >= 24)) why.push("distinct colours " + r.distinct); if (!(r.lumaStd >= 0.03)) why.push("luma std " + r.lumaStd); if (!(r.lowerDarkFraction < 0.5)) why.push("lower half near-black " + r.lowerDarkFraction); const budget = Number(process.env.DEFAULT_PAGE_DRAWN_BUDGET_MS || 0); if (budget > 0 && !(r.drawnMs !== null && r.drawnMs <= budget)) why.push("drawn at " + r.drawnMs + " ms after ready, budget " + budget); console.log(why.length ? "FAIL " + why.join("; ") : "PASS");' "$line" 2>&1)
   echo "DEFAULT-PAGE $gpu $verdict $line" >> "$out/summary.txt"
   case "$verdict" in PASS*) ;; *) fail=1 ;; esac
 done

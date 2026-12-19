@@ -5,7 +5,7 @@ use super::origin::{FloatingOrigin, OriginRelative, rebase_system};
 use super::patch::{PatchMesh, PatchRow, PATCH_INDICES, PATCH_VERTICES, build_patch_sliced, mesh_from_row};
 use super::quadtree::{NodeKey, QuadtreeConfig, select_leaves};
 use super::uploaded::{UploadedMeshes, UploadedMeshesPlugin};
-use super::yield_slice::{sliced, timed_bake};
+use super::yield_slice::{set_first_view, sliced, timed_bake};
 use crate::height::Planet;
 use crate::height::climate::HpfFaces;
 use crate::planet_material::terrain::TerrainMaterialHandle;
@@ -25,6 +25,15 @@ pub const MAX_TASKS_IN_FLIGHT: usize = 64;
 const CLIMATE_BAKE_RES: usize = 128;
 const CLIMATE_BAKE_MAX_LEVEL: u32 = 7;
 const LEVEL_SLOTS: usize = 32;
+const STAGE_COARSENING: [u8; 3] = [6, 3, 0];
+const FINAL_STAGE: usize = STAGE_COARSENING.len() - 1;
+const STAGE_MOVE_LIMIT_M: f64 = 25.0;
+const STAGE_FRAME_LIMIT: u32 = 600;
+
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FirstViewStages(pub bool);
+const RELIEF_FRACTION: f64 = 0.02;
+const MAX_RELIEF_M: f64 = 9_000.0;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PatchKey(pub NodeKey);
@@ -37,6 +46,21 @@ pub struct SelectedLeaves {
     pub keys: HashSet<NodeKey>,
     pub camera: DVec3,
     pub generation: u64,
+    pub staged: bool,
+}
+
+pub fn relief_bound_m(radius: f64) -> f64 {
+    (RELIEF_FRACTION * radius).min(MAX_RELIEF_M)
+}
+
+pub fn horizon_m(radius: f64, altitude: f64) -> f64 {
+    let altitude = altitude.max(0.0);
+    (2.0 * radius * altitude + altitude * altitude).sqrt()
+}
+
+pub fn ancestor_at(key: NodeKey, level: u8) -> NodeKey {
+    let shift = key.level.saturating_sub(level);
+    NodeKey { level: key.level - shift, x: key.x >> shift, y: key.y >> shift, ..key }
 }
 
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
@@ -125,11 +149,30 @@ struct Streamer {
     camera: Option<DVec3>,
     leaves: Vec<NodeKey>,
     bookkeeping_due: bool,
+    stage: usize,
+    stage_frames: u32,
+    visible: Vec<NodeKey>,
+    first_view_done: bool,
 }
 
 impl Streamer {
     fn is_pending(&self, key: &NodeKey) -> bool {
         self.pending.iter().any(|(pending, _)| pending == key)
+    }
+
+    fn advance_stage(&mut self, to: usize) {
+        if to > self.stage {
+            self.stage = to;
+            self.stage_frames = 0;
+            self.camera = None;
+        }
+    }
+
+    fn end_first_view(&mut self) {
+        if !self.first_view_done {
+            self.first_view_done = true;
+            set_first_view(false);
+        }
     }
 }
 
@@ -153,6 +196,25 @@ fn patch_mesh(patch: PatchMesh) -> Mesh {
         .with_inserted_indices(Indices::U32(patch.indices))
 }
 
+fn priority_class(key: NodeKey, radius: f64, camera: DVec3, forward: DVec3) -> u8 {
+    let relief = relief_bound_m(radius);
+    let reach = key.size_m(radius) * 0.75 + relief;
+    let offset = key.centre_dir() * radius - camera;
+    let horizon = horizon_m(radius, camera.length() - radius) + horizon_m(radius, relief);
+    let ahead = offset.dot(forward) > -reach;
+    let within = offset.length() <= horizon + reach;
+    u8::from(!(ahead && within))
+}
+
+fn staged_leaves(leaves: &[NodeKey], coarsening: u8) -> Vec<NodeKey> {
+    if coarsening == 0 {
+        return leaves.to_vec();
+    }
+    let finest = leaves.iter().map(|key| key.level).max().unwrap_or(0);
+    let level = finest.saturating_sub(coarsening);
+    leaves.iter().map(|key| ancestor_at(*key, level)).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+}
+
 fn leaves_at(source: &Source, position: DVec3) -> Vec<NodeKey> {
     let radius = source.config.radius;
     let ground = source.planet.height(position.normalize().to_array(), radius);
@@ -166,6 +228,7 @@ fn plan_leaves(
     mut streamer: ResMut<Streamer>,
     mut selected: ResMut<SelectedLeaves>,
     mut stats: ResMut<PlanetLodStats>,
+    stages: Option<Res<FirstViewStages>>,
 ) {
     crate::frame_clock::timed(0, || {
     let Ok(transform) = camera.single() else { return };
@@ -173,9 +236,14 @@ fn plan_leaves(
     if streamer.camera == Some(position) {
         return;
     }
+    let moved = streamer.camera.is_some_and(|previous| previous.distance(position) > STAGE_MOVE_LIMIT_M);
+    if moved || stages.is_some_and(|stages| !stages.0) {
+        streamer.advance_stage(FINAL_STAGE);
+        streamer.end_first_view();
+    }
     streamer.camera = Some(position);
     stats.selections += 1;
-    let leaves = leaves_at(&source, position);
+    let leaves = staged_leaves(&leaves_at(&source, position), STAGE_COARSENING[streamer.stage]);
     if leaves == streamer.leaves && selected.generation > 0 {
         return;
     }
@@ -187,15 +255,18 @@ fn plan_leaves(
     stats.bookkeeping_passes += 1;
     let streamer = &mut *streamer;
     streamer.pending.retain(|(key, _)| keys.contains(key));
-    let mut missing: Vec<(f64, NodeKey)> = keys
+    let forward = transform.forward().as_vec3().as_dvec3();
+    let radius = source.config.radius;
+    streamer.visible = keys.iter().filter(|key| priority_class(**key, radius, position, forward) == 0).copied().collect();
+    let mut missing: Vec<(u8, f64, NodeKey)> = keys
         .iter()
         .filter(|key| !streamer.live.patches.contains_key(key) && !streamer.is_pending(key))
-        .map(|key| ((key.centre_dir() * source.config.radius - position).length_squared(), *key))
+        .map(|key| (priority_class(*key, radius, position, forward), (key.centre_dir() * radius - position).length_squared(), *key))
         .collect();
-    missing.sort_by(|a, b| b.0.total_cmp(&a.0));
-    streamer.nearest_last = missing.into_iter().map(|(_, key)| key).collect();
+    missing.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
+    streamer.nearest_last = missing.into_iter().map(|(_, _, key)| key).collect();
     streamer.bookkeeping_due = true;
-    *selected = SelectedLeaves { keys, camera: position, generation: selected.generation + 1 };
+    *selected = SelectedLeaves { keys, camera: position, generation: selected.generation + 1, staged: streamer.stage < FINAL_STAGE };
 });
 }
 
@@ -207,6 +278,10 @@ fn spawn_climate(mut bake: ResMut<ClimateBake>, seed: Res<ClimateSeed>) {
         return;
     }
     let seed = seed.0;
+    if let Some(shipped) = HpfFaces::shipped(i64::from(seed), CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL) {
+        bake.ready = Some(Arc::new(shipped));
+        return;
+    }
     bake.baking = Some(AsyncComputeTaskPool::get().spawn(timed_bake("climate", bake_climate(seed))));
 }
 
@@ -307,14 +382,19 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     stats.bookkeeping_passes += 1;
     let streamer = &mut *streamer;
     let live = &streamer.live.patches;
-    let unready: HashSet<NodeKey> = selected.keys.iter().filter(|leaf| !live.get(*leaf).is_some_and(|child| child.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)))).copied().collect();
+    let ready = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
+    let unready: HashSet<NodeKey> = selected.keys.iter().filter(|leaf| !ready(leaf)).copied().collect();
     let mut covering: HashSet<NodeKey> = HashSet::new();
     for leaf in &unready {
-        let mut key = Some(*leaf);
-        while let Some(ancestor) = key.filter(|ancestor| covering.insert(*ancestor)) {
+        let mut key = parent(*leaf);
+        while let Some(ancestor) = key {
+            if live.contains_key(&ancestor) && (!covering.insert(ancestor) || ready(&ancestor)) {
+                break;
+            }
             key = parent(ancestor);
         }
     }
+    let visible_ready = streamer.visible.iter().all(|key| !unready.contains(key));
     let shields = |key: &NodeKey| {
         if covering.contains(key) {
             return true;
@@ -343,11 +423,30 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
             }
         }
     }
+    if visible_ready {
+        if streamer.stage < FINAL_STAGE {
+            let next = streamer.stage + 1;
+            streamer.advance_stage(next);
+        } else {
+            streamer.end_first_view();
+        }
+    }
 });
 }
 
 fn publish_stats(mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStats>) {
     crate::frame_clock::timed(4, || {
+    if !streamer.first_view_done {
+        streamer.stage_frames += 1;
+        if streamer.stage_frames > STAGE_FRAME_LIMIT {
+            if streamer.stage < FINAL_STAGE {
+                let next = streamer.stage + 1;
+                streamer.advance_stage(next);
+            } else {
+                streamer.end_first_view();
+            }
+        }
+    }
     stats.tasks_in_flight = streamer.pending.len();
     if !std::mem::take(&mut streamer.bookkeeping_due) {
         return;
@@ -429,6 +528,44 @@ mod tests {
         let planet = Planet::new(&PlanetConfig { seed: TEST_SEED, hpf_res: 128, hash: HashVersion::Integer, relief_scale: None, anchor_dir: [0.0, 1.0, 0.0], radius, carves: Vec::new() });
         let config = QuadtreeConfig { max_level, ..QuadtreeConfig::reference(radius, VIEWPORT_HEIGHT, FOV_Y_RAD) };
         app_with(Arc::new(planet), config, camera)
+    }
+
+    fn unstaged(mut app: App) -> App {
+        app.insert_resource(FirstViewStages(false));
+        app
+    }
+
+    #[test]
+    fn a_still_camera_starts_on_the_coarse_stage_and_settles_on_the_final_selection() {
+        let radius = 63_600.0;
+        let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
+        app.update();
+        let expected = expected_leaves(&mut app);
+        let ordered: Vec<NodeKey> = expected.iter().copied().collect();
+        let coarse: HashSet<NodeKey> = staged_leaves(&ordered, STAGE_COARSENING[0]).into_iter().collect();
+        assert!(coarse.len() < expected.len());
+        let selected = app.world().resource::<SelectedLeaves>();
+        assert!(selected.staged);
+        assert_eq!(selected.keys, coarse);
+        settle(&mut app, &HashSet::new());
+        let selected = app.world().resource::<SelectedLeaves>();
+        assert!(!selected.staged);
+        assert_eq!(selected.keys, expected);
+    }
+
+    #[test]
+    fn a_camera_that_moves_skips_the_coarse_stages() {
+        let radius = 63_600.0;
+        let altitude = radius * 0.005;
+        let mut app = app_at(radius, 13, surface_direction() * (radius + altitude));
+        app.update();
+        assert!(app.world().resource::<SelectedLeaves>().staged);
+        move_camera_on_surface(&mut app, radius, altitude);
+        app.update();
+        let expected = expected_leaves(&mut app);
+        let selected = app.world().resource::<SelectedLeaves>();
+        assert!(!selected.staged);
+        assert_eq!(selected.keys, expected);
     }
 
     fn insert_terrain_handle(mut commands: Commands, mut materials: ResMut<Assets<TerrainMaterial>>, mut images: ResMut<Assets<Image>>) {
@@ -582,7 +719,7 @@ mod tests {
     #[test]
     fn no_patch_starts_before_the_climate_bake_is_ready() {
         let radius = 63_600.0;
-        let mut app = app_at(radius, 13, surface_direction() * radius * 2.0);
+        let mut app = unstaged(app_at(radius, 13, surface_direction() * radius * 2.0));
         let never_ready = AsyncComputeTaskPool::get().spawn(std::future::pending());
         app.insert_resource(ClimateBake { baking: Some(never_ready), ready: None });
         for _ in 0..FRAMES_BEFORE_READY {
@@ -636,7 +773,7 @@ mod tests {
     #[test]
     fn a_still_camera_costs_one_selection_and_no_bookkeeping_once_settled() {
         let radius = 63_600.0;
-        let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
+        let mut app = unstaged(app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M)));
         for _ in 0..SETTLE_FRAME_LIMIT {
             std::thread::sleep(FRAME_PAUSE);
             wait_for_started_patches(&app);
@@ -672,7 +809,7 @@ mod tests {
     fn the_selection_runs_once_per_camera_move_and_its_generation_follows_the_set() {
         let radius = 63_600.0;
         let altitude = radius * 0.005;
-        let mut app = app_at(radius, 13, surface_direction() * (radius + altitude));
+        let mut app = unstaged(app_at(radius, 13, surface_direction() * (radius + altitude)));
         run_frames(&mut app, FRAMES_PER_MOVE);
         let generation = |app: &App| app.world().resource::<SelectedLeaves>().generation;
         assert_eq!((counts(&app).0, generation(&app)), (1, 1));
@@ -727,7 +864,7 @@ mod tests {
     fn a_parent_stays_until_every_child_is_uploaded_to_the_gpu() {
         let radius = 63_600.0;
         let altitude = radius * 0.005;
-        let mut app = app_at(radius, 13, surface_direction() * (radius + altitude));
+        let mut app = unstaged(app_at(radius, 13, surface_direction() * (radius + altitude)));
         app.world().resource::<UploadedMeshes>().track_by_hand();
         settle(&mut app, &HashSet::new());
         app.world().resource::<UploadedMeshes>().pretend_every_watched_mesh_uploaded();
@@ -749,5 +886,45 @@ mod tests {
         app.world().resource::<UploadedMeshes>().pretend_every_watched_mesh_uploaded();
         run_frames(&mut app, FRAMES_PER_MOVE);
         assert!(settled(&mut app), "the old leaves must retire once the new ones are uploaded");
+    }
+
+    #[test]
+    #[ignore]
+    fn staging_counts() {
+        let globe = crate::globe::GlobeWorld::default();
+        let config = globe.quadtree_config();
+        let radius = config.radius;
+        let source = Source { planet: globe.planet.clone(), config: config.clone(), centre: DVec3::ZERO };
+        let spawn = globe.lat_lon_to_unit(0.0, 0.0).as_dvec3().normalize();
+        let ground = globe.planet.height(spawn.to_array(), radius);
+        for altitude in [2.0, 300.0, 2000.0, 100_000.0] {
+            let position = spawn * (radius + ground.max(0.0) + altitude);
+            let east = DVec3::Y.cross(spawn).try_normalize().unwrap_or(DVec3::X);
+            let forward = spawn.cross(east).normalize();
+            let full = leaves_at(&source, position);
+            for coarsening in STAGE_COARSENING {
+                let leaves = staged_leaves(&full, coarsening);
+                let visible = leaves.iter().filter(|key| priority_class(**key, radius, position, forward) == 0).count();
+                println!("STAGE alt {altitude} coarsening {coarsening} leaves {} visible {}", leaves.len(), visible);
+            }
+        }
+    }
+
+    #[test]
+    fn every_stage_is_an_ancestor_cut_of_the_final_selection() {
+        let globe = crate::globe::GlobeWorld::default();
+        let config = globe.quadtree_config();
+        let source = Source { planet: globe.planet.clone(), config: config.clone(), centre: DVec3::ZERO };
+        let spawn = globe.lat_lon_to_unit(0.0, 0.0).as_dvec3().normalize();
+        for altitude in [2.0, 2000.0] {
+            let full = leaves_at(&source, spawn * (config.radius + altitude));
+            for coarsening in STAGE_COARSENING {
+                let staged = staged_leaves(&full, coarsening);
+                for leaf in &full {
+                    assert_eq!(staged.iter().filter(|cover| overlaps(**cover, *leaf) && cover.level <= leaf.level).count(), 1, "{leaf:?} at coarsening {coarsening}");
+                }
+            }
+            assert_eq!(staged_leaves(&full, 0), full);
+        }
     }
 }
