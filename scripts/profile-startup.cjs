@@ -129,8 +129,12 @@ async function capture() {
   });
   let targetId;
   if (args.attachUrl) {
-    const { targetInfos } = await send('Target.getTargets');
-    const hit = targetInfos.filter((t) => t.type === 'page' && t.url.includes(args.attachUrl)).pop();
+    let hit = null;
+    for (let waited = 0; !hit && waited < 900; waited += 2) {
+      const { targetInfos } = await send('Target.getTargets');
+      hit = targetInfos.filter((t) => t.type === 'page' && t.url.includes(args.attachUrl)).pop() || null;
+      if (!hit) await sleep(2000);
+    }
     if (!hit) throw new Error('no page whose URL contains ' + args.attachUrl);
     targetId = hit.targetId;
   } else {
