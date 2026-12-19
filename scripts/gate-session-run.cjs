@@ -31,12 +31,25 @@ function collectErrors(s, name) {
 }
 
 
+let currentPageUrl = null;
+
+function reconnect(s) {
+  const fresh = sh([pw, 'session'], s.env);
+  const m = /Session (\d+) created/.exec(fresh.stdout || '');
+  if (!m) return false;
+  s.id = m[1];
+  if (currentPageUrl) execOnce(s, `state.page = context.pages().find((p) => p.url() === ${JSON.stringify(currentPageUrl)}) || state.page; return 'RESULT ' + Boolean(state.page);`, 30000);
+  process.stderr.write('RECONNECT session ' + s.id + (currentPageUrl ? ' page ' + currentPageUrl : '') + '\n');
+  return true;
+}
+
 function exec(s, code, timeoutMs) {
   for (let attempt = 1; ; attempt++) {
     const result = execOnce(s, code, timeoutMs);
-    if (result !== 'RESULT_TIMEOUT' || attempt >= 3 || !/ensureConnection|PlaywrightExecutor|ECONNREFUSED|connection/i.test(lastRaw)) return result;
+    if (result !== 'RESULT_TIMEOUT' || attempt >= 5 || !/ensureConnection|PlaywrightExecutor|ECONNREFUSED|connection/i.test(lastRaw)) return result;
     process.stderr.write('RETRY connection attempt ' + attempt + '\n');
     sleepSync(5000);
+    if (attempt >= 2) reconnect(s);
   }
 }
 
@@ -146,6 +159,7 @@ function settleProbe(s, maxMs) {
 }
 
 function planetOne(s, url, doneAttr, shot, name) {
+  currentPageUrl = url;
   const deadline = Date.now() + Number(process.env.POSE_DEADLINE_MS || 330000);
   const live = () => Date.now() < deadline;
   const started = Date.now();
