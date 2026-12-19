@@ -26,7 +26,7 @@ use bevy_ecs::{
     prelude::resource_exists,
     resource::Resource,
     schedule::IntoScheduleConfigs as _,
-    system::{Res, ResMut},
+    system::{Local, Res, ResMut},
     world::{FromWorld, World},
 };
 use bevy_image::Image;
@@ -502,13 +502,12 @@ fn prepare_mip_generator_pipelines(
     render_adapter: Res<RenderAdapter>,
     render_device: Res<RenderDevice>,
     render_queue: Res<RenderQueue>,
+    mut device_can_combine_downsampling_bind_groups: Local<Option<bool>>,
 ) {
     let mip_generation_pipelines = mip_generation_pipelines.into_inner();
 
-    // Check to see whether we can combine downsampling bind groups on this
-    // hardware and driver.
-    let combine_downsampling_bind_groups =
-        can_combine_downsampling_bind_groups(&render_adapter, &render_device);
+    let combine_downsampling_bind_groups = *device_can_combine_downsampling_bind_groups
+        .get_or_insert_with(|| can_combine_downsampling_bind_groups(&render_adapter, &render_device));
 
     // Make a record of all jobs that we saw so that we can expire cached bind
     // groups at the end of this process.

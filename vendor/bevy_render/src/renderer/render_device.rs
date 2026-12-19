@@ -19,6 +19,8 @@ wgpu_wrapper! {
 #[derive(Resource, Clone)]
 pub struct RenderDevice {
     device: WgpuDevice,
+    features: wgpu::Features,
+    limits: wgpu::Limits,
 }
 
 impl From<wgpu::Device> for RenderDevice {
@@ -30,6 +32,8 @@ impl From<wgpu::Device> for RenderDevice {
 impl RenderDevice {
     pub fn new(device: wgpu::Device) -> Self {
         Self {
+            features: device.features(),
+            limits: device.limits(),
             device: WgpuDevice::new(device),
         }
     }
@@ -39,7 +43,7 @@ impl RenderDevice {
     /// Functions may panic if you use unsupported features.
     #[inline]
     pub fn features(&self) -> wgpu::Features {
-        self.device.features()
+        self.features
     }
 
     /// List all [`Limits`](wgpu::Limits) that were requested of this device.
@@ -47,7 +51,7 @@ impl RenderDevice {
     /// If any of these limits are exceeded, functions may panic.
     #[inline]
     pub fn limits(&self) -> wgpu::Limits {
-        self.device.limits()
+        self.limits.clone()
     }
 
     /// Creates a [`ShaderModule`](wgpu::ShaderModule) from either SPIR-V or WGSL source code.
@@ -324,5 +328,12 @@ mod tests {
         assert_eq!(RenderDevice::align_copy_bytes_per_row(1), align);
         assert_eq!(RenderDevice::align_copy_bytes_per_row(align + 1), align * 2);
         assert_eq!(RenderDevice::align_copy_bytes_per_row(align), align);
+    }
+
+    #[test]
+    fn features_and_limits_are_the_wgpu_devices_read_once() {
+        let (device, _queue) = crate::test_utils::create_dummy_device();
+        assert_eq!(device.features(), device.wgpu_device().features());
+        assert_eq!(device.limits(), device.wgpu_device().limits());
     }
 }
