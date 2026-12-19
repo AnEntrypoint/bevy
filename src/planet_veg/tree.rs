@@ -10,7 +10,7 @@ use crate::planet_lod::guard;
 use crate::planet_lod::yield_slice::yield_slice;
 use crate::planet_material::splat::SplatWeights;
 
-const CELLS_PER_SLICE: usize = 4;
+const CELLS_PER_SLICE: usize = 1;
 pub const CHUNK_M: f64 = 32.0;
 pub const CELL_M: f64 = 4.0;
 pub const GRID: f64 = 8.0;
