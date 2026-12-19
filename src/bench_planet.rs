@@ -750,6 +750,8 @@ fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_j
         let climate_baking = bench.app.world().resource::<crate::planet_lod::stream::ClimateBake>().is_baking();
         let pool_threads = bevy::tasks::AsyncComputeTaskPool::get().thread_num();
         let first_patch_frame = settled_after;
+        let witness = bench.app.world().resource::<crate::planet_veg::gpu::cull::VegWitness>().clone();
+        witness.draws_readback.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut window_values = Vec::new();
         let mut main_means = Vec::new();
         for _ in 0..windows {
@@ -782,7 +784,12 @@ fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_j
             eprintln!("FRAME-CHECK FAIL {name}: main_opaque median {main_median:.4} ms, live patches {live_patches}, forest chunks {forest_chunks}");
         }
         let camera = frame.position.to_array();
-        out.push(json!({ "bench-planet": "passes", "pose": name, "cameraPosition": camera, "settleFrames": settle_frames, "settledAfterFrames": first_patch_frame, "waitingOnClimateAtSettleEnd": waiting_on_climate_at_settle_end, "climateBaking": climate_baking, "poolThreads": pool_threads, "settledAtEnd": settled_at_end, "drawn": drawn, "mainOpaqueMedianMs": main_median, "livePatches": live_patches, "forestChunks": forest_chunks, "windows": window_values }));
+        let load = |values: &[std::sync::Arc<std::sync::atomic::AtomicU32>; 3]| values.iter().map(|value| value.load(std::sync::atomic::Ordering::SeqCst)).collect::<Vec<_>>();
+        let veg_slot_instances = load(&witness.slot_instances);
+        let veg_slot_triangles: Vec<u64> = witness.slot_triangles.iter().map(|value| value.load(std::sync::atomic::Ordering::SeqCst)).collect();
+        let veg_draws = witness.draws.load(std::sync::atomic::Ordering::SeqCst);
+        witness.draws_readback.store(false, std::sync::atomic::Ordering::SeqCst);
+        out.push(json!({ "bench-planet": "passes", "pose": name, "vegSlotInstances": veg_slot_instances, "vegSlotTriangles": veg_slot_triangles, "vegDraws": veg_draws, "cameraPosition": camera, "settleFrames": settle_frames, "settledAfterFrames": first_patch_frame, "waitingOnClimateAtSettleEnd": waiting_on_climate_at_settle_end, "climateBaking": climate_baking, "poolThreads": pool_threads, "settledAtEnd": settled_at_end, "drawn": drawn, "mainOpaqueMedianMs": main_median, "livePatches": live_patches, "forestChunks": forest_chunks, "windows": window_values }));
     }
     out
 }
