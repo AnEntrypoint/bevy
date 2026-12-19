@@ -84,6 +84,7 @@ struct Still(bool);
 struct InspectorState {
     enabled: bool,
     last_update: f64,
+    gpu_pass_timers: bool,
 }
 
 fn report_panics() {
@@ -122,7 +123,8 @@ pub async fn start() {
     register_derived_types_sliced(&app).await;
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeDefaultPlugins"));
     install_pump_frame(&mut app);
-    if inspector_enabled || query_value("inspector").is_some() {
+    let inspector_at_boot = inspector_enabled || query_value("inspector").is_some();
+    if inspector_at_boot {
         install_schedule_markers(&mut app);
     }
     app.insert_resource(crate::planet_lod::atlas::AtlasEnabled(atlas_flag_on())).insert_resource(VegBatchFlag(vegbatch_flag_on())).init_resource::<crate::planet_lod::atlas::InstanceTable>();
@@ -132,7 +134,6 @@ pub async fn start() {
         app.add_plugins((
             FrameTimeDiagnosticsPlugin::default(),
             EntityCountDiagnosticsPlugin::default(),
-            RenderDiagnosticsPlugin,
             RenderStatsPlugin,
         ))
         .insert_resource(ClearColor(Color::srgb(0.025, 0.04, 0.07)))
@@ -146,8 +147,11 @@ pub async fn start() {
             paused: query_value("still").as_deref() == Some("1"),
             ..default()
         })
-        .insert_resource(InspectorState { enabled: inspector_enabled, last_update: 0.0 })
+        .insert_resource(InspectorState { enabled: inspector_enabled, last_update: 0.0, gpu_pass_timers: inspector_at_boot })
         .add_systems(Update, (spawn_model, orbit, spin, mark_ready, report_model, publish_diagnostics));
+        if inspector_at_boot {
+            app.add_plugins(RenderDiagnosticsPlugin);
+        }
         app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterDefaultPlugins"));
     }));
     if clear_only {
@@ -918,6 +922,7 @@ fn publish_diagnostics(
     let gpu_ms = (!gpu_passes.is_empty()).then(|| gpu_passes.iter().sum::<f64>());
     let gpu_reason = match gpu_ms {
         Some(_) => None,
+        None if !state.gpu_pass_timers => Some("GPU pass timers are installed only when the page opens with ?inspector=1 (RenderDiagnosticsPlugin costs every frame)".to_string()),
         None if stats.gpu_timing_missing.is_empty() => Some("RenderDiagnosticsPlugin recorded no elapsed_gpu spans".to_string()),
         None => Some(format!("Bevy pass spans need TIMESTAMP_QUERY_INSIDE_ENCODERS and TIMESTAMP_QUERY_INSIDE_PASSES; the viewer requests only TIMESTAMP_QUERY; device lacks {} (features: {})", stats.gpu_timing_missing, stats.device_features)),
     };
