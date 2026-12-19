@@ -6,6 +6,7 @@ use bevy::log::tracing_subscriber::registry::LookupSpan;
 use bevy::log::tracing_subscriber::layer::SubscriberExt;
 use bevy::log::tracing_subscriber::{Layer, Registry};
 use std::cell::RefCell;
+use wasm_bindgen::JsCast;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -45,6 +46,10 @@ struct Spikes {
     frames: u32,
     spike_frames: u32,
     spike_ms: f64,
+    gpu_late_frames: u32,
+    previous_cpu_ms: f64,
+    previous_done_ms: f64,
+    previous_done_frames: u32,
     since_publish: u32,
     by_name: HashMap<String, Entry>,
 }
@@ -65,7 +70,7 @@ impl Spikes {
             .take(TOP)
             .map(|(name, entry)| format!("{{\"name\":\"{}\",\"totalMs\":{:.2},\"maxMs\":{:.2},\"frames\":{}}}", name.replace('"', "'"), entry.total_ms, entry.max_ms, entry.frames))
             .collect();
-        format!("{{\"frames\":{},\"spikeFrames\":{},\"spikeMs\":{:.1},\"top\":[{}]}}", self.frames, self.spike_frames, self.spike_ms, top.join(","))
+        format!("{{\"frames\":{},\"spikeFrames\":{},\"spikeMs\":{:.1},\"gpuLateFrames\":{},\"previousCpuMs\":{:.1},\"previousDoneMs\":{:.1},\"previousDoneFrames\":{},\"top\":[{}]}}", self.frames, self.spike_frames, self.spike_ms, self.gpu_late_frames, self.previous_cpu_ms, self.previous_done_ms, self.previous_done_frames, top.join(","))
     }
 }
 
@@ -142,6 +147,15 @@ pub fn install() -> bool {
     ENABLED.load(Ordering::Relaxed) && bevy::log::tracing::subscriber::set_global_default(Registry::default().with(SystemTimer)).is_ok()
 }
 
+fn previous_frame_timing() -> Option<(f64, Option<f64>)> {
+    let window = web_sys::window()?;
+    let frames = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("__frameTiming")).ok()?;
+    let frames: js_sys::Array = frames.dyn_into().ok()?;
+    let last = frames.get(frames.length().checked_sub(1)?);
+    let field = |name: &str| js_sys::Reflect::get(&last, &wasm_bindgen::JsValue::from_str(name)).ok().and_then(|value| value.as_f64());
+    Some((field("cpu")?, field("done")))
+}
+
 fn reset_requested() -> bool {
     let Some(window) = web_sys::window() else { return false };
     let key = wasm_bindgen::JsValue::from_str("__systraceReset");
@@ -174,6 +188,19 @@ pub fn frame_mark() {
             }
             spikes.add("[work pump between frames]", pump);
             spikes.add("[outside systems and pump]", (interval - attributed - pump).max(0.0));
+            if let Some((cpu, done)) = previous_frame_timing() {
+                spikes.previous_cpu_ms += cpu;
+                match done {
+                    Some(done) => {
+                        spikes.previous_done_ms += done;
+                        spikes.previous_done_frames += 1;
+                        if done >= interval - 1.0 {
+                            spikes.gpu_late_frames += 1;
+                        }
+                    }
+                    None => spikes.gpu_late_frames += 1,
+                }
+            }
         }
         if spikes.since_publish >= PUBLISH_EVERY {
             spikes.since_publish = 0;

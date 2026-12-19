@@ -14,7 +14,7 @@ if (last.size === 0) {
   console.log('SYSTRACE none (the page was not opened with systrace=1, or published nothing)');
 }
 for (const [name, data] of last) {
-  console.log('SYSTRACE ' + name + ' frames=' + data.frames + ' spikeFrames=' + data.spikeFrames + ' spikeMs=' + data.spikeMs);
+  console.log('SYSTRACE ' + name + ' frames=' + data.frames + ' spikeFrames=' + data.spikeFrames + ' spikeMs=' + data.spikeMs + ' gpuLateFrames=' + data.gpuLateFrames + ' previousCpuMs=' + data.previousCpuMs + ' previousDoneMs=' + data.previousDoneMs + ' previousDoneFrames=' + data.previousDoneFrames);
   console.log('name | ms over spike frames | share | max ms | frames');
   for (const row of data.top.slice(0, Number(process.env.SYSTRACE_ROWS || 15))) {
     const share = data.spikeMs > 0 ? (100 * row.totalMs / data.spikeMs).toFixed(1) + '%' : '-';
