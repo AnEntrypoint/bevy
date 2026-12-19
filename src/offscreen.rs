@@ -59,6 +59,19 @@ fn use_lavapipe() {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub const MIN_COMPUTE_THREADS: usize = 3;
+
+pub fn compute_pool() -> bevy::app::TaskPoolPlugin {
+    bevy::app::TaskPoolPlugin {
+        task_pool_options: bevy::app::TaskPoolOptions {
+            compute: bevy::app::TaskPoolThreadAssignmentPolicy { min_threads: MIN_COMPUTE_THREADS, max_threads: usize::MAX, percent: 1.0, on_thread_spawn: None, on_thread_destroy: None },
+            async_compute: bevy::app::TaskPoolThreadAssignmentPolicy { min_threads: MIN_COMPUTE_THREADS, max_threads: usize::MAX, percent: 1.0, on_thread_spawn: None, on_thread_destroy: None },
+            ..default()
+        },
+        ..default()
+    }
+}
+
 pub(crate) fn headless_app() -> App {
     use_lavapipe();
     let window = WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, close_when_requested: false, ..default() };
@@ -74,7 +87,8 @@ pub(crate) fn headless_app() -> App {
             .disable::<WinitPlugin>()
             .disable::<PipelinedRenderingPlugin>()
             .set(window)
-            .set(render),
+            .set(render)
+            .set(compute_pool()),
     );
     app
 }

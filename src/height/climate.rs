@@ -115,6 +115,19 @@ pub fn sample_dir(seed: i64, dir: V3) -> Climate {
     sample_uv(seed, face, fu, fv, None)
 }
 
+async fn bake_face_sliced(seed: i64, face: usize, res: usize, max_level: u32) -> Vec<f32> {
+    let denom = (res - 1) as f64;
+    let mut texels = Vec::with_capacity(res * res * HPF_CHANNELS);
+    for y in 0..res {
+        for x in 0..res {
+            let s = sample_uv(seed, face, x as f64 / denom, y as f64 / denom, Some(max_level));
+            texels.extend([s.sea_bias, s.elev_amp, s.temp, s.humidity].map(|c| c as f32));
+        }
+        yield_slice().await;
+    }
+    texels
+}
+
 pub struct HpfFaces {
     res: usize,
     faces: Vec<Vec<f32>>,
@@ -127,18 +140,11 @@ impl HpfFaces {
     }
 
     pub async fn bake_sliced(seed: i64, res: usize, max_level: u32) -> Self {
-        let denom = (res - 1) as f64;
+        let pool = bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+        let tasks: Vec<_> = (0..FACE_COUNT).map(|face| pool.spawn(bake_face_sliced(seed, face, res, max_level))).collect();
         let mut faces = Vec::with_capacity(FACE_COUNT);
-        for face in 0..FACE_COUNT {
-            let mut texels = Vec::with_capacity(res * res * HPF_CHANNELS);
-            for y in 0..res {
-                for x in 0..res {
-                    let s = sample_uv(seed, face, x as f64 / denom, y as f64 / denom, Some(max_level));
-                    texels.extend([s.sea_bias, s.elev_amp, s.temp, s.humidity].map(|c| c as f32));
-                }
-                yield_slice().await;
-            }
-            faces.push(texels);
+        for task in tasks {
+            faces.push(task.await);
         }
         Self { res, faces }
     }
@@ -287,5 +293,19 @@ mod bookmark_probe {
     fn serde_json_array(text: &str) -> [f64; 3] {
         let parts: Vec<f64> = text.trim_matches(|c| c == '[' || c == ']').split(',').map(|v| v.trim().parse().unwrap()).collect();
         [parts[0], parts[1], parts[2]]
+    }
+}
+
+
+#[cfg(test)]
+mod bake_timing {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn climate_bake_time() {
+        let started = std::time::Instant::now();
+        let baked = HpfFaces::bake(1337, 128, 7);
+        println!("BAKE_MS {} samples {}", started.elapsed().as_millis(), baked.faces.len() * 128 * 128);
     }
 }

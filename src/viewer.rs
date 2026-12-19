@@ -159,6 +159,7 @@ pub fn run(directory: &str, place: Option<&str>) -> Result<(), String> {
     let mut app = App::new();
     let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/viewer-cache");
     app.add_plugins(DefaultPlugins
+        .set(crate::offscreen::compute_pool())
         .set(WindowPlugin {
             primary_window: Some(Window {
                 title: title.clone(),
