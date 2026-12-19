@@ -39,6 +39,8 @@ $(cat scripts/lib/pose-pass-probe.js)" 2>&1 | grep -o 'RESULT {.*' | head -1 | c
   done
 }
 run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy &
+nvidia_run=$!
 run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy &
-wait
+amd_run=$!
+wait "$nvidia_run" "$amd_run"
 cat "$out/summary.txt"
