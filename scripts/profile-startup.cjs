@@ -7,6 +7,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function gatePort(gate) {
   try {
+    const recorded = Number(fs.readFileSync(`${gate}/.playwriter/debug-port`, 'utf8').trim());
+    if (recorded) return recorded;
+  } catch (_) {}
+  try {
     const target = fs.readlinkSync(`${gate}/chrome-profile/SingletonLock`);
     const pid = target.split('-').pop();
     const cmdline = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
