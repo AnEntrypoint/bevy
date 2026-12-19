@@ -1,5 +1,6 @@
 use super::sky::SkySun;
 use bevy::camera::Exposure;
+use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
 use bevy::light::{CascadeShadowConfig, DirectionalLightShadowMap, GlobalAmbientLight};
 use bevy::math::DVec3;
 use bevy::prelude::*;
@@ -274,7 +275,15 @@ impl Plugin for LightPlugin {
             .add_systems(Startup, spawn_lights)
             .add_systems(Update, drive_lights);
     }
+
+    fn finish(&self, app: &mut App) {
+        if let Some(mut clusters) = app.world_mut().get_resource_mut::<GlobalClusterSettings>() {
+            clusters.gpu_clustering = None;
+        }
+    }
 }
+
+pub const DIRECTIONAL_ONLY_CLUSTERS: ClusterConfig = ClusterConfig::Single;
 
 #[cfg(test)]
 mod tests {
@@ -429,10 +438,20 @@ mod tests {
     }
 
     fn rig(quality: Quality) -> Rig {
+        rig_clustered(quality, DIRECTIONAL_ONLY_CLUSTERS, false)
+    }
+
+    fn rig_clustered(quality: Quality, clusters: ClusterConfig, gpu_clustering: bool) -> Rig {
         let mut app = headless_app();
         app.add_plugins(LightPlugin { quality });
         app.finish();
         app.cleanup();
+        if gpu_clustering {
+            app.world_mut().resource_mut::<GlobalClusterSettings>().gpu_clustering = Some(bevy::light::cluster::GlobalClusterGpuSettings {
+                initial_z_slice_list_capacity: bevy::pbr::GPU_CLUSTERING_INITIAL_Z_SLICE_LIST_CAPACITY,
+                initial_index_list_capacity: bevy::pbr::GPU_CLUSTERING_INITIAL_INDEX_LIST_CAPACITY,
+            });
+        }
         app.update();
         let target = add_target(&mut app, TextureFormat::Rgba8UnormSrgb);
         let plane = app.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::new(60.0, 0.2, 60.0));
@@ -447,6 +466,7 @@ mod tests {
             Msaa::Off,
             Tonemapping::None,
             camera_exposure(),
+            clusters,
             Transform::from_xyz(0.0, CAMERA_HEIGHT, 0.0).looking_to(Vec3::NEG_Y, Vec3::NEG_Z),
         ));
         Rig { app, target }
@@ -473,6 +493,22 @@ mod tests {
         let t = texel(image, at.0, at.1);
         let linear = LinearRgba::from(Color::srgb_u8(t[0], t[1], t[2]));
         f64::from(0.2126 * linear.red + 0.7152 * linear.green + 0.0722 * linear.blue)
+    }
+
+    #[test]
+    fn the_light_plugin_turns_gpu_clustering_off() {
+        let _guard = render_lock();
+        let rig = rig(Quality::Ultra);
+        assert!(rig.app.world().resource::<GlobalClusterSettings>().gpu_clustering.is_none());
+    }
+
+    #[test]
+    fn one_cpu_cluster_draws_the_pixels_of_default_gpu_clustering() {
+        let _guard = render_lock();
+        let fraction = 0.5;
+        let single = rig_clustered(Quality::Ultra, DIRECTIONAL_ONLY_CLUSTERS, false).shot(fraction, "one cpu cluster");
+        let gpu = rig_clustered(Quality::Ultra, ClusterConfig::default(), true).shot(fraction, "default gpu clustering");
+        assert_eq!(single.data, gpu.data);
     }
 
     #[test]

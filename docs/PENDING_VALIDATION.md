@@ -6948,3 +6948,10 @@ Each witness compares bevy with spoint at the same commit (spoint is read-only; 
 - testdata/rts/duel-routes.orders and duel-routes.hashes are empty. Phase B fills them: the orders need unit indices and map coordinates that exist in /workspace/oscraft/scenarios/duel-routes/duel-routes.osdt (not yet read), and the hashes come from the ignored write test. Until then the witness fails on the empty-reference assert, by design.
 - Caveat: the native reference is the sim crate run without Bevy, not oscraft's own host binary. It proves the FixedUpdate schedule does not change the hash; it does not prove agreement with oscraft's browser or native host.
 - Phase B commands (one window): `cargo test rts::` on the final tree, after `cargo test -- --ignored write_native_reference` in the same window.
+
+## Flight frame-time cuts (render side, 2026-12-19)
+
+| Commit change | File | Witness | Result |
+|---|---|---|---|
+| Directional-only lighting: CPU clustering with one cluster instead of per-frame GPU clustering | src/planet_sky/light.rs, src/globe.rs | `cargo test --bin bevy-jayzee planet_sky::light` (`one_cpu_cluster_draws_the_pixels_of_default_gpu_clustering`, `the_light_plugin_turns_gpu_clustering_off`); flight witness without inspector on both GPUs; `witness-draws-compare.sh` forest,high vs df61d61 | native: 10 passed; browser windows open |
+| Planet viewer without sprite, text, UI and gizmo plugins | wasm-viewer/src/lib.rs | wasm32 `cargo check`; CI planet-wasm; same flight and draws-compare windows | open |

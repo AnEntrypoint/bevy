@@ -5,7 +5,7 @@ use crate::planet_lod::near_field::{NearField, NearFieldOptions};
 use crate::planet_lod::quadtree::QuadtreeConfig;
 use crate::planet_lod::stream::{PlanetLodPlugin, PlanetLodStats};
 use crate::planet_material::terrain::TerrainFrame;
-use crate::planet_sky::light::{FILL_FROM, Fill, Quality, Sun};
+use crate::planet_sky::light::{DIRECTIONAL_ONLY_CLUSTERS, FILL_FROM, Fill, Quality, Sun};
 use crate::planet_sky::lut::luts_ready;
 use crate::planet_sky::sky::{SkyCamera, SkySun};
 use crate::planet_sky::tonemap::reference_view;
@@ -375,7 +375,7 @@ pub(crate) fn align_lights_with_focus(
 
 pub(crate) fn equip_camera(mut commands: Commands, quality: Res<Quality>, cameras: Query<Entity, Added<Camera3d>>) {
     for camera in &cameras {
-        commands.entity(camera).insert((SkyCamera, VegCamera, reference_view(*quality)));
+        commands.entity(camera).insert((SkyCamera, VegCamera, reference_view(*quality), DIRECTIONAL_ONLY_CLUSTERS));
     }
 }
 
