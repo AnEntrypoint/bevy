@@ -225,6 +225,42 @@ impl ShaderPreparation {
     }
 }
 
+pub const PREWARM_PIPELINE: CachedPipelineId = CachedPipelineId::MAX;
+
+pub type ShaderKey = (String, Vec<ShaderDefVal>);
+
+#[derive(Default)]
+struct Prewarm {
+    waiting: Vec<ShaderKey>,
+    running: usize,
+}
+
+pub struct ShaderWarm {
+    cache: SharedShaderCache,
+    prewarm: Arc<Mutex<Prewarm>>,
+    shaders: Vec<AssetId<Shader>>,
+    key: ShaderKey,
+}
+
+impl ShaderWarm {
+    pub fn run(self) {
+        let mut retry = false;
+        {
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            for shader in &self.shaders {
+                if let Err(ShaderCacheError::ShaderNotLoaded(_) | ShaderCacheError::ShaderImportNotYetAvailable) = cache.get(PREWARM_PIPELINE, *shader, &self.key.1) {
+                    retry = true;
+                }
+            }
+        }
+        let mut prewarm = self.prewarm.lock().unwrap_or_else(PoisonError::into_inner);
+        prewarm.running -= 1;
+        if retry {
+            prewarm.waiting.push(self.key);
+        }
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 struct StepCost {
     prepare_ms: f64,
@@ -259,6 +295,9 @@ pub struct PipelineCache {
     new_pipelines: Mutex<Vec<CachedPipeline>>,
     global_shader_defs: Vec<ShaderDefVal>,
     needs_shader_reload: bool,
+    shader_paths: HashMap<AssetId<Shader>, String>,
+    compiled_keys: Mutex<bevy_platform::collections::HashSet<(AssetId<Shader>, Vec<ShaderDefVal>)>>,
+    prewarm: Arc<Mutex<Prewarm>>,
 }
 
 impl PipelineCache {
@@ -310,6 +349,55 @@ impl PipelineCache {
             pipelines: default(),
             global_shader_defs,
             needs_shader_reload: true,
+            shader_paths: default(),
+            compiled_keys: default(),
+            prewarm: default(),
+        }
+    }
+
+    pub fn set_prewarm(&mut self, keys: Vec<ShaderKey>) {
+        self.prewarm.lock().unwrap_or_else(PoisonError::into_inner).waiting = keys;
+    }
+
+    pub fn take_prewarm_jobs(&mut self) -> Vec<ShaderWarm> {
+        let mut prewarm = self.prewarm.lock().unwrap_or_else(PoisonError::into_inner);
+        let waiting = core::mem::take(&mut prewarm.waiting);
+        let mut jobs = Vec::new();
+        for key in waiting {
+            let shaders: Vec<AssetId<Shader>> = self.shader_paths.iter().filter(|(_, path)| **path == key.0).map(|(id, _)| *id).collect();
+            if shaders.is_empty() {
+                prewarm.waiting.push(key);
+                continue;
+            }
+            prewarm.running += 1;
+            jobs.push(ShaderWarm { cache: self.shader_cache.clone(), prewarm: self.prewarm.clone(), shaders, key });
+        }
+        jobs
+    }
+
+    pub fn prewarm_left(&self) -> usize {
+        let prewarm = self.prewarm.lock().unwrap_or_else(PoisonError::into_inner);
+        prewarm.waiting.len() + prewarm.running
+    }
+
+    pub fn pending_count(&self) -> usize {
+        self.pending.len() + self.new_pipelines.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
+    pub fn compiled_shader_keys(&self) -> Vec<ShaderKey> {
+        let compiled = self.compiled_keys.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut keys: Vec<ShaderKey> = compiled.iter().filter_map(|(id, defs)| self.shader_paths.get(id).map(|path| (path.clone(), defs.clone()))).collect();
+        keys.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| format!("{:?}", a.1).cmp(&format!("{:?}", b.1))));
+        keys.dedup();
+        keys
+    }
+
+    fn record_compiled(&self, shaders: &[(AssetId<Shader>, Vec<ShaderDefVal>)]) {
+        let mut compiled = self.compiled_keys.lock().unwrap_or_else(PoisonError::into_inner);
+        for key in shaders {
+            if !compiled.contains(key) {
+                compiled.insert(key.clone());
+            }
         }
     }
 
@@ -445,7 +533,8 @@ impl PipelineCache {
     }
 
     pub fn set_shader(&mut self, id: AssetId<Shader>, shader: Shader) {
-        let pipelines_to_queue: Vec<CachedPipelineId> = self.shader_cache.lock().unwrap().set_shader(id, shader).into_iter().collect();
+        self.shader_paths.insert(id, shader.path.clone());
+        let pipelines_to_queue: Vec<CachedPipelineId> = self.shader_cache.lock().unwrap().set_shader(id, shader).into_iter().filter(|pipeline| *pipeline != PREWARM_PIPELINE).collect();
         for cached_pipeline in pipelines_to_queue {
             self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
             self.enqueue(cached_pipeline);
@@ -453,7 +542,8 @@ impl PipelineCache {
     }
 
     pub fn remove_shader(&mut self, shader: AssetId<Shader>) {
-        let pipelines_to_queue: Vec<CachedPipelineId> = self.shader_cache.lock().unwrap().remove(shader).into_iter().collect();
+        self.shader_paths.remove(&shader);
+        let pipelines_to_queue: Vec<CachedPipelineId> = self.shader_cache.lock().unwrap().remove(shader).into_iter().filter(|pipeline| *pipeline != PREWARM_PIPELINE).collect();
         for cached_pipeline in pipelines_to_queue {
             self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
             self.enqueue(cached_pipeline);
@@ -857,6 +947,7 @@ impl PipelineCache {
                     .chain(descriptor.fragment.iter().map(|fragment| (fragment.shader.id(), fragment.shader_defs.clone())))
                     .collect(),
             };
+            self.record_compiled(&shaders);
             preparations.push(ShaderPreparation { pipeline: id, cache: self.shader_cache.clone(), state: self.preparation.clone(), shaders });
         }
         preparations
@@ -870,6 +961,14 @@ impl PipelineCache {
     }
 
     fn prepare_shaders(&self, id: CachedPipelineId) -> Result<(), ShaderCacheError> {
+        let used: Vec<(AssetId<Shader>, Vec<ShaderDefVal>)> = match &self.pipelines[id].descriptor {
+            PipelineDescriptor::RenderPipelineDescriptor(descriptor) => core::iter::once((descriptor.vertex.shader.id(), descriptor.vertex.shader_defs.clone()))
+                .chain(descriptor.fragment.iter().map(|fragment| (fragment.shader.id(), fragment.shader_defs.clone())))
+                .collect(),
+            PipelineDescriptor::ComputePipelineDescriptor(descriptor) => vec![(descriptor.shader.id(), descriptor.shader_defs.clone())],
+            PipelineDescriptor::MeshPipelineDescriptor(_) => Vec::new(),
+        };
+        self.record_compiled(&used);
         let mut shader_cache = self.shader_cache.lock().unwrap();
         match &self.pipelines[id].descriptor {
             PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {

@@ -185,7 +185,7 @@ pub async fn start() {
         ))
         .insert_resource(ClearColor(Color::srgb(0.025, 0.04, 0.07)))
         .insert_resource(ReadySent(false))
-        .add_plugins(pipeline_budget::PipelineBudgetPlugin)
+        .add_plugins(pipeline_budget::PipelineBudgetPlugin { prewarm_keys: include_str!("../../src/planet_shader_keys.txt") })
         .insert_resource(ModelRequest(model))
         .insert_resource(ModelReported(false))
         .insert_resource(Still(query_value("still").as_deref() == Some("1")))
@@ -197,6 +197,9 @@ pub async fn start() {
         .insert_resource(InspectorState { enabled: inspector_enabled, last_update: 0.0, gpu_pass_timers: inspector_at_boot })
         .add_systems(Update, (spawn_model, orbit, spin, mark_ready, report_model, publish_diagnostics))
         .add_systems(First, crate::systrace::frame_mark);
+        if query_value("recordshaders").as_deref() == Some("1") {
+            app.sub_app_mut(bevy::render::RenderApp).insert_resource(pipeline_budget::RecordShaderKeys);
+        }
         if inspector_at_boot {
             app.add_plugins(RenderDiagnosticsPlugin);
         }
@@ -985,10 +988,11 @@ fn mark_ready(
     time: Res<Time>,
     mut sent: ResMut<ReadySent>,
     mut ready: ResMut<pipeline_budget::AppReady>,
+    warmth: Res<pipeline_budget::PipelineWarmth>,
     cameras: Query<Entity, With<Camera3d>>,
     windows: Query<Entity, With<PrimaryWindow>>,
 ) {
-    if sent.0 || cameras.is_empty() || windows.is_empty() || time.elapsed_secs() < 0.05 {
+    if sent.0 || cameras.is_empty() || windows.is_empty() || time.elapsed_secs() < 0.05 || !warmth.warm(time.elapsed_secs()) {
         return;
     }
     sent.0 = true;
