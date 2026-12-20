@@ -42,7 +42,7 @@ fn place(vertex: TreeVertex) -> PlacedVertex {
 fn vs_tree(vertex: TreeVertex) -> TreeVarying {
     let placed = place(vertex);
     var out: TreeVarying;
-    out.clip_position = placed.clip_position;
+    out.clip_position = select(placed.clip_position, placed.clip_position * 0.0, materials.look.z > 2.5);
     out.world_normal = quat_rotate(placed.rotation, vertex.normal);
     out.uv = vertex.uv;
     out.tint = select(vec3<f32>(1.0), unpack_tint(placed.tree.tint_rgb8), materials.look.y > 0.5);
@@ -52,6 +52,9 @@ fn vs_tree(vertex: TreeVertex) -> TreeVarying {
 
 @fragment
 fn fs_tree(in: TreeVarying, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    if (materials.look.z > 1.5) {
+        discard;
+    }
     let surface = sample_surface(in.uv, in.species);
     if (surface.texel.a < surface.alpha_cutoff) {
         discard;

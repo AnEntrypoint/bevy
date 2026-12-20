@@ -18,6 +18,8 @@ pub struct TreeLook {
     pub tint: bool,
 }
 
+pub static TREE_SAMPLE_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 impl Default for TreeLook {
     fn default() -> Self {
         Self { alpha_test: true, tint: true }
@@ -238,7 +240,7 @@ impl TreeAssets {
         }
         let padding = (TABLE_SPECIES - self.materials.len()) * 12;
         push(&vec![0.0; padding]);
-        push(&[f32::from(u8::from(self.look.alpha_test)), f32::from(u8::from(self.look.tint)), 0.0, 0.0]);
+        push(&[f32::from(u8::from(self.look.alpha_test)), f32::from(u8::from(self.look.tint)), f32::from(TREE_SAMPLE_MODE.load(std::sync::atomic::Ordering::Relaxed)), 0.0]);
         bytes
     }
 

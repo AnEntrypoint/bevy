@@ -1,4 +1,5 @@
 mod assets;
+pub use assets::TREE_SAMPLE_MODE;
 mod budget;
 mod gpu;
 #[cfg(test)]

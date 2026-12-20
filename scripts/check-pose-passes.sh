@@ -14,6 +14,9 @@ root=$(mktemp -d)
 mkdir -p "$root/web"
 ln -s "$dir" "$root/web/wasm"
 [ -d "$dir/assets" ] || cp -r assets "$dir/assets"
+dir_b=${POSE_PASS_B_DIR:-$dir}
+[ -d "$dir_b/assets" ] || cp -r assets "$dir_b/assets"
+ln -s "$dir_b" "$root/web/wasmb"
 port=${POSE_PASS_PORT:-9480}
 while python3 -c 'import socket,sys; s=socket.socket(); s.bind(("127.0.0.1", int(sys.argv[1])))' "$port" 2>/dev/null; [ $? -ne 0 ]; do port=$((port + 1)); done
 SERVE_ROOT="$root" PORT="$port" python3 scripts/serve-wasm.py > "$out/serve.log" 2>&1 &
@@ -27,10 +30,11 @@ run_gpu() {
   for pose in ${poses//,/ }; do
     for arm in a b b a; do
       local q=$qa
-      [ "$arm" = b ] && q=$qb
+      local build=wasm
+      [ "$arm" = b ] && q=$qb && build=wasmb
       local sid
       sid=$(PLAYWRITER_PROJECT_DIR="$gate" "$pw" session 2>&1 | grep -o "Session [0-9]*" | grep -o "[0-9]*")
-      local url="http://127.0.0.1:$port/web/wasm/index.html?pose=$pose&still=1&freeze=1&atlas=1$q"
+      local url="http://127.0.0.1:$port/web/$build/index.html?pose=$pose&still=1&freeze=1&atlas=1&labels=1$q"
       local line
       line=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 330 playwriter -s "$sid" --timeout 310000 -e "const probeEnv = $(URL="$url" node -e 'console.log(JSON.stringify({ URL: process.env.URL }))');
 $(cat scripts/lib/pose-pass-probe.js)" 2>&1 | grep -o 'RESULT {.*' | head -1 | cut -c8-)

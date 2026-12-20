@@ -150,6 +150,7 @@ pub async fn start() {
     crate::planet_lod::yield_slice::configure_pump(query_value("pump").as_deref() == Some("0"), budget_ms, query_value("gate").as_deref() == Some("rest"));
     crate::planet_lod::atlas::COARSE_LEVELS_FIRST.store(query_value("atlasorder").as_deref() == Some("level"), std::sync::atomic::Ordering::Relaxed);
     crate::planet_veg::grass_render::GRASS_TRIM.store(query_value("grasstrim").as_deref() != Some("0"), std::sync::atomic::Ordering::Relaxed);
+    crate::planet_veg::trees_render::TREE_SAMPLE_MODE.store(query_value("treesample").and_then(|value| value.parse::<u8>().ok()).unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
     crate::planet_veg::gpu::draw::VEG_KIND_MASK.store(query_value("vegkinds").and_then(|value| value.parse::<u8>().ok()).unwrap_or(7), std::sync::atomic::Ordering::Relaxed);
     crate::planet_lod::yield_slice::record_build("start", "call");
     crate::systrace::ENABLED.store(cfg!(feature = "systrace") && query_value("systrace").as_deref() == Some("1"), std::sync::atomic::Ordering::Relaxed);
