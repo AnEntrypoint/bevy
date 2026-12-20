@@ -32,6 +32,13 @@ fi
 root=$(mktemp -d)
 mkdir -p "$root/web"
 ln -s "$dir" "$root/web/wasm"
+for pair in ${PRESENT_FLOOR_BUILDS:-}; do
+  build_name=${pair%%=*}
+  build_dir=${pair#*=}
+  [ -f "$build_dir/.complete" ] || { echo "PRESENT-FLOOR FAIL build $build_name at $build_dir has no .complete" | tee -a "$out/summary.txt"; exit 1; }
+  [ -d "$build_dir/assets" ] || cp -r assets "$build_dir/assets"
+  ln -s "$build_dir" "$root/web/$build_name"
+done
 cp web/present-floor.html "$root/web/present-floor.html"
 port=${PRESENT_FLOOR_PORT:-9500}
 while python3 -c 'import socket,sys; s=socket.socket(); s.bind(("127.0.0.1", int(sys.argv[1])))' "$port" 2>/dev/null; [ $? -ne 0 ]; do port=$((port + 1)); done
@@ -54,13 +61,14 @@ run_gpu() {
       flight) url="http://127.0.0.1:$port/web/wasm/index.html?pose=flight&still=1&atlas=1" ;;
       flight-noworkers) url="http://127.0.0.1:$port/web/wasm/index.html?pose=flight&still=1&atlas=1&workers=0" ;;
       viewer) url="http://127.0.0.1:$port/web/wasm/index.html" ;;
+      flight@*) url="http://127.0.0.1:$port/web/${page#flight@}/index.html?pose=flight&still=1&atlas=1" ;;
     esac
     if [ -n "$extra" ]; then
       case "$url" in *\?*) url="$url$extra" ;; *) url="$url?${extra#&}" ;; esac
     fi
     local sid line
     sid=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 60 "$pw" session 2>&1 | grep -o "Session [0-9]*" | grep -o "[0-9]*")
-    line=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 300 playwriter -s "$sid" --timeout 280000 -e "const probeEnv = $(URL="$url" HOLD="${PRESENT_FLOOR_HOLD_MS:-}" CATEGORIES="${PRESENT_FLOOR_CATEGORIES:-}" node -e 'console.log(JSON.stringify({ URL: process.env.URL, HOLD_MS: process.env.HOLD || undefined, CATEGORIES: process.env.CATEGORIES || undefined }))');
+    line=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 300 playwriter -s "$sid" --timeout 280000 -e "const probeEnv = $(URL="$url" HOLD="${PRESENT_FLOOR_HOLD_MS:-}" SETTLE="${PRESENT_FLOOR_SETTLE_MS:-}" CATEGORIES="${PRESENT_FLOOR_CATEGORIES:-}" node -e 'console.log(JSON.stringify({ URL: process.env.URL, HOLD_MS: process.env.HOLD || undefined, SETTLE_MS: process.env.SETTLE || undefined, CATEGORIES: process.env.CATEGORIES || undefined }))');
 $(cat "${PRESENT_FLOOR_PROBE:-scripts/lib/present-floor-probe.js}")" 2>&1 | grep -o 'RESULT {.*' | head -1 | cut -c8-)
     echo "PRESENT-FLOOR $gpu $entry $line" >> "$out/summary.txt"
   done
