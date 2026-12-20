@@ -148,7 +148,7 @@ mod browser {
         static FIXED_REST: Cell<bool> = const { Cell::new(false) };
         static IMMEDIATE: Cell<bool> = const { Cell::new(false) };
         static PUMP_FRAMES: RefCell<Option<js_sys::Array>> = const { RefCell::new(None) };
-        static PERFORMANCE: Option<web_sys::Performance> = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("performance")).ok().and_then(|value| value.dyn_into::<web_sys::Performance>().ok());
+        static PERFORMANCE: Option<web_sys::Performance> = web_sys::window().and_then(|window| window.performance());
     }
 
     fn now_ms() -> f64 {
@@ -270,8 +270,8 @@ mod browser {
                 return false;
             };
             pump.deferred = true;
-            let scope = js_sys::global();
-            js_sys::Reflect::get(&scope, &JsValue::from_str("setTimeout")).ok().and_then(|value| value.dyn_into::<js_sys::Function>().ok()).is_some_and(|set_timeout| set_timeout.call2(&scope, pump.reopen.as_ref(), &JsValue::from(delay)).is_ok())
+            let window = web_sys::window().expect("window");
+            window.set_timeout_with_callback_and_timeout_and_arguments_0(pump.reopen.as_ref().unchecked_ref(), delay).is_ok()
         });
         if !deferred {
             open_window();
@@ -399,12 +399,16 @@ mod browser {
         PUMP_FRAMES.with_borrow_mut(|frames| {
             let frames = frames.get_or_insert_with(|| {
                 let created = js_sys::Array::new();
-                let _ = js_sys::Reflect::set(&js_sys::global(), &JsValue::from_str("__pumpFrames"), &created);
+                if let Some(window) = web_sys::window() {
+                    let _ = js_sys::Reflect::set(&window, &JsValue::from_str("__pumpFrames"), &created);
+                }
                 created
             });
             if frames.length() >= PUMP_FRAMES_KEPT * 2 {
                 let kept = frames.slice(PUMP_FRAMES_KEPT, frames.length());
-                let _ = js_sys::Reflect::set(&js_sys::global(), &JsValue::from_str("__pumpFrames"), &kept);
+                if let Some(window) = web_sys::window() {
+                    let _ = js_sys::Reflect::set(&window, &JsValue::from_str("__pumpFrames"), &kept);
+                }
                 *frames = kept;
             }
             frames.push(&JsValue::from_f64(at));

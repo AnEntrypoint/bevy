@@ -669,10 +669,8 @@ pub fn follow_inspector(witness: Res<VegWitness>, mut frames: Local<u32>) {
     if *frames % 30 != 1 {
         return;
     }
-    let scope = js_sys::global();
-    let read = |target: &wasm_bindgen::JsValue, name: &str| js_sys::Reflect::get(target, &wasm_bindgen::JsValue::from_str(name)).ok();
-    let flag = read(&scope, "__BEVY_INSPECTOR_ENABLED").and_then(|value| value.as_bool()).unwrap_or(false);
-    let search = read(&scope, "__pageSearch").and_then(|value| value.as_string()).or_else(|| read(&scope, "location").and_then(|location| read(&location, "search")).and_then(|value| value.as_string()));
-    let query = search.is_some_and(|search| search.contains("inspector="));
+    let Some(window) = web_sys::window() else { return };
+    let flag = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("__BEVY_INSPECTOR_ENABLED")).ok().and_then(|value| value.as_bool()).unwrap_or(false);
+    let query = window.location().search().is_ok_and(|search| search.contains("inspector="));
     witness.draws_readback.store(flag || query, Ordering::SeqCst);
 }

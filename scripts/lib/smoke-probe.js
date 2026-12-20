@@ -20,7 +20,6 @@ const state = await page.evaluate(() => ({
   unsettled: document.getElementById('app-status')?.dataset.unsettled,
   bootError: document.getElementById('boot-error')?.textContent?.slice(0, 400),
   panic: window.__bevyPanic || null,
-  workerPresents: (window.__workerPresents || []).length,
   pageWorkers: window.__pumpWorkers ? window.__pumpWorkers.ready : null,
   canvas: (() => { const c = document.getElementById('bevy-canvas'); return c ? { w: c.width, h: c.height, cw: c.clientWidth, ch: c.clientHeight } : null; })(),
   attrs: (() => { const s = document.getElementById('app-status'); return s ? Object.keys(s.dataset).filter((k) => /atlas|draw|gpu|adapter|format|counts/i.test(k)).map((k) => k + '=' + String(s.dataset[k]).slice(0, 160)) : []; })(),
