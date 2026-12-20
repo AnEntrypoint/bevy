@@ -11,7 +11,7 @@ mkdir -p "$out"
 : > "$out/summary.txt"
 stamp() { echo "$1 $(date +%s)" >> "$out/summary.txt"; }
 sha=${FAST_SHA:-$(git rev-parse HEAD)}
-wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/favicon.svg web/inspector.js web/status.json"
+wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs scripts/wasm-glue-labels.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/favicon.svg web/inspector.js web/status.json"
 artifact_run() {
   gh run list --workflow planet-wasm.yml --branch main --limit 300 --json databaseId,headSha,conclusion -q '.[] | select(.conclusion=="success") | [.databaseId, .headSha] | @tsv' | while IFS=$'\t' read -r id built; do
     if git cat-file -e "$built^{commit}" 2>/dev/null && git cat-file -e "$sha^{commit}" 2>/dev/null && git diff --quiet "$built" "$sha" -- $wasm_inputs; then echo "$id $built"; break; fi
@@ -25,6 +25,10 @@ run_id=${found%% *}
 echo "ARTIFACT run=$run_id built=${found##* } head=$sha" >> "$out/summary.txt"
 stamp ARTIFACT_READY
 cache="${FAST_WASM_DIR:-${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}/$run_id}"
+if [ -n "${FAST_WASM_DIR:-}" ] && [ ! -f "$cache/.complete" ]; then
+  echo "LOCAL_BUILD_INCOMPLETE $cache has no .complete; a local build is never deleted or replaced" >> "$out/summary.txt"
+  exit 3
+fi
 if [ ! -f "$cache/.complete" ]; then
   rm -rf "$cache" && mkdir -p "$cache"
   gh run download "$run_id" -n planet-wasm -D "$cache" && echo "${found##* }" > "$cache/built" && touch "$cache/.complete"

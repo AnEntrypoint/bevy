@@ -31,6 +31,13 @@ await page.addInitScript(() => {
   wrap(window.GPUCommandEncoder && window.GPUCommandEncoder.prototype, 'beginRenderPass', (self, args) => label(args[0]));
   wrap(window.GPUCommandEncoder && window.GPUCommandEncoder.prototype, 'beginComputePass', (self, args) => label(args[0]));
   wrap(window.GPUCommandEncoder && window.GPUCommandEncoder.prototype, 'resolveQuerySet', () => '');
+  wrap(device, 'createSampler', (self, args) => label(args[0]));
+  wrap(window.GPUTexture && window.GPUTexture.prototype, 'createView', (self, args) => label(self) + ' > ' + label(args[0]));
+  wrap(window.GPUCommandEncoder && window.GPUCommandEncoder.prototype, 'finish', () => '');
+  for (const proto of [window.GPURenderPassEncoder && window.GPURenderPassEncoder.prototype, window.GPUComputePassEncoder && window.GPUComputePassEncoder.prototype]) {
+    if (!proto) continue;
+    for (const name of ['setBindGroup', 'setPipeline', 'setVertexBuffer', 'setIndexBuffer', 'draw', 'drawIndexed', 'drawIndirect', 'drawIndexedIndirect', 'dispatchWorkgroups', 'dispatchWorkgroupsIndirect', 'setViewport', 'setScissorRect', 'setPushConstants', 'end', 'setBlendConstant', 'setStencilReference']) wrap(proto, name, () => '');
+  }
   const context = window.GPUCanvasContext && window.GPUCanvasContext.prototype;
   if (context) {
     const current = context.getCurrentTexture;
@@ -61,9 +68,11 @@ const result = await page.evaluate(() => {
   for (const c of rec.calls) if (c.stack) { const key = c.name + ' | ' + c.detail.split(' ')[0]; stacks[key] = stacks[key] || c.stack; }
   const perFrame = Object.entries(counts).map(([k, n]) => [k, +(n / Math.max(1, frames.size)).toFixed(2)]).sort((a, b) => b[1] - a[1]);
   const one = rec.calls.filter((c) => c.frame === [...frames][Math.floor(frames.size / 2)]).map((c) => c.name + ' ' + c.detail);
-  const keep = /^(createBuffer|mapAsync|destroy|createTexture|createBindGroup|submit) /;
+  const keep = /^(createBuffer|mapAsync|destroy|createTexture|createBindGroup|createSampler|createView|submit|createCommandEncoder) /;
+  const commands = {};
+  for (const c of rec.calls) if (/^(set|draw|dispatch|end$|writeBuffer|writeTexture|copy|finish|begin)/.test(c.name)) commands[c.name] = (commands[c.name] || 0) + 1;
   const short = (key) => key.replace(/bevy_render::render_resource::/g, '').replace(/bevy_pbr::/g, 'pbr::').slice(0, 110);
-  return { frames: frames.size, perFrame: perFrame.filter(([k]) => keep.test(k)).map(([k, v]) => v + ' ' + short(k)), writes: perFrame.filter(([k]) => k.startsWith('writeBuffer')).reduce((s, [, v]) => s + v, 0) };
+  return { frames: frames.size, commandsPerFrame: Object.fromEntries(Object.entries(commands).map(([k, v]) => [k, +(v / frames.size).toFixed(1)])), perFrame: perFrame.filter(([k]) => keep.test(k)).map(([k, v]) => v + ' ' + short(k)).slice(0, 45) };
 });
 await page.close();
 return 'RESULT ' + JSON.stringify(result);

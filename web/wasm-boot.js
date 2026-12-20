@@ -1,3 +1,4 @@
+globalThis.__keepGpuLabels = new URLSearchParams(location.search).has('labels');
 window.__rafCalls = [];
 window.__frameTiming = [];
 const bootHooks = new URLSearchParams(location.search).get('boothooks') !== '0';

@@ -35,6 +35,20 @@ const bindGroupCount = Number(query.get('bindgroups') || 0);
 const bindGroupLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] });
 const bindGroupBuffer = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM });
 const bindGroups = [];
+const churn = query.get('churn') === '1';
+const churnTexture = device.createTexture({ size: [256, 256], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
+const churnWrite = device.createBuffer({ size: 65536, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+const churnData = new Uint8Array(2048);
+let churnBuffers = [];
+const churnFrame = () => {
+  for (const buffer of churnBuffers) buffer.destroy();
+  churnBuffers = [device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }), device.createBuffer({ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })];
+  for (const buffer of churnBuffers) device.queue.writeBuffer(buffer, 0, churnData, 0, buffer.size);
+  for (let index = 0; index < 13; index++) device.createBindGroup({ layout: bindGroupLayout, entries: [{ binding: 0, resource: { buffer: bindGroupBuffer } }] });
+  device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+  for (let index = 0; index < 7; index++) churnTexture.createView();
+  for (let index = 0; index < 24; index++) device.queue.writeBuffer(churnWrite, index * 2048, churnData);
+};
 let allocated = [];
 const allocateFrame = () => {
   if (destroyAllocations) for (const buffer of allocated) buffer.destroy();
@@ -48,6 +62,7 @@ let frame = 0;
 const draw = () => {
   frame += 1;
   if (allocate) allocateFrame();
+  if (churn) churnFrame();
   bindGroups.length = 0;
   for (let index = 0; index < bindGroupCount; index++) bindGroups.push(device.createBindGroup({ layout: bindGroupLayout, entries: [{ binding: 0, resource: { buffer: bindGroupBuffer } }] }));
   let view = acquireEarly ? context.getCurrentTexture().createView() : null;

@@ -13,9 +13,15 @@ wgpu_wrapper! {
 pub struct Buffer {
     id: BufferId,
     value: WgpuBuffer,
+    lease: Option<alloc::sync::Arc<()>>,
 }
 
 impl Buffer {
+    pub fn with_lease(mut self, lease: alloc::sync::Arc<()>) -> Self {
+        self.lease = Some(lease);
+        self
+    }
+
     #[inline]
     pub fn id(&self) -> BufferId {
         self.id
@@ -39,6 +45,7 @@ impl From<wgpu::Buffer> for Buffer {
         Buffer {
             id: BufferId::new(),
             value: WgpuBuffer::new(value),
+            lease: None,
         }
     }
 }

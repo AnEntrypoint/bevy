@@ -114,7 +114,7 @@ pub fn trim_clump_geometry(geometry: &mut ClumpGeometry, extent: f32) {
 
 const CLUMP_PASS_BYTE: u8 = 132;
 
-pub static GRASS_TRIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static GRASS_TRIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub fn clump_pass_extent(mips: &[u8]) -> f32 {
     let margin_texels = usize::from(CLUMP_ANISOTROPY) + 2;
     let (mut at, mut side, mut extent) = (0usize, CLUMP_TEX_SIZE, 0usize);

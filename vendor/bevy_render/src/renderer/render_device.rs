@@ -22,6 +22,63 @@ pub struct RenderDevice {
     features: wgpu::Features,
     limits: wgpu::Limits,
     upload_queue: Option<RenderQueue>,
+    reuse: Option<std::sync::Arc<std::sync::Mutex<ReuseCaches>>>,
+}
+
+const REUSE_KEEP_FRAMES: u64 = 3;
+const POOLED_BUFFER_MAX_BYTES: usize = 1 << 20;
+
+#[derive(PartialEq, Eq, Hash)]
+enum ResourceKey {
+    Buffer(wgpu::Buffer, u64, Option<u64>),
+    Buffers(Vec<(wgpu::Buffer, u64, Option<u64>)>),
+    Sampler(wgpu::Sampler),
+    Samplers(Vec<wgpu::Sampler>),
+    View(wgpu::TextureView),
+    Views(Vec<wgpu::TextureView>),
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct BindGroupKey {
+    label: Option<String>,
+    layout: wgpu::BindGroupLayout,
+    entries: Vec<(u32, ResourceKey)>,
+}
+
+fn buffer_key(binding: &wgpu::BufferBinding) -> (wgpu::Buffer, u64, Option<u64>) {
+    (binding.buffer.clone(), binding.offset, binding.size.map(|size| size.get()))
+}
+
+fn resource_key(resource: &wgpu::BindingResource) -> Option<ResourceKey> {
+    Some(match resource {
+        wgpu::BindingResource::Buffer(binding) => {
+            let (buffer, offset, size) = buffer_key(binding);
+            ResourceKey::Buffer(buffer, offset, size)
+        }
+        wgpu::BindingResource::BufferArray(bindings) => ResourceKey::Buffers(bindings.iter().map(buffer_key).collect()),
+        wgpu::BindingResource::Sampler(sampler) => ResourceKey::Sampler((*sampler).clone()),
+        wgpu::BindingResource::SamplerArray(samplers) => ResourceKey::Samplers(samplers.iter().map(|sampler| (*sampler).clone()).collect()),
+        wgpu::BindingResource::TextureView(view) => ResourceKey::View((*view).clone()),
+        wgpu::BindingResource::TextureViewArray(views) => ResourceKey::Views(views.iter().map(|view| (*view).clone()).collect()),
+        _ => return None,
+    })
+}
+
+struct PooledBuffer {
+    label: Option<String>,
+    usage: wgpu::BufferUsages,
+    size: u64,
+    buffer: Buffer,
+    lease: std::sync::Arc<()>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+pub struct ReuseCaches {
+    frame: u64,
+    bind_groups: std::collections::HashMap<BindGroupKey, (BindGroup, u64)>,
+    samplers: Vec<(String, Sampler)>,
+    buffers: Vec<PooledBuffer>,
 }
 
 impl From<wgpu::Device> for RenderDevice {
@@ -37,12 +94,40 @@ impl RenderDevice {
             limits: device.limits(),
             device: WgpuDevice::new(device),
             upload_queue: None,
+            reuse: None,
         }
     }
 
     pub fn with_upload_queue(mut self, queue: &RenderQueue) -> Self {
         self.upload_queue = Some(queue.clone());
+        self.reuse = Some(std::sync::Arc::default());
         self
+    }
+
+    pub fn end_frame(&self) {
+        let Some(reuse) = &self.reuse else { return };
+        let mut caches = reuse.lock().unwrap();
+        caches.frame += 1;
+        let frame = caches.frame;
+        caches.bind_groups.retain(|_, (_, used)| *used + REUSE_KEEP_FRAMES >= frame);
+        caches.buffers.retain(|pooled| std::sync::Arc::strong_count(&pooled.lease) > 1 || pooled.last_used + REUSE_KEEP_FRAMES >= frame);
+    }
+
+    pub fn reuse_counts(&self) -> (usize, usize, usize) {
+        self.reuse.as_ref().map_or((0, 0, 0), |reuse| {
+            let caches = reuse.lock().unwrap();
+            (caches.bind_groups.len(), caches.samplers.len(), caches.buffers.len())
+        })
+    }
+
+    fn write_initial(&self, queue: &RenderQueue, buffer: &wgpu::Buffer, contents: &[u8], size: usize) {
+        if size == contents.len() {
+            queue.write_buffer(buffer, 0, contents);
+        } else {
+            let mut padded = contents.to_vec();
+            padded.resize(size, 0);
+            queue.write_buffer(buffer, 0, &padded);
+        }
     }
 
     pub fn upload_queue(&self) -> Option<&RenderQueue> {
@@ -172,12 +257,30 @@ impl RenderDevice {
         layout: &'a BindGroupLayout,
         entries: &'a [BindGroupEntry<'a>],
     ) -> BindGroup {
-        let wgpu_bind_group = self.device.create_bind_group(&BindGroupDescriptor {
-            label: label.into(),
+        let label: wgpu::Label<'a> = label.into();
+        let key = self.reuse.as_ref().and_then(|_| {
+            let entries = entries.iter().map(|entry| resource_key(&entry.resource).map(|resource| (entry.binding, resource))).collect::<Option<Vec<_>>>()?;
+            Some(BindGroupKey { label: label.map(str::to_owned), layout: (**layout).clone(), entries })
+        });
+        if let (Some(reuse), Some(key)) = (&self.reuse, &key) {
+            let mut caches = reuse.lock().unwrap();
+            let frame = caches.frame;
+            if let Some((group, used)) = caches.bind_groups.get_mut(key) {
+                *used = frame;
+                return group.clone();
+            }
+        }
+        let group = BindGroup::from(self.device.create_bind_group(&BindGroupDescriptor {
+            label,
             layout,
             entries,
-        });
-        BindGroup::from(wgpu_bind_group)
+        }));
+        if let (Some(reuse), Some(key)) = (&self.reuse, key) {
+            let mut caches = reuse.lock().unwrap();
+            let frame = caches.frame;
+            caches.bind_groups.insert(key, (group.clone(), frame));
+        }
+        group
     }
 
     /// Creates a [`BindGroupLayout`](wgpu::BindGroupLayout).
@@ -248,19 +351,31 @@ impl RenderDevice {
                     .contents
                     .len()
                     .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as usize);
+                let usage = desc.usage | wgpu::BufferUsages::COPY_DST;
+                if let Some(reuse) = self.reuse.as_ref().filter(|_| size <= POOLED_BUFFER_MAX_BYTES) {
+                    let mut caches = reuse.lock().unwrap();
+                    let frame = caches.frame;
+                    let label = desc.label.map(str::to_owned);
+                    if let Some(pooled) = caches.buffers.iter_mut().find(|pooled| pooled.size == size as u64 && pooled.usage == usage && pooled.label == label && std::sync::Arc::strong_count(&pooled.lease) == 1) {
+                        pooled.last_used = frame;
+                        self.write_initial(queue, &pooled.buffer, desc.contents, size);
+                        return pooled.buffer.clone().with_lease(pooled.lease.clone());
+                    }
+                    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor { label: desc.label, size: size as u64, usage, mapped_at_creation: false });
+                    self.write_initial(queue, &buffer, desc.contents, size);
+                    super::gpu_memory::record_buffer(desc.contents.len() as u64);
+                    let lease = std::sync::Arc::new(());
+                    let buffer = Buffer::from(buffer);
+                    caches.buffers.push(PooledBuffer { label, usage, size: size as u64, buffer: buffer.clone(), lease: lease.clone(), last_used: frame });
+                    return buffer.with_lease(lease);
+                }
                 let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: desc.label,
                     size: size as u64,
-                    usage: desc.usage | wgpu::BufferUsages::COPY_DST,
+                    usage,
                     mapped_at_creation: false,
                 });
-                if size == desc.contents.len() {
-                    queue.write_buffer(&buffer, 0, desc.contents);
-                } else {
-                    let mut padded = desc.contents.to_vec();
-                    padded.resize(size, 0);
-                    queue.write_buffer(&buffer, 0, &padded);
-                }
+                self.write_initial(queue, &buffer, desc.contents, size);
                 buffer
             }
             _ => self.device.create_buffer_init(desc),
@@ -300,8 +415,17 @@ impl RenderDevice {
     ///
     /// `desc` specifies the behavior of the sampler.
     pub fn create_sampler(&self, desc: &wgpu::SamplerDescriptor) -> Sampler {
-        let wgpu_sampler = self.device.create_sampler(desc);
-        Sampler::from(wgpu_sampler)
+        let Some(reuse) = &self.reuse else {
+            return Sampler::from(self.device.create_sampler(desc));
+        };
+        let key = format!("{desc:?}");
+        let mut caches = reuse.lock().unwrap();
+        if let Some((_, sampler)) = caches.samplers.iter().find(|(cached, _)| *cached == key) {
+            return sampler.clone();
+        }
+        let sampler = Sampler::from(self.device.create_sampler(desc));
+        caches.samplers.push((key, sampler.clone()));
+        sampler
     }
 
     /// Initializes [`Surface`](wgpu::Surface) for presentation.
@@ -409,5 +533,38 @@ mod upload_queue_tests {
             usage: BufferUsages::UNIFORM,
         });
         assert_eq!(empty.usage(), BufferUsages::UNIFORM);
+    }
+}
+
+#[cfg(test)]
+mod reuse_tests {
+    use crate::render_resource::BindGroupEntries;
+    use crate::test_utils::create_dummy_device;
+    use wgpu::{util::BufferInitDescriptor, BindGroupLayoutEntry, BindingType, BufferBindingType, BufferUsages, SamplerDescriptor, ShaderStages};
+
+    #[test]
+    fn identical_bind_groups_and_samplers_are_reused_and_new_resources_are_not() {
+        let (device, queue) = create_dummy_device();
+        let device = device.with_upload_queue(&queue);
+        let entry = BindGroupLayoutEntry { binding: 0, visibility: ShaderStages::FRAGMENT, ty: BindingType::Buffer { ty: BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }, count: None };
+        let layout = device.create_bind_group_layout("reuse", &[entry]);
+        let uniform = |value: u8| device.create_buffer_with_data(&BufferInitDescriptor { label: Some("reuse uniform"), contents: &[value; 16], usage: BufferUsages::UNIFORM });
+        let first = uniform(1);
+        let second = uniform(2);
+        assert_ne!(first.id(), second.id(), "a live pooled buffer is not handed out twice");
+        let group = |buffer: &crate::render_resource::Buffer| device.create_bind_group("reuse group", &layout, &BindGroupEntries::single(buffer.as_entire_binding()));
+        assert_eq!(group(&first).id(), group(&first).id());
+        assert_ne!(group(&first).id(), group(&second).id());
+        let sampler = |mode: wgpu::AddressMode| device.create_sampler(&SamplerDescriptor { address_mode_u: mode, ..Default::default() }).id();
+        assert_eq!(sampler(wgpu::AddressMode::Repeat), sampler(wgpu::AddressMode::Repeat));
+        assert_ne!(sampler(wgpu::AddressMode::Repeat), sampler(wgpu::AddressMode::ClampToEdge));
+        let first_id = first.id();
+        drop(first);
+        device.end_frame();
+        assert_eq!(uniform(3).id(), first_id, "a dropped pooled buffer of the same label, usage and size is reused");
+        for _ in 0..5 {
+            device.end_frame();
+        }
+        assert_eq!(device.reuse_counts().0, 0, "bind groups unused for a few frames are released");
     }
 }

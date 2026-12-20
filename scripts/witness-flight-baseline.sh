@@ -7,6 +7,10 @@ mkdir -p "$out"
 node scripts/check-boot-order.mjs > "$out/boot-order.txt" 2>&1 || { echo "BOOT_ORDER failed before capture: see boot-order.txt" > "$out/summary.txt"; exit 1; }
 bash scripts/check-default-page.sh "${FAST_SHA:-HEAD}" "$out/default-page" > "$out/default-page.txt" 2>&1
 default_page=$?
+settle_pages="viewer:pose=high&still=1&inspector=1&atlas=1&freeze=1 viewer:pose=forest&still=1&inspector=1&atlas=1&freeze=1"
+PRESENT_FLOOR_HOLD_MS=${SETTLE_LIMIT_MS:-150000} PRESENT_FLOOR_PROBE=scripts/lib/settle-probe.js PRESENT_FLOOR_PAGES="$settle_pages" bash scripts/check-present-floor.sh "${FAST_SHA:-HEAD}" "$out/settle" > "$out/settle.txt" 2>&1
+settle=0
+[ "$(grep -c '^PRESENT-FLOOR .*"settledMs":[0-9]' "$out/settle/summary.txt" 2>/dev/null)" -eq 4 ] || settle=1
 INSPECTOR_SHOT="$out/inspector-performance.png" FAST_POSES_NVIDIA=flight FAST_POSES_AMD=flight FAST_QUERY="${FLIGHT_QUERY:-&inspector=1&atlas=1}" FAST_OUT="$out" FLIGHT_SECONDS=60 timeout 1500 bash scripts/planet-capture-fast.sh draws > "$out/run.txt" 2>&1
 capture=$?
 : > "$out/window.log"
@@ -21,8 +25,9 @@ figures=$?
 node scripts/startup-summary.cjs "$out/window.log" > "$out/startup.txt" 2>&1
 page_errors=0
 grep -q '^PAGE_ERRORS.*"count":[1-9]' "$out/window.log" && page_errors=1
-echo "CAPTURE_RC $capture DRAW_RC $draws FIGURES_RC $figures PAGE_ERRORS_RC $page_errors DEFAULT_PAGE_RC $default_page" > "$out/summary.txt"
+echo "CAPTURE_RC $capture DRAW_RC $draws FIGURES_RC $figures PAGE_ERRORS_RC $page_errors DEFAULT_PAGE_RC $default_page SETTLE_RC $settle" > "$out/summary.txt"
 grep "^DEFAULT-PAGE" "$out/default-page.txt" >> "$out/summary.txt"
+sed 's/^PRESENT-FLOOR/SETTLE/' "$out/settle/summary.txt" 2>/dev/null | cut -c1-1200 >> "$out/summary.txt"
 conn_fail=0
 for gpu in nvidia amd; do
   batch="$out/batch-draws-$gpu.txt"
@@ -35,4 +40,4 @@ for gpu in nvidia amd; do
 done
 cat "$out/draw-check.txt" "$out/inspector-check.txt" >> "$out/summary.txt"
 node scripts/systrace-table.cjs "$out/window.log" >> "$out/summary.txt" 2>&1 || true
-[ "$default_page" -eq 0 ] && [ "$capture" -eq 0 ] && [ "$draws" -eq 0 ] && [ "$figures" -eq 0 ] && [ "$page_errors" -eq 0 ] && [ "$conn_fail" -eq 0 ]
+[ "$default_page" -eq 0 ] && [ "$settle" -eq 0 ] && [ "$capture" -eq 0 ] && [ "$draws" -eq 0 ] && [ "$figures" -eq 0 ] && [ "$page_errors" -eq 0 ] && [ "$conn_fail" -eq 0 ]

@@ -93,7 +93,7 @@ pub fn render_system(
 
     world.run_schedule(RenderGraph);
 
-    {
+    if crate::view::screenshot::screenshots_pending(world) || crate::gpu_readback::readbacks_pending(world) {
         let render_device = world.resource::<RenderDevice>();
         let render_queue = world.resource::<RenderQueue>();
 
@@ -127,6 +127,7 @@ pub fn render_system(
             }
             PRESENT_MICROS.store(present_started.elapsed().as_micros() as u64, core::sync::atomic::Ordering::Relaxed);
         }
+        world.resource::<RenderDevice>().end_frame();
 
         #[cfg(feature = "tracing-tracy")]
         bevy_log::event!(
