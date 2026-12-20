@@ -772,7 +772,9 @@ fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_j
         }
         main_means.sort_by(|a, b| a.total_cmp(b));
         let main_median = main_means.get(main_means.len() / 2).copied().unwrap_or(0.0);
+        let mesh_patches = bench.app.world_mut().query_filtered::<(), (bevy::prelude::With<crate::planet_lod::stream::PatchKey>, bevy::prelude::With<bevy::prelude::Mesh3d>)>().iter(bench.app.world()).count();
         let world = bench.app.world();
+        let atlas_rows = world.get_resource::<crate::planet_lod::atlas::HeightAtlas>().map_or(0, |atlas| atlas.layers.resident());
         let live_patches = world.resource::<PlanetLodStats>().live_patches;
         let forest_chunks: usize = world.resource::<VegStreamStats>().resident_chunks.iter().sum();
         let settled_at_end = settled(world);
@@ -789,7 +791,7 @@ fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_j
         let veg_slot_triangles: Vec<u64> = witness.slot_triangles.iter().map(|value| value.load(std::sync::atomic::Ordering::SeqCst)).collect();
         let veg_draws = witness.draws.load(std::sync::atomic::Ordering::SeqCst);
         witness.draws_readback.store(false, std::sync::atomic::Ordering::SeqCst);
-        out.push(json!({ "bench-planet": "passes", "pose": name, "vegSlotInstances": veg_slot_instances, "vegSlotTriangles": veg_slot_triangles, "vegDraws": veg_draws, "cameraPosition": camera, "settleFrames": settle_frames, "settledAfterFrames": first_patch_frame, "waitingOnClimateAtSettleEnd": waiting_on_climate_at_settle_end, "climateBaking": climate_baking, "poolThreads": pool_threads, "settledAtEnd": settled_at_end, "drawn": drawn, "mainOpaqueMedianMs": main_median, "livePatches": live_patches, "forestChunks": forest_chunks, "windows": window_values }));
+        out.push(json!({ "bench-planet": "passes", "pose": name, "vegSlotInstances": veg_slot_instances, "vegSlotTriangles": veg_slot_triangles, "vegDraws": veg_draws, "cameraPosition": camera, "settleFrames": settle_frames, "settledAfterFrames": first_patch_frame, "waitingOnClimateAtSettleEnd": waiting_on_climate_at_settle_end, "climateBaking": climate_baking, "poolThreads": pool_threads, "settledAtEnd": settled_at_end, "drawn": drawn, "mainOpaqueMedianMs": main_median, "livePatches": live_patches, "meshPatches": mesh_patches, "atlasRows": atlas_rows, "forestChunks": forest_chunks, "windows": window_values }));
     }
     out
 }
