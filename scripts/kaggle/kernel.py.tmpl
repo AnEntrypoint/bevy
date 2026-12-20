@@ -1,4 +1,4 @@
-import glob, json, os, shutil, subprocess, time
+import datetime, glob, json, os, shutil, subprocess, time
 
 ARMS = dict(json.loads('__ARMS__'))
 BASE = list(ARMS.values())[0] if ARMS else None
@@ -250,26 +250,53 @@ def digest(report):
 GPU_FIELDS = "clocks.sm,clocks.mem,temperature.gpu,power.draw,clocks_throttle_reasons.active"
 
 
+def lock_clocks(results):
+    if shutil.which("nvidia-smi") is None:
+        return
+    attempts = {}
+    for name, command in (("persistence", "nvidia-smi -i 0 -pm 1"), ("maxSm", "nvidia-smi -i 0 --query-gpu=clocks.max.sm --format=csv,noheader,nounits")):
+        done = subprocess.run(command, shell=True, capture_output=True, text=True)
+        attempts[name] = {"exit": done.returncode, "out": (done.stdout + done.stderr).strip()[-300:]}
+    top = attempts["maxSm"]["out"].strip().splitlines()[-1].strip() if attempts["maxSm"]["exit"] == 0 else "1590"
+    done = subprocess.run("nvidia-smi -i 0 -lgc %s,%s" % (top, top), shell=True, capture_output=True, text=True)
+    attempts["lockSm"] = {"exit": done.returncode, "out": (done.stdout + done.stderr).strip()[-300:], "mhz": top}
+    results["clockLock"] = attempts
+    log("clock lock %s" % json.dumps(attempts))
+
+
 def gpu_sampler():
     if shutil.which("nvidia-smi") is None:
         return None
-    return subprocess.Popen(["nvidia-smi", "--query-gpu=" + GPU_FIELDS, "--format=csv,noheader,nounits", "-i", "0", "-lms", "2000"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return subprocess.Popen(["nvidia-smi", "--query-gpu=timestamp," + GPU_FIELDS, "--format=csv,noheader,nounits", "-i", "0", "-lms", "200"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
 
 
-def gpu_samples(sampler):
+def stamp_ms(text):
+    try:
+        return int(datetime.datetime.strptime(text.strip(), "%Y/%m/%d %H:%M:%S.%f").replace(tzinfo=datetime.timezone.utc).timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def gpu_samples(sampler, arm=None, repeat=None):
     if sampler is None:
         return None
     sampler.terminate()
     out, _ = sampler.communicate(timeout=30)
     rows = []
+    stamped = []
     for line in out.splitlines():
         parts = [part.strip() for part in line.split(",")]
-        if len(parts) != 5:
+        if len(parts) != 6:
             continue
         try:
-            rows.append((float(parts[0]), float(parts[1]), float(parts[2]), float(parts[3]), parts[4]))
+            row = (float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4]), parts[5])
         except ValueError:
             continue
+        rows.append(row)
+        stamped.append([stamp_ms(parts[0]), row[0], row[1], row[4]])
+    if stamped:
+        with open(os.path.join(OUT, "gpu-clocks.jsonl"), "a") as handle:
+            handle.write(json.dumps({"arm": arm, "repeat": repeat, "samples": stamped}) + "\n")
     if not rows:
         return None
     column = lambda index: sorted(row[index] for row in rows)
@@ -295,7 +322,7 @@ def bench(arm, repeat):
         entry["stderrTail"] = done.stderr[-1200:]
     except subprocess.TimeoutExpired:
         entry["error"] = "timeout after %d s" % RUN_LIMIT_S
-    entry["gpuState"] = gpu_samples(sampler)
+    entry["gpuState"] = gpu_samples(sampler, arm, repeat)
     entry["wallS"] = round(time.time() - began, 1)
     return entry
 
@@ -379,6 +406,8 @@ def main():
     results = {"startedAtEpochS": STARTED, "base": BASE, "new": NEW, "repeats": REPEATS, "cpuModel": cpu, "nproc": os.cpu_count(), "commits": {}, "builds": {}, "runs": [], "order": [], "lengths": [new for _, new in LENGTHS], "benchArgs": BENCH_ARGS}
     try:
         setup(results)
+        if results.get("device") == "nvidia":
+            lock_clocks(results)
         log("setup done: %s" % json.dumps({key: results.get(key) for key in ("rustc", "vulkan", "gpu", "device", "gpuRefusal", "nvidiaVulkan", "commits")}))
         if TESTS:
             run_tests(results)

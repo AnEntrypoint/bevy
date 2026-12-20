@@ -762,6 +762,8 @@ fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_j
         witness.draws_readback.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut window_values = Vec::new();
         let mut main_means = Vec::new();
+        let epoch_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64);
+        let window_start_ms = epoch_ms();
         for _ in 0..windows {
             let mut sums: std::collections::BTreeMap<String, (f64, usize)> = std::collections::BTreeMap::new();
             for _ in 0..frames {
@@ -778,6 +780,7 @@ fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_j
             let passes: serde_json::Map<String, Value> = sums.into_iter().map(|(path, (total, n))| (path, json!(total / n as f64))).collect();
             window_values.push(json!({ "passes": passes }));
         }
+        let window_end_ms = epoch_ms();
         main_means.sort_by(|a, b| a.total_cmp(b));
         let main_median = main_means.get(main_means.len() / 2).copied().unwrap_or(0.0);
         let mesh_patches = bench.app.world_mut().query_filtered::<(), (bevy::prelude::With<crate::planet_lod::stream::PatchKey>, bevy::prelude::With<bevy::prelude::Mesh3d>)>().iter(bench.app.world()).count();
@@ -799,7 +802,7 @@ fn passes_windows(windows: usize, frames: usize, only: &[String]) -> Vec<serde_j
         let veg_slot_triangles: Vec<u64> = witness.slot_triangles.iter().map(|value| value.load(std::sync::atomic::Ordering::SeqCst)).collect();
         let veg_draws = witness.draws.load(std::sync::atomic::Ordering::SeqCst);
         witness.draws_readback.store(false, std::sync::atomic::Ordering::SeqCst);
-        out.push(json!({ "bench-planet": "passes", "pose": name, "vegSlotInstances": veg_slot_instances, "vegSlotTriangles": veg_slot_triangles, "vegDraws": veg_draws, "cameraPosition": camera, "settleFrames": settle_frames, "settledAfterFrames": first_patch_frame, "waitingOnClimateAtSettleEnd": waiting_on_climate_at_settle_end, "climateBaking": climate_baking, "poolThreads": pool_threads, "settledAtEnd": settled_at_end, "drawn": drawn, "mainOpaqueMedianMs": main_median, "livePatches": live_patches, "meshPatches": mesh_patches, "atlasRows": atlas_rows, "forestChunks": forest_chunks, "windows": window_values }));
+        out.push(json!({ "bench-planet": "passes", "pose": name, "vegSlotInstances": veg_slot_instances, "vegSlotTriangles": veg_slot_triangles, "vegDraws": veg_draws, "cameraPosition": camera, "settleFrames": settle_frames, "settledAfterFrames": first_patch_frame, "waitingOnClimateAtSettleEnd": waiting_on_climate_at_settle_end, "climateBaking": climate_baking, "poolThreads": pool_threads, "settledAtEnd": settled_at_end, "drawn": drawn, "mainOpaqueMedianMs": main_median, "livePatches": live_patches, "meshPatches": mesh_patches, "atlasRows": atlas_rows, "forestChunks": forest_chunks, "windowStartMs": window_start_ms, "windowEndMs": window_end_ms, "windows": window_values }));
     }
     out
 }
