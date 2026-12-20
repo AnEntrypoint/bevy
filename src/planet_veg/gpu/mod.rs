@@ -4,7 +4,7 @@ pub mod draw;
 pub mod reach;
 pub mod store;
 
-use bevy::core_pipeline::core_3d::main_opaque_pass_3d;
+use bevy::core_pipeline::core_3d::{OpaquePassAppends, main_opaque_pass_3d};
 use bevy::core_pipeline::schedule::{Core3d, camera_driver};
 use bevy::pbr::main_transmissive_pass_3d;
 use bevy::prelude::*;
@@ -62,7 +62,9 @@ impl Plugin for VegGpuPlugin {
             .add_systems(Render, prepare_cull.in_set(RenderSystems::PrepareResources))
             .add_systems(Render, prepare_draws.in_set(RenderSystems::PrepareBindGroups))
             .add_systems(RenderGraph, run_cull.before(camera_driver))
-            .add_systems(Core3d, render_vegetation.after(main_opaque_pass_3d).before(main_transmissive_pass_3d));
+            .add_systems(Core3d, render_vegetation.run_if(draw::drawn_in_own_pass).after(main_opaque_pass_3d).before(main_transmissive_pass_3d))
+            .init_resource::<OpaquePassAppends>();
+        render_app.world_mut().resource_mut::<OpaquePassAppends>().add(0, draw::append_vegetation);
     }
 }
 

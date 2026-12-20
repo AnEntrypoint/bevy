@@ -4,6 +4,7 @@ use super::reach::VegReach;
 use super::store::VegFrame;
 use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
+use bevy::render::render_phase::TrackedRenderPass;
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, Mesh, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::prelude::*;
@@ -395,9 +396,32 @@ pub fn render_vegetation(
     if let Some(viewport) = Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution_override) {
         pass.set_camera_viewport(&viewport);
     }
+    draw_vegetation(&mut pass, draws, &cache, &allocator, &gpu, &bindings, &config, &witness, frame.as_deref(), &reach);
+}
+
+pub static MERGE_INTO_OPAQUE_PASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(target_arch = "wasm32"));
+
+pub fn drawn_in_own_pass() -> bool {
+    !MERGE_INTO_OPAQUE_PASS.load(Ordering::Relaxed)
+}
+
+pub fn append_vegetation<'w>(world: &'w World, view: Entity, pass: &mut TrackedRenderPass<'w>) {
+    if drawn_in_own_pass() {
+        return;
+    }
+    let Some(draws) = world.get::<VegViewDraws>(view) else { return };
+    let (Some(gpu), Some(bindings)) = (world.get_resource::<VegGpu>(), world.get_resource::<VegDrawBindings>()) else { return };
+    if draws.0.is_empty() {
+        return;
+    }
+    draw_vegetation(pass, draws, world.resource::<PipelineCache>(), world.resource::<MeshAllocator>(), gpu, bindings, world.resource::<VegGpuConfig>(), world.resource::<VegWitness>(), world.get_resource::<VegFrame>(), world.resource::<VegReach>());
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_vegetation<'w>(pass: &mut TrackedRenderPass<'w>, draws: &'w VegViewDraws, cache: &'w PipelineCache, allocator: &'w MeshAllocator, gpu: &'w VegGpu, bindings: &'w VegDrawBindings, config: &VegGpuConfig, witness: &VegWitness, frame: Option<&VegFrame>, reach: &VegReach) {
     let mut issued = 0;
     let mut issued_slots: Vec<(usize, u32)> = Vec::new();
-    let occupied = |kind: VegKind| frame.as_deref().map_or(&[][..], |frame| frame.occupied[kind.index()].as_slice());
+    let occupied = |kind: VegKind| frame.map_or(&[][..], |frame| frame.occupied[kind.index()].as_slice());
     let kinds = VEG_KIND_MASK.load(std::sync::atomic::Ordering::Relaxed);
     for draw in draws.0.iter() {
         if kinds & (1 << draw.kind.index()) == 0 || !config.slot_may_draw(draw.kind, draw.slot, gpu.instance_counts[draw.kind.index()], occupied(draw.kind)) || !reach.may_draw(draw.kind, draw.slot) {

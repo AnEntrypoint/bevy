@@ -2,7 +2,9 @@ use super::atmosphere::ATMOSPHERE;
 use super::lut::{AtmosphereLuts, sampling_source};
 use bevy::asset::uuid_handle;
 use bevy::camera::{MainPassResolutionOverride, Viewport};
-use bevy::core_pipeline::core_3d::{CORE_3D_DEPTH_FORMAT, main_opaque_pass_3d};
+use bevy::core_pipeline::core_3d::{CORE_3D_DEPTH_FORMAT, OpaquePassAppends, main_opaque_pass_3d};
+use bevy::render::render_phase::TrackedRenderPass;
+use bevy::render::render_resource::RenderPipeline;
 use bevy::core_pipeline::schedule::Core3d;
 use bevy::pbr::main_transmissive_pass_3d;
 use bevy::prelude::*;
@@ -288,9 +290,22 @@ fn render_sky(
     if let Some(viewport) = Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution_override) {
         pass.set_camera_viewport(&viewport);
     }
+    draw_sky(&mut pass, pipeline, bind_group);
+}
+
+fn draw_sky<'w>(pass: &mut TrackedRenderPass<'w>, pipeline: &'w RenderPipeline, bind_group: &'w SkyBindGroup) {
     pass.set_render_pipeline(pipeline);
     pass.set_bind_group(0, &bind_group.0, &[]);
     pass.draw(0..3, 0..1);
+}
+
+fn append_sky<'w>(world: &'w World, view: Entity, pass: &mut TrackedRenderPass<'w>) {
+    if crate::planet_veg::gpu::draw::drawn_in_own_pass() {
+        return;
+    }
+    let (Some(pipeline_id), Some(bind_group)) = (world.get::<SkyPipelineId>(view), world.get::<SkyBindGroup>(view)) else { return };
+    let Some(pipeline) = world.resource::<PipelineCache>().get_render_pipeline(pipeline_id.0) else { return };
+    draw_sky(pass, pipeline, bind_group);
 }
 
 pub struct PlanetSkyPlugin;
@@ -313,7 +328,9 @@ impl Plugin for PlanetSkyPlugin {
             .init_gpu_resource::<SpecializedRenderPipelines<SkyPipeline>>()
             .add_systems(RenderStartup, init_sky_pipeline)
             .add_systems(Render, prepare_sky.in_set(RenderSystems::PrepareBindGroups))
-            .add_systems(Core3d, render_sky.after(main_opaque_pass_3d).before(main_transmissive_pass_3d));
+            .add_systems(Core3d, render_sky.run_if(crate::planet_veg::gpu::draw::drawn_in_own_pass).after(main_opaque_pass_3d).before(main_transmissive_pass_3d))
+            .init_resource::<OpaquePassAppends>();
+        render_app.world_mut().resource_mut::<OpaquePassAppends>().add(1, append_sky);
     }
 }
 

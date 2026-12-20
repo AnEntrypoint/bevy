@@ -10,13 +10,25 @@ use bevy_log::info_span;
 use bevy_render::{
     camera::ExtractedCamera,
     diagnostic::RecordDiagnostics,
-    render_phase::ViewBinnedRenderPhases,
+    render_phase::{TrackedRenderPass, ViewBinnedRenderPhases},
     render_resource::{PipelineCache, RenderPassDescriptor, StoreOp},
     renderer::{RenderContext, ViewQuery},
     view::{ExtractedView, ViewDepthStencilTexture, ViewTarget, ViewUniformOffset},
 };
 
 use super::AlphaMask3d;
+
+pub type OpaquePassAppend = for<'w, 'p> fn(&'w World, Entity, &'p mut TrackedRenderPass<'w>);
+
+#[derive(Resource, Default)]
+pub struct OpaquePassAppends(Vec<(u8, OpaquePassAppend)>);
+
+impl OpaquePassAppends {
+    pub fn add(&mut self, order: u8, append: OpaquePassAppend) {
+        self.0.push((order, append));
+        self.0.sort_by_key(|(order, _)| *order);
+    }
+}
 
 pub fn main_opaque_pass_3d(
     world: &World,
@@ -107,6 +119,12 @@ pub fn main_opaque_pass_3d(
             &[view_uniform_offset.offset, skybox_bind_group.1],
         );
         render_pass.draw(0..3, 0..1);
+    }
+
+    if let Some(appends) = world.get_resource::<OpaquePassAppends>() {
+        for (_, append) in &appends.0 {
+            append(world, view_entity, &mut render_pass);
+        }
     }
 
     pass_span.end(&mut render_pass);

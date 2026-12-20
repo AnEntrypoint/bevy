@@ -414,6 +414,9 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     if query_value("layerpieces").as_deref() == Some("0") {
         app.world_mut().remove_resource::<crate::planet_material::terrain::PieceUploads>();
     }
+    if query_value("passmerge").as_deref() == Some("0") {
+        crate::planet_veg::gpu::draw::MERGE_INTO_OPAQUE_PASS.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
     if query_value("colliderworkers").as_deref() == Some("0") {
         crate::planet_lod::offload::COLLIDER_OFFLOAD.store(false, std::sync::atomic::Ordering::Relaxed);
     }
