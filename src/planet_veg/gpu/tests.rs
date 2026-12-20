@@ -1,8 +1,8 @@
 use super::buffers::{EncodedRecords, GrassRecord, RockRecord, TreeRecord, VegBounds, VegGpuConfig, VegKind, tint_rgb8};
-use super::cull::{CullView, TreeCullSettings, VegCullSettings};
+use super::cull::{CullView, TreeCullSettings, VegCullSettings, encode_order};
 use super::reach::{reach_slots, tree_tier_bands};
 use super::twin::{cull_grass, cull_rocks, cull_trees, keep_probability, sphere_in_frustum, TwinBlade, TwinRock, TwinTree};
-use super::store::{CHUNK_RECORD_BYTES, ChunkTable, RangeAllocator, UploadError, UploadQueue, UploadWrite, VegFrame, VegStore, publish_frame};
+use super::store::{CHUNK_RECORD_BYTES, ChunkTable, OrderChunk, RangeAllocator, UploadError, UploadQueue, UploadWrite, VegFrame, VegStore, publish_frame};
 use bevy::prelude::{App, Update};
 use crate::planet_lod::origin::FloatingOrigin;
 use bevy::camera::CameraProjection;
@@ -655,4 +655,57 @@ fn veg_cull_stats_compile_only_into_the_stats_variant() {
     assert!(!plain.contains("&stats."), "the plain cull still counts stats");
     assert!(stats.matches("&stats.").count() >= 10);
     assert!(stats.lines().count() > plain.lines().count());
+}
+
+fn order_words(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks_exact(4).map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap())).collect()
+}
+
+fn ordered_record(words: &[u32], j: u32) -> u32 {
+    let entry = |index: u32| (words[index as usize * 2], words[index as usize * 2 + 1]);
+    let (mut lo, mut hi) = (1, entry(0).0);
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if entry(mid).1 > j {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    let start = if lo > 1 { entry(lo - 1).1 } else { 0 };
+    entry(lo).0 + (j - start)
+}
+
+#[test]
+fn the_chunk_order_lists_the_nearest_chunks_first_with_running_record_ends() {
+    let chunks = [
+        OrderChunk { centre: Vec3::new(50.0, 0.0, 0.0), first: 0, count: 10, slot: 0 },
+        OrderChunk { centre: Vec3::new(5.0, 0.0, 0.0), first: 40, count: 3, slot: 7 },
+        OrderChunk { centre: Vec3::new(-20.0, 0.0, 0.0), first: 10, count: 30, slot: 2 },
+    ];
+    let (bytes, total) = encode_order(&chunks, Vec3::ZERO, None);
+    assert_eq!(total, 43);
+    assert_eq!(order_words(&bytes), [3, 43, 40, 3, 10, 33, 0, 43]);
+    let (bytes, total) = encode_order(&chunks, Vec3::ZERO, Some(8));
+    let words = order_words(&bytes);
+    assert_eq!((total, words[0]), (0, 8));
+    assert_eq!(words[2..].chunks(2).map(|pair| pair[0]).collect::<Vec<_>>(), [7, 2, 0, 1, 3, 4, 5, 6]);
+    let (bytes, total) = encode_order(&[], Vec3::ZERO, None);
+    assert_eq!((order_words(&bytes), total), (vec![0, 0], 0));
+}
+
+#[test]
+fn the_ordered_lookup_reaches_every_listed_record_once_nearest_chunk_first() {
+    let chunks: Vec<OrderChunk> = (0..40u32)
+        .map(|index| OrderChunk { centre: Vec3::new(((index * 37) % 41) as f32 * 3.0 - 60.0, 0.0, (index % 7) as f32), first: index * 100 + (index % 5), count: 1 + (index * 13) % 29, slot: index as u16 })
+        .collect();
+    let eye = Vec3::new(4.0, 1.0, -2.0);
+    let (bytes, total) = encode_order(&chunks, eye, None);
+    let words = order_words(&bytes);
+    let records: Vec<u32> = (0..total).map(|j| ordered_record(&words, j)).collect();
+    let expected: std::collections::BTreeSet<u32> = chunks.iter().flat_map(|chunk| chunk.first..chunk.first + chunk.count).collect();
+    assert_eq!(records.len(), expected.len());
+    assert_eq!(records.iter().copied().collect::<std::collections::BTreeSet<_>>(), expected);
+    let distance_of = |record: u32| chunks.iter().find(|chunk| (chunk.first..chunk.first + chunk.count).contains(&record)).map(|chunk| chunk.centre.distance(eye)).unwrap();
+    assert!(records.windows(2).all(|pair| distance_of(pair[0]) <= distance_of(pair[1])));
 }

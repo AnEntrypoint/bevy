@@ -360,6 +360,8 @@ fn veg_cull_parity() {
         rig.witness.readback.store(index % 3 != 1, std::sync::atomic::Ordering::SeqCst);
         rig.dispatched_step(eye, direction);
         let twin = twin_step(&rig, &scene, previous.as_ref());
+        let ordered = rig.render_world().resource::<super::buffers::VegGpu>().ordered_totals;
+        assert!(ordered[0] > 0 && ordered[1] > 0, "frame {index}: the ordered cull did not run: {ordered:?}");
         assert_gpu_matches(&rig, &scene, &twin, &format!("frame {index}"));
         assert_reach_covers(&rig, &twin, &format!("frame {index}"));
         assert_eq!(twin.stats.overflow, 0);

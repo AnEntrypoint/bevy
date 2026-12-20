@@ -119,6 +119,10 @@ impl ChunkTable {
         }
     }
 
+    pub fn is_published(&self, slot: usize) -> bool {
+        self.live[slot] && self.published[slot]
+    }
+
     pub fn placement(&self, slot: usize, origin: &FloatingOrigin) -> Option<(Vec3, Quat)> {
         self.live[slot].then(|| (origin.to_local(self.anchors[slot]), self.rotations[slot]))
     }
@@ -344,6 +348,14 @@ impl ChunkReach {
 
 pub type KindReach = Arc<Vec<Option<Arc<ChunkReach>>>>;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OrderChunk {
+    pub centre: Vec3,
+    pub first: u32,
+    pub count: u32,
+    pub slot: u16,
+}
+
 struct KindStore {
     table: ChunkTable,
     allocator: RangeAllocator,
@@ -357,6 +369,7 @@ struct KindStore {
     occupied: Vec<u32>,
     occupancy_dirty: bool,
     full_table: bool,
+    order: Arc<Vec<OrderChunk>>,
 }
 
 impl KindStore {
@@ -375,7 +388,21 @@ impl KindStore {
             occupied: vec![0; config.class_count(kind)],
             occupancy_dirty: true,
             full_table: true,
+            order: Arc::new(Vec::new()),
         }
+    }
+
+    fn order_chunks(&self, origin: &FloatingOrigin) -> Vec<OrderChunk> {
+        (0..self.table.slots())
+            .filter_map(|slot| {
+                let (first, count) = self.ranges[slot];
+                if count == 0 || !self.table.is_published(slot) {
+                    return None;
+                }
+                let centre = self.reach[slot].as_ref().map(|reach| reach.bound.centre).or_else(|| self.table.placement(slot, origin).map(|(chunk_origin, _)| chunk_origin))?;
+                Some(OrderChunk { centre, first, count, slot: slot as u16 })
+            })
+            .collect()
     }
 
     fn place(&self, slot: usize, origin: &FloatingOrigin) -> Option<Arc<ChunkReach>> {
@@ -447,6 +474,7 @@ pub struct VegFrame {
     pub instance_counts: [u32; 3],
     pub occupied: [Arc<Vec<u32>>; 3],
     pub extents: Option<[KindReach; 3]>,
+    pub order: Option<[Arc<Vec<OrderChunk>>; 3]>,
 }
 
 impl VegStore {
@@ -568,7 +596,11 @@ impl VegStore {
         for kind in VegKind::ALL {
             let store = &mut self.kinds[kind.index()];
             (chunk_tables[kind.index()], range_tables[kind.index()]) = store.table_writes(origin, moved);
-            reach_changed |= store.refresh_reach(origin, moved);
+            let kind_reach_changed = store.refresh_reach(origin, moved);
+            reach_changed |= kind_reach_changed;
+            if kind_reach_changed || !chunk_tables[kind.index()].is_empty() {
+                store.order = Arc::new(store.order_chunks(origin));
+            }
             occupancy_changed |= std::mem::take(&mut store.occupancy_dirty);
         }
         let instance_counts = VegKind::ALL.map(|kind| self.kinds[kind.index()].allocator.used_end());
@@ -577,7 +609,7 @@ impl VegStore {
             return None;
         }
         self.published_counts = instance_counts;
-        Some(VegFrame { chunk_tables, range_tables, writes, instance_counts, occupied: self.occupied(), extents: Some(VegKind::ALL.map(|kind| self.kinds[kind.index()].reach.clone())) })
+        Some(VegFrame { chunk_tables, range_tables, writes, instance_counts, occupied: self.occupied(), extents: Some(VegKind::ALL.map(|kind| self.kinds[kind.index()].reach.clone())), order: Some(self.order()) })
     }
 
     #[cfg(test)]
@@ -586,8 +618,13 @@ impl VegStore {
             instance_counts: self.published_counts,
             occupied: self.occupied(),
             extents: Some(VegKind::ALL.map(|kind| self.kinds[kind.index()].reach.clone())),
+            order: Some(self.order()),
             ..Default::default()
         })
+    }
+
+    fn order(&self) -> [Arc<Vec<OrderChunk>>; 3] {
+        VegKind::ALL.map(|kind| self.kinds[kind.index()].order.clone())
     }
 }
 

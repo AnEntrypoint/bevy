@@ -1,4 +1,5 @@
 use super::buffers::{DRAW_ARGS_BYTES, GRASS_PARAMS_BYTES, Packer, ROCK_PARAMS_BYTES, STATS_BYTES, TREE_PARAMS_BYTES, VegBounds, VegGpu, VegGpuConfig, VegKind};
+use super::store::OrderChunk;
 use super::draw::VegCamera;
 use super::reach::{VegReach, reach_slots};
 use super::store::VegFrame;
@@ -46,8 +47,9 @@ const STAGING_IDLE: u8 = 0;
 const STAGING_COPIED: u8 = 1;
 const STAGING_MAPPING: u8 = 2;
 
-const TREE_ENTRIES: [&str; 3] = ["reset_tree_draws", "cull_trees", "finish_tree_draws"];
-const ROCK_ENTRIES: [&str; 3] = ["reset_rock_draws", "cull_rocks", "finish_rock_draws"];
+const TREE_ENTRIES: [&str; 4] = ["reset_tree_draws", "cull_trees_ordered", "cull_trees", "finish_tree_draws"];
+const ROCK_ENTRIES: [&str; 4] = ["reset_rock_draws", "cull_rocks_ordered", "cull_rocks", "finish_rock_draws"];
+pub const ORDER_RESORT_M: f32 = 8.0;
 const GRASS_ENTRIES: [&str; 4] = ["reset_grass_draws", "select_grass_chunks", "cull_grass", "finish_grass_draws"];
 const GRASS_INDIRECT_ENTRY: &str = "cull_grass";
 const GRASS_INDIRECT_GROUP: usize = 3;
@@ -118,6 +120,7 @@ pub struct VegCullSettings {
     pub rock: RockCullSettings,
     pub grass: GrassCullSettings,
     pub reach: bool,
+    pub order: bool,
 }
 
 impl Default for VegCullSettings {
@@ -127,6 +130,7 @@ impl Default for VegCullSettings {
             rock: RockCullSettings { ring_enter_m: 360.0, ring_drop_m: 424.0 },
             grass: GrassCullSettings { full_radius_m: 16.0, fade_m: 5.0, edge_cap_m: 80.0, near_m: 8.0, width_min: 2.268, width_span: 1.176, height_scale: 0.75 },
             reach: true,
+            order: true,
         }
     }
 }
@@ -338,7 +342,8 @@ fn layout_entry(binding: u32, kind: Binding) -> BindGroupLayoutEntry {
 
 pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCache>, config: Res<VegGpuConfig>) {
     let gpu = VegGpu::new(&device, &config);
-    let tree: [(u32, Binding, &Buffer); 9] = [
+    let tree: [(u32, Binding, &Buffer); 10] = [
+        (9, Binding::ReadOnly, &gpu.order[0]),
         (0, Binding::Uniform, &gpu.cull_params[0]),
         (1, Binding::ReadOnly, &gpu.instances[0]),
         (2, Binding::ReadOnly, &gpu.chunks[0]),
@@ -349,7 +354,8 @@ pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<P
         (7, Binding::ReadWrite, &gpu.visible[0]),
         (8, Binding::ReadWrite, &gpu.stats),
     ];
-    let rock: [(u32, Binding, &Buffer); 8] = [
+    let rock: [(u32, Binding, &Buffer); 9] = [
+        (16, Binding::ReadOnly, &gpu.order[1]),
         (2, Binding::ReadOnly, &gpu.chunks[1]),
         (8, Binding::ReadWrite, &gpu.stats),
         (10, Binding::Uniform, &gpu.cull_params[1]),
@@ -359,7 +365,7 @@ pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<P
         (14, Binding::ReadWrite, &gpu.draws[1]),
         (15, Binding::ReadWrite, &gpu.visible[1]),
     ];
-    let grass: [(u32, Binding, &Buffer); 9] = [
+    let grass: [(u32, Binding, &Buffer); 10] = [
         (2, Binding::ReadOnly, &gpu.chunks[2]),
         (8, Binding::ReadWrite, &gpu.stats),
         (20, Binding::Uniform, &gpu.cull_params[2]),
@@ -369,6 +375,7 @@ pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<P
         (24, Binding::ReadOnly, &gpu.ranges[2]),
         (25, Binding::ReadWrite, &gpu.grass_chunk_list),
         (26, Binding::ReadWrite, &gpu.grass_dispatch),
+        (27, Binding::ReadOnly, &gpu.order[2]),
     ];
     let specs: [&[(u32, Binding, &Buffer)]; 4] = [&tree, &rock, &grass, &grass[..8]];
     let layouts = specs.map(|spec| {
@@ -424,6 +431,29 @@ pub fn prepare_cull(
     let view = CullView::from_extracted(view);
     let extents = frame.as_deref().and_then(|frame| frame.extents.as_ref()).filter(|_| settings.reach);
     reach.slots = extents.map(|extents| reach_slots(&config, &settings, &view, bounds.as_deref().unwrap_or(&VegBounds::default()), extents));
+    let orders = frame.as_deref().and_then(|frame| frame.order.clone()).filter(|_| settings.order);
+    let gpu_state = &mut *gpu;
+    for kind in VegKind::ALL {
+        let index = kind.index();
+        let source = orders.as_ref().map(|orders| orders[index].clone());
+        let state = &mut gpu_state.order_state[index];
+        let same_source = match (&state.source, &source) {
+            (Some(previous), Some(next)) => Arc::ptr_eq(previous, next),
+            (None, None) => true,
+            _ => false,
+        };
+        if state.encoded && same_source && state.eye.distance(view.eye) < ORDER_RESORT_M {
+            continue;
+        }
+        let permutation = (kind == VegKind::Grass).then(|| config.chunk_slots[index] as usize);
+        let (bytes, total) = source.as_deref().map_or_else(|| (vec![0; 8], 0), |chunks| encode_order(chunks, view.eye, permutation));
+        (state.source, state.eye, state.encoded) = (source, view.eye, true);
+        if bytes != state.bytes {
+            queue.write_buffer(&gpu_state.order[index], 0, &bytes);
+            state.bytes = bytes;
+        }
+        gpu_state.ordered_totals[index] = total;
+    }
     let counts = gpu.instance_counts;
     queue.write_buffer(&gpu.cull_params[0], 0, &tree_params_bytes(&view, &settings.tree, &config, counts[0]));
     queue.write_buffer(&gpu.cull_params[1], 0, &rock_params_bytes(&view, &settings.rock, &config, counts[1]));
@@ -479,6 +509,38 @@ pub fn poll_stats(staging: Option<Res<StatsStaging>>, witness: Res<VegWitness>) 
     });
 }
 
+pub fn encode_order(chunks: &[OrderChunk], eye: Vec3, permutation: Option<usize>) -> (Vec<u8>, u32) {
+    let mut sorted: Vec<(f32, u16, u32, u32)> = chunks.iter().map(|chunk| (chunk.centre.distance_squared(eye), chunk.slot, chunk.first, chunk.count)).collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut bytes = Vec::with_capacity((sorted.len().max(permutation.unwrap_or(0)) + 1) * 8);
+    match permutation {
+        Some(slots) => {
+            let mut listed = vec![false; slots];
+            let mut order: Vec<u32> = Vec::with_capacity(slots);
+            for entry in sorted.iter().filter(|entry| usize::from(entry.1) < slots) {
+                listed[usize::from(entry.1)] = true;
+                order.push(u32::from(entry.1));
+            }
+            order.extend((0..slots as u32).filter(|slot| !listed[*slot as usize]));
+            Packer(&mut bytes).u32s(&[order.len() as u32, 0]);
+            order.iter().for_each(|slot| {
+                Packer(&mut bytes).u32s(&[*slot, 0]);
+            });
+            (bytes, 0)
+        }
+        None => {
+            let total: u32 = sorted.iter().map(|entry| entry.3).sum();
+            Packer(&mut bytes).u32s(&[sorted.len() as u32, total]);
+            let mut end = 0u32;
+            sorted.iter().for_each(|entry| {
+                end += entry.3;
+                Packer(&mut bytes).u32s(&[entry.2, end]);
+            });
+            (bytes, total)
+        }
+    }
+}
+
 fn groups_for(count: u32) -> u32 {
     count.div_ceil(WORKGROUP_SIZE)
 }
@@ -514,9 +576,16 @@ pub fn run_cull(mut ctx: RenderContext, gpu: Option<Res<VegGpu>>, pipelines: Opt
                     pass.dispatch_workgroups_indirect(&gpu.grass_dispatch, 0);
                     pass.set_bind_group(0, &pipelines.groups[kind.index()], &[]);
                 }
-            } else if instances > 0 {
-                pass.set_pipeline(steps[1]);
-                pass.dispatch_workgroups(instances, 1, 1);
+            } else {
+                let ordered = groups_for(gpu.ordered_totals[kind.index()]);
+                if ordered > 0 {
+                    pass.set_pipeline(steps[1]);
+                    pass.dispatch_workgroups(ordered, 1, 1);
+                }
+                if instances > 0 {
+                    pass.set_pipeline(steps[2]);
+                    pass.dispatch_workgroups(instances, 1, 1);
+                }
             }
             pass.set_pipeline(steps[steps.len() - 1]);
             pass.dispatch_workgroups(slots, 1, 1);

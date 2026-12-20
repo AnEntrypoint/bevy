@@ -9,6 +9,7 @@ const STATE_NO_MESH: u32 = 512u;
 const STATE_SHADOW: u32 = 1024u;
 const STATE_IN_RING: u32 = 2048u;
 const STATE_TIER_MASK: u32 = 3u;
+const STATE_HANDLED: u32 = 2147483648u;
 const FREE_GENERATION: u32 = 4294967295u;
 const GRASS_GROUPS_PER_CHUNK: u32 = 16u;
 const GRASS_LANES: u32 = 64u;
@@ -155,6 +156,7 @@ struct GrassCullParams {
 @group(0) @binding(6) var<storage, read_write> tree_draws: array<DrawArgs>;
 @group(0) @binding(7) var<storage, read_write> tree_visible: array<u32>;
 @group(0) @binding(8) var<storage, read_write> stats: CullStats;
+@group(0) @binding(9) var<storage, read> tree_order: array<vec2<u32>>;
 
 @group(0) @binding(10) var<uniform> rock_params: RockCullParams;
 @group(0) @binding(11) var<storage, read> rocks: array<RockInstance>;
@@ -162,6 +164,7 @@ struct GrassCullParams {
 @group(0) @binding(13) var<storage, read> rock_kind_bounds: array<vec4<f32>>;
 @group(0) @binding(14) var<storage, read_write> rock_draws: array<DrawArgs>;
 @group(0) @binding(15) var<storage, read_write> rock_visible: array<u32>;
+@group(0) @binding(16) var<storage, read> rock_order: array<vec2<u32>>;
 
 @group(0) @binding(20) var<uniform> grass_params: GrassCullParams;
 @group(0) @binding(21) var<storage, read> blades: array<GrassInstance>;
@@ -170,6 +173,7 @@ struct GrassCullParams {
 @group(0) @binding(24) var<storage, read> grass_ranges: array<ChunkRange>;
 @group(0) @binding(25) var<storage, read_write> grass_chunk_list: array<u32>;
 @group(0) @binding(26) var<storage, read_write> grass_dispatch: DispatchArgs;
+@group(0) @binding(27) var<storage, read> grass_order: array<vec2<u32>>;
 
 var<workgroup> grass_lane_counts: array<atomic<u32>, 2>;
 var<workgroup> grass_lane_base: array<u32, 2>;
@@ -290,16 +294,56 @@ fn reset_tree_draws(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
+fn tree_order_record(j: u32) -> u32 {
+    let header = tree_order[0];
+    var lo = 1u;
+    var hi = header.x;
+    loop {
+        if (lo >= hi) {
+            break;
+        }
+        let mid = (lo + hi) / 2u;
+        if (tree_order[mid].y > j) {
+            hi = mid;
+        } else {
+            lo = mid + 1u;
+        }
+    }
+    let start = select(0u, tree_order[lo - 1u].y, lo > 1u);
+    return tree_order[lo].x + (j - start);
+}
+
+@compute @workgroup_size(64)
+fn cull_trees_ordered(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= tree_order[0].y) {
+        return;
+    }
+    let i = tree_order_record(id.x);
+    if (i >= tree_params.instance_count) {
+        return;
+    }
+    cull_tree(i, STATE_HANDLED);
+}
+
 @compute @workgroup_size(64)
 fn cull_trees(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if (i >= tree_params.instance_count) {
         return;
     }
+    let handled = tree_state[i];
+    if ((handled & STATE_HANDLED) != 0u) {
+        tree_state[i] = handled & ~STATE_HANDLED;
+        return;
+    }
+    cull_tree(i, 0u);
+}
+
+fn cull_tree(i: u32, mark: u32) {
     let tree = trees[i];
     let chunk = chunks[tree.chunk & CHUNK_SLOT_MASK];
     if (chunk.generation != (tree.chunk >> CHUNK_GENERATION_SHIFT)) {
-        tree_state[i] = 0u;
+        tree_state[i] = mark;
         return;
     }
     let base = chunk.origin + quat_rotate(chunk.rotation, tree.local_position);
@@ -310,11 +354,11 @@ fn cull_trees(@builtin(global_invocation_id) id: vec3<u32>) {
     let was_in_ring = (flags & STATE_IN_RING) != 0u;
     let in_ring = distance <= tree_params.ring_enter_m || (was_in_ring && distance <= tree_params.ring_drop_m);
     if (!in_ring) {
-        tree_state[i] = 0u;
+        tree_state[i] = mark;
         return;
     }
     if (distance > tree_params.falloff_near_m && tree_coin(tree.trunk_id) >= keep_probability(distance)) {
-        tree_state[i] = 0u;
+        tree_state[i] = mark;
 #ifdef VEG_STATS
         atomicAdd(&stats.tree_thinned, 1u);
 #endif
@@ -343,7 +387,7 @@ fn cull_trees(@builtin(global_invocation_id) id: vec3<u32>) {
     if (shadow_wanted) {
         next_flags = next_flags | STATE_SHADOW;
     }
-    tree_state[i] = next_flags;
+    tree_state[i] = next_flags | mark;
 
     let species = tree.species_and_shape & 255u;
     let shape = (tree.species_and_shape >> 8u) & 255u;
@@ -395,16 +439,56 @@ fn reset_rock_draws(@builtin(global_invocation_id) id: vec3<u32>) {
     }
 }
 
+fn rock_order_record(j: u32) -> u32 {
+    let header = rock_order[0];
+    var lo = 1u;
+    var hi = header.x;
+    loop {
+        if (lo >= hi) {
+            break;
+        }
+        let mid = (lo + hi) / 2u;
+        if (rock_order[mid].y > j) {
+            hi = mid;
+        } else {
+            lo = mid + 1u;
+        }
+    }
+    let start = select(0u, rock_order[lo - 1u].y, lo > 1u);
+    return rock_order[lo].x + (j - start);
+}
+
+@compute @workgroup_size(64)
+fn cull_rocks_ordered(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= rock_order[0].y) {
+        return;
+    }
+    let i = rock_order_record(id.x);
+    if (i >= rock_params.instance_count) {
+        return;
+    }
+    cull_rock(i, STATE_HANDLED);
+}
+
 @compute @workgroup_size(64)
 fn cull_rocks(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x;
     if (i >= rock_params.instance_count) {
         return;
     }
+    let handled = rock_state[i];
+    if ((handled & STATE_HANDLED) != 0u) {
+        rock_state[i] = handled & ~STATE_HANDLED;
+        return;
+    }
+    cull_rock(i, 0u);
+}
+
+fn cull_rock(i: u32, mark: u32) {
     let rock = rocks[i];
     let chunk = chunks[rock.chunk & CHUNK_SLOT_MASK];
     if (chunk.generation != (rock.chunk >> CHUNK_GENERATION_SHIFT)) {
-        rock_state[i] = 0u;
+        rock_state[i] = mark;
         return;
     }
     let base = chunk.origin + quat_rotate(chunk.rotation, rock.local_position);
@@ -413,10 +497,10 @@ fn cull_rocks(@builtin(global_invocation_id) id: vec3<u32>) {
     let was_in_ring = (rock_state[i] & STATE_IN_RING) != 0u;
     let in_ring = distance <= rock_params.ring_enter_m || (was_in_ring && distance <= rock_params.ring_drop_m);
     if (!in_ring) {
-        rock_state[i] = 0u;
+        rock_state[i] = mark;
         return;
     }
-    rock_state[i] = STATE_IN_RING;
+    rock_state[i] = STATE_IN_RING | mark;
 
     let rotation = quat_mul(chunk.rotation, rock.rotation);
     let bounds = rock_kind_bounds[rock.kind];
@@ -460,10 +544,10 @@ fn reset_grass_draws(@builtin(global_invocation_id) id: vec3<u32>) {
 
 @compute @workgroup_size(64)
 fn select_grass_chunks(@builtin(global_invocation_id) id: vec3<u32>) {
-    let slot = id.x;
-    if (slot >= grass_params.chunk_slot_count) {
+    if (id.x >= grass_params.chunk_slot_count) {
         return;
     }
+    let slot = select(id.x, grass_order[1u + id.x].x, grass_order[0].x == grass_params.chunk_slot_count);
     let range = grass_ranges[slot];
     let chunk = chunks[slot];
     if (range.count == 0u || chunk.generation == FREE_GENERATION) {

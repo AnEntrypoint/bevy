@@ -384,10 +384,9 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     if query_value("freeze").as_deref() == Some("1") {
         app.insert_resource(crate::planet_veg::gpu::draw::FrozenAnimation);
     }
-    if query_value("vegreach").as_deref() == Some("0") {
-        if let Some(mut settings) = app.world_mut().get_resource_mut::<crate::planet_veg::gpu::cull::VegCullSettings>() {
-            settings.reach = false;
-        }
+    if let Some(mut settings) = app.world_mut().get_resource_mut::<crate::planet_veg::gpu::cull::VegCullSettings>() {
+        settings.reach &= query_value("vegreach").as_deref() != Some("0");
+        settings.order &= query_value("vegorder").as_deref() != Some("0");
     }
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterGlobe"));
 }

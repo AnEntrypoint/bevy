@@ -4,7 +4,8 @@ use bevy::render::extract_resource::ExtractResource;
 use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferInitDescriptor, BufferUsages};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 
-use super::store::VegFrame;
+use super::store::{OrderChunk, VegFrame};
+use std::sync::Arc;
 
 pub const TREE_SLOTS_PER_GEO: u32 = 4;
 #[cfg(test)]
@@ -441,6 +442,8 @@ impl ChunkRecord {
     }
 }
 
+pub const ORDER_ENTRY_BYTES: u64 = 8;
+
 #[derive(Resource)]
 pub struct VegGpu {
     pub instances: [Buffer; 3],
@@ -463,6 +466,17 @@ pub struct VegGpu {
     pub slot_uniforms: Buffer,
     pub instance_counts: [u32; 3],
     pub view_ready: bool,
+    pub order: [Buffer; 3],
+    pub ordered_totals: [u32; 3],
+    pub order_state: [OrderState; 3],
+}
+
+#[derive(Default)]
+pub struct OrderState {
+    pub source: Option<Arc<Vec<OrderChunk>>>,
+    pub eye: Vec3,
+    pub encoded: bool,
+    pub bytes: Vec<u8>,
 }
 
 fn storage(device: &RenderDevice, label: &str, bytes: u64, extra: BufferUsages) -> Buffer {
@@ -534,6 +548,9 @@ impl VegGpu {
             slot_uniforms,
             instance_counts: [0; 3],
             view_ready: false,
+            order: VegKind::ALL.map(|kind| storage(device, "veg_chunk_order", (u64::from(config.chunk_slots[kind.index()]) + 1) * ORDER_ENTRY_BYTES, BufferUsages::empty())),
+            ordered_totals: [0; 3],
+            order_state: Default::default(),
         }
     }
 }
