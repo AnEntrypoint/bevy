@@ -1,4 +1,4 @@
-use super::layers::{build_images_sliced, decode_layers_sliced};
+use super::layers::{LayerArrays, Layers, decode_layers_sliced, layer_arrays_sliced};
 #[cfg(test)]
 use super::layers::{build_images, decode_layers};
 use crate::planet_lod::origin::FloatingOrigin;
@@ -345,10 +345,28 @@ struct DecodedLayers {
 #[derive(Resource)]
 struct LayerDecode(Task<Result<DecodedLayers, Refusal>>);
 
+pub async fn decoded_layers() -> Result<Layers, Refusal> {
+    decode_layers_sliced(&crate::globe::texture_dir().unwrap_or_else(|| Path::new(TEXTURE_DIR).to_path_buf())).await
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn offloaded_arrays() -> Option<LayerArrays> {
+    crate::planet_lod::offload::terrain_layers().await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn offloaded_arrays() -> Option<LayerArrays> {
+    None
+}
+
 async fn decode_all() -> Result<DecodedLayers, Refusal> {
-    let layers = decode_layers_sliced(&crate::globe::texture_dir().unwrap_or_else(|| Path::new(TEXTURE_DIR).to_path_buf())).await?;
-    let (albedo, normals) = build_images_sliced(&layers).await;
-    Ok(DecodedLayers { albedo, normals, rock_mean: layers.rock_mean, mean_l: layers.mean_l })
+    let arrays = match offloaded_arrays().await {
+        Some(arrays) => arrays,
+        None => layer_arrays_sliced(&decoded_layers().await?).await,
+    };
+    let (rock_mean, mean_l) = (arrays.rock_mean, arrays.mean_l);
+    let (albedo, normals) = arrays.into_images();
+    Ok(DecodedLayers { albedo, normals, rock_mean, mean_l })
 }
 
 fn start_decode(mut commands: Commands) {

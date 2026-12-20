@@ -471,19 +471,20 @@ function startPumpWorkers(compiled) {
   if (!(wanted > 0) || typeof Worker === 'undefined') { markFailed(new Error('pump workers are off')); return; }
   const seedText = query.get('seed');
   const seed = seedText !== null && /^[0-9]+$/.test(seedText) ? Number(seedText) : undefined;
-  const dispatch = (message) => new Promise((resolve, reject) => {
+  const dispatch = (message, weight = 1) => new Promise((resolve, reject) => {
     const ready = pool.workers.filter((worker) => worker.ready);
     if (!ready.length) { reject(new Error('no pump worker is ready')); return; }
     const worker = ready.reduce((least, candidate) => (candidate.load < least.load ? candidate : least));
     const id = pool.nextId++;
-    worker.load += 1;
-    pool.pending.set(id, { resolve, reject, worker });
+    worker.load += weight;
+    pool.pending.set(id, { resolve, reject, worker, weight });
     worker.handle.postMessage({ ...message, id });
   });
   pool.buildPatch = (face, level, x, y) => dispatch({ type: 'patch', face, level, x, y });
   pool.placeChunk = (kind, keyHigh, keyLow) => dispatch({ type: 'chunk', kind, keyHigh, keyLow });
   pool.landHeights = (keys) => dispatch({ type: 'land', keys });
   pool.climateFace = (seed, face, res, maxLevel) => dispatch({ type: 'climateFace', seed, face, res, maxLevel });
+  pool.terrainLayers = () => dispatch({ type: 'layers' }, 1000);
   pool.setClimate = (res, bytes) => { for (const worker of pool.workers) worker.handle.postMessage({ type: 'climate', res, bytes }); };
   for (let index = 0; index < wanted; index++) {
     const entry = { ready: false, load: 0, handle: new Worker(new URL('./pump-worker.js', import.meta.url), { type: 'module' }) };
@@ -498,7 +499,7 @@ function startPumpWorkers(compiled) {
       const job = pool.pending.get(message.id);
       if (!job) return;
       pool.pending.delete(message.id);
-      job.worker.load -= 1;
+      job.worker.load -= job.weight;
       if (message.type === 'done') { pool.built += 1; job.resolve(message.bytes); } else job.reject(new Error(message.error));
     };
     entry.handle.onerror = (event) => { pool.failures.push(String(event.message || event)); };

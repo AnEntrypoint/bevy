@@ -46,6 +46,55 @@ pub struct Layers {
     pub mean_l: [f32; 4],
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerArrays {
+    pub albedo: Vec<u8>,
+    pub normals: Vec<u8>,
+    pub rock_mean: [f32; 3],
+    pub mean_l: [f32; 4],
+}
+
+const MEANS_BYTES: usize = 7 * 4;
+
+pub const fn array_bytes() -> usize {
+    let mut total = 0;
+    let mut level = 0;
+    while level < MIP_LEVELS as usize {
+        total += (SIZE >> level) * (SIZE >> level) * 4;
+        level += 1;
+    }
+    total * LAYER_COUNT
+}
+
+pub const LAYER_ARRAYS_BYTES: usize = 2 * array_bytes() + MEANS_BYTES;
+
+fn means_bytes(rock_mean: &[f32; 3], mean_l: &[f32; 4]) -> Vec<u8> {
+    rock_mean.iter().chain(mean_l.iter()).flat_map(|value| value.to_le_bytes()).collect()
+}
+
+impl LayerArrays {
+    pub fn from_parts(albedo: Vec<u8>, normals: Vec<u8>, means: &[u8]) -> Option<Self> {
+        if albedo.len() != array_bytes() || normals.len() != array_bytes() || means.len() != MEANS_BYTES {
+            return None;
+        }
+        let mean = |index: usize| f32::from_le_bytes(means[index * 4..index * 4 + 4].try_into().expect("a four-byte mean"));
+        Some(Self { albedo, normals, rock_mean: std::array::from_fn(|index| mean(index)), mean_l: std::array::from_fn(|index| mean(3 + index)) })
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != LAYER_ARRAYS_BYTES {
+            return None;
+        }
+        let (albedo, rest) = bytes.split_at(array_bytes());
+        let (normals, means) = rest.split_at(array_bytes());
+        Self::from_parts(albedo.to_vec(), normals.to_vec(), means)
+    }
+
+    pub fn into_images(self) -> (Image, Image) {
+        (array_image(self.albedo, TextureFormat::Rgba8UnormSrgb), array_image(self.normals, TextureFormat::Rgba8Unorm))
+    }
+}
+
 fn refuse(path: &Path, reason: impl std::fmt::Display) -> Refusal {
     Refusal {
         name: "planet_layers",
@@ -229,9 +278,8 @@ async fn next_mip(src: &[u8], size: usize, average_in_linear_light: bool, table:
     out
 }
 
-async fn array_image(packed: &[u8], format: TextureFormat, average_in_linear_light: bool) -> Image {
+async fn mip_chains(packed: &[u8], average_in_linear_light: bool, data: &mut Vec<u8>) {
     let table: [f32; 256] = std::array::from_fn(|v| srgb_to_linear(v as u8));
-    let mut data = Vec::new();
     for layer in packed.chunks_exact(LAYER_BYTES) {
         let mut level = layer.to_vec();
         data.extend_from_slice(&level);
@@ -241,6 +289,9 @@ async fn array_image(packed: &[u8], format: TextureFormat, average_in_linear_lig
             yield_slice().await;
         }
     }
+}
+
+fn array_image(data: Vec<u8>, format: TextureFormat) -> Image {
     let mut image = Image::new_uninit(
         Extent3d { width: SIZE as u32, height: SIZE as u32, depth_or_array_layers: LAYER_COUNT as u32 },
         TextureDimension::D2,
@@ -271,10 +322,25 @@ pub fn build_images(layers: &Layers) -> (Image, Image) {
     bevy::tasks::block_on(build_images_sliced(layers))
 }
 
+pub async fn layer_arrays_sliced(layers: &Layers) -> LayerArrays {
+    let mut albedo = Vec::with_capacity(array_bytes());
+    mip_chains(&layers.albedo, true, &mut albedo).await;
+    let mut normals = Vec::with_capacity(array_bytes());
+    mip_chains(&layers.normal, false, &mut normals).await;
+    LayerArrays { albedo, normals, rock_mean: layers.rock_mean, mean_l: layers.mean_l }
+}
+
+pub async fn layer_bytes_sliced(layers: &Layers) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(LAYER_ARRAYS_BYTES);
+    mip_chains(&layers.albedo, true, &mut bytes).await;
+    mip_chains(&layers.normal, false, &mut bytes).await;
+    bytes.extend_from_slice(&means_bytes(&layers.rock_mean, &layers.mean_l));
+    bytes
+}
+
+#[cfg(test)]
 pub async fn build_images_sliced(layers: &Layers) -> (Image, Image) {
-    let albedo = array_image(&layers.albedo, TextureFormat::Rgba8UnormSrgb, true).await;
-    let normals = array_image(&layers.normal, TextureFormat::Rgba8Unorm, false).await;
-    (albedo, normals)
+    layer_arrays_sliced(layers).await.into_images()
 }
 
 #[cfg(test)]
@@ -397,6 +463,21 @@ mod tests {
 
     fn level_bytes() -> usize {
         (0..MIP_LEVELS).map(|l| (SIZE >> l) * (SIZE >> l) * 4).sum()
+    }
+
+    #[test]
+    fn layer_arrays_cross_the_worker_boundary_unchanged() {
+        let layers = Layers { rock_mean: [0.25, 0.5, 0.75], mean_l: [0.1, 0.2, 0.3, 0.4], ..marked_layers() };
+        let arrays = bevy::tasks::block_on(layer_arrays_sliced(&layers));
+        let bytes = bevy::tasks::block_on(layer_bytes_sliced(&layers));
+        assert_eq!(arrays.albedo.len(), array_bytes());
+        assert_eq!(arrays.normals.len(), array_bytes());
+        assert_eq!(bytes.len(), LAYER_ARRAYS_BYTES);
+        assert_eq!(LayerArrays::from_bytes(&bytes), Some(arrays.clone()));
+        assert_eq!(LayerArrays::from_bytes(&bytes[1..]), None);
+        let (albedo, normals) = arrays.clone().into_images();
+        assert_eq!(albedo.data.as_deref(), Some(arrays.albedo.as_slice()));
+        assert_eq!(normals.data.as_deref(), Some(arrays.normals.as_slice()));
     }
 
     #[test]

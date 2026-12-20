@@ -126,6 +126,11 @@ pub fn worker_set_climate(res: u32, bytes: Vec<u8>) {
 }
 
 #[wasm_bindgen]
+pub fn worker_terrain_layers() -> Vec<u8> {
+    crate::planet_lod::offload::worker_terrain_layers()
+}
+
+#[wasm_bindgen]
 pub fn worker_climate_face(seed: i32, face: u32, res: u32, max_level: u32) -> Vec<u8> {
     crate::planet_lod::offload::worker_climate_face(seed, face, res, max_level)
 }

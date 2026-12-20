@@ -86,6 +86,33 @@ pub async fn bake_climate(seed: i32, res: usize, max_level: u32) -> Option<HpfFa
     Some(climate)
 }
 
+const COPY_SLICE_BYTES: u32 = 4 << 20;
+
+async fn copy_sliced(bytes: &js_sys::Uint8Array, start: u32, end: u32) -> Vec<u8> {
+    let mut copied = vec![0u8; (end - start) as usize];
+    let mut at = start;
+    while at < end {
+        let next = end.min(at + COPY_SLICE_BYTES);
+        bytes.subarray(at, next).copy_to(&mut copied[(at - start) as usize..(next - start) as usize]);
+        at = next;
+        super::yield_slice::yield_slice().await;
+    }
+    copied
+}
+
+pub async fn terrain_layers() -> Option<crate::planet_material::layers::LayerArrays> {
+    use crate::planet_material::layers::{LAYER_ARRAYS_BYTES, LayerArrays, array_bytes};
+    let pool = ready_pool().await?;
+    let bytes = js_sys::Uint8Array::new(&start_job(&pool, "terrainLayers", &js_sys::Array::new())?.await.ok()?);
+    if bytes.length() as usize != LAYER_ARRAYS_BYTES {
+        return None;
+    }
+    let half = array_bytes() as u32;
+    let albedo = copy_sliced(&bytes, 0, half).await;
+    let normals = copy_sliced(&bytes, half, 2 * half).await;
+    LayerArrays::from_parts(albedo, normals, &bytes.subarray(2 * half, bytes.length()).to_vec())
+}
+
 pub async fn build_patch(key: NodeKey) -> Option<PatchRow> {
     let args = js_sys::Array::of4(&JsValue::from(key.face), &JsValue::from(key.level), &JsValue::from(key.x), &JsValue::from(key.y));
     decode_patch(&run_job("buildPatch", &args).await?)
@@ -148,6 +175,14 @@ pub fn worker_set_climate(res: u32, bytes: Vec<u8>) {
 
 pub fn worker_climate_face(seed: i32, face: u32, res: u32, max_level: u32) -> Vec<u8> {
     face_to_bytes(&run_now(bake_face_sliced(i64::from(seed), face as usize, res as usize, max_level)))
+}
+
+pub fn worker_terrain_layers() -> Vec<u8> {
+    run_now(async {
+        let layers = crate::planet_material::terrain::decoded_layers().await.ok()?;
+        Some(crate::planet_material::layers::layer_bytes_sliced(&layers).await)
+    })
+    .unwrap_or_default()
 }
 
 pub fn worker_build_patch(face: u8, level: u8, x: u32, y: u32) -> Vec<u8> {

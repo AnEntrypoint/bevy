@@ -21,6 +21,8 @@ const state = await page.evaluate(() => ({
   bootError: document.getElementById('boot-error')?.textContent?.slice(0, 400),
   panic: window.__bevyPanic || null,
   pageWorkers: window.__pumpWorkers ? window.__pumpWorkers.ready : null,
+  workerJobs: window.__pumpWorkers ? window.__pumpWorkers.built : null,
+  bakes: (window.__startupBakes || []).map((bake) => JSON.stringify(bake).slice(0, 160)),
   canvas: (() => { const c = document.getElementById('bevy-canvas'); return c ? { w: c.width, h: c.height, cw: c.clientWidth, ch: c.clientHeight } : null; })(),
   attrs: (() => { const s = document.getElementById('app-status'); return s ? Object.keys(s.dataset).filter((k) => /atlas|draw|gpu|adapter|format|counts/i.test(k)).map((k) => k + '=' + String(s.dataset[k]).slice(0, 160)) : []; })(),
 }));
