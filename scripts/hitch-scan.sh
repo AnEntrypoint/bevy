@@ -43,7 +43,7 @@ run_gpu() {
     query=$(scenario_query "$scenario")
     query="$query${HITCH_EXTRA_QUERY:+${query:+&}$HITCH_EXTRA_QUERY}"
     url="http://127.0.0.1:$port/web/wasm/index.html${query:+?$query}"
-    timeout 300 node scripts/hitch-scan.cjs --gate="$gate" --url="$url" $(scenario_timing "$scenario") --names="$build/bevy-jayzee-wasm.names" --out="$out/$scenario-$gpu" ${HITCH_KEEP_PROFILE:+--keepProfile=1} > "$out/$scenario-$gpu.txt" 2>&1
+    timeout 300 node scripts/hitch-scan.cjs --gate="$gate" --url="$url" $(scenario_timing "$scenario") --names="$build/bevy-jayzee-wasm.names" --out="$out/$scenario-$gpu" ${HITCH_KEEP_PROFILE:+--keepProfile=1} ${HITCH_ALLOCATIONS:+--allocations=$HITCH_ALLOCATIONS} > "$out/$scenario-$gpu.txt" 2>&1
     echo "HITCH $gpu $scenario $(grep -o 'HITCH-SCAN.*' "$out/$scenario-$gpu.txt" | head -1)" >> "$out/summary.txt"
   done
 }

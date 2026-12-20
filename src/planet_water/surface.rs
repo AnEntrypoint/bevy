@@ -260,12 +260,16 @@ struct Source {
     radius: f64,
 }
 
+const WATER_REBUILD_FRAMES: u32 = 6;
+
 #[derive(Resource, Default)]
 struct WaterStreamer {
     generation: u64,
     live: Option<Handle<Mesh>>,
     heights: LandCache,
-    pending: Option<Task<(DVec3, Mesh, LandCache)>>,
+    built: std::sync::Arc<Vec<super::leaves::WaterInstance>>,
+    started_frame: u32,
+    pending: Option<Task<(DVec3, Option<(Mesh, std::sync::Arc<Vec<super::leaves::WaterInstance>>)>, LandCache)>>,
 }
 
 #[derive(Resource)]
@@ -303,11 +307,15 @@ fn poll_sea_mean(mut mean: ResMut<SeaMean>) {
     }
 }
 
-fn start_water(source: Res<Source>, mean: Res<SeaMean>, selection: Res<SelectedLeaves>, mut streamer: ResMut<WaterStreamer>) {
+fn start_water(source: Res<Source>, mean: Res<SeaMean>, selection: Res<SelectedLeaves>, frame: Res<bevy::diagnostic::FrameCount>, mut streamer: ResMut<WaterStreamer>) {
     crate::frame_clock::timed(5, || {
     if mean.value.is_none() || streamer.pending.is_some() || streamer.generation == selection.generation {
         return;
     }
+    if streamer.live.is_some() && frame.0.wrapping_sub(streamer.started_frame) < WATER_REBUILD_FRAMES {
+        return;
+    }
+    streamer.started_frame = frame.0;
     let (planet, radius, position) = (source.planet.clone(), source.radius, selection.camera);
     let keys: Vec<NodeKey> = if selection.staged {
         let sea_horizon = horizon_m(radius, position.length() - radius) + horizon_m(radius, WAVE_MARGIN_M);
@@ -316,6 +324,8 @@ fn start_water(source: Res<Source>, mean: Res<SeaMean>, selection: Res<SelectedL
         selection.keys.iter().copied().collect()
     };
     let mut heights = std::mem::take(&mut streamer.heights);
+    let built = streamer.built.clone();
+    let first = streamer.live.is_none();
     streamer.generation = selection.generation;
     streamer.pending = Some(AsyncComputeTaskPool::get().spawn(async move {
         note_build();
@@ -327,7 +337,10 @@ fn start_water(source: Res<Source>, mean: Res<SeaMean>, selection: Res<SelectedL
             }
         }
         let instances = water_instances_sliced(&keys, &mut heights, |dir| planet.height(dir.to_array(), radius)).await;
-        (position, water_mesh_asset(build_water_mesh(&instances, radius, position)), heights)
+        if !first && instances == *built {
+            return (position, None, heights);
+        }
+        (position, Some((water_mesh_asset(build_water_mesh(&instances, radius, position)), std::sync::Arc::new(instances))), heights)
     }));
 });
 }
@@ -341,9 +354,11 @@ fn finish_water(
 ) {
     crate::frame_clock::timed(6, || {
     let Some(task) = streamer.pending.as_mut() else { return };
-    let Some((origin, mesh, heights)) = check_ready(task) else { return };
+    let Some((origin, built, heights)) = check_ready(task) else { return };
     streamer.pending = None;
     streamer.heights = heights;
+    let Some((mesh, instances)) = built else { return };
+    streamer.built = instances;
     surface.origin = origin;
     match streamer.live.as_ref() {
         Some(live) => {

@@ -1,7 +1,10 @@
 use crate::planet_lod::quadtree::NodeKey;
 use crate::planet_lod::yield_slice::yield_slice;
 use bevy::math::DVec3;
+use bevy::platform::hash::FixedHasher;
 use std::collections::{HashMap, HashSet};
+
+type KeySet = HashSet<NodeKey, FixedHasher>;
 
 pub const WATER_GRID: usize = 4;
 pub const WATER_MAX_LEVEL: u8 = 11;
@@ -35,7 +38,7 @@ pub fn land_heights(key: NodeKey, land_height: &impl Fn(DVec3) -> f64) -> [f64; 
 }
 
 pub fn missing_keys(leaves: &[NodeKey], heights: &LandCache) -> Vec<NodeKey> {
-    let mut seen = HashSet::new();
+    let mut seen = KeySet::default();
     leaves.iter().map(|leaf| clamp_level(*leaf)).filter(|key| seen.insert(*key) && !heights.contains_key(key)).collect()
 }
 
@@ -44,7 +47,7 @@ fn instance(key: NodeKey, land: &[f64; LATTICE_POINTS]) -> Option<WaterInstance>
     (!dry).then(|| WaterInstance { key, land: land.map(|height| height as f32) })
 }
 
-pub type LandCache = HashMap<NodeKey, [f64; LATTICE_POINTS]>;
+pub type LandCache = HashMap<NodeKey, [f64; LATTICE_POINTS], FixedHasher>;
 
 #[cfg(test)]
 pub fn water_instances<'a>(leaves: impl IntoIterator<Item = &'a NodeKey>, land_height: impl Fn(DVec3) -> f64) -> Vec<WaterInstance> {
@@ -58,7 +61,7 @@ pub fn water_instances<'a>(leaves: impl IntoIterator<Item = &'a NodeKey>, land_h
 }
 
 pub async fn water_instances_sliced(leaves: &[NodeKey], heights: &mut LandCache, land_height: impl Fn(DVec3) -> f64) -> Vec<WaterInstance> {
-    let mut seen = HashSet::new();
+    let mut seen = KeySet::default();
     let mut instances = Vec::new();
     for &leaf in leaves {
         let key = clamp_level(leaf);
