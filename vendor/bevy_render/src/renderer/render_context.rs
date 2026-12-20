@@ -37,6 +37,31 @@ enum PendingCommandBuffer {
 
 wgpu_wrapper!(struct WgpuPendingCommandBuffersInner(PendingCommandBuffersInner));
 
+#[cfg(target_arch = "wasm32")]
+std::thread_local! {
+    static OPEN_ENCODER: core::cell::RefCell<Option<CommandEncoder>> = const { core::cell::RefCell::new(None) };
+}
+
+#[cfg(target_arch = "wasm32")]
+fn take_open_encoder() -> Option<CommandEncoder> {
+    OPEN_ENCODER.with_borrow_mut(Option::take)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn take_open_encoder() -> Option<CommandEncoder> {
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+fn encoder_is_open() -> bool {
+    OPEN_ENCODER.with_borrow(Option::is_some)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn encoder_is_open() -> bool {
+    false
+}
+
 /// A resource that holds command buffers and encoders that are pending submission to the render queue.
 #[derive(Resource)]
 pub struct PendingCommandBuffers(WgpuPendingCommandBuffersInner);
@@ -50,7 +75,18 @@ impl Default for PendingCommandBuffers {
 }
 
 impl PendingCommandBuffers {
+    fn close_open_encoder(&mut self) {
+        if let Some(encoder) = take_open_encoder() {
+            self.0.commands.push(PendingCommandBuffer::Encoder {
+                encoder,
+                #[cfg(feature = "trace")]
+                name: "shared encoder".into(),
+            });
+        }
+    }
+
     pub fn push(&mut self, buffers: impl IntoIterator<Item = CommandBuffer>) {
+        self.close_open_encoder();
         self.0
             .commands
             .extend(buffers.into_iter().map(PendingCommandBuffer::Buffer));
@@ -64,6 +100,7 @@ impl PendingCommandBuffers {
         #[cfg(not(feature = "trace"))]
         let _ = name;
 
+        self.close_open_encoder();
         self.0.commands.push(PendingCommandBuffer::Encoder {
             encoder,
             #[cfg(feature = "trace")]
@@ -75,6 +112,7 @@ impl PendingCommandBuffers {
         #[cfg(feature = "trace")]
         let _finish_command_buffers_span = info_span!("finish_command_buffers").entered();
 
+        self.close_open_encoder();
         let commands = self.0.commands.drain(..);
 
         #[cfg(target_arch = "wasm32")]
@@ -89,11 +127,11 @@ impl PendingCommandBuffers {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.commands.is_empty()
+        self.0.commands.is_empty() && !encoder_is_open()
     }
 
     pub fn len(&self) -> usize {
-        self.0.commands.len()
+        self.0.commands.len() + usize::from(encoder_is_open())
     }
 }
 
@@ -195,8 +233,9 @@ impl RenderContextState {
             .expect("RenderDevice must be set before accessing command_encoder");
 
         self.0.command_encoder.get_or_insert_with(|| {
-            render_device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
+            take_open_encoder().unwrap_or_else(|| {
+                render_device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
+            })
         })
     }
 }
@@ -269,10 +308,12 @@ impl<'w, 's> RenderContext<'w, 's> {
         self.ensure_device();
 
         let command_encoder = self.state.0.command_encoder.get_or_insert_with(|| {
-            self.render_device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some(self.system_name.as_str()),
-                })
+            take_open_encoder().unwrap_or_else(|| {
+                self.render_device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some(self.system_name.as_str()),
+                    })
+            })
         });
 
         let render_pass = command_encoder.begin_render_pass(&descriptor);
@@ -281,11 +322,23 @@ impl<'w, 's> RenderContext<'w, 's> {
 
     /// Adds a finished command buffer to be submitted later.
     pub fn add_command_buffer(&mut self, command_buffer: CommandBuffer) {
+        if self.state.0.command_encoder.is_none() {
+            self.state.0.command_encoder = take_open_encoder();
+        }
         self.state.flush_encoder();
         self.state
             .0
             .commands
             .push(PendingCommandBuffer::Buffer(command_buffer));
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for RenderContext<'_, '_> {
+    fn drop(&mut self) {
+        if let Some(encoder) = self.state.0.command_encoder.take() {
+            OPEN_ENCODER.with_borrow_mut(|open| *open = Some(encoder));
+        }
     }
 }
 
