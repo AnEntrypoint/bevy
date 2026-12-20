@@ -72,7 +72,22 @@ pub struct TreeCullSettings {
     pub shadow_distance_m: f32,
 }
 
+pub const TREE_LOD_BYTES: u64 = 16;
+pub const TREE_LOD_PIXEL_EDGE: f32 = 3.0;
+
 impl TreeCullSettings {
+    pub fn geo_lod(&self) -> [f32; 4] {
+        [self.d2_m, self.mesh_far_m, self.impostor_start_m, self.mesh_reentry_m]
+    }
+
+    pub fn with_lod(&self, lod: [f32; 4]) -> Self {
+        Self { d2_m: lod[0], mesh_far_m: lod[1], impostor_start_m: lod[2], mesh_reentry_m: lod[3], ..*self }
+    }
+
+    pub fn for_geo(&self, lod: &[[f32; 4]], geo: usize) -> Self {
+        lod.get(geo).map_or(*self, |lod| self.with_lod(*lod))
+    }
+
     pub fn reference(render_distance_m: f32) -> Self {
         let hysteresis = 0.12;
         let d1_m = (0.045 * render_distance_m).min(14.0);
@@ -94,6 +109,30 @@ impl TreeCullSettings {
             shadow_distance_m: 35.0,
         }
     }
+}
+
+pub fn tree_lod_table(settings: &TreeCullSettings, edges: &[[f32; 3]], pixels_per_metre_at_one_metre: f32, pixel_edge: f32) -> Vec<[f32; 4]> {
+    edges
+        .iter()
+        .map(|edge| {
+            if pixel_edge <= 0.0 || pixels_per_metre_at_one_metre <= 0.0 {
+                return settings.geo_lod();
+            }
+            let h = settings.hysteresis;
+            let below_pixel_edge = |edge_m: f32| edge_m * pixels_per_metre_at_one_metre / pixel_edge;
+            let d2_floor = (settings.d1_m * (1.0 + h) / (1.0 - h) + 1.0).min(settings.d2_m);
+            let d2 = below_pixel_edge(edge[1]).min(settings.d2_m).max(d2_floor);
+            let far_floor = (d2 * (1.0 + h) + 4.0).min(settings.mesh_far_m);
+            let far = below_pixel_edge(edge[2]).min(settings.mesh_far_m).max(far_floor);
+            let shift = settings.mesh_far_m - far;
+            [d2, far, settings.impostor_start_m - shift, settings.mesh_reentry_m - shift]
+        })
+        .collect()
+}
+
+pub fn pixels_per_metre_at_one_metre(view: &ExtractedView) -> f32 {
+    let perspective = view.clip_from_view.w_axis.w == 0.0;
+    if perspective { view.viewport.w as f32 * 0.5 * view.clip_from_view.y_axis.y } else { 0.0 }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,6 +160,7 @@ pub struct VegCullSettings {
     pub grass: GrassCullSettings,
     pub reach: bool,
     pub order: bool,
+    pub tree_lod_px: f32,
 }
 
 impl Default for VegCullSettings {
@@ -131,6 +171,7 @@ impl Default for VegCullSettings {
             grass: GrassCullSettings { full_radius_m: 16.0, fade_m: 5.0, edge_cap_m: 80.0, near_m: 8.0, width_min: 2.268, width_span: 1.176, height_scale: 0.75 },
             reach: true,
             order: true,
+            tree_lod_px: TREE_LOD_PIXEL_EDGE,
         }
     }
 }
@@ -342,8 +383,9 @@ fn layout_entry(binding: u32, kind: Binding) -> BindGroupLayoutEntry {
 
 pub fn init_cull(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCache>, config: Res<VegGpuConfig>) {
     let gpu = VegGpu::new(&device, &config);
-    let tree: [(u32, Binding, &Buffer); 10] = [
+    let tree: [(u32, Binding, &Buffer); 11] = [
         (9, Binding::ReadOnly, &gpu.order[0]),
+        (18, Binding::ReadOnly, &gpu.tree_lod),
         (0, Binding::Uniform, &gpu.cull_params[0]),
         (1, Binding::ReadOnly, &gpu.instances[0]),
         (2, Binding::ReadOnly, &gpu.chunks[0]),
@@ -428,9 +470,21 @@ pub fn prepare_cull(
         return;
     };
     let settings = settings.map(|settings| *settings).unwrap_or_default();
+    let scale = pixels_per_metre_at_one_metre(view);
     let view = CullView::from_extracted(view);
+    let geo_count = config.tree_geo_count() as usize;
+    let edges = bounds.as_deref().map_or(&[][..], |bounds| bounds.tree_tier_edges.as_slice());
+    let lod = if edges.len() == geo_count { tree_lod_table(&settings.tree, edges, scale, settings.tree_lod_px) } else { vec![settings.tree.geo_lod(); geo_count] };
+    if lod != gpu.tree_lod_table {
+        let mut bytes = Vec::with_capacity(lod.len() * TREE_LOD_BYTES as usize);
+        lod.iter().for_each(|entry| {
+            Packer(&mut bytes).f32s(entry);
+        });
+        queue.write_buffer(&gpu.tree_lod, 0, &bytes);
+        gpu.tree_lod_table = lod.clone();
+    }
     let extents = frame.as_deref().and_then(|frame| frame.extents.as_ref()).filter(|_| settings.reach);
-    reach.slots = extents.map(|extents| reach_slots(&config, &settings, &view, bounds.as_deref().unwrap_or(&VegBounds::default()), extents));
+    reach.slots = extents.map(|extents| reach_slots(&config, &settings, &view, bounds.as_deref().unwrap_or(&VegBounds::default()), extents, &lod));
     let orders = frame.as_deref().and_then(|frame| frame.order.clone()).filter(|_| settings.order);
     let gpu_state = &mut *gpu;
     for kind in VegKind::ALL {

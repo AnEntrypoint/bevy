@@ -190,6 +190,7 @@ pub struct VegBounds {
     pub tree_geometry: Vec<[f32; 4]>,
     pub rock_kind: Vec<[f32; 4]>,
     pub impostor_dims: Vec<[f32; 4]>,
+    pub tree_tier_edges: Vec<[f32; 3]>,
 }
 
 pub struct Packer<'a>(pub &'a mut Vec<u8>);
@@ -468,6 +469,8 @@ pub struct VegGpu {
     pub view_ready: bool,
     pub order: [Buffer; 3],
     pub ordered_totals: [u32; 3],
+    pub tree_lod: Buffer,
+    pub tree_lod_table: Vec<[f32; 4]>,
     pub order_state: [OrderState; 3],
 }
 
@@ -550,6 +553,8 @@ impl VegGpu {
             view_ready: false,
             order: VegKind::ALL.map(|kind| storage(device, "veg_chunk_order", (u64::from(config.chunk_slots[kind.index()]) + 1) * ORDER_ENTRY_BYTES, BufferUsages::empty())),
             ordered_totals: [0; 3],
+            tree_lod: storage(device, "veg_tree_lod", u64::from(config.tree_geo_count()) * 16, BufferUsages::empty()),
+            tree_lod_table: Vec::new(),
             order_state: Default::default(),
         }
     }

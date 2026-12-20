@@ -333,8 +333,9 @@ impl Census {
         let trees: Vec<_> = resident(VegKind::Tree).into_iter().flat_map(|(key, chunk)| place_tree_chunk(&ctx, key).iter().map(move |tree| TwinTree { record: tree_record(tree), chunk }).collect::<Vec<_>>()).collect();
         let rocks: Vec<_> = resident(VegKind::Rock).into_iter().flat_map(|(key, chunk)| place_rock_chunk(&ctx, key).iter().map(move |rock| TwinRock { record: rock_record(rock), chunk }).collect::<Vec<_>>()).collect();
         let blades: Vec<_> = resident(VegKind::Grass).into_iter().flat_map(|(key, chunk)| place_grass_chunk(&ctx, key).iter().map(move |blade| TwinBlade { record: grass_record(blade), chunk }).collect::<Vec<_>>()).collect();
-        let first = cull_trees(&trees, &chunks[0], &bounds.tree_geometry, config, &settings.tree, &view, &vec![0; trees.len()]);
-        let trees = cull_trees(&trees, &chunks[0], &bounds.tree_geometry, config, &settings.tree, &view, &first.states);
+        let lod = self.app.get_sub_app(bevy::render::RenderApp).and_then(|render| render.world().get_resource::<crate::planet_veg::gpu::buffers::VegGpu>()).map_or_else(Vec::new, |gpu| gpu.tree_lod_table.clone());
+        let first = cull_trees(&trees, &chunks[0], &bounds.tree_geometry, config, &settings.tree, &lod, &view, &vec![0; trees.len()]);
+        let trees = cull_trees(&trees, &chunks[0], &bounds.tree_geometry, config, &settings.tree, &lod, &view, &first.states);
         let first_rocks = cull_rocks(&rocks, &chunks[1], &bounds.rock_kind, config, &settings.rock, &view, &vec![0; rocks.len()]);
         let rocks = cull_rocks(&rocks, &chunks[1], &bounds.rock_kind, config, &settings.rock, &view, &first_rocks.states);
         let grass_with = |nudge_m: f32| {

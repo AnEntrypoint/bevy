@@ -21,7 +21,7 @@ capture() {
   missing=1
   for attempt in 1 2; do
   local wasm_dir=
-  case "$arm" in new|nograss) wasm_dir=${NEW_WASM_DIR:-} ;; *) wasm_dir=${BASE_WASM_DIR:-} ;; esac
+  case "$arm" in new|nograss|notrees) wasm_dir=${NEW_WASM_DIR:-} ;; *) wasm_dir=${BASE_WASM_DIR:-} ;; esac
   FAST_WASM_DIR=$wasm_dir STABLE_SHOT=1 SETTLE_MAX_MS=$settle EXEC_TIMEOUT_MS=180000 POSE_DEADLINE_MS=$((settle + 60000)) BATCH_TIMEOUT=1000 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=40 timeout $((settle / 1000 + 300)) bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
   missing=0
   for pose in ${poses//,/ }; do [ -f "$out/$arm/shot-$arm-nvidia-$pose.png" ] || missing=1; done
@@ -47,7 +47,25 @@ echo "HOST_LOAD_BEFORE $(cut -d' ' -f1 /proc/loadavg)" >> "$out/summary.txt"
 case ",$still_poses," in *,forest,*) capture base_forest "$base_forest" forest "$base_query" 600000 ;; esac
 case ",$still_poses," in *,high,*) capture base_high "$base" high "$base_query" 600000 ;; esac
 capture new "$new" "$still_poses" "${NEW_QUERY:-}" 240000
-case ",$still_poses," in *,forest,*) [ "${GRASS_MASK:-1}" != 0 ] && capture nograss "$new" forest "${NEW_QUERY:-}&vegkinds=3" 240000 ;; esac
+forest_strict=$(python3 - "$out" <<'PY'
+import os, sys
+import numpy as np
+from PIL import Image
+out = sys.argv[1]
+paths = [os.path.join(out, "base_forest", "shot-base_forest-nvidia-forest.png"), os.path.join(out, "new", "shot-new-nvidia-forest.png")]
+if not all(os.path.exists(path) for path in paths):
+    print("unknown")
+else:
+    a, b = (np.asarray(Image.open(path).convert("RGB")).astype(np.int16) for path in paths)
+    d = np.abs(a - b).max(axis=2) if a.shape == b.shape else None
+    print("pass" if d is not None and int((d > 8).sum()) <= 16 and int(d.max()) <= 8 else "fail")
+PY
+)
+echo "FOREST_STRICT $forest_strict" >> "$out/summary.txt"
+if [ "$forest_strict" != pass ]; then
+  case ",$still_poses," in *,forest,*) [ "${GRASS_MASK:-1}" != 0 ] && capture nograss "$new" forest "${NEW_QUERY:-}&vegkinds=3" 240000 ;; esac
+  case ",$still_poses," in *,forest,*) [ "${TREE_MASK:-1}" != 0 ] && capture notrees "$new" forest "${NEW_QUERY:-}&vegkinds=6" 240000 ;; esac
+fi
 bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?
 echo "APP_READY_RC $ready" >> "$out/summary.txt"
@@ -97,21 +115,34 @@ for pose in poses:
     changed, over8, mx = int((d > 0).sum()), int((d > 8).sum()), int(d.max())
     print(f"IMAGE {pose} {base_arm}-vs-new (changed px, px over 8, max) ({changed}, {over8}, {mx}) of {d.size}")
     verdict = "pass" if over8 <= 16 and mx <= 8 else "FAIL"
-    bare = load("nograss", pose)
-    if verdict == "FAIL" and bare is not None and bare.shape == new_img.shape:
-        grass = (np.abs(new_img - bare).max(axis=2) > 0) | (np.abs(base_img - bare).max(axis=2) > 0)
-        padded = np.pad(grass, 1)
-        grass = np.zeros_like(grass)
+    def covered(bare):
+        mask = (np.abs(new_img - bare).max(axis=2) > 0) | (np.abs(base_img - bare).max(axis=2) > 0)
+        padded = np.pad(mask, 1)
+        mask = np.zeros_like(mask)
         for dy in (0, 1, 2):
             for dx in (0, 1, 2):
-                grass |= padded[dy:dy + d.shape[0], dx:dx + d.shape[1]]
-        outside = np.where(grass, 0, d)
-        flips = int(((d > 8) & grass).sum())
-        out_over8, out_max = int((outside > 8).sum()), int(outside.max())
-        budget = int(os.environ.get("GRASS_EDGE_BUDGET", "3000"))
-        print(f"IMAGE-GRASS {pose} (grass px, flips over 8 inside grass, px over 8 outside, max outside) ({int(grass.sum())}, {flips}, {out_over8}, {out_max}) budget {budget}")
-        if out_over8 <= 16 and out_max <= 8 and flips <= budget:
-            verdict = "pass"
+                mask |= padded[dy:dy + d.shape[0], dx:dx + d.shape[1]]
+        return mask
+    if verdict == "FAIL":
+        allowed = np.zeros(d.shape, dtype=bool)
+        budgets = 0
+        for arm, kind, env, default in (("nograss", "GRASS", "GRASS_EDGE_BUDGET", "3000"), ("notrees", "TREES", "FAR_TREE_BUDGET", "4000")):
+            bare = load(arm, pose)
+            if bare is None or bare.shape != new_img.shape:
+                continue
+            mask = covered(bare)
+            flips = int(((d > 8) & mask & ~allowed).sum())
+            budget = int(os.environ.get(env, default))
+            print(f"IMAGE-{kind} {pose} (masked px, flips over 8 inside, budget) ({int(mask.sum())}, {flips}, {budget})")
+            allowed |= mask
+            budgets += budget
+        if allowed.any():
+            outside = np.where(allowed, 0, d)
+            flips = int(((d > 8) & allowed).sum())
+            out_over8, out_max = int((outside > 8).sum()), int(outside.max())
+            print(f"IMAGE-MASKED {pose} (flips over 8 inside the vegetation masks, px over 8 outside, max outside) ({flips}, {out_over8}, {out_max}) budget {budgets}")
+            if out_over8 <= 16 and out_max <= 8 and flips <= budgets:
+                verdict = "pass"
     print(f"IMAGE-POSE {pose} {verdict}")
     verdicts.append(verdict)
 print("IMAGE-RESULT " + ("pass" if all(v == "pass" for v in verdicts) else "FAIL " + ",".join(verdicts)))

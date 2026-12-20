@@ -151,6 +151,7 @@ fn synthetic_bounds(config: &VegGpuConfig) -> VegBounds {
         tree_geometry: (0..config.tree_geo_count()).map(|geo| [0.3, 1.2, -0.4, 1.5 + 0.1 * geo as f32]).collect(),
         rock_kind: (0..config.rock_kinds).map(|kind| [0.1, 0.2, 0.0, 1.0 + 0.3 * kind as f32]).collect(),
         impostor_dims: vec![[0.0, 1.0, 0.0, 2.0]; config.tree_species as usize],
+        tree_tier_edges: (0..config.tree_geo_count()).map(|geo| if geo % 2 == 0 { [1.0, 0.45, 0.6] } else { [1.0, 9.0, 9.0] }).collect(),
     }
 }
 
@@ -260,7 +261,8 @@ fn twin_step(rig: &Rig, scene: &Scene, previous: Option<&Twin>) -> Twin {
     let chunks = VegKind::ALL.map(|kind| store.table(kind).records(&rig.origin));
     let tree_states = previous.map_or(vec![0; scene.trees.len()], |twin| twin.trees.states.clone());
     let rock_states = previous.map_or(vec![0; scene.rocks.len()], |twin| twin.rocks.states.clone());
-    let trees = cull_trees(&scene.trees, &chunks[0], &scene.bounds.tree_geometry, &rig.config, &settings.tree, &view, &tree_states);
+    let lod = rig.render_world().resource::<super::buffers::VegGpu>().tree_lod_table.clone();
+    let trees = cull_trees(&scene.trees, &chunks[0], &scene.bounds.tree_geometry, &rig.config, &settings.tree, &lod, &view, &tree_states);
     let rocks = cull_rocks(&scene.rocks, &chunks[1], &scene.bounds.rock_kind, &rig.config, &settings.rock, &view, &rock_states);
     let grass = cull_grass(&scene.blades, &chunks[2], &settings.grass, &view);
     let stats = CullStats {

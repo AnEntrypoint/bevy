@@ -132,7 +132,7 @@ fn chunk_frame(chunks: &[ChunkRecord], packed: u32) -> Option<(Vec3, Vec4)> {
     (chunk.generation == packed >> CHUNK_GENERATION_SHIFT).then_some((chunk.origin, Vec4::from(chunk.rotation.to_array())))
 }
 
-pub fn cull_trees(trees: &[TwinTree], chunks: &[ChunkRecord], bounds: &[[f32; 4]], config: &VegGpuConfig, settings: &TreeCullSettings, view: &CullView, states_in: &[u32]) -> TwinOutcome {
+pub fn cull_trees(trees: &[TwinTree], chunks: &[ChunkRecord], bounds: &[[f32; 4]], config: &VegGpuConfig, settings: &TreeCullSettings, lod: &[[f32; 4]], view: &CullView, states_in: &[u32]) -> TwinOutcome {
     let mut outcome = TwinOutcome { lists: vec![Vec::new(); config.slot_count(VegKind::Tree) as usize], states: vec![0; trees.len()], stats: CullStats::default() };
     for (index, tree) in trees.iter().enumerate() {
         let Some((origin, chunk_rotation)) = chunk_frame(chunks, tree.chunk) else { continue };
@@ -148,7 +148,9 @@ pub fn cull_trees(trees: &[TwinTree], chunks: &[ChunkRecord], bounds: &[[f32; 4]
             continue;
         }
         outcome.stats.tree_resident += 1;
-        let tier = next_mesh_tier(settings, distance, flags & STATE_READY != 0, flags & STATE_NO_MESH != 0, flags & STATE_TIER_MASK);
+        let geo = u32::from(tree.record.shape) * config.tree_species + u32::from(tree.record.species);
+        let geo_settings = settings.for_geo(lod, geo as usize);
+        let tier = next_mesh_tier(&geo_settings, distance, flags & STATE_READY != 0, flags & STATE_NO_MESH != 0, flags & STATE_TIER_MASK);
         let shadow_on = settings.shadow_distance_m * (1.0 - settings.hysteresis);
         let shadow_off = settings.shadow_distance_m * (1.0 + settings.hysteresis);
         let shadow_wanted = distance <= shadow_on || (flags & STATE_SHADOW != 0 && distance <= shadow_off);
@@ -158,7 +160,6 @@ pub fn cull_trees(trees: &[TwinTree], chunks: &[ChunkRecord], bounds: &[[f32; 4]
             next |= STATE_SHADOW;
         }
         outcome.states[index] = next;
-        let geo = u32::from(tree.record.shape) * config.tree_species + u32::from(tree.record.species);
         let index = index as u32;
         if shadow_wanted {
             outcome.lists[(geo * TREE_SLOTS_PER_GEO + SHADOW_TIER) as usize].push(index);
@@ -175,7 +176,7 @@ pub fn cull_trees(trees: &[TwinTree], chunks: &[ChunkRecord], bounds: &[[f32; 4]
             outcome.lists[(geo * TREE_SLOTS_PER_GEO + tier) as usize].push(index);
             outcome.stats.tree_mesh += 1;
         }
-        if distance >= settings.impostor_start_m {
+        if distance >= geo_settings.impostor_start_m {
             outcome.lists[config.impostor_slot() as usize].push(index);
             outcome.stats.tree_impostor += 1;
         }

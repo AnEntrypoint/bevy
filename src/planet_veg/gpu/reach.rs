@@ -78,9 +78,13 @@ pub fn tree_tier_bands(settings: &TreeCullSettings) -> [(f32, f32); 3] {
     [(0.0, (settings.d1_m * (1.0 + h)).min(far)), (settings.d1_m * (1.0 - h), (settings.d2_m * (1.0 + h)).min(far)), (settings.d2_m * (1.0 - h), far)]
 }
 
-fn reach_trees(config: &VegGpuConfig, settings: &TreeCullSettings, view: &CullView, bounds: &[[f32; 4]], chunks: &KindReach) -> Vec<bool> {
+fn reach_trees(config: &VegGpuConfig, settings: &TreeCullSettings, lod: &[[f32; 4]], view: &CullView, bounds: &[[f32; 4]], chunks: &KindReach) -> Vec<bool> {
     let mut slots = vec![false; config.slot_count(VegKind::Tree) as usize];
-    let bands = tree_tier_bands(settings);
+    let geo_count = config.tree_geo_count() as usize;
+    let geo_settings: Vec<TreeCullSettings> = (0..geo_count).map(|geo| settings.for_geo(lod, geo)).collect();
+    let geo_bands: Vec<[(f32, f32); 3]> = geo_settings.iter().map(tree_tier_bands).collect();
+    let settings_of = |class: u32| geo_settings.get(class as usize).copied().unwrap_or(*settings);
+    let bands_of = |class: u32| geo_bands.get(class as usize).copied().unwrap_or_else(|| tree_tier_bands(settings));
     let gate = ChunkGate::new(bounds);
     let impostor = config.impostor_slot() as usize;
     for chunk in resident(chunks) {
@@ -88,12 +92,11 @@ fn reach_trees(config: &VegGpuConfig, settings: &TreeCullSettings, view: &CullVi
         if reach.near > settings.ring_drop_m {
             continue;
         }
-        let tiers: Vec<usize> = bands.iter().enumerate().filter(|(_, (from, to))| reach.meets(*from, *to)).map(|(tier, _)| tier).collect();
-        let impostor_open = reach.far >= settings.impostor_start_m && !slots[impostor];
+        let impostor_open = !slots[impostor] && chunk.classes.iter().any(|extent| reach.far >= settings_of(extent.class).impostor_start_m);
         let settled = !impostor_open
             && chunk.classes.iter().all(|extent| {
                 let base = (extent.class * TREE_SLOTS_PER_GEO) as usize;
-                tiers.iter().all(|tier| slots.get(base + tier).copied().unwrap_or(false))
+                bands_of(extent.class).iter().enumerate().filter(|(_, (from, to))| reach.meets(*from, *to)).all(|(tier, _)| slots.get(base + tier).copied().unwrap_or(false))
             });
         if settled || !gate.may_hold(view, chunk) {
             continue;
@@ -103,13 +106,13 @@ fn reach_trees(config: &VegGpuConfig, settings: &TreeCullSettings, view: &CullVi
             if interval.near > settings.ring_drop_m || !frustum_may_hold(view, bounds.get(extent.class as usize), extent) {
                 continue;
             }
-            for (tier, (from, to)) in bands.iter().enumerate() {
+            for (tier, (from, to)) in bands_of(extent.class).iter().enumerate() {
                 if interval.meets(*from, *to) {
                     slots[(extent.class * TREE_SLOTS_PER_GEO) as usize + tier] = true;
                 }
             }
-            if interval.far >= settings.impostor_start_m {
-                slots[config.impostor_slot() as usize] = true;
+            if interval.far >= settings_of(extent.class).impostor_start_m {
+                slots[impostor] = true;
             }
         }
     }
@@ -158,9 +161,9 @@ fn reach_grass(config: &VegGpuConfig, settings: &GrassCullSettings, view: &CullV
     slots
 }
 
-pub fn reach_slots(config: &VegGpuConfig, settings: &VegCullSettings, view: &CullView, bounds: &VegBounds, extents: &[KindReach; 3]) -> [Vec<bool>; 3] {
+pub fn reach_slots(config: &VegGpuConfig, settings: &VegCullSettings, view: &CullView, bounds: &VegBounds, extents: &[KindReach; 3], lod: &[[f32; 4]]) -> [Vec<bool>; 3] {
     [
-        reach_trees(config, &settings.tree, view, &bounds.tree_geometry, &extents[VegKind::Tree.index()]),
+        reach_trees(config, &settings.tree, lod, view, &bounds.tree_geometry, &extents[VegKind::Tree.index()]),
         reach_rocks(config, &settings.rock, view, &bounds.rock_kind, &extents[VegKind::Rock.index()]),
         reach_grass(config, &settings.grass, view, &extents[VegKind::Grass.index()]),
     ]

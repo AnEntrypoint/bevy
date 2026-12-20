@@ -343,7 +343,7 @@ impl Probe {
         let mut seen = Vec::new();
         for distance in distances {
             let tree = TwinTree { record: TreeRecord { local_position: [*distance, 0.0, 0.0], scale: 1.0, tilt: [0.0, 0.0, 0.0, 1.0], trunk_id: 0, ..Default::default() }, chunk: self.packed };
-            let outcome = cull_trees(&[tree], &self.chunks, &[[0.0, 0.0, 0.0, 1.0]; 45], &self.config, &self.settings, &self.view, &states);
+            let outcome = cull_trees(&[tree], &self.chunks, &[[0.0, 0.0, 0.0, 1.0]; 45], &self.config, &self.settings, &[], &self.view, &states);
             let tier = (0..3).find(|tier| !outcome.lists[self.config.tree_slot(0, *tier) as usize].is_empty());
             seen.push((tier, !outcome.lists[self.config.impostor_slot() as usize].is_empty()));
             states = outcome.states;
@@ -552,6 +552,7 @@ fn reach_scene(config: &VegGpuConfig) -> ReachScene {
         tree_geometry: (0..config.tree_geo_count()).map(|geo| [0.3, 4.0, -0.4, 3.0 + 0.1 * geo as f32]).collect(),
         rock_kind: (0..config.rock_kinds).map(|kind| [0.1, 0.2, 0.0, 1.0 + 0.3 * kind as f32]).collect(),
         impostor_dims: Vec::new(),
+        tree_tier_edges: Vec::new(),
     };
     scene
 }
@@ -581,10 +582,10 @@ fn veg_reach_covers_every_slot_the_cull_fills_and_skips_the_rest() {
     let shadow = |slot: usize| slot < config.impostor_slot() as usize && slot as u32 % super::buffers::TREE_SLOTS_PER_GEO == super::buffers::SHADOW_TIER;
     for (step, (eye, direction)) in reach_path().into_iter().enumerate() {
         let view = CullView::new(eye, projection * Transform::from_translation(eye).looking_to(direction, Vec3::Y).to_matrix().inverse());
-        let trees = cull_trees(&scene.trees, &chunks[0], &scene.bounds.tree_geometry, &config, &settings.tree, &view, &tree_states);
+        let trees = cull_trees(&scene.trees, &chunks[0], &scene.bounds.tree_geometry, &config, &settings.tree, &[], &view, &tree_states);
         let rocks = cull_rocks(&scene.rocks, &chunks[1], &scene.bounds.rock_kind, &config, &settings.rock, &view, &rock_states);
         let grass = cull_grass(&scene.blades, &chunks[2], &settings.grass, &view);
-        let reach = reach_slots(&config, &settings, &view, &scene.bounds, &extents);
+        let reach = reach_slots(&config, &settings, &view, &scene.bounds, &extents, &[]);
         for (kind, outcome) in [(VegKind::Tree, &trees), (VegKind::Rock, &rocks), (VegKind::Grass, &grass)] {
             for (slot, list) in outcome.lists.iter().enumerate() {
                 if kind == VegKind::Tree && shadow(slot) {
@@ -708,4 +709,30 @@ fn the_ordered_lookup_reaches_every_listed_record_once_nearest_chunk_first() {
     assert_eq!(records.iter().copied().collect::<std::collections::BTreeSet<_>>(), expected);
     let distance_of = |record: u32| chunks.iter().find(|chunk| (chunk.first..chunk.first + chunk.count).contains(&record)).map(|chunk| chunk.centre.distance(eye)).unwrap();
     assert!(records.windows(2).all(|pair| distance_of(pair[0]) <= distance_of(pair[1])));
+}
+
+#[test]
+fn the_tree_lod_keeps_the_near_tiers_and_moves_only_transitions_whose_triangles_fall_below_the_pixel_edge() {
+    let settings = TreeCullSettings::reference(640.0);
+    let fine = [[0.4, 1.0, 1.8], [0.15, 0.3, 0.47]];
+    let base = settings.geo_lod();
+    assert_eq!(super::cull::tree_lod_table(&settings, &fine, 867.0, 0.0), vec![base; 2]);
+    assert_eq!(super::cull::tree_lod_table(&settings, &fine, 0.0, 3.0), vec![base; 2]);
+    let big_view = super::cull::tree_lod_table(&settings, &fine, 867.0, 3.0);
+    assert_eq!(big_view, vec![base; 2], "at 718 px every tier's triangles stay above 3 px inside its band");
+    let small_view = super::cull::tree_lod_table(&settings, &fine, 260.0, 3.0);
+    assert_eq!(small_view[0], base);
+    let [d2, far, impostor, reentry] = small_view[1];
+    assert!((d2 - 0.3 * 260.0 / 3.0).abs() < 1e-3 && d2 < settings.d2_m);
+    assert!((far - 0.47 * 260.0 / 3.0).abs() < 1e-3 && far < settings.mesh_far_m);
+    assert!((settings.mesh_far_m - far - (settings.impostor_start_m - impostor)).abs() < 1e-4 && (settings.mesh_far_m - far - (settings.mesh_reentry_m - reentry)).abs() < 1e-4);
+    let tiny_view = super::cull::tree_lod_table(&settings, &fine, 30.0, 3.0);
+    let h = settings.hysteresis;
+    assert!(tiny_view[1][0] >= settings.d1_m * (1.0 + h) / (1.0 - h), "tier 1 keeps a band past the near tier");
+    assert!(tiny_view[1][1] > tiny_view[1][0] * (1.0 + h), "tier 2 keeps a band");
+    for (geo, lod) in tiny_view.iter().enumerate() {
+        let geo_settings = settings.for_geo(&tiny_view, geo);
+        assert_eq!(geo_settings.d1_m, settings.d1_m);
+        assert_eq!(geo_settings.with_lod(*lod), geo_settings);
+    }
 }

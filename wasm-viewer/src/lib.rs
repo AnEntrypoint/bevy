@@ -408,6 +408,12 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     if let Some(mut settings) = app.world_mut().get_resource_mut::<crate::planet_veg::gpu::cull::VegCullSettings>() {
         settings.reach &= query_value("vegreach").as_deref() != Some("0");
         settings.order &= query_value("vegorder").as_deref() != Some("0");
+        if query_value("treelod").as_deref() == Some("0") {
+            settings.tree_lod_px = 0.0;
+        }
+        if let Some(pixel_edge) = query_value("treelodpx").and_then(|value| value.parse::<f32>().ok()) {
+            settings.tree_lod_px = pixel_edge;
+        }
     }
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterGlobe"));
 }

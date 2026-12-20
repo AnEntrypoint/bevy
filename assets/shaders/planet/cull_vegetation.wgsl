@@ -157,6 +157,7 @@ struct GrassCullParams {
 @group(0) @binding(7) var<storage, read_write> tree_visible: array<u32>;
 @group(0) @binding(8) var<storage, read_write> stats: CullStats;
 @group(0) @binding(9) var<storage, read> tree_order: array<vec2<u32>>;
+@group(0) @binding(18) var<storage, read> tree_lod: array<vec4<f32>>;
 
 @group(0) @binding(10) var<uniform> rock_params: RockCullParams;
 @group(0) @binding(11) var<storage, read> rocks: array<RockInstance>;
@@ -223,9 +224,9 @@ fn keep_probability(distance: f32) -> f32 {
     return 1.0 - (1.0 - floor_keep) * (t * t * (3.0 - 2.0 * t));
 }
 
-fn raw_mesh_tier(distance_sq: f32) -> u32 {
+fn raw_mesh_tier(distance_sq: f32, lod: vec4<f32>) -> u32 {
     let h = tree_params.hysteresis;
-    let enter2 = tree_params.d2_m * (1.0 + h);
+    let enter2 = lod.x * (1.0 + h);
     let enter1 = tree_params.d1_m * (1.0 + h);
     if (distance_sq >= enter2 * enter2) {
         return 2u;
@@ -236,38 +237,38 @@ fn raw_mesh_tier(distance_sq: f32) -> u32 {
     return 0u;
 }
 
-fn leave_distance(tier: u32) -> f32 {
+fn leave_distance(tier: u32, lod: vec4<f32>) -> f32 {
     let h = tree_params.hysteresis;
     if (tier == 2u) {
-        return tree_params.d2_m * (1.0 - h);
+        return lod.x * (1.0 - h);
     }
     return tree_params.d1_m * (1.0 - h);
 }
 
-fn mesh_reentry_distance() -> f32 {
+fn mesh_reentry_distance(lod: vec4<f32>) -> f32 {
     let h = tree_params.hysteresis;
-    let nominal = tree_params.mesh_far_m / (1.0 + h);
-    return max(nominal * (1.0 - h), tree_params.mesh_reentry_m);
+    let nominal = lod.y / (1.0 + h);
+    return max(nominal * (1.0 - h), lod.w);
 }
 
-fn next_mesh_tier(distance: f32, ready: bool, was_no_mesh: bool, was_tier: u32) -> u32 {
+fn next_mesh_tier(distance: f32, ready: bool, was_no_mesh: bool, was_tier: u32, lod: vec4<f32>) -> u32 {
     let distance_sq = distance * distance;
-    if (distance >= tree_params.mesh_far_m) {
+    if (distance >= lod.y) {
         return TIER_NONE;
     }
-    let raw = raw_mesh_tier(distance_sq);
+    let raw = raw_mesh_tier(distance_sq, lod);
     if (!ready) {
         return raw;
     }
     if (was_no_mesh) {
-        let reentry = mesh_reentry_distance();
+        let reentry = mesh_reentry_distance(lod);
         if (distance_sq >= reentry * reentry) {
             return TIER_NONE;
         }
         return raw;
     }
     if (was_tier > raw) {
-        let leave = leave_distance(was_tier);
+        let leave = leave_distance(was_tier, lod);
         if (distance_sq >= leave * leave) {
             return was_tier;
         }
@@ -368,10 +369,15 @@ fn cull_tree(i: u32, mark: u32) {
     atomicAdd(&stats.tree_resident, 1u);
 #endif
 
+    let species = tree.species_and_shape & 255u;
+    let shape = (tree.species_and_shape >> 8u) & 255u;
+    let geo = shape * tree_params.species_count + species;
+    let lod = tree_lod[geo];
+
     let ready = (flags & STATE_READY) != 0u;
     let was_no_mesh = (flags & STATE_NO_MESH) != 0u;
     let was_tier = flags & STATE_TIER_MASK;
-    let tier = next_mesh_tier(distance, ready, was_no_mesh, was_tier);
+    let tier = next_mesh_tier(distance, ready, was_no_mesh, was_tier, lod);
 
     let shadow_on = tree_params.shadow_distance_m * (1.0 - tree_params.hysteresis);
     let shadow_off = tree_params.shadow_distance_m * (1.0 + tree_params.hysteresis);
@@ -388,10 +394,6 @@ fn cull_tree(i: u32, mark: u32) {
         next_flags = next_flags | STATE_SHADOW;
     }
     tree_state[i] = next_flags | mark;
-
-    let species = tree.species_and_shape & 255u;
-    let shape = (tree.species_and_shape >> 8u) & 255u;
-    let geo = shape * tree_params.species_count + species;
 
     if (shadow_wanted) {
         append_tree(geo * SLOTS_PER_GEO + SHADOW_TIER, i);
@@ -415,7 +417,7 @@ fn cull_tree(i: u32, mark: u32) {
         atomicAdd(&stats.tree_mesh, 1u);
 #endif
     }
-    if (distance >= tree_params.impostor_start_m) {
+    if (distance >= lod.z) {
         append_tree(tree_params.impostor_slot, i);
 #ifdef VEG_STATS
         atomicAdd(&stats.tree_impostor, 1u);

@@ -229,7 +229,23 @@ pub async fn build_tree_assets_sliced(dir: &Path, budget: TextureBudget, look: T
     Ok(TreeAssets { tiers, spheres, bark, leaf, materials, look })
 }
 
+impl MergedGeometry {
+    pub fn mean_edge_m(&self) -> f32 {
+        let length = |a: u32, b: u32| {
+            let (p, q) = (self.positions[a as usize], self.positions[b as usize]);
+            ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)).sqrt()
+        };
+        let triangles = self.indices.chunks_exact(3);
+        let count = triangles.len().max(1) as f32;
+        self.indices.chunks_exact(3).map(|tri| (length(tri[0], tri[1]) + length(tri[1], tri[2]) + length(tri[2], tri[0])) / 3.0).sum::<f32>() / count
+    }
+}
+
 impl TreeAssets {
+    pub fn tier_edges_m(&self) -> [f32; TIER_COUNT] {
+        std::array::from_fn(|tier| self.tiers.iter().map(|tiers| tiers[tier].mean_edge_m()).fold(0.0, f32::max))
+    }
+
     pub fn table_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(TABLE_BYTES);
         let mut push = |values: &[f32]| values.iter().for_each(|value| bytes.extend_from_slice(&value.to_le_bytes()));
@@ -260,6 +276,17 @@ mod tests {
 
     fn loaded() -> TreeAssets {
         build_tree_assets(&species_directory(), TextureBudget::default(), TreeLook::default()).unwrap()
+    }
+
+    #[test]
+    #[ignore]
+    fn print_tier_geometry() {
+        let assets = build_tree_assets(Path::new("assets/planet/vegetation"), TextureBudget::default(), TreeLook::default()).unwrap();
+        for (species, tiers) in assets.tiers.iter().enumerate() {
+            let line: Vec<String> = tiers.iter().map(|tier| format!("{} tris edge {:.3} m", tier.indices.len() / 3, tier.mean_edge_m())).collect();
+            println!("TIERS species {species}: {}", line.join(" | "));
+        }
+        println!("TIER_EDGES {:?}", assets.tier_edges_m());
     }
 
     #[test]

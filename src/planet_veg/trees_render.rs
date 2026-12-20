@@ -120,6 +120,8 @@ fn spawn_tree_draws(mut commands: Commands, assets: &TreeAssets, config: &VegGpu
     let species_count = config.tree_species;
     bounds.tree_geometry = (0..config.tree_geo_count()).map(|geometry| assets.spheres[(geometry % species_count) as usize]).collect();
     bounds.impostor_dims = assets.spheres.clone();
+    let species_edges: Vec<[f32; 3]> = assets.tiers.iter().map(|tiers| tiers.each_ref().map(|tier| tier.mean_edge_m())).collect();
+    bounds.tree_tier_edges = (0..config.tree_geo_count()).map(|geometry| species_edges[(geometry % species_count) as usize]).collect();
     for geometry in 0..config.tree_geo_count() {
         let species = (geometry % species_count) as usize;
         commands.spawn(VegDrawSet::tree(config, geometry, species_meshes[species].clone(), tree_material()));
