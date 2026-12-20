@@ -61,9 +61,12 @@ for (let i = 1; i < profile.samples.length; i++) {
   if (leafName === '(idle)') { idle += ms; continue; }
   busy += ms;
   self.set(leafName, (self.get(leafName) || 0) + ms);
+  const chain = [];
+  for (let id = profile.samples[i]; id !== undefined; id = parent.get(id)) chain.push(label(nodes.get(id)));
+  const cut = args.within ? chain.indexOf(args.within) : chain.length;
+  if (cut < 0) { busy -= ms; self.set(leafName, self.get(leafName) - ms); continue; }
   const seen = new Set();
-  for (let id = profile.samples[i]; id !== undefined; id = parent.get(id)) {
-    const name = label(nodes.get(id));
+  for (const name of chain.slice(0, cut + (args.within ? 1 : 0))) {
     if (seen.has(name)) continue;
     seen.add(name);
     inclusive.set(name, (inclusive.get(name) || 0) + ms);

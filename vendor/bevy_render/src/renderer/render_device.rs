@@ -16,6 +16,18 @@ wgpu_wrapper! {
 }
 
 /// This GPU device is responsible for the creation of most rendering and compute resources.
+struct SamplerKey(wgpu::SamplerDescriptor<'static>, Option<String>);
+
+impl SamplerKey {
+    fn of(desc: &wgpu::SamplerDescriptor) -> Self {
+        SamplerKey(wgpu::SamplerDescriptor { label: None, ..desc.clone() }, desc.label.map(String::from))
+    }
+
+    fn describes(&self, desc: &wgpu::SamplerDescriptor) -> bool {
+        self.1.as_deref() == desc.label && self.0 == wgpu::SamplerDescriptor { label: None, ..desc.clone() }
+    }
+}
+
 #[derive(Resource, Clone)]
 pub struct RenderDevice {
     device: WgpuDevice,
@@ -77,7 +89,7 @@ struct PooledBuffer {
 pub struct ReuseCaches {
     frame: u64,
     bind_groups: std::collections::HashMap<BindGroupKey, (BindGroup, u64)>,
-    samplers: Vec<(String, Sampler)>,
+    samplers: Vec<(SamplerKey, Sampler)>,
     buffers: Vec<PooledBuffer>,
 }
 
@@ -418,13 +430,12 @@ impl RenderDevice {
         let Some(reuse) = &self.reuse else {
             return Sampler::from(self.device.create_sampler(desc));
         };
-        let key = format!("{desc:?}");
         let mut caches = reuse.lock().unwrap();
-        if let Some((_, sampler)) = caches.samplers.iter().find(|(cached, _)| *cached == key) {
+        if let Some((_, sampler)) = caches.samplers.iter().find(|(cached, _)| cached.describes(desc)) {
             return sampler.clone();
         }
         let sampler = Sampler::from(self.device.create_sampler(desc));
-        caches.samplers.push((key, sampler.clone()));
+        caches.samplers.push((SamplerKey::of(desc), sampler.clone()));
         sampler
     }
 

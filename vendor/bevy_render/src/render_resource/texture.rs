@@ -32,7 +32,7 @@ wgpu_wrapper! {
 pub struct Texture {
     id: TextureId,
     value: WgpuTexture,
-    views: alloc::sync::Arc<std::sync::Mutex<Vec<(String, TextureView)>>>,
+    views: alloc::sync::Arc<std::sync::Mutex<Vec<(wgpu::wgt::TextureViewDescriptor<Option<String>>, TextureView)>>>,
 }
 
 impl Texture {
@@ -47,13 +47,12 @@ impl Texture {
         if !cfg!(target_arch = "wasm32") {
             return TextureView::from(self.value.create_view(desc));
         }
-        let key = alloc::format!("{desc:?}");
         let mut views = self.views.lock().unwrap();
-        if let Some((_, view)) = views.iter().find(|(cached, _)| *cached == key) {
+        if let Some((_, view)) = views.iter().find(|(cached, _)| cached.map_label(|label| label.as_deref()) == *desc) {
             return view.clone();
         }
         let view = TextureView::from(self.value.create_view(desc));
-        views.push((key, view.clone()));
+        views.push((desc.map_label(|label| label.map(String::from)), view.clone()));
         view
     }
 }
