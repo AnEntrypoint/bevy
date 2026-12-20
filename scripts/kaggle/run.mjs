@@ -28,7 +28,7 @@ export const renderKernel = (arms, repeats, dir, benchArgs = ['bench-planet', '1
   const template = readFileSync(join(root, 'scripts/kaggle/kernel.py.tmpl'), 'utf8')
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'kernel.py'), template.replace('__ARMS__', JSON.stringify(arms)).replace('__BENCH_ARGS__', JSON.stringify(benchArgs)).replace('__REPEATS__', String(repeats)).replace('__REQUIRE_GPU__', REQUIRE_GPU ? '1' : '0').replace('__TESTS__', JSON.stringify(process.env.BEVY_KAGGLE_TESTS ? { commit: process.env.BEVY_KAGGLE_TESTS.split(':')[0], filter: process.env.BEVY_KAGGLE_TESTS.split(':')[1] ?? '' } : null)).replace('__SHORT__', process.env.BEVY_KAGGLE_STOCK === '1' ? '0' : '1'))
+  writeFileSync(join(dir, 'kernel.py'), template.replace('__ARMS__', JSON.stringify(arms)).replace('__BENCH_ARGS__', JSON.stringify(benchArgs)).replace('__REPEATS__', String(repeats)).replace('__REQUIRE_GPU__', REQUIRE_GPU ? '1' : '0').replace('__TESTS__', JSON.stringify(process.env.BEVY_KAGGLE_TESTS ? { commit: process.env.BEVY_KAGGLE_TESTS.split(':')[0], filter: process.env.BEVY_KAGGLE_TESTS.split(':')[1] ?? '' } : null)).replace('__SHORT__', process.env.BEVY_KAGGLE_STOCK === '1' ? '0' : '1').replace('__GPU_WARM__', String(Number(process.env.BEVY_KAGGLE_GPU_WARM ?? 262144))))
   writeFileSync(join(dir, 'kernel-metadata.json'), JSON.stringify({
     id: KERNEL_REF, title: KERNEL_REF.split('/')[1].replaceAll('-', ' '), code_file: 'kernel.py', language: 'python', kernel_type: 'script', is_private: true,
     enable_gpu: GPU, ...(GPU ? { machine_shape: 'NvidiaTeslaT4' } : {}), enable_internet: true, dataset_sources: [], competition_sources: [], kernel_sources: [], model_sources: [],
