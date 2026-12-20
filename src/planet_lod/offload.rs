@@ -2,6 +2,8 @@ use super::patch::{PatchRow, build_patch_sliced, decode_patch, encode_patch};
 use super::quadtree::{NodeKey, QuadtreeConfig};
 use super::yield_slice::set_immediate;
 use crate::height::Planet;
+use crate::planet_water::leaves::{LATTICE_POINTS, land_heights as lattice_heights};
+use bevy::math::DVec3;
 use crate::height::climate::HpfFaces;
 use crate::planet_veg::gpu::buffers::VegKind;
 use crate::planet_veg::stream::{PlacedChunk, VegSource, decode_placed, encode_placed, place_chunk as place_chunk_local};
@@ -35,6 +37,16 @@ async fn run_job(method: &str, args: &js_sys::Array) -> Option<Vec<u8>> {
 pub async fn build_patch(key: NodeKey) -> Option<PatchRow> {
     let args = js_sys::Array::of4(&JsValue::from(key.face), &JsValue::from(key.level), &JsValue::from(key.x), &JsValue::from(key.y));
     decode_patch(&run_job("buildPatch", &args).await?)
+}
+
+pub async fn land_heights(keys: &[NodeKey]) -> Option<Vec<[f64; LATTICE_POINTS]>> {
+    if keys.is_empty() {
+        return Some(Vec::new());
+    }
+    let words: Vec<u32> = keys.iter().flat_map(|key| [u32::from(key.face), u32::from(key.level), key.x, key.y]).collect();
+    let args = js_sys::Array::of1(&js_sys::Uint32Array::from(words.as_slice()).into());
+    let bytes = run_job("landHeights", &args).await?;
+    (bytes.len() == keys.len() * LATTICE_POINTS * 8).then(|| bytes.chunks_exact(LATTICE_POINTS * 8).map(|chunk| std::array::from_fn(|point| f64::from_le_bytes(chunk[point * 8..point * 8 + 8].try_into().expect("an eight-byte height")))).collect())
 }
 
 pub async fn place_chunk(kind: VegKind, key: u64) -> Option<PlacedChunk> {
@@ -85,5 +97,18 @@ pub fn worker_place_chunk(kind: u32, key_high: u32, key_low: u32) -> Vec<u8> {
         let state = state.as_ref().expect("worker_configure runs before worker_place_chunk");
         let kind = VegKind::ALL[kind as usize];
         encode_placed(&run_now(place_chunk_local(&state.vegetation, kind, (u64::from(key_high) << 32) | u64::from(key_low))))
+    })
+}
+
+pub fn worker_land_heights(words: Vec<u32>) -> Vec<u8> {
+    WORKER.with_borrow(|state| {
+        let state = state.as_ref().expect("worker_configure runs before worker_land_heights");
+        let radius = state.config.radius;
+        let height = |dir: DVec3| state.planet.height(dir.to_array(), radius);
+        words
+            .chunks_exact(4)
+            .flat_map(|word| lattice_heights(NodeKey { face: word[0] as u8, level: word[1] as u8, x: word[2], y: word[3] }, &height))
+            .flat_map(f64::to_le_bytes)
+            .collect()
     })
 }

@@ -116,6 +116,11 @@ pub fn worker_place_chunk(kind: u32, key_high: u32, key_low: u32) -> Vec<u8> {
 }
 
 #[wasm_bindgen]
+pub fn worker_land_heights(keys: Vec<u32>) -> Vec<u8> {
+    crate::planet_lod::offload::worker_land_heights(keys)
+}
+
+#[wasm_bindgen]
 pub async fn start() {
     report_panics();
     let inspector_enabled = js_sys::Reflect::get(
@@ -177,6 +182,9 @@ pub async fn start() {
     if clear_only {
         steps.push(Box::new(|app: &mut App| {
             app.add_systems(Startup, spawn_clear_only);
+            if query_value("clusters").as_deref() == Some("cpu") {
+                app.add_systems(Startup, clear_only_cpu_clusters);
+            }
         }));
     } else if planet {
         steps.extend(planet_steps(pose));
@@ -1416,5 +1424,14 @@ thread_local! {
 }
 
 fn spawn_clear_only(mut commands: Commands) {
-    commands.spawn((Camera3d::default(), Transform::from_xyz(0.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y)));
+    let camera = commands.spawn((Camera3d::default(), Transform::from_xyz(0.0, 0.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y))).id();
+    if query_value("clusters").as_deref() == Some("cpu") {
+        commands.entity(camera).insert(crate::planet_sky::light::DIRECTIONAL_ONLY_CLUSTERS);
+    }
+}
+
+fn clear_only_cpu_clusters(settings: Option<ResMut<bevy::light::cluster::GlobalClusterSettings>>) {
+    if let Some(mut settings) = settings {
+        settings.gpu_clustering = None;
+    }
 }

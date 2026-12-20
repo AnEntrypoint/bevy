@@ -475,6 +475,7 @@ function startPumpWorkers(compiled) {
   });
   pool.buildPatch = (face, level, x, y) => dispatch({ type: 'patch', face, level, x, y });
   pool.placeChunk = (kind, keyHigh, keyLow) => dispatch({ type: 'chunk', kind, keyHigh, keyLow });
+  pool.landHeights = (keys) => dispatch({ type: 'land', keys });
   for (let index = 0; index < wanted; index++) {
     const entry = { ready: false, load: 0, handle: new Worker(new URL('./pump-worker.js', import.meta.url), { type: 'module' }) };
     entry.handle.onmessage = (event) => {

@@ -30,8 +30,13 @@ pub fn lattice_dir(key: NodeKey, point: usize) -> DVec3 {
     key.dir(u, v)
 }
 
-fn land_heights(key: NodeKey, land_height: &impl Fn(DVec3) -> f64) -> [f64; LATTICE_POINTS] {
+pub fn land_heights(key: NodeKey, land_height: &impl Fn(DVec3) -> f64) -> [f64; LATTICE_POINTS] {
     std::array::from_fn(|point| land_height(lattice_dir(key, point)))
+}
+
+pub fn missing_keys(leaves: &[NodeKey], heights: &LandCache) -> Vec<NodeKey> {
+    let mut seen = HashSet::new();
+    leaves.iter().map(|leaf| clamp_level(*leaf)).filter(|key| seen.insert(*key) && !heights.contains_key(key)).collect()
 }
 
 fn instance(key: NodeKey, land: &[f64; LATTICE_POINTS]) -> Option<WaterInstance> {

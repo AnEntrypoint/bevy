@@ -82,8 +82,20 @@ fn reach_trees(config: &VegGpuConfig, settings: &TreeCullSettings, view: &CullVi
     let mut slots = vec![false; config.slot_count(VegKind::Tree) as usize];
     let bands = tree_tier_bands(settings);
     let gate = ChunkGate::new(bounds);
+    let impostor = config.impostor_slot() as usize;
     for chunk in resident(chunks) {
-        if Interval::of(&chunk.bound, view.eye).near > settings.ring_drop_m || !gate.may_hold(view, chunk) {
+        let reach = Interval::of(&chunk.bound, view.eye);
+        if reach.near > settings.ring_drop_m {
+            continue;
+        }
+        let tiers: Vec<usize> = bands.iter().enumerate().filter(|(_, (from, to))| reach.meets(*from, *to)).map(|(tier, _)| tier).collect();
+        let impostor_open = reach.far >= settings.impostor_start_m && !slots[impostor];
+        let settled = !impostor_open
+            && chunk.classes.iter().all(|extent| {
+                let base = (extent.class * TREE_SLOTS_PER_GEO) as usize;
+                tiers.iter().all(|tier| slots.get(base + tier).copied().unwrap_or(false))
+            });
+        if settled || !gate.may_hold(view, chunk) {
             continue;
         }
         for extent in &chunk.classes {
@@ -108,6 +120,9 @@ fn reach_rocks(config: &VegGpuConfig, settings: &RockCullSettings, view: &CullVi
     let mut slots = vec![false; config.slot_count(VegKind::Rock) as usize];
     let gate = ChunkGate::new(bounds);
     for chunk in resident(chunks) {
+        if chunk.classes.iter().all(|extent| slots.get(extent.class as usize).copied().unwrap_or(false)) {
+            continue;
+        }
         if Interval::of(&chunk.bound, view.eye).near > settings.ring_drop_m || !gate.may_hold(view, chunk) {
             continue;
         }
@@ -125,6 +140,9 @@ fn reach_rocks(config: &VegGpuConfig, settings: &RockCullSettings, view: &CullVi
 fn reach_grass(config: &VegGpuConfig, settings: &GrassCullSettings, view: &CullView, chunks: &KindReach) -> Vec<bool> {
     let mut slots = vec![false; config.slot_count(VegKind::Grass) as usize];
     for chunk in resident(chunks) {
+        if slots.iter().all(|slot| *slot) {
+            break;
+        }
         if Interval::of(&chunk.bound, view.eye).near >= settings.edge_cap_m {
             continue;
         }

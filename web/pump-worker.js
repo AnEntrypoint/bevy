@@ -1,9 +1,10 @@
-import init, { worker_configure, worker_build_patch, worker_place_chunk } from './bevy-jayzee-wasm.js';
+import init, { worker_configure, worker_build_patch, worker_place_chunk, worker_land_heights } from './bevy-jayzee-wasm.js';
 
 let configured = false;
 const jobs = {
   patch: (message) => worker_build_patch(message.face, message.level, message.x, message.y),
   chunk: (message) => worker_place_chunk(message.kind, message.keyHigh, message.keyLow),
+  land: (message) => worker_land_heights(message.keys),
 };
 self.onmessage = async (event) => {
   const message = event.data;

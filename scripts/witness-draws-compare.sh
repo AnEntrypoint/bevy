@@ -44,7 +44,7 @@ capture() {
 echo "HOST_LOAD_BEFORE $(cut -d' ' -f1 /proc/loadavg)" >> "$out/summary.txt"
 case ",$still_poses," in *,forest,*) capture base_forest "$base_forest" forest "$base_query" 600000 ;; esac
 case ",$still_poses," in *,high,*) capture base_high "$base" high "$base_query" 600000 ;; esac
-capture new "$new" "$still_poses" "" 240000
+capture new "$new" "$still_poses" "${NEW_QUERY:-}" 240000
 bash scripts/check-app-ready.sh "$out/new" > "$out/app-ready.txt" 2>&1
 ready=$?
 echo "APP_READY_RC $ready" >> "$out/summary.txt"

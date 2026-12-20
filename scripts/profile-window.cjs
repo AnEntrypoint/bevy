@@ -20,7 +20,21 @@ const readNames = (file) => {
   return names;
 };
 const names = readNames(args.names);
-const shorten = (name) => name.replace(/::h[0-9a-f]{16}$/, '').replace(/<[^<>]*>/g, (m) => (m.length > 70 ? '<..>' : m));
+const systemOf = (name) => {
+  const at = name.lastIndexOf('(), (), ');
+  if (!name.includes('FunctionSystem<') || at < 0) return null;
+  let depth = 0;
+  let end = at + 8;
+  for (; end < name.length; end++) {
+    if (name[end] === '<') depth++;
+    if (name[end] === '>') { if (depth === 0) break; depth--; }
+  }
+  return 'system ' + name.slice(at + 8, end);
+};
+const shorten = (name) => {
+  const clean = name.replace(/\[[0-9a-f]{8,16}\]/g, '').replace(/::h[0-9a-f]{16}$/, '');
+  return systemOf(clean) || clean.replace(/<[^<>]*>/g, (m) => (m.length > 70 ? '<..>' : m));
+};
 const nodes = new Map(profile.nodes.map((n) => [n.id, n]));
 const parent = new Map();
 for (const n of profile.nodes) for (const c of n.children || []) parent.set(c, n.id);

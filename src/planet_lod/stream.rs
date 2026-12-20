@@ -14,7 +14,11 @@ use bevy::math::DVec3;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
+use bevy::platform::hash::FixedHasher;
 use std::collections::{HashMap, HashSet};
+
+pub type KeySet = HashSet<NodeKey, FixedHasher>;
+pub type KeyMap<V> = HashMap<NodeKey, V, FixedHasher>;
 use std::sync::Arc;
 
 pub const PATCH_SPAWNS_PER_FRAME: usize = 2;
@@ -43,7 +47,7 @@ pub struct LeafSelection;
 
 #[derive(Resource, Default)]
 pub struct SelectedLeaves {
-    pub keys: HashSet<NodeKey>,
+    pub keys: KeySet,
     pub camera: DVec3,
     pub generation: u64,
     pub staged: bool,
@@ -122,7 +126,7 @@ struct LivePatch {
 
 #[derive(Default)]
 struct LiveSet {
-    patches: HashMap<NodeKey, LivePatch>,
+    patches: KeyMap<LivePatch>,
     per_level: [u32; LEVEL_SLOTS],
 }
 
@@ -254,7 +258,7 @@ fn plan_leaves(
     if leaves == streamer.leaves && selected.generation > 0 {
         return;
     }
-    let keys: HashSet<NodeKey> = leaves.iter().copied().collect();
+    let keys: KeySet = leaves.iter().copied().collect();
     streamer.leaves = leaves;
     if keys == selected.keys {
         return;
@@ -402,8 +406,8 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     let streamer = &mut *streamer;
     let live = &streamer.live.patches;
     let ready = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
-    let unready: HashSet<NodeKey> = selected.keys.iter().filter(|leaf| !ready(leaf)).copied().collect();
-    let mut covering: HashSet<NodeKey> = HashSet::new();
+    let unready: KeySet = selected.keys.iter().filter(|leaf| !ready(leaf)).copied().collect();
+    let mut covering = KeySet::default();
     for leaf in &unready {
         let mut key = parent(*leaf);
         while let Some(ancestor) = key {
@@ -561,12 +565,12 @@ mod tests {
         app.update();
         let expected = expected_leaves(&mut app);
         let ordered: Vec<NodeKey> = expected.iter().copied().collect();
-        let coarse: HashSet<NodeKey> = staged_leaves(&ordered, STAGE_COARSENING[0]).into_iter().collect();
+        let coarse: KeySet = staged_leaves(&ordered, STAGE_COARSENING[0]).into_iter().collect();
         assert!(coarse.len() < expected.len());
         let selected = app.world().resource::<SelectedLeaves>();
         assert!(selected.staged);
         assert_eq!(selected.keys, coarse);
-        settle(&mut app, &HashSet::new());
+        settle(&mut app, &KeySet::default());
         let selected = app.world().resource::<SelectedLeaves>();
         assert!(!selected.staged);
         assert_eq!(selected.keys, expected);
@@ -611,7 +615,7 @@ mod tests {
         app.world_mut().query_filtered::<&Transform, With<Camera3d>>().single(app.world()).unwrap().translation
     }
 
-    fn expected_leaves(app: &mut App) -> HashSet<NodeKey> {
+    fn expected_leaves(app: &mut App) -> KeySet {
         let origin = *app.world().resource::<FloatingOrigin>();
         let position = origin.to_world(camera_local(app)) - app.world().resource::<Source>().centre;
         leaves_at(app.world().resource::<Source>(), position).into_iter().collect()
@@ -621,14 +625,14 @@ mod tests {
         app.world_mut().query::<&PatchKey>().iter(app.world()).map(|key| key.0).collect()
     }
 
-    fn covers_every(app: &mut App, leaves: &HashSet<NodeKey>) -> bool {
+    fn covers_every(app: &mut App, leaves: &KeySet) -> bool {
         let live = live_keys(app);
         leaves.iter().all(|leaf| live.iter().any(|key| overlaps(*key, *leaf)))
     }
 
     fn settled(app: &mut App) -> bool {
         let expected = expected_leaves(app);
-        let live: HashSet<NodeKey> = live_keys(app).into_iter().collect();
+        let live: KeySet = live_keys(app).into_iter().collect();
         live == expected && app.world().resource::<Streamer>().pending.is_empty()
     }
 
@@ -638,7 +642,7 @@ mod tests {
         }
     }
 
-    fn settle(app: &mut App, old: &HashSet<NodeKey>) {
+    fn settle(app: &mut App, old: &KeySet) {
         for _ in 0..SETTLE_FRAME_LIMIT {
             std::thread::sleep(FRAME_PAUSE);
             wait_for_started_patches(app);
@@ -677,7 +681,7 @@ mod tests {
         for (name, altitude) in altitudes(radius) {
             let start = surface_direction() * (radius + altitude);
             let mut app = app_at(radius, max_level, start);
-            settle(&mut app, &HashSet::new());
+            settle(&mut app, &KeySet::default());
             let first = expected_leaves(&mut app);
             let stats = app.world().resource::<PlanetLodStats>().clone();
             assert_eq!(live_keys(&mut app).len(), first.len(), "{name}: one entity per patch");
@@ -703,7 +707,7 @@ mod tests {
             if altitude <= GROUND_ALTITUDE_M {
                 assert_ne!(first, second, "{name}: moving 5 km changes the leaves");
             }
-            let live: HashSet<NodeKey> = live_keys(&mut app).into_iter().collect();
+            let live: KeySet = live_keys(&mut app).into_iter().collect();
             assert_eq!(live, second, "{name}: the live set follows the camera");
             assert!(first.difference(&second).all(|old| !live.contains(old)), "{name}: old patches are dropped");
             assert_eq!(app.world().resource::<PlanetLodStats>().live_patches, second.len(), "{name}");
@@ -729,7 +733,7 @@ mod tests {
         let per_frame_finest = leaves_at(&per_frame_only, camera).iter().map(|key| key.level).max().unwrap();
         assert!(per_frame_finest > plain_max_level, "the floor refreshed at the camera streams level {per_frame_finest}");
         let mut app = app_with(globe.planet.clone(), config, camera);
-        settle(&mut app, &HashSet::new());
+        settle(&mut app, &KeySet::default());
         let finest = live_keys(&mut app).iter().map(|key| key.level).max().unwrap();
         assert!(finest > plain_max_level, "the floor streams level {finest} where the plain tree stops at {plain_max_level}");
         assert_eq!(app.world().resource::<PlanetLodStats>().highest_level, finest);
@@ -751,7 +755,7 @@ mod tests {
         assert!(live_keys(&mut app).is_empty());
         let baked = bevy::tasks::block_on(bake_climate(TEST_SEED));
         app.insert_resource(ClimateBake { baking: None, ready: Some(baked) });
-        settle(&mut app, &HashSet::new());
+        settle(&mut app, &KeySet::default());
         assert_eq!(app.world().resource::<PlanetLodStats>().waiting_on_climate, 0);
         assert_eq!(live_keys(&mut app).len(), wanted);
     }
@@ -760,7 +764,7 @@ mod tests {
     fn the_climate_bake_finishes_off_the_main_thread_and_is_shared() {
         let radius = 63_600.0;
         let mut app = app_at(radius, 13, surface_direction() * radius * 2.0);
-        settle(&mut app, &HashSet::new());
+        settle(&mut app, &KeySet::default());
         assert_eq!(builds_on_main_thread(), 0);
         let shared = app.world().resource::<ClimateBake>().ready().unwrap().clone();
         assert!(Arc::strong_count(&shared) >= 2);
@@ -779,7 +783,7 @@ mod tests {
     fn every_patch_shares_the_one_terrain_material() {
         let radius = 63_600.0;
         let mut app = app_at(radius, 13, surface_direction() * radius * 2.0);
-        settle(&mut app, &HashSet::new());
+        settle(&mut app, &KeySet::default());
         let handles: HashSet<AssetId<TerrainMaterial>> = app.world_mut().query::<&MeshMaterial3d<TerrainMaterial>>().iter(app.world()).map(|material| material.0.id()).collect();
         assert_eq!(handles, HashSet::from([app.world().resource::<TerrainMaterialHandle>().0.id()]));
     }
@@ -863,7 +867,7 @@ mod tests {
             wait_for_started_patches(&app);
             app.update();
             let streamer = app.world().resource::<Streamer>();
-            if streamer.pending.is_empty() && streamer.live.patches.keys().copied().collect::<HashSet<_>>() == expected {
+            if streamer.pending.is_empty() && streamer.live.patches.keys().copied().collect::<KeySet>() == expected {
                 break;
             }
         }
@@ -885,7 +889,7 @@ mod tests {
         let altitude = radius * 0.005;
         let mut app = unstaged(app_at(radius, 13, surface_direction() * (radius + altitude)));
         app.world().resource::<UploadedMeshes>().track_by_hand();
-        settle(&mut app, &HashSet::new());
+        settle(&mut app, &KeySet::default());
         app.world().resource::<UploadedMeshes>().pretend_every_watched_mesh_uploaded();
         let first = expected_leaves(&mut app);
         move_camera_on_surface(&mut app, radius, altitude);
@@ -895,12 +899,12 @@ mod tests {
             std::thread::sleep(FRAME_PAUSE);
             wait_for_started_patches(&app);
             app.update();
-            let live: HashSet<NodeKey> = live_keys(&mut app).into_iter().collect();
+            let live: KeySet = live_keys(&mut app).into_iter().collect();
             if app.world().resource::<Streamer>().pending.is_empty() && second.is_subset(&live) {
                 break;
             }
         }
-        let live: HashSet<NodeKey> = live_keys(&mut app).into_iter().collect();
+        let live: KeySet = live_keys(&mut app).into_iter().collect();
         assert!(second.is_subset(&live) && live != second, "the old leaves must still be live while the new ones are not uploaded");
         app.world().resource::<UploadedMeshes>().pretend_every_watched_mesh_uploaded();
         run_frames(&mut app, FRAMES_PER_MOVE);

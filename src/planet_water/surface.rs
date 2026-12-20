@@ -319,6 +319,13 @@ fn start_water(source: Res<Source>, mean: Res<SeaMean>, selection: Res<SelectedL
     streamer.generation = selection.generation;
     streamer.pending = Some(AsyncComputeTaskPool::get().spawn(async move {
         note_build();
+        #[cfg(target_arch = "wasm32")]
+        if crate::planet_lod::offload::available() {
+            let missing = super::leaves::missing_keys(&keys, &heights);
+            if let Some(filled) = crate::planet_lod::offload::land_heights(&missing).await {
+                heights.extend(missing.into_iter().zip(filled));
+            }
+        }
         let instances = water_instances_sliced(&keys, &mut heights, |dir| planet.height(dir.to_array(), radius)).await;
         (position, water_mesh_asset(build_water_mesh(&instances, radius, position)), heights)
     }));
