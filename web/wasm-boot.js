@@ -1,8 +1,9 @@
 window.__rafCalls = [];
 window.__frameTiming = [];
+const bootHooks = new URLSearchParams(location.search).get('boothooks') !== '0';
 const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window);
 let bevyFrameSerial = 0;
-window.requestAnimationFrame = (callback) => nativeRequestAnimationFrame((time) => {
+if (bootHooks) window.requestAnimationFrame = (callback) => nativeRequestAnimationFrame((time) => {
   bevyFrameSerial += 1;
   const startPerf = performance.now();
   const frame = { lag: startPerf - time, cpu: 0, done: null };
@@ -60,7 +61,7 @@ const rafTick = (time) => {
   rafLog.last = epoch;
   nativeRequestAnimationFrame(rafTick);
 };
-nativeRequestAnimationFrame(rafTick);
+if (bootHooks) nativeRequestAnimationFrame(rafTick);
 const gcLog = { gc: 0, gcMs: 0, lastGc: null, longTasks: 0, longTaskMs: 0, longTaskStarts: [] };
 window.__gcLog = gcLog;
 for (const type of ['gc', 'longtask']) {

@@ -378,9 +378,17 @@ pub async fn initialize_renderer(
     debug!("Configured wgpu adapter Limits: {:#?}", device.limits());
     debug!("Configured wgpu adapter Features: {:#?}", device.features());
 
+    let render_queue = RenderQueue::new(queue);
+    let render_device = RenderDevice::from(device);
+    let render_device = if cfg!(target_arch = "wasm32") {
+        render_device.with_upload_queue(&render_queue)
+    } else {
+        render_device
+    };
+
     RenderResources(
-        RenderDevice::from(device),
-        RenderQueue::new(queue),
+        render_device,
+        render_queue,
         RenderAdapterInfo::new(adapter_info),
         RenderAdapter::new(adapter),
         RenderInstance::new(instance),

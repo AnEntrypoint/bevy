@@ -1046,6 +1046,7 @@ where
                 let buffer_usages = large_object_slab.element_layout.buffer_usages()
                     | BufferUsages::COPY_DST
                     | self.extra_buffer_usages;
+                let upload_through_queue = render_device.upload_queue().is_some();
                 let buffer = render_device.create_buffer(&BufferDescriptor {
                     label: Some(&format!(
                         "large {} slab {} ({}buffer)",
@@ -1055,14 +1056,22 @@ where
                     )),
                     size: len as u64,
                     usage: buffer_usages,
-                    mapped_at_creation: true,
+                    mapped_at_creation: !upload_through_queue,
                 });
-                {
-                    let mut slice = buffer.slice(..).get_mapped_range_mut().unwrap();
+                if upload_through_queue {
+                    if let Some(size) = BufferSize::new(len as u64)
+                        && let Some(mut staging) = render_queue.write_buffer_with(&buffer, 0, size)
+                    {
+                        fill_data(staging.slice(..len));
+                    }
+                } else {
+                    {
+                        let mut slice = buffer.slice(..).get_mapped_range_mut().unwrap();
 
-                    fill_data(slice.slice(..len));
+                        fill_data(slice.slice(..len));
+                    }
+                    buffer.unmap();
                 }
-                buffer.unmap();
                 large_object_slab.buffer = Some(buffer);
             }
         }

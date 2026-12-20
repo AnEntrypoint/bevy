@@ -21,6 +21,7 @@ pub struct RenderDevice {
     device: WgpuDevice,
     features: wgpu::Features,
     limits: wgpu::Limits,
+    upload_queue: Option<RenderQueue>,
 }
 
 impl From<wgpu::Device> for RenderDevice {
@@ -35,7 +36,17 @@ impl RenderDevice {
             features: device.features(),
             limits: device.limits(),
             device: WgpuDevice::new(device),
+            upload_queue: None,
         }
+    }
+
+    pub fn with_upload_queue(mut self, queue: &RenderQueue) -> Self {
+        self.upload_queue = Some(queue.clone());
+        self
+    }
+
+    pub fn upload_queue(&self) -> Option<&RenderQueue> {
+        self.upload_queue.as_ref()
     }
 
     /// List all [`Features`](wgpu::Features) that may be used with this device.
@@ -227,7 +238,33 @@ impl RenderDevice {
 
     /// Creates a [`Buffer`] and initializes it with the specified data.
     pub fn create_buffer_with_data(&self, desc: &wgpu::util::BufferInitDescriptor) -> Buffer {
-        let wgpu_buffer = self.device.create_buffer_init(desc);
+        let writable = !desc.contents.is_empty()
+            && !desc
+                .usage
+                .intersects(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE);
+        let wgpu_buffer = match &self.upload_queue {
+            Some(queue) if writable => {
+                let size = desc
+                    .contents
+                    .len()
+                    .next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT as usize);
+                let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: desc.label,
+                    size: size as u64,
+                    usage: desc.usage | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                if size == desc.contents.len() {
+                    queue.write_buffer(&buffer, 0, desc.contents);
+                } else {
+                    let mut padded = desc.contents.to_vec();
+                    padded.resize(size, 0);
+                    queue.write_buffer(&buffer, 0, &padded);
+                }
+                buffer
+            }
+            _ => self.device.create_buffer_init(desc),
+        };
         super::gpu_memory::record_buffer(desc.contents.len() as u64);
         Buffer::from(wgpu_buffer)
     }
@@ -335,5 +372,42 @@ mod tests {
         let (device, _queue) = crate::test_utils::create_dummy_device();
         assert_eq!(device.features(), device.wgpu_device().features());
         assert_eq!(device.limits(), device.wgpu_device().limits());
+    }
+}
+
+#[cfg(test)]
+mod upload_queue_tests {
+    use crate::test_utils::create_dummy_device;
+    use wgpu::{util::BufferInitDescriptor, BufferUsages};
+
+    #[test]
+    fn initial_data_is_written_through_the_queue_into_a_padded_copy_destination() {
+        let (device, queue) = create_dummy_device();
+        let device = device.with_upload_queue(&queue);
+        let buffer = device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("queue upload"),
+            contents: &[1, 2, 3, 4, 5],
+            usage: BufferUsages::STORAGE,
+        });
+        assert_eq!(buffer.size(), 8);
+        assert_eq!(buffer.usage(), BufferUsages::STORAGE | BufferUsages::COPY_DST);
+    }
+
+    #[test]
+    fn mappable_and_empty_buffers_keep_the_mapped_creation() {
+        let (device, queue) = create_dummy_device();
+        let device = device.with_upload_queue(&queue);
+        let mappable = device.create_buffer_with_data(&BufferInitDescriptor {
+            label: None,
+            contents: &[0; 16],
+            usage: BufferUsages::MAP_WRITE | BufferUsages::COPY_SRC,
+        });
+        assert_eq!(mappable.usage(), BufferUsages::MAP_WRITE | BufferUsages::COPY_SRC);
+        let empty = device.create_buffer_with_data(&BufferInitDescriptor {
+            label: None,
+            contents: &[],
+            usage: BufferUsages::UNIFORM,
+        });
+        assert_eq!(empty.usage(), BufferUsages::UNIFORM);
     }
 }

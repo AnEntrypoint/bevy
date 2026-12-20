@@ -15,6 +15,10 @@ const canvas = document.getElementById('floor');
 const query = new URLSearchParams(location.search);
 const busyMs = Number(query.get('busy') || 0);
 const afterMs = Number(query.get('after') || 0);
+const acquireEarly = query.get('acquire') === 'early';
+const submits = Math.max(1, Number(query.get('submits') || 1));
+const readback = query.get('map') === '1';
+const allocate = query.get('alloc') === '1';
 const spin = (ms) => { const until = performance.now() + ms; while (performance.now() < until) {} };
 const after = new MessageChannel();
 after.port2.onmessage = () => spin(afterMs);
@@ -23,14 +27,43 @@ const device = await adapter.requestDevice();
 const context = canvas.getContext('webgpu');
 const format = query.get('format') || navigator.gpu.getPreferredCanvasFormat();
 context.configure({ device, format, alphaMode: 'opaque' });
+const readbackSource = device.createBuffer({ size: 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+const readbackPool = [];
+const allocationShape = (query.get('shape') || '262144m,116736m,12288,116736,48m').split(',').map((entry) => [Number.parseInt(entry, 10), entry.endsWith('m')]);
+const destroyAllocations = query.get('destroy') !== '0';
+const bindGroupCount = Number(query.get('bindgroups') || 0);
+const bindGroupLayout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }] });
+const bindGroupBuffer = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM });
+const bindGroups = [];
+let allocated = [];
+const allocateFrame = () => {
+  if (destroyAllocations) for (const buffer of allocated) buffer.destroy();
+  allocated = allocationShape.map(([size, mapped]) => {
+    const buffer = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC, mappedAtCreation: mapped });
+    if (mapped) { new Uint8Array(buffer.getMappedRange()).fill(1); buffer.unmap(); }
+    return buffer;
+  });
+};
 let frame = 0;
 const draw = () => {
   frame += 1;
+  if (allocate) allocateFrame();
+  bindGroups.length = 0;
+  for (let index = 0; index < bindGroupCount; index++) bindGroups.push(device.createBindGroup({ layout: bindGroupLayout, entries: [{ binding: 0, resource: { buffer: bindGroupBuffer } }] }));
+  let view = acquireEarly ? context.getCurrentTexture().createView() : null;
   if (busyMs > 0) spin(busyMs);
+  for (let index = 1; index < submits; index++) device.queue.submit([device.createCommandEncoder().finish()]);
+  if (!view) view = context.getCurrentTexture().createView();
   const encoder = device.createCommandEncoder();
-  const pass = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.03, g: 0.05, b: 0.08 + 0.02 * (frame % 2), a: 1 } }] });
+  const pass = encoder.beginRenderPass({ colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.03, g: 0.05, b: 0.08 + 0.02 * (frame % 2), a: 1 } }] });
   pass.end();
+  let staging = null;
+  if (readback) {
+    staging = readbackPool.pop() || device.createBuffer({ size: 48, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    encoder.copyBufferToBuffer(readbackSource, 0, staging, 0, 48);
+  }
   device.queue.submit([encoder.finish()]);
+  if (staging) staging.mapAsync(GPUMapMode.READ).then(() => { staging.unmap(); readbackPool.push(staging); });
   if (afterMs > 0) after.port1.postMessage(null);
   requestAnimationFrame(draw);
 };

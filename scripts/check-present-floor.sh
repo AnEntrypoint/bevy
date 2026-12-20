@@ -53,14 +53,15 @@ run_gpu() {
       clearonly) url="http://127.0.0.1:$port/web/wasm/index.html?clearonly=1" ;;
       flight) url="http://127.0.0.1:$port/web/wasm/index.html?pose=flight&still=1&atlas=1" ;;
       flight-noworkers) url="http://127.0.0.1:$port/web/wasm/index.html?pose=flight&still=1&atlas=1&workers=0" ;;
+      viewer) url="http://127.0.0.1:$port/web/wasm/index.html" ;;
     esac
     if [ -n "$extra" ]; then
       case "$url" in *\?*) url="$url$extra" ;; *) url="$url?${extra#&}" ;; esac
     fi
     local sid line
     sid=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 60 "$pw" session 2>&1 | grep -o "Session [0-9]*" | grep -o "[0-9]*")
-    line=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 300 playwriter -s "$sid" --timeout 280000 -e "const probeEnv = $(URL="$url" node -e 'console.log(JSON.stringify({ URL: process.env.URL }))');
-$(cat scripts/lib/present-floor-probe.js)" 2>&1 | grep -o 'RESULT {.*' | head -1 | cut -c8-)
+    line=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 300 playwriter -s "$sid" --timeout 280000 -e "const probeEnv = $(URL="$url" HOLD="${PRESENT_FLOOR_HOLD_MS:-}" node -e 'console.log(JSON.stringify({ URL: process.env.URL, HOLD_MS: process.env.HOLD || undefined }))');
+$(cat "${PRESENT_FLOOR_PROBE:-scripts/lib/present-floor-probe.js}")" 2>&1 | grep -o 'RESULT {.*' | head -1 | cut -c8-)
     echo "PRESENT-FLOOR $gpu $entry $line" >> "$out/summary.txt"
   done
 }
