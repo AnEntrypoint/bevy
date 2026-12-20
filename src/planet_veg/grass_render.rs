@@ -91,8 +91,46 @@ pub fn clump_geometry(segments: u32, cards: u32) -> ClumpGeometry {
 }
 
 pub fn clump_mesh(segments: u32) -> Mesh {
-    let geometry = clump_geometry(segments, CLUMP_CARDS);
+    trimmed_clump_mesh(segments, 1.0)
+}
+
+pub fn trimmed_clump_mesh(segments: u32, extent: f32) -> Mesh {
+    let mut geometry = clump_geometry(segments, CLUMP_CARDS);
+    trim_clump_geometry(&mut geometry, extent);
     veg_mesh(geometry.positions, geometry.normals, geometry.uvs, geometry.indices)
+}
+
+pub fn trim_clump_geometry(geometry: &mut ClumpGeometry, extent: f32) {
+    let right = extent.clamp(0.0, 1.0);
+    for (position, uv) in geometry.positions.iter_mut().zip(geometry.uvs.iter_mut()) {
+        if uv[0] > right {
+            let scale = (right - 0.5) / (uv[0] - 0.5);
+            position[0] *= scale;
+            position[2] *= scale;
+            uv[0] = right;
+        }
+    }
+}
+
+const CLUMP_PASS_BYTE: u8 = 132;
+
+pub static GRASS_TRIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn clump_pass_extent(mips: &[u8]) -> f32 {
+    let margin_texels = usize::from(CLUMP_ANISOTROPY) + 2;
+    let (mut at, mut side, mut extent) = (0usize, CLUMP_TEX_SIZE, 0usize);
+    while at + side * side <= mips.len() {
+        let level = &mips[at..at + side * side];
+        let scale = CLUMP_TEX_SIZE / side;
+        if let Some(column) = (0..side).rev().find(|column| (0..side).any(|row| level[row * side + column] >= CLUMP_PASS_BYTE)) {
+            extent = extent.max((column + 1 + margin_texels) * scale);
+        }
+        at += side * side;
+        if side == 1 {
+            break;
+        }
+        side /= 2;
+    }
+    (extent as f32 / CLUMP_TEX_SIZE as f32).min(1.0)
 }
 
 struct Mulberry32(u32);
@@ -240,8 +278,9 @@ struct GrassAssets {
 
 async fn build_assets() -> GrassAssets {
     guard::note_build();
-    let clump = clump_image(bake_clump_mips_sliced().await);
-    GrassAssets { near: clump_mesh(NEAR_SEGMENTS), mid: clump_mesh(MID_SEGMENTS), clump }
+    let mips = bake_clump_mips_sliced().await;
+    let extent = if GRASS_TRIM.load(std::sync::atomic::Ordering::Relaxed) { clump_pass_extent(&mips) } else { 1.0 };
+    GrassAssets { near: trimmed_clump_mesh(NEAR_SEGMENTS, extent), mid: trimmed_clump_mesh(MID_SEGMENTS, extent), clump: clump_image(mips) }
 }
 
 #[derive(Resource)]

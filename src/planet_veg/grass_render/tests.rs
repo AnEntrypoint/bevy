@@ -96,3 +96,38 @@ fn the_clump_and_meshes_are_built_off_the_main_thread() {
     assert!(built.is_some());
     assert_eq!(guard::builds_on_main_thread(), 0);
 }
+
+#[test]
+fn the_trimmed_clump_keeps_every_texel_that_can_pass_the_alpha_test() {
+    let mips = bake_clump_mips();
+    let extent = clump_pass_extent(&mips);
+    println!("CLUMP_EXTENT {extent}");
+    assert!(extent > 0.0 && extent < 0.5, "the clump trims to {extent}");
+    let (mut at, mut side) = (0, CLUMP_TEX_SIZE);
+    loop {
+        let level = &mips[at..at + side * side];
+        for row in 0..side {
+            for column in 0..side {
+                if f32::from(level[row * side + column]) / 255.0 * 1.25 * 0.92 >= 0.599 {
+                    assert!(((column + 1) * (CLUMP_TEX_SIZE / side)) as f32 / CLUMP_TEX_SIZE as f32 <= extent, "level side {side} column {column} passes outside {extent}");
+                }
+            }
+        }
+        at += side * side;
+        if side == 1 {
+            break;
+        }
+        side /= 2;
+    }
+    let original = clump_geometry(NEAR_SEGMENTS, CLUMP_CARDS);
+    let mut trimmed = original.clone();
+    trim_clump_geometry(&mut trimmed, extent);
+    assert_eq!((trimmed.indices.clone(), trimmed.positions.len()), (original.indices.clone(), original.positions.len()));
+    for ((position, uv), (before, before_uv)) in trimmed.positions.iter().zip(&trimmed.uvs).zip(original.positions.iter().zip(&original.uvs)) {
+        assert_eq!((position[1], uv[1]), (before[1], before_uv[1]));
+        assert!((position[0] - (uv[0] - 0.5)).abs() < 1e-6 && uv[0] <= extent.max(before_uv[0].min(extent)));
+    }
+    let mut whole = original.clone();
+    trim_clump_geometry(&mut whole, 1.0);
+    assert_eq!(whole, original);
+}

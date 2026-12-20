@@ -244,7 +244,7 @@ fn vs_grass(vertex: GrassVertex) -> GrassVarying {
 
 fn probe_cell(blade: GrassInstance, vertex: GrassVertex) -> vec4<f32> {
     let cell = u32(blade.wind_phase);
-    let inside = vec2<f32>(vertex.position.x + 0.5, vertex.position.y) * 0.8 + 0.1;
+    let inside = vec2<f32>(select(0.0, 1.0, vertex.position.x > -0.5), vertex.position.y) * 0.8 + 0.1;
     return vec4<f32>((vec2<f32>(f32(cell % 8u), f32(cell / 8u)) + inside) / PROBE_GRID * 2.0 - 1.0, 0.5, 1.0);
 }
 

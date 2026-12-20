@@ -48,6 +48,8 @@ pub struct VegCamera;
 #[derive(Resource, Clone, Copy, Debug, Default)]
 pub struct FrozenAnimation;
 
+pub static VEG_KIND_MASK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(7);
+
 #[derive(Resource, ExtractResource, Clone, Copy, Debug, PartialEq)]
 #[extract_app(RenderApp)]
 pub struct VegEnvironment {
@@ -396,8 +398,9 @@ pub fn render_vegetation(
     let mut issued = 0;
     let mut issued_slots: Vec<(usize, u32)> = Vec::new();
     let occupied = |kind: VegKind| frame.as_deref().map_or(&[][..], |frame| frame.occupied[kind.index()].as_slice());
+    let kinds = VEG_KIND_MASK.load(std::sync::atomic::Ordering::Relaxed);
     for draw in draws.0.iter() {
-        if !config.slot_may_draw(draw.kind, draw.slot, gpu.instance_counts[draw.kind.index()], occupied(draw.kind)) || !reach.may_draw(draw.kind, draw.slot) {
+        if kinds & (1 << draw.kind.index()) == 0 || !config.slot_may_draw(draw.kind, draw.slot, gpu.instance_counts[draw.kind.index()], occupied(draw.kind)) || !reach.may_draw(draw.kind, draw.slot) {
             continue;
         }
         let Some(pipeline) = cache.get_render_pipeline(draw.pipeline) else { continue };
