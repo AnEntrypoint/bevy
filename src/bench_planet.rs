@@ -284,6 +284,12 @@ struct Bench {
     target: Handle<Image>,
 }
 
+fn enable_atlas(app: &mut App) {
+    if std::env::var("BENCH_ATLAS").map_or(true, |value| value != "0") {
+        app.insert_resource(crate::planet_lod::atlas::AtlasEnabled(true)).init_resource::<crate::planet_lod::atlas::InstanceTable>();
+    }
+}
+
 impl Bench {
     fn new() -> Self {
         Self::with_globe(GlobeWorld { bodies: Vec::new(), ..default() })
@@ -293,6 +299,7 @@ impl Bench {
         let (planet, radius) = (globe.planet.clone(), f64::from(globe.radius));
         let mut app = headless_app();
         app.add_plugins(RenderStatsPlugin).insert_resource(globe).insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(STEP_S)));
+        enable_atlas(&mut app);
         globe::register(&mut app);
         add_schedule_marks(&mut app);
         app.edit_schedule(Update, |update| {
@@ -704,6 +711,7 @@ impl Bench {
         app.add_plugins((RenderStatsPlugin, bevy::render::diagnostic::RenderDiagnosticsPlugin))
             .insert_resource(globe)
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(STEP_S)));
+        enable_atlas(&mut app);
         globe::register(&mut app);
         add_schedule_marks(&mut app);
         app.edit_schedule(Update, |update| {
