@@ -232,17 +232,18 @@ impl StreamWork {
 
 struct WorkSlice {
     start: Instant,
+    length: Duration,
     frame: Option<Instant>,
     caps: StreamWork,
 }
 
 impl WorkSlice {
-    fn open(scale: usize) -> Self {
-        Self { start: Instant::now(), frame: crate::frame_clock::budget_start(), caps: StreamWork::caps(scale) }
+    fn open(scale: usize, length: Duration) -> Self {
+        Self { start: Instant::now(), length, frame: crate::frame_clock::budget_start(), caps: StreamWork::caps(scale) }
     }
 
     fn allows(&self, done: usize, cap: usize) -> bool {
-        done < cap && (done == 0 || (self.start.elapsed() < STREAM_SLICE && crate::frame_clock::within_budget(self.frame)))
+        done < cap && (done == 0 || (self.start.elapsed() < self.length && crate::frame_clock::within_budget(self.frame)))
     }
 }
 
@@ -368,6 +369,7 @@ pub struct VegStream {
     focus: Option<f64>,
     planning: Option<Task<[RingPlan; 3]>>,
     kinds: [KindStream; 3],
+    slice: Duration,
 }
 
 impl VegStream {
@@ -376,7 +378,7 @@ impl VegStream {
         let basis = anchor_basis(plugin.anchor_dir);
         let wind = WindChart { point: plugin.centre + DVec3::from(basis.up) * source.radius, east: DVec3::from(basis.east), north: DVec3::from(basis.north) };
         let lattice = PlacementLattice::new(source.radius, CHUNK_M, tree::GRID).expect("a placement lattice over a finite planet radius always builds");
-        Self { source, centre: plugin.centre, lattice, wind, focus: None, planning: None, kinds: VegKind::ALL.map(KindStream::new) }
+        Self { source, centre: plugin.centre, lattice, wind, focus: None, planning: None, kinds: VegKind::ALL.map(KindStream::new), slice: STREAM_SLICE }
     }
 
     fn advance(&mut self, eye: DVec3, store: &mut VegStore, scale: usize) -> (StreamWork, StreamWork) {
@@ -391,7 +393,7 @@ impl VegStream {
             self.planning = None;
             self.kinds.iter_mut().zip(plans).for_each(|(kind, plan)| kind.replan(plan));
         }
-        let slice = WorkSlice::open(scale);
+        let slice = WorkSlice::open(scale, self.slice);
         let mut work = StreamWork::default();
         self.drop_due(&mut work, store, &slice);
         let centre = self.centre;

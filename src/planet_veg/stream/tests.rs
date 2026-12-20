@@ -114,7 +114,7 @@ fn refocus_now(stream: &mut VegStream, position: DVec3, store: &mut VegStore) {
     stream.kinds.iter_mut().zip(plans).for_each(|(kind, plan)| kind.replan(plan));
     while stream.kinds.iter().any(|kind| !kind.dropping.is_empty()) {
         let mut work = StreamWork::default();
-        stream.drop_due(&mut work, store, &WorkSlice::open(1));
+        stream.drop_due(&mut work, store, &WorkSlice::open(1, STREAM_SLICE));
         assert!(work.dropped <= DROPS_PER_FRAME);
     }
 }
@@ -186,6 +186,7 @@ fn a_still_camera_fills_the_rings_with_more_tasks_in_flight_under_scaled_caps() 
     AsyncComputeTaskPool::get_or_init(TaskPool::new);
     let first_spawn = |scale: usize| {
         let mut stream = bare_stream();
+        stream.slice = std::time::Duration::MAX;
         let mut store = VegStore::new(&VegGpuConfig::default());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
