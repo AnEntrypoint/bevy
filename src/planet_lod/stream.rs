@@ -102,6 +102,13 @@ impl ClimateBake {
     }
 }
 
+pub async fn climate_for(seed: i32) -> HpfFaces {
+    match HpfFaces::shipped(i64::from(seed), CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL) {
+        Some(shipped) => shipped,
+        None => HpfFaces::bake_in_order(i64::from(seed), CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL).await,
+    }
+}
+
 async fn bake_climate(seed: i32) -> Arc<HpfFaces> {
     note_build();
     Arc::new(HpfFaces::bake_sliced(i64::from(seed), CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL).await)
@@ -308,6 +315,18 @@ fn start_tasks(source: Res<Source>, climate: Res<ClimateBake>, mut streamer: Res
         }
         let Some(key) = streamer.nearest_last.pop() else { break };
         let (planet, config, baked) = (source.planet.clone(), source.config.clone(), baked.clone());
+        #[cfg(target_arch = "wasm32")]
+        let task = if super::offload::available() {
+            AsyncComputeTaskPool::get().spawn(async move {
+                match super::offload::build_patch(key).await {
+                    Some(patch) => patch,
+                    None => sliced(build_patch_sliced(&planet, &baked, &config, key)).await,
+                }
+            })
+        } else {
+            AsyncComputeTaskPool::get().spawn(sliced(async move { build_patch_sliced(&planet, &baked, &config, key).await }))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let task = AsyncComputeTaskPool::get().spawn(sliced(async move { build_patch_sliced(&planet, &baked, &config, key).await }));
         streamer.pending.push((key, task));
         started += 1;

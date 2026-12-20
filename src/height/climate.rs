@@ -151,6 +151,14 @@ impl HpfFaces {
         bevy::tasks::block_on(Self::bake_sliced(seed, res, max_level))
     }
 
+    pub async fn bake_in_order(seed: i64, res: usize, max_level: u32) -> Self {
+        let mut faces = Vec::with_capacity(FACE_COUNT);
+        for face in 0..FACE_COUNT {
+            faces.push(bake_face_sliced(seed, face, res, max_level).await);
+        }
+        Self { res, faces }
+    }
+
     pub async fn bake_sliced(seed: i64, res: usize, max_level: u32) -> Self {
         let pool = bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
         let tasks: Vec<_> = (0..FACE_COUNT).map(|face| pool.spawn(bake_face_sliced(seed, face, res, max_level))).collect();

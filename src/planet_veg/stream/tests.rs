@@ -427,3 +427,19 @@ fn the_forest_census_streams_the_reference_rings_onto_the_gpu() {
     let resident = VegKind::ALL.map(|kind| store.resident_records(kind));
     eprintln!("census: anchor {stats:?}, draws {draws}, entities {entities}, second pose {moved:?}, records {resident:?}, stream {:?}", census.app.world().resource::<VegStreamStats>());
 }
+
+#[test]
+fn a_placed_chunk_survives_the_worker_encoding_bit_for_bit() {
+    let records = [TreeRecord { local_position: [1.5, -2.25, 3.0], ..TreeRecord::default() }, TreeRecord { local_position: [-7.0, 0.5, 12.0], ..TreeRecord::default() }];
+    let mut encoded = EncodedRecords::new(&records);
+    encoded.classes = vec![(3, 2), (9, 1)];
+    encoded.extents = vec![(3, crate::planet_veg::gpu::buffers::LocalExtent { centre: Vec3::new(0.25, 1.0, -4.0), radius: 6.5, max_scale: 1.25, max_width_key: 0.75 })];
+    let chunk = PlacedChunk { anchor: DVec3::new(123_456.789, -98.5, 6.25e4), rotation: Quat::from_rotation_y(0.7), records: encoded };
+    let bytes = encode_placed(&chunk);
+    let decoded = decode_placed(&bytes).expect("a whole chunk decodes");
+    assert_eq!(decoded.anchor.to_array().map(f64::to_bits), chunk.anchor.to_array().map(f64::to_bits));
+    assert_eq!(decoded.rotation.to_array().map(f32::to_bits), chunk.rotation.to_array().map(f32::to_bits));
+    assert_eq!((decoded.records.kind, &decoded.records.bytes, &decoded.records.classes), (chunk.records.kind, &chunk.records.bytes, &chunk.records.classes));
+    assert_eq!(encode_placed(&decoded), bytes);
+    assert!(decode_placed(&bytes[..bytes.len() - 1]).is_none());
+}

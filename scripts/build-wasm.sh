@@ -24,6 +24,7 @@ node "$root/scripts/wasm-strip.cjs" "$wasm" "$stripped"
 WASM_STRIP_SAVE_NAMES="$out/bevy-jayzee-wasm.names" node "$root/scripts/wasm-strip.cjs" "$out/bevy-jayzee-wasm_bg.wasm" "$out/bevy-jayzee-wasm_bg.wasm" name
 cp "$root/web/wasm-index.html" "$out/index.html"
 cp "$root/web/wasm-boot.js" "$out/wasm-boot.js"
+cp "$root/web/pump-worker.js" "$out/pump-worker.js"
 cp "$root/web/favicon.svg" "$out/favicon.svg"
 rm -rf "$out/assets" && cp -r "$root/assets" "$out/assets"
 cp "$root/web/inspector.js" "$out/inspector.js"

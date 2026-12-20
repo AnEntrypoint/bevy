@@ -5,7 +5,14 @@ pub async fn yield_slice() {
 
 #[cfg(target_arch = "wasm32")]
 pub async fn yield_slice() {
-    browser::next_task().await;
+    if !browser::immediate() {
+        browser::next_task().await;
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn set_immediate(immediate: bool) {
+    browser::set_immediate(immediate);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -87,6 +94,14 @@ mod browser {
         FIRST_VIEW.set(active);
     }
 
+    pub fn immediate() -> bool {
+        IMMEDIATE.get()
+    }
+
+    pub fn set_immediate(immediate: bool) {
+        IMMEDIATE.set(immediate);
+    }
+
     struct Pump {
         post: MessagePort,
         _receive: MessagePort,
@@ -131,6 +146,7 @@ mod browser {
         static BACKGROUND: Cell<bool> = const { Cell::new(false) };
         static FIRST_VIEW: Cell<bool> = const { Cell::new(true) };
         static FIXED_REST: Cell<bool> = const { Cell::new(false) };
+        static IMMEDIATE: Cell<bool> = const { Cell::new(false) };
         static PUMP_FRAMES: RefCell<Option<js_sys::Array>> = const { RefCell::new(None) };
         static PERFORMANCE: Option<web_sys::Performance> = web_sys::window().and_then(|window| window.performance());
     }

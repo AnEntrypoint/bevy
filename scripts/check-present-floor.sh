@@ -8,7 +8,7 @@ mkdir -p "$out"
 pw=${PLAYWRITER_BIN:-/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project}
 export PATH="$(dirname "$pw"):$PATH"
 cache_root=${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}
-wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs web/wasm-index.html web/wasm-boot.js web/favicon.svg web/inspector.js web/status.json"
+wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/favicon.svg web/inspector.js web/status.json"
 dir=${FAST_WASM_DIR:-}
 if [ -z "$dir" ]; then
   for d in "$cache_root"/*/; do
@@ -44,18 +44,24 @@ run_gpu() {
   local gpu=$1 icd=$2 gate=$3
   PLAYWRITER_CLIENTLESS_MS=900000 PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth "$pw" start > /dev/null 2>&1 || true
   sleep 3
-  for page in $pages; do
+  for entry in $pages; do
+    local page=${entry%%:*} extra=
+    [ "$entry" != "$page" ] && extra="&${entry#*:}"
     local url
     case "$page" in
       floor) url="http://127.0.0.1:$port/web/present-floor.html" ;;
       clearonly) url="http://127.0.0.1:$port/web/wasm/index.html?clearonly=1" ;;
       flight) url="http://127.0.0.1:$port/web/wasm/index.html?pose=flight&still=1&atlas=1" ;;
+      flight-noworkers) url="http://127.0.0.1:$port/web/wasm/index.html?pose=flight&still=1&atlas=1&workers=0" ;;
     esac
+    if [ -n "$extra" ]; then
+      case "$url" in *\?*) url="$url$extra" ;; *) url="$url?${extra#&}" ;; esac
+    fi
     local sid line
     sid=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 60 "$pw" session 2>&1 | grep -o "Session [0-9]*" | grep -o "[0-9]*")
     line=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 300 playwriter -s "$sid" --timeout 280000 -e "const probeEnv = $(URL="$url" node -e 'console.log(JSON.stringify({ URL: process.env.URL }))');
 $(cat scripts/lib/present-floor-probe.js)" 2>&1 | grep -o 'RESULT {.*' | head -1 | cut -c8-)
-    echo "PRESENT-FLOOR $gpu $page $line" >> "$out/summary.txt"
+    echo "PRESENT-FLOOR $gpu $entry $line" >> "$out/summary.txt"
   done
 }
 run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy &

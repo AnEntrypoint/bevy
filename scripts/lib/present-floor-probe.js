@@ -28,7 +28,7 @@ const result = await page.evaluate((start) => {
   const pumpFrames = window.__pumpFrames || null;
   let pump = null;
   if (pumpFrames) { const ms = []; for (let k = 1; k < pumpFrames.length; k += 2) if (pumpFrames[k - 1] >= start) ms.push(pumpFrames[k]); pump = { records: ms.length, ...summary(ms), mean: ms.length ? +(ms.reduce((a, b) => a + b, 0) / ms.length).toFixed(3) : null, tail: pumpFrames.slice(-6) }; }
-  return { raf: summary(intervals(rec.raf)), presented: summary(presented), over16: presented.filter((x) => x > 16.7).length, over33: presented.filter((x) => x > 33.4).length, busy: summary(rec.busy.slice(-presented.length)), adapter: window.__floorAdapter || null, pump, dataPump: document.getElementById('app-status')?.getAttribute('data-pump') || null, panic: window.__bevyPanic || null };
+  return { raf: summary(intervals(rec.raf)), presented: summary(presented), over16: presented.filter((x) => x > 16.7).length, over33: presented.filter((x) => x > 33.4).length, busy: summary(rec.busy.slice(-presented.length)), adapter: window.__floorAdapter || null, pump, workers: window.__pumpWorkers ? { ready: window.__pumpWorkers.ready, count: (window.__pumpWorkers.workers || []).length, built: window.__pumpWorkers.built, failures: (window.__pumpWorkers.failures || []).slice(0, 3) } : null, dataPump: document.getElementById('app-status')?.getAttribute('data-pump') || null, panic: window.__bevyPanic || null };
 }, from);
 await page.close();
 return 'RESULT ' + JSON.stringify(result);

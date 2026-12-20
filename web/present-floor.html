@@ -12,21 +12,29 @@ canvas { display: block; width: 958px; height: 430px; margin: 79px 1px 0 1px; }
 <canvas id="floor" width="958" height="430"></canvas>
 <script type="module">
 const canvas = document.getElementById('floor');
+const query = new URLSearchParams(location.search);
+const busyMs = Number(query.get('busy') || 0);
+const afterMs = Number(query.get('after') || 0);
+const spin = (ms) => { const until = performance.now() + ms; while (performance.now() < until) {} };
+const after = new MessageChannel();
+after.port2.onmessage = () => spin(afterMs);
 const adapter = await navigator.gpu.requestAdapter();
 const device = await adapter.requestDevice();
 const context = canvas.getContext('webgpu');
-const format = navigator.gpu.getPreferredCanvasFormat();
+const format = query.get('format') || navigator.gpu.getPreferredCanvasFormat();
 context.configure({ device, format, alphaMode: 'opaque' });
 let frame = 0;
 const draw = () => {
   frame += 1;
+  if (busyMs > 0) spin(busyMs);
   const encoder = device.createCommandEncoder();
   const pass = encoder.beginRenderPass({ colorAttachments: [{ view: context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0.03, g: 0.05, b: 0.08 + 0.02 * (frame % 2), a: 1 } }] });
   pass.end();
   device.queue.submit([encoder.finish()]);
+  if (afterMs > 0) after.port1.postMessage(null);
   requestAnimationFrame(draw);
 };
-window.__floorAdapter = adapter.info ? adapter.info.description || adapter.info.vendor : null;
+window.__floorAdapter = (adapter.info ? adapter.info.description || adapter.info.vendor : '') + ' ' + format;
 window.__floorReady = true;
 requestAnimationFrame(draw);
 </script>

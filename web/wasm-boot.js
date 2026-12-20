@@ -137,7 +137,9 @@ if (!hasWebGpu) {
       const module = await import('./bevy-jayzee-wasm.js');
       bootMark('bootImportEnd');
       bootMark('bootModuleInitBegin');
-      const exports = await module.default();
+      const compiled = await WebAssembly.compileStreaming(fetch(new URL('./bevy-jayzee-wasm_bg.wasm', import.meta.url))).catch(() => null);
+      const exports = compiled ? await module.default({ module_or_path: compiled }) : await module.default();
+      if (compiled) startPumpWorkers(compiled);
       window.__wasmMemory = exports && exports.memory;
       bootMark('bootModuleInitEnd');
       if (typeof module.start !== 'function') throw new Error('wasm-bindgen glue did not export start()');
@@ -454,6 +456,41 @@ window.__installGpuHooks = () => {
 const bootQuery = new URLSearchParams(location.search);
 if (bootQuery.get('gputimer') !== '0') installPassTimer();
 if (bootQuery.get('inspector') === '1' || bootQuery.has('inspector')) window.__installGpuHooks();
+
+function startPumpWorkers(compiled) {
+  const query = new URLSearchParams(location.search);
+  const wanted = query.has('workers') ? Number(query.get('workers')) : Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 2));
+  const pool = { ready: false, workers: [], pending: new Map(), nextId: 1, turn: 0, failures: [], built: 0 };
+  window.__pumpWorkers = pool;
+  if (!(wanted > 0) || typeof Worker === 'undefined') return;
+  const dispatch = (message) => new Promise((resolve, reject) => {
+    const ready = pool.workers.filter((worker) => worker.ready);
+    if (!ready.length) { reject(new Error('no pump worker is ready')); return; }
+    const worker = ready.reduce((least, candidate) => (candidate.load < least.load ? candidate : least));
+    const id = pool.nextId++;
+    worker.load += 1;
+    pool.pending.set(id, { resolve, reject, worker });
+    worker.handle.postMessage({ ...message, id });
+  });
+  pool.buildPatch = (face, level, x, y) => dispatch({ type: 'patch', face, level, x, y });
+  pool.placeChunk = (kind, keyHigh, keyLow) => dispatch({ type: 'chunk', kind, keyHigh, keyLow });
+  for (let index = 0; index < wanted; index++) {
+    const entry = { ready: false, load: 0, handle: new Worker(new URL('./pump-worker.js', import.meta.url), { type: 'module' }) };
+    entry.handle.onmessage = (event) => {
+      const message = event.data;
+      if (message.type === 'ready') { entry.ready = true; pool.ready = true; return; }
+      if (message.type === 'failed') { pool.failures.push(message.error); return; }
+      const job = pool.pending.get(message.id);
+      if (!job) return;
+      pool.pending.delete(message.id);
+      job.worker.load -= 1;
+      if (message.type === 'done') { pool.built += 1; job.resolve(message.bytes); } else job.reject(new Error(message.error));
+    };
+    entry.handle.onerror = (event) => { pool.failures.push(String(event.message || event)); };
+    entry.handle.postMessage({ type: 'init', module: compiled });
+    pool.workers.push(entry);
+  }
+}
 
 function bootMark(label) {
   (window.__bootMarks || (window.__bootMarks = [])).push({ label, phase: 'call', t: Date.now() });

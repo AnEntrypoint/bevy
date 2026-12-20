@@ -40,6 +40,34 @@ pub struct PatchRow {
     pub max_elevation: f32,
 }
 
+const PATCH_HEADER_BYTES: usize = 3 * 8 + 2 * 4;
+const PATCH_BYTES: usize = PATCH_HEADER_BYTES + ROW_TEXELS * 16;
+
+pub fn encode_patch(patch: &PatchRow) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(PATCH_BYTES);
+    for value in patch.origin.to_array() {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes.extend_from_slice(&patch.min_elevation.to_le_bytes());
+    bytes.extend_from_slice(&patch.max_elevation.to_le_bytes());
+    for texel in &patch.row {
+        for value in texel {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+pub fn decode_patch(bytes: &[u8]) -> Option<PatchRow> {
+    if bytes.len() != PATCH_BYTES {
+        return None;
+    }
+    let f64_at = |at: usize| f64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
+    let f32_at = |at: usize| f32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+    let row: Row = (0..ROW_TEXELS).map(|texel| std::array::from_fn(|channel| f32_at(PATCH_HEADER_BYTES + (texel * 4 + channel) * 4))).collect();
+    Some(PatchRow { origin: DVec3::new(f64_at(0), f64_at(8), f64_at(16)), min_elevation: f32_at(24), max_elevation: f32_at(28), row })
+}
+
 #[derive(Clone, Copy)]
 struct Probe {
     dir: DVec3,
@@ -297,6 +325,19 @@ mod tests {
     fn key_of(case: &Value) -> NodeKey {
         let field = |name: &str| case[name].as_u64().unwrap();
         NodeKey { face: field("face") as u8, level: field("level") as u8, x: field("x") as u32, y: field("y") as u32 }
+    }
+
+    #[test]
+    fn a_patch_row_survives_the_worker_encoding_bit_for_bit() {
+        let radius = 63_600.0;
+        let config = QuadtreeConfig::reference(radius, 1080.0, FRAC_PI_3);
+        let row = bevy::tasks::block_on(build_patch_sliced(&planet_of(radius), baked(), &config, NodeKey { face: 2, level: 5, x: 11, y: 7 }));
+        let bytes = encode_patch(&row);
+        let decoded = decode_patch(&bytes).expect("a whole patch decodes");
+        assert_eq!(decoded.origin.to_array().map(f64::to_bits), row.origin.to_array().map(f64::to_bits));
+        assert_eq!((decoded.min_elevation.to_bits(), decoded.max_elevation.to_bits()), (row.min_elevation.to_bits(), row.max_elevation.to_bits()));
+        assert!(decoded.row.len() == row.row.len() && decoded.row.iter().zip(&row.row).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+        assert!(decode_patch(&bytes[1..]).is_none());
     }
 
     fn built(case: &Value) -> PatchMesh {

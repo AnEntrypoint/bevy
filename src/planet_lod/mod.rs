@@ -3,6 +3,8 @@ pub mod atlas_render;
 pub mod collider;
 pub mod guard;
 pub mod near_field;
+#[cfg(target_arch = "wasm32")]
+pub mod offload;
 pub mod origin;
 pub mod patch;
 pub mod quadtree;

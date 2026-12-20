@@ -101,6 +101,21 @@ fn report_panics() {
 }
 
 #[wasm_bindgen]
+pub fn worker_configure() {
+    crate::planet_lod::offload::worker_configure();
+}
+
+#[wasm_bindgen]
+pub fn worker_build_patch(face: u8, level: u8, x: u32, y: u32) -> Vec<u8> {
+    crate::planet_lod::offload::worker_build_patch(face, level, x, y)
+}
+
+#[wasm_bindgen]
+pub fn worker_place_chunk(kind: u32, key_high: u32, key_low: u32) -> Vec<u8> {
+    crate::planet_lod::offload::worker_place_chunk(kind, key_high, key_low)
+}
+
+#[wasm_bindgen]
 pub async fn start() {
     report_panics();
     let inspector_enabled = js_sys::Reflect::get(

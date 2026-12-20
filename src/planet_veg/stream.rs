@@ -103,6 +103,71 @@ fn encode<I, R: GpuRecord>(instances: Vec<I>, record: fn(&I) -> R) -> EncodedRec
     encoder.finish()
 }
 
+pub fn encode_placed(chunk: &PlacedChunk) -> Vec<u8> {
+    let records = &chunk.records;
+    let mut bytes = Vec::with_capacity(64 + records.bytes.len() + records.classes.len() * 8 + records.extents.len() * 28);
+    for value in chunk.anchor.to_array() {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    for value in chunk.rotation.to_array() {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes.push(records.kind.index() as u8);
+    bytes.extend_from_slice(&(records.bytes.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&records.bytes);
+    bytes.extend_from_slice(&(records.classes.len() as u32).to_le_bytes());
+    for (class, count) in &records.classes {
+        bytes.extend_from_slice(&class.to_le_bytes());
+        bytes.extend_from_slice(&count.to_le_bytes());
+    }
+    bytes.extend_from_slice(&(records.extents.len() as u32).to_le_bytes());
+    for (class, extent) in &records.extents {
+        bytes.extend_from_slice(&class.to_le_bytes());
+        for value in [extent.centre.x, extent.centre.y, extent.centre.z, extent.radius, extent.max_scale, extent.max_width_key] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    bytes
+}
+
+pub fn decode_placed(bytes: &[u8]) -> Option<PlacedChunk> {
+    let mut at = 0usize;
+    let mut take = |count: usize| -> Option<&[u8]> {
+        let slice = bytes.get(at..at + count)?;
+        at += count;
+        Some(slice)
+    };
+    let mut f64s = [0.0f64; 3];
+    for value in &mut f64s {
+        *value = f64::from_le_bytes(take(8)?.try_into().ok()?);
+    }
+    let mut f32s = [0.0f32; 4];
+    for value in &mut f32s {
+        *value = f32::from_le_bytes(take(4)?.try_into().ok()?);
+    }
+    let kind = *VegKind::ALL.get(usize::from(take(1)?[0]))?;
+    let u32_of = |slice: &[u8]| u32::from_le_bytes(slice.try_into().expect("four bytes"));
+    let record_len = u32_of(take(4)?) as usize;
+    let record_bytes = take(record_len)?.to_vec();
+    let class_count = u32_of(take(4)?) as usize;
+    let mut classes = Vec::with_capacity(class_count);
+    for _ in 0..class_count {
+        let class = u32_of(take(4)?);
+        classes.push((class, u32_of(take(4)?)));
+    }
+    let extent_count = u32_of(take(4)?) as usize;
+    let mut extents = Vec::with_capacity(extent_count);
+    for _ in 0..extent_count {
+        let class = u32_of(take(4)?);
+        let mut values = [0.0f32; 6];
+        for value in &mut values {
+            *value = f32::from_le_bytes(take(4)?.try_into().ok()?);
+        }
+        extents.push((class, super::gpu::buffers::LocalExtent { centre: Vec3::new(values[0], values[1], values[2]), radius: values[3], max_scale: values[4], max_width_key: values[5] }));
+    }
+    (at == bytes.len()).then(|| PlacedChunk { anchor: DVec3::from_array(f64s), rotation: Quat::from_array(f32s), records: EncodedRecords { kind, bytes: record_bytes, classes, extents } })
+}
+
 pub async fn place_chunk(source: &VegSource, kind: VegKind, key: u64) -> PlacedChunk {
     let ctx = PlacementContext::new(&source.planet, source.seed, source.radius, source.hash);
     let records = match kind {
@@ -361,7 +426,20 @@ impl VegStream {
                     continue;
                 }
                 let source = self.source.clone();
-                stream.building.insert(key, pool.spawn(background(sliced(async move { place_chunk(&source, kind, key).await }))));
+                #[cfg(target_arch = "wasm32")]
+                let task = if crate::planet_lod::offload::available() {
+                    pool.spawn(async move {
+                        match crate::planet_lod::offload::place_chunk(kind, key).await {
+                            Some(chunk) => chunk,
+                            None => background(sliced(place_chunk(&source, kind, key))).await,
+                        }
+                    })
+                } else {
+                    pool.spawn(background(sliced(async move { place_chunk(&source, kind, key).await })))
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                let task = pool.spawn(background(sliced(async move { place_chunk(&source, kind, key).await })));
+                stream.building.insert(key, task);
                 room -= 1;
                 work.spawned += 1;
             }
