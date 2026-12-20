@@ -284,6 +284,47 @@ struct Bench {
     target: Handle<Image>,
 }
 
+const WARM_GROUPS: u32 = 1024;
+
+#[derive(Resource, Clone, Copy)]
+struct GpuWarmIterations(u32);
+
+struct GpuWarm {
+    pipeline: bevy::render::render_resource::ComputePipeline,
+    group: bevy::render::render_resource::BindGroup,
+    _sink: bevy::render::render_resource::Buffer,
+}
+
+fn warm_gpu(device: Res<bevy::render::renderer::RenderDevice>, queue: Res<bevy::render::renderer::RenderQueue>, iterations: Res<GpuWarmIterations>, mut state: Local<Option<GpuWarm>>) {
+    use bevy::render::render_resource::{BufferDescriptor, BufferUsages, ComputePassDescriptor, RawComputePipelineDescriptor, ShaderModuleDescriptor, ShaderSource};
+    let warm = state.get_or_insert_with(|| {
+        let raw = device.wgpu_device();
+        let source = format!("@group(0) @binding(0) var<storage, read_write> sink: array<f32>;\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) id: vec3<u32>) {{\n    var value = f32(id.x) * 1e-6;\n    for (var i = 0u; i < {}u; i++) {{\n        value = fma(value, 1.000001, 0.5) * 0.999999;\n    }}\n    sink[id.x] = value;\n}}\n", iterations.0);
+        let module = raw.create_shader_module(ShaderModuleDescriptor { label: Some("gpu_warm"), source: ShaderSource::Wgsl(source.into()) });
+        let pipeline = raw.create_compute_pipeline(&RawComputePipelineDescriptor { label: Some("gpu_warm"), layout: None, module: &module, entry_point: Some("main"), compilation_options: Default::default(), cache: None });
+        let sink = device.create_buffer(&BufferDescriptor { label: Some("gpu_warm_sink"), size: u64::from(WARM_GROUPS) * 64 * 4, usage: BufferUsages::STORAGE, mapped_at_creation: false });
+        let layout = pipeline.get_bind_group_layout(0);
+        let group = raw.create_bind_group(&bevy::render::render_resource::BindGroupDescriptor { label: Some("gpu_warm"), layout: &layout, entries: &[bevy::render::render_resource::BindGroupEntry { binding: 0, resource: sink.as_entire_binding() }] });
+        GpuWarm { pipeline: pipeline.into(), group: group.into(), _sink: sink }
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("gpu_warm"), timestamp_writes: None });
+        pass.set_pipeline(&warm.pipeline);
+        pass.set_bind_group(0, &*warm.group, &[]);
+        pass.dispatch_workgroups(WARM_GROUPS, 1, 1);
+    }
+    queue.submit([encoder.finish()]);
+}
+
+fn add_gpu_warm(app: &mut App) {
+    let Some(iterations) = std::env::var("BENCH_GPU_WARM").ok().and_then(|value| value.parse::<u32>().ok()).filter(|iterations| *iterations > 0) else { return };
+    eprintln!("GPU-WARM iterations {iterations} groups {WARM_GROUPS}");
+    app.sub_app_mut(bevy::render::RenderApp)
+        .insert_resource(GpuWarmIterations(iterations))
+        .add_systems(bevy::render::Render, warm_gpu.in_set(bevy::render::RenderSystems::Cleanup));
+}
+
 fn enable_atlas(app: &mut App) {
     if std::env::var("BENCH_ATLAS").map_or(true, |value| value != "0") {
         app.insert_resource(crate::planet_lod::atlas::AtlasEnabled(true)).init_resource::<crate::planet_lod::atlas::InstanceTable>();
@@ -712,6 +753,7 @@ impl Bench {
             .insert_resource(globe)
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(STEP_S)));
         enable_atlas(&mut app);
+        add_gpu_warm(&mut app);
         globe::register(&mut app);
         add_schedule_marks(&mut app);
         app.edit_schedule(Update, |update| {
