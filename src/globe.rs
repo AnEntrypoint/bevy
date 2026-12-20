@@ -324,7 +324,7 @@ fn to_vec3(components: [f64; 3]) -> Vec3 {
     Vec3::from_array(components.map(|component| component as f32))
 }
 
-fn chart_at(planet: &Arc<Planet>, centre: Vec3, radius: f64, relief_scale: Option<f64>, body: Vec3) -> Chart {
+pub(crate) fn chart_at(planet: &Arc<Planet>, centre: Vec3, radius: f64, relief_scale: Option<f64>, body: Vec3) -> Chart {
     let basis = anchor_basis((body - centre).as_dvec3().normalize_or(DVec3::Y).to_array());
     let height_at = {
         let planet = planet.clone();

@@ -126,6 +126,11 @@ pub fn worker_set_climate(res: u32, bytes: Vec<u8>) {
 }
 
 #[wasm_bindgen]
+pub fn worker_collider_field(x: f64, y: f64, z: f64, n: u32, spacing: f64, extent: f64) -> Vec<u8> {
+    crate::planet_lod::offload::worker_collider_field(x, y, z, n, spacing, extent)
+}
+
+#[wasm_bindgen]
 pub fn worker_terrain_layers() -> Vec<u8> {
     crate::planet_lod::offload::worker_terrain_layers()
 }
@@ -389,7 +394,9 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterPhysics"));
     match pose {
         Some(pose) => {
-            app.insert_resource(PoseDriver { pose, frame: None, streak: 0, flight: (query_value("pose").as_deref() == Some("flight")).then_some(0), shore: None, albedo_white: query_value("albedo").as_deref() == Some("white") })
+            let cruise = (query_value("pose").as_deref() == Some("cruise")).then_some(Cruise::default());
+            let turn_deg = query_value("turn").and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0);
+            app.insert_resource(PoseDriver { pose, frame: None, streak: 0, flight: (query_value("pose").as_deref() == Some("flight")).then_some(0), shore: None, albedo_white: query_value("albedo").as_deref() == Some("white"), cruise, turn_deg, turns: 0 })
                 .add_systems(Update, drive_pose.before(publish_planet_status))
                 .add_systems(FixedFirst, one_fixed_step_per_frame);
         }
@@ -403,6 +410,12 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     globe::register(app);
     if query_value("freeze").as_deref() == Some("1") {
         app.insert_resource(crate::planet_veg::gpu::draw::FrozenAnimation);
+    }
+    if query_value("layerpieces").as_deref() == Some("0") {
+        app.world_mut().remove_resource::<crate::planet_material::terrain::PieceUploads>();
+    }
+    if query_value("colliderworkers").as_deref() == Some("0") {
+        crate::planet_lod::offload::COLLIDER_OFFLOAD.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     if let Some(mut settings) = app.world_mut().get_resource_mut::<crate::planet_veg::gpu::cull::VegCullSettings>() {
         settings.reach &= query_value("vegreach").as_deref() != Some("0");
@@ -427,7 +440,7 @@ fn pose_request() -> Option<Pose> {
         "shoreline-search" => Some(Pose::ShorelineSearch),
         "forest" => Some(Pose::Forest),
         "high-anchorup" => Some(Pose::HighAnchorUp),
-        "flight" => Some(Pose::Ground),
+        "flight" | "cruise" => Some(Pose::Ground),
         _ => None,
     }
 }
@@ -440,6 +453,49 @@ struct PoseDriver {
     flight: Option<u32>,
     shore: Option<planet_poses::ShoreSearch>,
     albedo_white: bool,
+    cruise: Option<Cruise>,
+    turn_deg: f64,
+    turns: u32,
+}
+
+const CRUISE_METRES_PER_FRAME: f64 = 1.5;
+const CRUISE_CLEARANCE_M: f64 = 60.0;
+const CRUISE_MIN_CLEARANCE_M: f64 = 20.0;
+const CRUISE_PITCH_DOWN_DEG: f64 = 15.0;
+const CRUISE_ALTITUDE_EASE: f64 = 0.05;
+
+#[derive(Default, Clone)]
+struct Cruise {
+    dir: Option<DVec3>,
+    heading: DVec3,
+    altitude_m: f64,
+}
+
+impl Cruise {
+    fn step(&mut self, start: DVec3, radius: f64, ground: impl Fn(DVec3) -> f64, turn_rad: f64) -> Frame {
+        let dir = *self.dir.get_or_insert_with(|| {
+            self.heading = DVec3::Y.cross(start).try_normalize().unwrap_or(DVec3::X);
+            self.altitude_m = ground(start) + CRUISE_CLEARANCE_M;
+            start
+        });
+        let height = ground(dir);
+        let floor = height + CRUISE_MIN_CLEARANCE_M;
+        let target = height + CRUISE_CLEARANCE_M;
+        self.altitude_m = (self.altitude_m + (target - self.altitude_m) * CRUISE_ALTITUDE_EASE).max(floor);
+        self.heading = bevy::math::DQuat::from_axis_angle(dir, turn_rad) * self.heading;
+        let pitch = CRUISE_PITCH_DOWN_DEG.to_radians();
+        let frame = Frame {
+            position: dir * (radius + self.altitude_m),
+            forward: self.heading * pitch.cos() - dir * pitch.sin(),
+            up: self.heading * pitch.sin() + dir * pitch.cos(),
+            sun_to: Frame::above(dir, radius, self.altitude_m, 0.0).sun_to,
+        };
+        let axis = dir.cross(self.heading).normalize();
+        let advance = bevy::math::DQuat::from_axis_angle(axis, CRUISE_METRES_PER_FRAME / (radius + self.altitude_m));
+        self.dir = Some((advance * dir).normalize());
+        self.heading = (advance * self.heading).reject_from_normalized(advance * dir).normalize();
+        frame
+    }
 }
 
 #[derive(Resource, Default)]
@@ -503,35 +559,53 @@ fn drive_pose_inner(world: &mut World) {
     }
     let radius = f64::from(world.resource::<GlobeWorld>().radius);
     let flight = world.resource::<PoseDriver>().flight;
-    let frame = match flight.filter(|&step| step < FLIGHT_FRAMES) {
-        Some(step) => {
-            let landing_m = world.resource::<GlobeWorld>().planet.height(CENSUS_ANCHOR.normalize().to_array(), radius) + TELEPORT_CLEARANCE_M;
-            flight_frame(radius, landing_m, step)
-        }
-        None => match world.resource::<PoseDriver>().frame.clone() {
-            Some(frame) => frame,
-            None => {
-                let pose = world.resource::<PoseDriver>().pose;
-                let planet = world.resource::<GlobeWorld>().planet.clone();
-                let ground = |dir: DVec3| planet.height(dir.to_array(), radius);
-                if pose == Pose::ShorelineSearch {
-                    let mut driver = world.resource_mut::<PoseDriver>();
-                    let search = driver.shore.get_or_insert_with(|| planet_poses::ShoreSearch::new(radius));
-                    let Some(frame) = search.step(&ground, SHORE_SAMPLES_PER_FRAME) else { return };
-                    driver.frame = Some(frame.clone());
-                    frame
-                } else if pose == Pose::Forest {
-                    let dir = forest_dir(world);
-                    let frame = planet_poses::forest_frame(dir, radius, &ground);
-                    world.resource_mut::<PoseDriver>().frame = Some(frame.clone());
-                    frame
-                } else {
-                    let frame = pose.frame(radius, ground);
-                    world.resource_mut::<PoseDriver>().frame = Some(frame.clone());
-                    frame
-                }
+    let turn_rad = world.resource::<PoseDriver>().turn_deg.to_radians();
+    let cruise_dir = world.resource::<PoseDriver>().cruise.as_ref().map(|cruise| cruise.dir);
+    let frame = if let Some(dir) = cruise_dir {
+        let start = dir.unwrap_or_else(|| forest_dir(world));
+        let planet = world.resource::<GlobeWorld>().planet.clone();
+        let mut driver = world.resource_mut::<PoseDriver>();
+        let cruise = driver.cruise.as_mut().expect("a cruise driver");
+        cruise.step(start, radius, |dir: DVec3| planet.height(dir.to_array(), radius), turn_rad)
+    } else {
+        let still = match flight.filter(|&step| step < FLIGHT_FRAMES) {
+            Some(step) => {
+                let landing_m = world.resource::<GlobeWorld>().planet.height(CENSUS_ANCHOR.normalize().to_array(), radius) + TELEPORT_CLEARANCE_M;
+                flight_frame(radius, landing_m, step)
             }
-        },
+            None => match world.resource::<PoseDriver>().frame.clone() {
+                Some(frame) => frame,
+                None => {
+                    let pose = world.resource::<PoseDriver>().pose;
+                    let planet = world.resource::<GlobeWorld>().planet.clone();
+                    let ground = |dir: DVec3| planet.height(dir.to_array(), radius);
+                    if pose == Pose::ShorelineSearch {
+                        let mut driver = world.resource_mut::<PoseDriver>();
+                        let search = driver.shore.get_or_insert_with(|| planet_poses::ShoreSearch::new(radius));
+                        let Some(frame) = search.step(&ground, SHORE_SAMPLES_PER_FRAME) else { return };
+                        driver.frame = Some(frame.clone());
+                        frame
+                    } else if pose == Pose::Forest {
+                        let dir = forest_dir(world);
+                        let frame = planet_poses::forest_frame(dir, radius, &ground);
+                        world.resource_mut::<PoseDriver>().frame = Some(frame.clone());
+                        frame
+                    } else {
+                        let frame = pose.frame(radius, ground);
+                        world.resource_mut::<PoseDriver>().frame = Some(frame.clone());
+                        frame
+                    }
+                }
+            },
+        };
+        if turn_rad == 0.0 {
+            still
+        } else {
+            let mut driver = world.resource_mut::<PoseDriver>();
+            driver.turns += 1;
+            let spin = bevy::math::DQuat::from_axis_angle(still.position.normalize(), turn_rad * f64::from(driver.turns));
+            Frame { forward: spin * still.forward, up: spin * still.up, ..still }
+        }
     };
     if let Some(step) = flight {
         if step == FLIGHT_FRAMES {

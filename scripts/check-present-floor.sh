@@ -62,6 +62,7 @@ run_gpu() {
       flight-noworkers) url="http://127.0.0.1:$port/web/wasm/index.html?pose=flight&still=1&atlas=1&workers=0" ;;
       viewer) url="http://127.0.0.1:$port/web/wasm/index.html" ;;
       flight@*) url="http://127.0.0.1:$port/web/${page#flight@}/index.html?pose=flight&still=1&atlas=1" ;;
+      page@*) url="http://127.0.0.1:$port/web/${page#page@}/index.html" ;;
     esac
     if [ -n "$extra" ]; then
       case "$url" in *\?*) url="$url$extra" ;; *) url="$url?${extra#&}" ;; esac

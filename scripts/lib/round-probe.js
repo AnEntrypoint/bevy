@@ -18,9 +18,12 @@ while (Date.now() < readyBy) {
   if (ready) break;
   await new Promise((r) => setTimeout(r, 250));
 }
-await new Promise((r) => setTimeout(r, Number(probeEnv.SETTLE_MS || 8000)));
+const pageQuery = new URL(probeEnv.URL).searchParams;
+const settleMs = Number(pageQuery.get('_settle') ?? probeEnv.SETTLE_MS ?? 8000);
+const holdMs = Number(pageQuery.get('_hold') ?? probeEnv.HOLD_MS ?? 15000);
+await new Promise((r) => setTimeout(r, settleMs));
 const from = await page.evaluate(() => performance.now());
-await new Promise((r) => setTimeout(r, Number(probeEnv.HOLD_MS || 15000)));
+await new Promise((r) => setTimeout(r, holdMs));
 const to = await page.evaluate(() => performance.now());
 await new Promise((r) => setTimeout(r, 400));
 const result = await page.evaluate(([start, end]) => {
@@ -28,7 +31,7 @@ const result = await page.evaluate(([start, end]) => {
   const intervals = presents.slice(1).map((t, k) => t - presents[k]);
   const sorted = intervals.slice().sort((a, b) => a - b);
   const at = (p) => (sorted.length ? +sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))].toFixed(2) : null);
-  return { n: intervals.length, p50: at(0.5), p99: at(0.99), max: sorted.length ? +sorted[sorted.length - 1].toFixed(1) : null, missed: intervals.filter((dt) => dt > 25).length, over33: intervals.filter((dt) => dt > 33.4).length, panic: window.__bevyPanic || null };
+  return { n: intervals.length, p50: at(0.5), p99: at(0.99), max: sorted.length ? +sorted[sorted.length - 1].toFixed(1) : null, missed: intervals.filter((dt) => dt > 25).length, over33: intervals.filter((dt) => dt > 33.4).length, over50: intervals.filter((dt) => dt > 50).length, panic: window.__bevyPanic || null };
 }, [from, to]);
 await page.close();
 return 'RESULT ' + JSON.stringify({ ready, ...result });

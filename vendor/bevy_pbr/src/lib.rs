@@ -263,7 +263,8 @@ impl Plugin for PbrPlugin {
                 AtmospherePlugin,
             ));
         } else {
-            app.add_plugins(OptionalEffectShaderLibraries);
+            app.insert_resource(light_probe::generate::NoEnvironmentMapGeneration)
+                .add_plugins(OptionalEffectShaderLibraries);
         }
 
         #[cfg(feature = "bevy_gltf")]

@@ -60,7 +60,7 @@ fn start_job(pool: &JsValue, method: &'static str, args: &js_sys::Array) -> Opti
 
 async fn run_job(method: &'static str, args: &js_sys::Array) -> Option<Vec<u8>> {
     let value = start_job(&pool()?, method, args)?.await.ok()?;
-    Some(js_sys::Uint8Array::new(&value).to_vec())
+    Some(value.dyn_into::<js_sys::Uint8Array>().ok()?.to_vec())
 }
 
 async fn ready_pool() -> Option<JsValue> {
@@ -78,7 +78,7 @@ pub async fn bake_climate(seed: i32, res: usize, max_level: u32) -> Option<HpfFa
         .collect::<Option<_>>()?;
     let mut faces = Vec::with_capacity(jobs.len());
     for job in jobs {
-        faces.push(face_from_bytes(&js_sys::Uint8Array::new(&job.await.ok()?).to_vec()));
+        faces.push(face_from_bytes(&job.await.ok()?.dyn_into::<js_sys::Uint8Array>().ok()?.to_vec()));
     }
     let climate = HpfFaces::from_faces(res, faces)?;
     let bytes = js_sys::Uint8Array::from(climate.to_bytes().as_slice());
@@ -86,14 +86,18 @@ pub async fn bake_climate(seed: i32, res: usize, max_level: u32) -> Option<HpfFa
     Some(climate)
 }
 
-const COPY_SLICE_BYTES: u32 = 4 << 20;
+const COPY_SLICE_BYTES: u32 = 1 << 20;
+
+pub static COLLIDER_OFFLOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 async fn copy_sliced(bytes: &js_sys::Uint8Array, start: u32, end: u32) -> Vec<u8> {
-    let mut copied = vec![0u8; (end - start) as usize];
+    let mut copied = Vec::with_capacity((end - start) as usize);
     let mut at = start;
     while at < end {
         let next = end.min(at + COPY_SLICE_BYTES);
-        bytes.subarray(at, next).copy_to(&mut copied[(at - start) as usize..(next - start) as usize]);
+        let filled = copied.len();
+        copied.resize(filled + (next - at) as usize, 0);
+        bytes.subarray(at, next).copy_to(&mut copied[filled..]);
         at = next;
         super::yield_slice::yield_slice().await;
     }
@@ -103,7 +107,7 @@ async fn copy_sliced(bytes: &js_sys::Uint8Array, start: u32, end: u32) -> Vec<u8
 pub async fn terrain_layers() -> Option<crate::planet_material::layers::LayerArrays> {
     use crate::planet_material::layers::{LAYER_ARRAYS_BYTES, LayerArrays, array_bytes};
     let pool = ready_pool().await?;
-    let bytes = js_sys::Uint8Array::new(&start_job(&pool, "terrainLayers", &js_sys::Array::new())?.await.ok()?);
+    let bytes: js_sys::Uint8Array = start_job(&pool, "terrainLayers", &js_sys::Array::new())?.await.ok()?.dyn_into().ok()?;
     if bytes.length() as usize != LAYER_ARRAYS_BYTES {
         return None;
     }
@@ -111,6 +115,17 @@ pub async fn terrain_layers() -> Option<crate::planet_material::layers::LayerArr
     let albedo = copy_sliced(&bytes, 0, half).await;
     let normals = copy_sliced(&bytes, half, 2 * half).await;
     LayerArrays::from_parts(albedo, normals, &bytes.subarray(2 * half, bytes.length()).to_vec())
+}
+
+pub async fn collider_field(lattice: &super::collider::Lattice, body: bevy::math::Vec3) -> Option<super::collider::Field> {
+    if !COLLIDER_OFFLOAD.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let args = js_sys::Array::new();
+    for value in [f64::from(body.x), f64::from(body.y), f64::from(body.z), lattice.n as f64, lattice.spacing, lattice.extent] {
+        args.push(&JsValue::from(value));
+    }
+    super::collider::decode_field(&run_job("colliderField", &args).await?)
 }
 
 pub async fn build_patch(key: NodeKey) -> Option<PatchRow> {
@@ -134,6 +149,9 @@ pub async fn place_chunk(kind: VegKind, key: u64) -> Option<PlacedChunk> {
 }
 
 struct WorkerState {
+    globe_centre: bevy::math::Vec3,
+    globe_radius: f64,
+    relief_scale: Option<f64>,
     planet: Arc<Planet>,
     climate: Option<Arc<HpfFaces>>,
     config: QuadtreeConfig,
@@ -161,7 +179,8 @@ pub fn worker_configure(seed: Option<u32>) {
     let plugin = globe.lod_plugin();
     let vegetation = globe.veg_stream_plugin().source;
     let climate = super::stream::shipped_climate(plugin.seed).map(Arc::new);
-    WORKER.with_borrow_mut(|state| *state = Some(WorkerState { planet: plugin.planet, climate, config: plugin.config, vegetation }));
+    let (globe_centre, globe_radius, relief_scale) = (globe.center, f64::from(globe.radius), globe.relief_scale);
+    WORKER.with_borrow_mut(|state| *state = Some(WorkerState { globe_centre, globe_radius, relief_scale, planet: plugin.planet, climate, config: plugin.config, vegetation }));
 }
 
 pub fn worker_set_climate(res: u32, bytes: Vec<u8>) {
@@ -183,6 +202,16 @@ pub fn worker_terrain_layers() -> Vec<u8> {
         Some(crate::planet_material::layers::layer_bytes_sliced(&layers).await)
     })
     .unwrap_or_default()
+}
+
+pub fn worker_collider_field(x: f64, y: f64, z: f64, n: u32, spacing: f64, extent: f64) -> Vec<u8> {
+    WORKER.with_borrow(|state| {
+        let state = state.as_ref().expect("worker_configure runs before worker_collider_field");
+        let body = bevy::math::Vec3::new(x as f32, y as f32, z as f32);
+        let lattice = super::collider::Lattice { n: n as usize, spacing, extent };
+        let chart = crate::globe::chart_at(&state.planet, state.globe_centre, state.globe_radius, state.relief_scale, body);
+        super::collider::encode_field(&super::collider::sample_field(&lattice, chart.body, chart.height.as_ref()))
+    })
 }
 
 pub fn worker_build_patch(face: u8, level: u8, x: u32, y: u32) -> Vec<u8> {

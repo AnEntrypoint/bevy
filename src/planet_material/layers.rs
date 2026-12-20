@@ -91,8 +91,53 @@ impl LayerArrays {
     }
 
     pub fn into_images(self) -> (Image, Image) {
-        (array_image(self.albedo, TextureFormat::Rgba8UnormSrgb), array_image(self.normals, TextureFormat::Rgba8Unorm))
+        (array_image(Some(self.albedo), TextureFormat::Rgba8UnormSrgb), array_image(Some(self.normals), TextureFormat::Rgba8Unorm))
     }
+
+    pub fn image_bytes(&self, image: usize) -> &[u8] {
+        if image == 0 { &self.albedo } else { &self.normals }
+    }
+}
+
+pub fn empty_images() -> (Image, Image) {
+    (array_image(None, TextureFormat::Rgba8UnormSrgb), array_image(None, TextureFormat::Rgba8Unorm))
+}
+
+pub const UPLOAD_PIECE_BYTES: usize = 1 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UploadPiece {
+    pub image: usize,
+    pub layer: u32,
+    pub mip: u32,
+    pub y0: u32,
+    pub rows: u32,
+    pub width: u32,
+    pub offset: usize,
+    pub bytes: usize,
+}
+
+pub fn upload_pieces() -> Vec<UploadPiece> {
+    let mut pieces = Vec::new();
+    for image in 0..2 {
+        let mut offset = 0;
+        for layer in 0..LAYER_COUNT as u32 {
+            for mip in 0..MIP_LEVELS {
+                let width = (SIZE >> mip) as u32;
+                let row_bytes = width as usize * 4;
+                let rows_per_piece = (UPLOAD_PIECE_BYTES / row_bytes).clamp(1, width as usize) as u32;
+                let mut y0 = 0;
+                while y0 < width {
+                    let rows = rows_per_piece.min(width - y0);
+                    let bytes = rows as usize * row_bytes;
+                    pieces.push(UploadPiece { image, layer, mip, y0, rows, width, offset, bytes });
+                    offset += bytes;
+                    y0 += rows;
+                }
+            }
+        }
+    }
+    pieces
 }
 
 fn refuse(path: &Path, reason: impl std::fmt::Display) -> Refusal {
@@ -291,14 +336,14 @@ async fn mip_chains(packed: &[u8], average_in_linear_light: bool, data: &mut Vec
     }
 }
 
-fn array_image(data: Vec<u8>, format: TextureFormat) -> Image {
+fn array_image(data: Option<Vec<u8>>, format: TextureFormat) -> Image {
     let mut image = Image::new_uninit(
         Extent3d { width: SIZE as u32, height: SIZE as u32, depth_or_array_layers: LAYER_COUNT as u32 },
         TextureDimension::D2,
         format,
         RenderAssetUsages::RENDER_WORLD,
     );
-    image.data = Some(data);
+    image.data = data;
     image.texture_descriptor.mip_level_count = MIP_LEVELS;
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
@@ -478,6 +523,41 @@ mod tests {
         let (albedo, normals) = arrays.clone().into_images();
         assert_eq!(albedo.data.as_deref(), Some(arrays.albedo.as_slice()));
         assert_eq!(normals.data.as_deref(), Some(arrays.normals.as_slice()));
+    }
+
+    #[test]
+    fn the_upload_pieces_cover_each_image_once_in_layout_order_within_the_piece_budget() {
+        let pieces = upload_pieces();
+        for image in 0..2 {
+            let mine: Vec<_> = pieces.iter().filter(|piece| piece.image == image).collect();
+            let mut offset = 0;
+            for piece in &mine {
+                assert_eq!(piece.offset, offset);
+                assert_eq!(piece.bytes, piece.rows as usize * piece.width as usize * 4);
+                assert!(piece.bytes <= UPLOAD_PIECE_BYTES);
+                assert!(piece.y0 + piece.rows <= piece.width);
+                assert_eq!(piece.width, (SIZE >> piece.mip) as u32);
+                offset += piece.bytes;
+            }
+            assert_eq!(offset, array_bytes());
+            let starts: Vec<_> = mine.iter().filter(|piece| piece.y0 == 0).map(|piece| (piece.layer, piece.mip)).collect();
+            let layout: Vec<_> = (0..LAYER_COUNT as u32).flat_map(|layer| (0..MIP_LEVELS).map(move |mip| (layer, mip))).collect();
+            assert_eq!(starts, layout);
+        }
+    }
+
+    #[test]
+    fn empty_images_describe_the_same_textures_without_data() {
+        let (albedo, normals) = bevy::tasks::block_on(layer_arrays_sliced(&marked_layers())).into_images();
+        let (empty_albedo, empty_normals) = empty_images();
+        for (full, empty) in [(&albedo, &empty_albedo), (&normals, &empty_normals)] {
+            assert!(empty.data.is_none());
+            assert_eq!(full.texture_descriptor, empty.texture_descriptor);
+            assert_eq!(full.texture_view_descriptor, empty.texture_view_descriptor);
+            let (ImageSampler::Descriptor(a), ImageSampler::Descriptor(b)) = (&full.sampler, &empty.sampler) else { panic!("sampler is not a descriptor") };
+            assert_eq!(a.anisotropy_clamp, b.anisotropy_clamp);
+            assert_eq!(a.address_mode_u, b.address_mode_u);
+        }
     }
 
     #[test]

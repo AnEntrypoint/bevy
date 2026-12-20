@@ -102,9 +102,15 @@ pub struct DownsamplingConfig {
 
 pub struct EnvironmentMapGenerationPlugin;
 
+#[derive(Resource)]
+pub struct NoEnvironmentMapGeneration;
+
 impl Plugin for EnvironmentMapGenerationPlugin {
     fn build(&self, _: &mut App) {}
     fn finish(&self, app: &mut App) {
+        if app.world().contains_resource::<NoEnvironmentMapGeneration>() {
+            return;
+        }
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             let adapter = render_app.world().resource::<RenderAdapter>();
             let device = render_app.world().resource::<RenderDevice>();

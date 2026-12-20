@@ -143,6 +143,7 @@ if (!hasWebGpu) {
       const exports = compiled ? await module.default({ module_or_path: compiled }) : await module.default();
       if (compiled) startPumpWorkers(compiled);
       window.__wasmMemory = exports && exports.memory;
+      window.__wasmTable = exports && exports.__wbindgen_externrefs;
       bootMark('bootModuleInitEnd');
       if (typeof module.start !== 'function') throw new Error('wasm-bindgen glue did not export start()');
       bootMark('bootStartCall');
@@ -485,6 +486,7 @@ function startPumpWorkers(compiled) {
   pool.landHeights = (keys) => dispatch({ type: 'land', keys });
   pool.climateFace = (seed, face, res, maxLevel) => dispatch({ type: 'climateFace', seed, face, res, maxLevel });
   pool.terrainLayers = () => dispatch({ type: 'layers' }, 1000);
+  pool.colliderField = (x, y, z, n, spacing, extent) => dispatch({ type: 'collider', x, y, z, n, spacing, extent }, 100);
   pool.setClimate = (res, bytes) => { for (const worker of pool.workers) worker.handle.postMessage({ type: 'climate', res, bytes }); };
   for (let index = 0; index < wanted; index++) {
     const entry = { ready: false, load: 0, handle: new Worker(new URL('./pump-worker.js', import.meta.url), { type: 'module' }) };

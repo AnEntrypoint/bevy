@@ -1,4 +1,11 @@
-use super::layers::{LayerArrays, Layers, decode_layers_sliced, layer_arrays_sliced};
+use super::layers::{LayerArrays, Layers, decode_layers_sliced, empty_images, layer_arrays_sliced, upload_pieces, UPLOAD_PIECE_BYTES};
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::renderer::RenderQueue;
+use bevy::render::texture::GpuImage;
+use bevy::render::{Render, RenderApp, RenderSystems};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use super::layers::{build_images, decode_layers};
 use crate::planet_lod::origin::FloatingOrigin;
@@ -11,8 +18,8 @@ use bevy::render::render_resource::Face;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat,
-    TextureViewDescriptor, TextureViewDimension,
+    AsBindGroup, Extent3d, Origin3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    TextureAspect, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension,
 };
 use bevy::shader::{Shader, ShaderDefVal, ShaderRef};
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
@@ -335,15 +342,25 @@ impl Plugin for TerrainPipelinePlugin {
     }
 }
 
-struct DecodedLayers {
-    albedo: Image,
-    normals: Image,
-    rock_mean: [f32; 3],
-    mean_l: [f32; 4],
+#[derive(Resource)]
+struct LayerDecode(Task<Result<LayerArrays, Refusal>>);
+
+struct LayerUploadShared {
+    arrays: Mutex<Option<LayerArrays>>,
+    next: AtomicUsize,
+    done: AtomicBool,
 }
 
 #[derive(Resource)]
-struct LayerDecode(Task<Result<DecodedLayers, Refusal>>);
+pub struct PieceUploads;
+
+#[derive(Resource, ExtractResource, Clone)]
+#[extract_app(RenderApp)]
+struct TerrainLayerUpload {
+    albedo: AssetId<Image>,
+    normals: AssetId<Image>,
+    shared: Arc<LayerUploadShared>,
+}
 
 pub async fn decoded_layers() -> Result<Layers, Refusal> {
     decode_layers_sliced(&crate::globe::texture_dir().unwrap_or_else(|| Path::new(TEXTURE_DIR).to_path_buf())).await
@@ -359,14 +376,11 @@ async fn offloaded_arrays() -> Option<LayerArrays> {
     None
 }
 
-async fn decode_all() -> Result<DecodedLayers, Refusal> {
-    let arrays = match offloaded_arrays().await {
-        Some(arrays) => arrays,
-        None => layer_arrays_sliced(&decoded_layers().await?).await,
-    };
-    let (rock_mean, mean_l) = (arrays.rock_mean, arrays.mean_l);
-    let (albedo, normals) = arrays.into_images();
-    Ok(DecodedLayers { albedo, normals, rock_mean, mean_l })
+async fn decode_all() -> Result<LayerArrays, Refusal> {
+    match offloaded_arrays().await {
+        Some(arrays) => Ok(arrays),
+        None => Ok(layer_arrays_sliced(&decoded_layers().await?).await),
+    }
 }
 
 fn start_decode(mut commands: Commands) {
@@ -379,32 +393,83 @@ fn finish_decode(
     handle: Res<TerrainMaterialHandle>,
     mut materials: ResMut<Assets<TerrainMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    pieces: Option<Res<PieceUploads>>,
 ) {
     let Some(result) = check_ready(&mut decode.0) else { return };
     commands.remove_resource::<LayerDecode>();
-    let decoded = match result {
-        Ok(decoded) => decoded,
+    let arrays = match result {
+        Ok(arrays) => arrays,
         Err(refusal) => return error!("{}: {}", refusal.name, refusal.message),
     };
-    let albedo = images.add(decoded.albedo);
-    if let Some(mut material) = materials.get_mut(&handle.0) {
-        material.extension.albedo = albedo;
-        material.extension.params.bc_rock = decoded.rock_mean.into();
-        material.extension.params.mean_l = decoded.mean_l.into();
+    let (rock_mean, mean_l) = (arrays.rock_mean, arrays.mean_l);
+    if pieces.is_none() {
+        let (albedo, normals) = arrays.into_images();
+        bind_layers(&mut materials, &handle.0, LayerImages { albedo: images.add(albedo), normals: images.add(normals), rock_mean, mean_l });
+        return;
     }
-    commands.insert_resource(PendingNormals(Some(decoded.normals)));
+    let (albedo, normals) = empty_images();
+    let layers = LayerImages { albedo: images.add(albedo), normals: images.add(normals), rock_mean, mean_l };
+    let shared = Arc::new(LayerUploadShared { arrays: Mutex::new(Some(arrays)), next: AtomicUsize::new(0), done: AtomicBool::new(false) });
+    commands.insert_resource(TerrainLayerUpload { albedo: layers.albedo.id(), normals: layers.normals.id(), shared });
+    commands.insert_resource(layers);
 }
 
 #[derive(Resource)]
-struct PendingNormals(Option<Image>);
+struct LayerImages {
+    albedo: Handle<Image>,
+    normals: Handle<Image>,
+    rock_mean: [f32; 3],
+    mean_l: [f32; 4],
+}
 
-fn finish_normals(mut commands: Commands, mut pending: ResMut<PendingNormals>, handle: Res<TerrainMaterialHandle>, mut materials: ResMut<Assets<TerrainMaterial>>, mut images: ResMut<Assets<Image>>) {
-    let Some(image) = pending.0.take() else { return };
-    let normals = images.add(image);
-    commands.remove_resource::<PendingNormals>();
-    if let Some(mut material) = materials.get_mut(&handle.0) {
-        material.extension.normals = normals;
+fn bind_layers(materials: &mut Assets<TerrainMaterial>, handle: &Handle<TerrainMaterial>, layers: LayerImages) {
+    if let Some(mut material) = materials.get_mut(handle) {
+        material.extension.albedo = layers.albedo;
+        material.extension.normals = layers.normals;
+        material.extension.params.bc_rock = layers.rock_mean.into();
+        material.extension.params.mean_l = layers.mean_l.into();
         material.extension.params.surf_ready = 1.0;
+    }
+}
+
+fn finish_layer_upload(world: &mut World) {
+    if !world.resource::<TerrainLayerUpload>().shared.done.load(Ordering::Acquire) {
+        return;
+    }
+    world.remove_resource::<TerrainLayerUpload>();
+    let Some(layers) = world.remove_resource::<LayerImages>() else { return };
+    let handle = world.resource::<TerrainMaterialHandle>().0.clone();
+    bind_layers(&mut world.resource_mut::<Assets<TerrainMaterial>>(), &handle, layers);
+}
+
+fn upload_terrain_layers(upload: Option<Res<TerrainLayerUpload>>, images: Res<RenderAssets<GpuImage>>, queue: Res<RenderQueue>, mut pieces: Local<Vec<super::layers::UploadPiece>>) {
+    let Some(upload) = upload else { return };
+    if upload.shared.done.load(Ordering::Acquire) {
+        return;
+    }
+    let (Some(albedo), Some(normals)) = (images.get(upload.albedo), images.get(upload.normals)) else { return };
+    let mut arrays = upload.shared.arrays.lock().expect("the layer upload lock");
+    let Some(data) = arrays.as_ref() else { return };
+    if pieces.is_empty() {
+        *pieces = upload_pieces();
+    }
+    let mut next = upload.shared.next.load(Ordering::Acquire);
+    let mut sent = 0;
+    while let Some(piece) = pieces.get(next).filter(|piece| sent == 0 || sent + piece.bytes <= UPLOAD_PIECE_BYTES) {
+        let texture = if piece.image == 0 { &albedo.texture } else { &normals.texture };
+        queue.write_texture(
+            TexelCopyTextureInfo { texture, mip_level: piece.mip, origin: Origin3d { x: 0, y: piece.y0, z: piece.layer }, aspect: TextureAspect::All },
+            &data.image_bytes(piece.image)[piece.offset..piece.offset + piece.bytes],
+            TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(piece.width * 4), rows_per_image: Some(piece.rows) },
+            Extent3d { width: piece.width, height: piece.rows, depth_or_array_layers: 1 },
+        );
+        sent += piece.bytes;
+        next += 1;
+    }
+    upload.shared.next.store(next, Ordering::Release);
+    if next == pieces.len() {
+        *arrays = None;
+        upload.shared.done.store(true, Ordering::Release);
     }
 }
 
@@ -414,7 +479,12 @@ impl Plugin for TerrainLayersPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, start_decode.after(insert_material))
             .add_systems(Update, finish_decode.run_if(resource_exists::<LayerDecode>).run_if(resource_exists::<TerrainMaterialHandle>))
-            .add_systems(Update, finish_normals.run_if(resource_exists::<PendingNormals>).run_if(resource_exists::<TerrainMaterialHandle>));
+            .add_systems(Update, finish_layer_upload.run_if(resource_exists::<TerrainLayerUpload>).run_if(resource_exists::<TerrainMaterialHandle>))
+            .add_plugins(ExtractResourcePlugin::<TerrainLayerUpload>::default());
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(Render, upload_terrain_layers.in_set(RenderSystems::PrepareResources));
+            app.insert_resource(PieceUploads);
+        }
     }
 }
 

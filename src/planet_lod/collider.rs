@@ -106,7 +106,29 @@ pub async fn build_collider_sliced(lattice: &Lattice, chart: Chart) -> BuiltFiel
     finish_collider(lattice, Field { n: lattice.n, spacing: lattice.spacing, origin, heights }, chart.pose)
 }
 
-fn finish_collider(lattice: &Lattice, field: Field, pose: Transform) -> BuiltField {
+pub fn encode_field(field: &Field) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(28 + field.heights.len() * 4);
+    bytes.extend_from_slice(&(field.n as u32).to_le_bytes());
+    bytes.extend_from_slice(&field.spacing.to_le_bytes());
+    bytes.extend_from_slice(&field.origin[0].to_le_bytes());
+    bytes.extend_from_slice(&field.origin[1].to_le_bytes());
+    for height in &field.heights {
+        bytes.extend_from_slice(&height.to_le_bytes());
+    }
+    bytes
+}
+
+pub fn decode_field(bytes: &[u8]) -> Option<Field> {
+    let word = |at: usize| bytes.get(at..at + 8).map(|b| f64::from_le_bytes(b.try_into().expect("eight bytes")));
+    let n = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?) as usize;
+    let heights = bytes.get(28..)?;
+    if heights.len() != n * n * 4 {
+        return None;
+    }
+    Some(Field { n, spacing: word(4)?, origin: [word(12)?, word(20)?], heights: heights.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("four bytes"))).collect() })
+}
+
+pub fn finish_collider(lattice: &Lattice, field: Field, pose: Transform) -> BuiltField {
     let columns_along_x: Vec<Vec<f32>> = (0..field.n).map(|x| (0..field.n).map(|z| field.heights[z * field.n + x]).collect()).collect();
     let collider = Collider::heightfield(columns_along_x, Vec3::new(lattice.extent as f32, 1.0, lattice.extent as f32));
     BuiltField { collider, centre: field.centre(lattice), pose }
@@ -163,7 +185,16 @@ fn start_builds(
     for (entity, transform, _) in bodies.iter().filter(outside_keep_radius).take(COLLIDER_BUILDS_PER_FRAME) {
         let (lattice, ground, body) = (lattice.0, ground.clone(), transform.translation);
         #[cfg(target_arch = "wasm32")]
-        let task = AsyncComputeTaskPool::get().spawn(async move { build_collider_sliced(&lattice, (ground.0)(body)).await });
+        let task = AsyncComputeTaskPool::get().spawn(async move {
+            let chart = (ground.0)(body);
+            match super::offload::collider_field(&lattice, body).await {
+                Some(field) if field.origin == chart.body.map(|c| lattice.corner(c)) => {
+                    note_build();
+                    finish_collider(&lattice, field, chart.pose)
+                }
+                _ => build_collider_sliced(&lattice, chart).await,
+            }
+        });
         #[cfg(not(target_arch = "wasm32"))]
         let task = AsyncComputeTaskPool::get().spawn(async move { build_collider(&lattice, (ground.0)(body)) });
         commands.entity(entity).insert(PendingBuild(task));
@@ -255,6 +286,14 @@ mod tests {
 
     fn pair(v: &Value) -> [f64; 2] {
         [v[0].as_f64().unwrap(), v[1].as_f64().unwrap()]
+    }
+
+    #[test]
+    fn a_field_crosses_the_worker_boundary_bit_for_bit() {
+        let lattice = Lattice::default();
+        let field = sample_field(&lattice, [3.7, -12.25], &|x, z| (x * 0.37).sin() * 40.0 + z * 0.01 - 1e-7);
+        assert_eq!(decode_field(&encode_field(&field)), Some(field.clone()));
+        assert_eq!(decode_field(&encode_field(&field)[..30]), None);
     }
 
     #[test]
