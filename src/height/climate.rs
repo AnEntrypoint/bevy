@@ -115,7 +115,7 @@ pub fn sample_dir(seed: i64, dir: V3) -> Climate {
     sample_uv(seed, face, fu, fv, None)
 }
 
-async fn bake_face_sliced(seed: i64, face: usize, res: usize, max_level: u32) -> Vec<f32> {
+pub async fn bake_face_sliced(seed: i64, face: usize, res: usize, max_level: u32) -> Vec<f32> {
     let denom = (res - 1) as f64;
     let mut texels = Vec::with_capacity(res * res * HPF_CHANNELS);
     for y in 0..res {
@@ -138,25 +138,37 @@ const SHIPPED_RES: usize = 128;
 const SHIPPED_MAX_LEVEL: u32 = 7;
 static SHIPPED_FACES: &[u8] = include_bytes!("climate_1337_128_7.bin");
 
+pub fn face_from_bytes(bytes: &[u8]) -> Vec<f32> {
+    bytes.chunks_exact(4).map(|value| f32::from_le_bytes([value[0], value[1], value[2], value[3]])).collect()
+}
+
+pub fn face_to_bytes(face: &[f32]) -> Vec<u8> {
+    face.iter().flat_map(|value| value.to_le_bytes()).collect()
+}
+
 impl HpfFaces {
     pub fn shipped(seed: i64, res: usize, max_level: u32) -> Option<Self> {
-        (seed == SHIPPED_SEED && res == SHIPPED_RES && max_level == SHIPPED_MAX_LEVEL && SHIPPED_FACES.len() == FACE_COUNT * res * res * HPF_CHANNELS * 4).then(|| Self {
+        (seed == SHIPPED_SEED && max_level == SHIPPED_MAX_LEVEL && res == SHIPPED_RES).then(|| Self::from_bytes(res, SHIPPED_FACES)).flatten()
+    }
+
+    pub fn from_bytes(res: usize, bytes: &[u8]) -> Option<Self> {
+        (bytes.len() == FACE_COUNT * res * res * HPF_CHANNELS * 4).then(|| Self {
             res,
-            faces: SHIPPED_FACES.chunks_exact(res * res * HPF_CHANNELS * 4).map(|face| face.chunks_exact(4).map(|bytes| f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])).collect()).collect(),
+            faces: bytes.chunks_exact(res * res * HPF_CHANNELS * 4).map(face_from_bytes).collect(),
         })
+    }
+
+    pub fn from_faces(res: usize, faces: Vec<Vec<f32>>) -> Option<Self> {
+        (faces.len() == FACE_COUNT && faces.iter().all(|face| face.len() == res * res * HPF_CHANNELS)).then_some(Self { res, faces })
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.faces.iter().flatten().flat_map(|value| value.to_le_bytes()).collect()
     }
 
     #[cfg(test)]
     pub fn bake(seed: i64, res: usize, max_level: u32) -> Self {
         bevy::tasks::block_on(Self::bake_sliced(seed, res, max_level))
-    }
-
-    pub async fn bake_in_order(seed: i64, res: usize, max_level: u32) -> Self {
-        let mut faces = Vec::with_capacity(FACE_COUNT);
-        for face in 0..FACE_COUNT {
-            faces.push(bake_face_sliced(seed, face, res, max_level).await);
-        }
-        Self { res, faces }
     }
 
     pub async fn bake_sliced(seed: i64, res: usize, max_level: u32) -> Self {
@@ -332,7 +344,7 @@ mod bake_timing {
     #[test]
     fn the_shipped_climate_faces_are_the_baked_faces() {
         let baked = HpfFaces::bake(SHIPPED_SEED, SHIPPED_RES, SHIPPED_MAX_LEVEL);
-        let bytes: Vec<u8> = baked.faces.iter().flatten().flat_map(|value| value.to_le_bytes()).collect();
+        let bytes = baked.to_bytes();
         if std::env::var_os("BAKE_CLIMATE").is_some() {
             std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/height/climate_1337_128_7.bin"), &bytes).expect("write the climate table");
         }
@@ -340,5 +352,8 @@ mod bake_timing {
         let shipped = HpfFaces::shipped(SHIPPED_SEED, SHIPPED_RES, SHIPPED_MAX_LEVEL).expect("the shipped table");
         assert_eq!(shipped.faces, baked.faces);
         assert!(HpfFaces::shipped(SHIPPED_SEED + 1, SHIPPED_RES, SHIPPED_MAX_LEVEL).is_none());
+        assert_eq!(HpfFaces::from_bytes(SHIPPED_RES, &bytes).expect("the bytes are six faces").faces, baked.faces);
+        assert_eq!(HpfFaces::from_faces(SHIPPED_RES, baked.faces.iter().map(|face| face_from_bytes(&face_to_bytes(face))).collect()).expect("six full faces").faces, baked.faces);
+        assert!(HpfFaces::from_bytes(SHIPPED_RES, &bytes[4..]).is_none());
     }
 }

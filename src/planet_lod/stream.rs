@@ -106,14 +106,15 @@ impl ClimateBake {
     }
 }
 
-pub async fn climate_for(seed: i32) -> HpfFaces {
-    match HpfFaces::shipped(i64::from(seed), CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL) {
-        Some(shipped) => shipped,
-        None => HpfFaces::bake_in_order(i64::from(seed), CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL).await,
-    }
+pub fn shipped_climate(seed: i32) -> Option<HpfFaces> {
+    HpfFaces::shipped(i64::from(seed), CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL)
 }
 
 async fn bake_climate(seed: i32) -> Arc<HpfFaces> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(baked) = super::offload::bake_climate(seed, CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL).await {
+        return Arc::new(baked);
+    }
     note_build();
     Arc::new(HpfFaces::bake_sliced(i64::from(seed), CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL).await)
 }
@@ -293,7 +294,7 @@ fn spawn_climate(mut bake: ResMut<ClimateBake>, seed: Res<ClimateSeed>) {
         return;
     }
     let seed = seed.0;
-    if let Some(shipped) = HpfFaces::shipped(i64::from(seed), CLIMATE_BAKE_RES, CLIMATE_BAKE_MAX_LEVEL) {
+    if let Some(shipped) = shipped_climate(seed) {
         bake.ready = Some(Arc::new(shipped));
         return;
     }

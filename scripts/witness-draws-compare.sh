@@ -20,6 +20,7 @@ capture() {
   for attempt in 1 2; do
   local wasm_dir=
   [ "$arm" = new ] && wasm_dir=${NEW_WASM_DIR:-}
+  [ "$arm" != new ] && wasm_dir=${BASE_WASM_DIR:-}
   FAST_WASM_DIR=$wasm_dir STABLE_SHOT=1 SETTLE_MAX_MS=$settle EXEC_TIMEOUT_MS=180000 POSE_DEADLINE_MS=$((settle + 60000)) BATCH_TIMEOUT=1000 FAST_SHA=$sha INSPECTOR_SHOT="$out/$arm/inspector-performance.png" FAST_POSES_NVIDIA=$poses FAST_POSES_AMD= FAST_QUERY="&inspector=1&atlas=1&freeze=1$query" FAST_OUT="$out/$arm" FLIGHT_SECONDS=40 timeout $((settle / 1000 + 300)) bash scripts/planet-capture-fast.sh "$arm" > "$out/$arm/run.txt" 2>&1
   missing=0
   for pose in ${poses//,/ }; do [ -f "$out/$arm/shot-$arm-nvidia-$pose.png" ] || missing=1; done

@@ -4,7 +4,7 @@ use super::yield_slice::set_immediate;
 use crate::height::Planet;
 use crate::planet_water::leaves::{LATTICE_POINTS, land_heights as lattice_heights};
 use bevy::math::DVec3;
-use crate::height::climate::HpfFaces;
+use crate::height::climate::{HpfFaces, bake_face_sliced, face_from_bytes, face_to_bytes};
 use crate::planet_veg::gpu::buffers::VegKind;
 use crate::planet_veg::stream::{PlacedChunk, VegSource, decode_placed, encode_placed, place_chunk as place_chunk_local};
 use std::cell::RefCell;
@@ -26,12 +26,42 @@ pub fn available() -> bool {
     pool().is_some()
 }
 
+fn call_pool(pool: &JsValue, method: &str, args: &js_sys::Array) -> Option<JsValue> {
+    let run: js_sys::Function = js_sys::Reflect::get(pool, &JsValue::from_str(method)).ok()?.dyn_into().ok()?;
+    run.apply(pool, args).ok()
+}
+
+fn start_job(pool: &JsValue, method: &str, args: &js_sys::Array) -> Option<wasm_bindgen_futures::JsFuture> {
+    let promise: js_sys::Promise = call_pool(pool, method, args)?.dyn_into().ok()?;
+    Some(wasm_bindgen_futures::JsFuture::from(promise))
+}
+
 async fn run_job(method: &str, args: &js_sys::Array) -> Option<Vec<u8>> {
-    let pool = pool()?;
-    let run: js_sys::Function = js_sys::Reflect::get(&pool, &JsValue::from_str(method)).ok()?.dyn_into().ok()?;
-    let promise: js_sys::Promise = run.apply(&pool, args).ok()?.dyn_into().ok()?;
-    let value = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?;
+    let value = start_job(&pool()?, method, args)?.await.ok()?;
     Some(js_sys::Uint8Array::new(&value).to_vec())
+}
+
+async fn ready_pool() -> Option<JsValue> {
+    let window = web_sys::window()?;
+    let pool = js_sys::Reflect::get(&window, &JsValue::from_str("__pumpWorkers")).ok().filter(|pool| pool.is_object())?;
+    let ready: js_sys::Promise = js_sys::Reflect::get(&pool, &JsValue::from_str("whenReady")).ok()?.dyn_into().ok()?;
+    wasm_bindgen_futures::JsFuture::from(ready).await.ok()?;
+    Some(pool)
+}
+
+pub async fn bake_climate(seed: i32, res: usize, max_level: u32) -> Option<HpfFaces> {
+    let pool = ready_pool().await?;
+    let jobs: Vec<_> = (0..6u32)
+        .map(|face| start_job(&pool, "climateFace", &js_sys::Array::of4(&JsValue::from(seed), &JsValue::from(face), &JsValue::from(res as u32), &JsValue::from(max_level))))
+        .collect::<Option<_>>()?;
+    let mut faces = Vec::with_capacity(jobs.len());
+    for job in jobs {
+        faces.push(face_from_bytes(&js_sys::Uint8Array::new(&job.await.ok()?).to_vec()));
+    }
+    let climate = HpfFaces::from_faces(res, faces)?;
+    let bytes = js_sys::Uint8Array::from(climate.to_bytes().as_slice());
+    call_pool(&pool, "setClimate", &js_sys::Array::of2(&JsValue::from(res as u32), &bytes.into()))?;
+    Some(climate)
 }
 
 pub async fn build_patch(key: NodeKey) -> Option<PatchRow> {
@@ -56,7 +86,7 @@ pub async fn place_chunk(kind: VegKind, key: u64) -> Option<PlacedChunk> {
 
 struct WorkerState {
     planet: Arc<Planet>,
-    climate: Arc<HpfFaces>,
+    climate: Option<Arc<HpfFaces>>,
     config: QuadtreeConfig,
     vegetation: VegSource,
 }
@@ -76,19 +106,33 @@ fn run_now<F: Future>(work: F) -> F::Output {
     panic!("a worker job stayed pending after {POLL_LIMIT} polls");
 }
 
-pub fn worker_configure() {
+pub fn worker_configure(seed: Option<u32>) {
     set_immediate(true);
-    let globe = crate::globe::GlobeWorld::default();
+    let globe = crate::globe::GlobeWorld::seeded(seed.map(u64::from));
     let plugin = globe.lod_plugin();
     let vegetation = globe.veg_stream_plugin().source;
-    let climate = Arc::new(run_now(super::stream::climate_for(plugin.seed)));
+    let climate = super::stream::shipped_climate(plugin.seed).map(Arc::new);
     WORKER.with_borrow_mut(|state| *state = Some(WorkerState { planet: plugin.planet, climate, config: plugin.config, vegetation }));
+}
+
+pub fn worker_set_climate(res: u32, bytes: Vec<u8>) {
+    let climate = HpfFaces::from_bytes(res as usize, &bytes).map(Arc::new);
+    WORKER.with_borrow_mut(|state| {
+        if let (Some(state), Some(climate)) = (state.as_mut(), climate) {
+            state.climate = Some(climate);
+        }
+    });
+}
+
+pub fn worker_climate_face(seed: i32, face: u32, res: u32, max_level: u32) -> Vec<u8> {
+    face_to_bytes(&run_now(bake_face_sliced(i64::from(seed), face as usize, res as usize, max_level)))
 }
 
 pub fn worker_build_patch(face: u8, level: u8, x: u32, y: u32) -> Vec<u8> {
     WORKER.with_borrow(|state| {
         let state = state.as_ref().expect("worker_configure runs before worker_build_patch");
-        encode_patch(&run_now(build_patch_sliced(&state.planet, &state.climate, &state.config, NodeKey { face, level, x, y })))
+        let Some(climate) = state.climate.as_ref() else { return Vec::new() };
+        encode_patch(&run_now(build_patch_sliced(&state.planet, climate, &state.config, NodeKey { face, level, x, y })))
     })
 }
 

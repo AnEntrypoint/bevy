@@ -83,6 +83,15 @@ impl Default for GlobeWorld {
     }
 }
 
+impl GlobeWorld {
+    pub fn seeded(seed: Option<u64>) -> Self {
+        match seed {
+            Some(seed) if seed != DEFAULT_SEED => Self { seed, planet: Arc::new(Planet::new(&PlanetConfig { seed: seed as i32, ..default_planet_config() })), ..Default::default() },
+            _ => Self::default(),
+        }
+    }
+}
+
 fn default_planet_config() -> PlanetConfig {
     PlanetConfig { seed: DEFAULT_SEED as i32, hpf_res: DEFAULT_HPF_TEX_RES, hash: HashVersion::Integer, relief_scale: None, anchor_dir: DEFAULT_ANCHOR_DIR, radius: f64::from(DEFAULT_RADIUS), carves: Vec::new() }
 }
@@ -646,6 +655,17 @@ pub fn provenance() -> BTreeMap<&'static str, &'static str> {
 #[cfg(test)]
 mod tests {
     const BAKED_HEIGHT_TOLERANCE_M: f64 = 1e-9;
+
+    #[test]
+    fn a_seeded_globe_is_the_default_globe_with_its_own_seed_and_planet() {
+        let default = GlobeWorld::default();
+        assert_eq!((GlobeWorld::seeded(None).seed, GlobeWorld::seeded(Some(DEFAULT_SEED)).seed), (default.seed, default.seed));
+        let seeded = GlobeWorld::seeded(Some(7));
+        assert_eq!((seeded.seed, seeded.radius, seeded.hpf_tex_res), (7, default.radius, default.hpf_tex_res));
+        let radius = f64::from(default.radius);
+        assert_ne!(seeded.planet.height([0.0, 1.0, 0.0], radius), default.planet.height([0.0, 1.0, 0.0], radius));
+        assert_eq!(seeded.lod_plugin().seed, 7);
+    }
 
     use super::*;
     use crate::planet_material::terrain::TerrainMaterialPlugin;

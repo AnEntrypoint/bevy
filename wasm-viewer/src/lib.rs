@@ -101,8 +101,8 @@ fn report_panics() {
 }
 
 #[wasm_bindgen]
-pub fn worker_configure() {
-    crate::planet_lod::offload::worker_configure();
+pub fn worker_configure(seed: Option<u32>) {
+    crate::planet_lod::offload::worker_configure(seed);
 }
 
 #[wasm_bindgen]
@@ -118,6 +118,16 @@ pub fn worker_place_chunk(kind: u32, key_high: u32, key_low: u32) -> Vec<u8> {
 #[wasm_bindgen]
 pub fn worker_land_heights(keys: Vec<u32>) -> Vec<u8> {
     crate::planet_lod::offload::worker_land_heights(keys)
+}
+
+#[wasm_bindgen]
+pub fn worker_set_climate(res: u32, bytes: Vec<u8>) {
+    crate::planet_lod::offload::worker_set_climate(res, bytes)
+}
+
+#[wasm_bindgen]
+pub fn worker_climate_face(seed: i32, face: u32, res: u32, max_level: u32) -> Vec<u8> {
+    crate::planet_lod::offload::worker_climate_face(seed, face, res, max_level)
 }
 
 #[wasm_bindgen]
@@ -371,7 +381,7 @@ fn planet_steps(pose: Option<Pose>) -> Vec<BuildStep> {
 
 fn add_planet(app: &mut App, pose: Option<Pose>) {
     app.insert_resource(Time::<Fixed>::from_hz(60.0))
-        .insert_resource(GlobeWorld::default())
+        .insert_resource(GlobeWorld::seeded(query_value("seed").and_then(|value| value.parse::<u64>().ok())))
         .init_resource::<FrameUnsettled>()
         .add_systems(Startup, spawn_planet_camera);
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterPhysics"));
