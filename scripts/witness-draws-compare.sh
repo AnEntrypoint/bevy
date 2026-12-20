@@ -9,6 +9,8 @@ still_poses=${COMPARE_POSES:-forest,high}
 out=${COMPARE_OUT:-/workspace/tmp/bevy/next/witness-draws-compare-$new}
 rm -rf "$out"
 mkdir -p "$out"
+bash scripts/prefetch-wasm.sh "$new" "$base" "$base_forest" > "$out/prefetch.txt" 2>&1 || true
+grep -q "PREFETCH DOWNLOADED" "$out/prefetch.txt" && echo "PREFETCH-INSIDE-WINDOW a build downloaded during the compare; run scripts/prefetch-wasm.sh before the gate ticket" >> "$out/summary.txt"
 node scripts/check-boot-order.mjs > "$out/boot-order.txt" 2>&1 || { echo "BOOT_ORDER failed before capture: see boot-order.txt" > "$out/summary.txt"; exit 1; }
 node scripts/check-inspector-reader.cjs > "$out/reader-check.txt" 2>&1 || { echo "READER_CHECK failed before capture: see reader-check.txt" > "$out/summary.txt"; exit 1; }
 echo "COMPARE base_forest=$base_forest base_high=$base new=$new poses=$still_poses" >> "$out/summary.txt"
