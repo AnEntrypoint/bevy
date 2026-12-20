@@ -138,6 +138,7 @@ pub struct PbrPlugin {
     pub debug_flags: RenderDebugFlags,
     /// Builds and inserts `StandardMaterial` when loading glTF files
     pub gltf_enable_standard_materials: bool,
+    pub optional_effects: bool,
 }
 
 impl Default for PbrPlugin {
@@ -148,7 +149,21 @@ impl Default for PbrPlugin {
             use_gpu_instance_buffer_builder: true,
             debug_flags: RenderDebugFlags::default(),
             gltf_enable_standard_materials: true,
+            optional_effects: true,
         }
+    }
+}
+
+struct OptionalEffectShaderLibraries;
+
+impl Plugin for OptionalEffectShaderLibraries {
+    fn build(&self, app: &mut App) {
+        load_shader_library!(app, "ssao/utils.wesl");
+        load_shader_library!(app, "decal/forward.wesl");
+        load_shader_library!(app, "atmosphere/types.wesl");
+        load_shader_library!(app, "atmosphere/functions.wesl");
+        load_shader_library!(app, "atmosphere/bruneton_functions.wesl");
+        load_shader_library!(app, "atmosphere/bindings.wesl");
     }
 }
 
@@ -218,7 +233,6 @@ impl Plugin for PbrPlugin {
                     debug_flags: self.debug_flags,
                     ..Default::default()
                 },
-                ScreenSpaceAmbientOcclusionPlugin,
                 FogPlugin,
                 ExtractResourcePlugin::<DefaultOpaqueRendererMethod>::default(),
                 SyncComponentPlugin::<ShadowFilteringMethod, Self>::default(),
@@ -227,25 +241,30 @@ impl Plugin for PbrPlugin {
                 GpuMeshPreprocessPlugin {
                     use_gpu_instance_buffer_builder: self.use_gpu_instance_buffer_builder,
                 },
-                VolumetricFogPlugin,
                 ScreenSpaceReflectionsPlugin,
                 ScreenSpaceTransmissionPlugin,
                 ClusteredDecalPlugin,
                 ContactShadowsPlugin,
             ))
             .add_plugins((
-                decal::ForwardDecalPlugin,
                 SyncComponentPlugin::<DirectionalLight, Self>::default(),
                 SyncComponentPlugin::<PointLight, Self>::default(),
                 SyncComponentPlugin::<SpotLight, Self>::default(),
                 SyncComponentPlugin::<RectLight, Self>::default(),
                 SyncComponentPlugin::<AmbientLight, Self>::default(),
             ))
-            .add_plugins((
+            .add_plugins(GpuClusteringPlugin);
+        if self.optional_effects {
+            app.add_plugins((
+                ScreenSpaceAmbientOcclusionPlugin,
+                VolumetricFogPlugin,
+                decal::ForwardDecalPlugin,
                 ScatteringMediumPlugin,
                 AtmospherePlugin,
-                GpuClusteringPlugin,
             ));
+        } else {
+            app.add_plugins(OptionalEffectShaderLibraries);
+        }
 
         #[cfg(feature = "bevy_gltf")]
         if self.gltf_enable_standard_materials {

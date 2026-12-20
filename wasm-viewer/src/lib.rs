@@ -305,8 +305,6 @@ fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep
                     .disable::<bevy::ui_render::UiRenderPlugin>()
                     .disable::<bevy::gltf::GltfPlugin>()
                     .disable::<bevy::pbr::PbrPlugin>()
-                    .disable::<bevy::gizmos::GizmoPlugin>()
-                    .disable::<bevy::gizmos_render::GizmoRenderPlugin>()
                     .disable::<bevy::state::app::StatesPlugin>(),
             );
         }),
@@ -337,14 +335,10 @@ fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep
         Box::new(|app: &mut App| {
             app.add_plugins(bevy::gltf::GltfPlugin::default());
         }),
-        Box::new(|app: &mut App| {
-            app.add_plugins(bevy::pbr::PbrPlugin { add_default_deferred_lighting_plugin: false, ..default() });
-        }),
         Box::new(move |app: &mut App| {
-            app.add_plugins(bevy::gizmos::GizmoPlugin);
-            if !planet {
-                app.add_plugins(bevy::gizmos_render::GizmoRenderPlugin);
-            }
+            app.add_plugins(bevy::pbr::PbrPlugin { add_default_deferred_lighting_plugin: false, optional_effects: !planet, ..default() });
+        }),
+        Box::new(|app: &mut App| {
             app.add_plugins(bevy::state::app::StatesPlugin);
         }),
     ]);
