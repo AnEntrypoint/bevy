@@ -60,6 +60,7 @@ debug = 0
 [patch.crates-io]
 bevy_render = { path = "vendor/bevy_render" }
 bevy_core_pipeline = { path = "vendor/bevy_core_pipeline" }
+bevy_pbr = { path = "vendor/bevy_pbr" }
 
 [dev-dependencies]
 naga = { version = "=30.0.2", features = ["wgsl-in"] }

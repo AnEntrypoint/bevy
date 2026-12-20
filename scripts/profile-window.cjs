@@ -70,6 +70,28 @@ for (let i = 1; i < profile.samples.length; i++) {
   }
 }
 const seconds = (end - from) / 1e6;
+if (args.callers) {
+  const callers = new Map();
+  for (let i = 1; i < profile.samples.length; i++) {
+    if (times[i] < from) continue;
+    const ms = (times[i] - times[i - 1]) / 1000;
+    let id = profile.samples[i];
+    let found = false;
+    const chain = [];
+    for (; id !== undefined; id = parent.get(id)) {
+      const name = label(nodes.get(id));
+      if (found) chain.push(name);
+      if (!found && name === args.callers) found = true;
+      if (chain.length >= Number(args.depth || 3)) break;
+    }
+    if (!found) continue;
+    const key = chain.join(' < ');
+    callers.set(key, (callers.get(key) || 0) + ms);
+  }
+  console.log('CALLERS of ' + args.callers);
+  for (const [key, ms] of [...callers.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15)) console.log(`  ${(ms / seconds).toFixed(2).padStart(7)} ms/s  ${key.slice(0, 400)}`);
+  process.exit(0);
+}
 const top = (map, n, filter) => [...map.entries()].filter(([name]) => !filter || new RegExp(filter).test(name)).sort((a, b) => b[1] - a[1]).slice(0, n).map(([name, ms]) => `${(ms / seconds).toFixed(2).padStart(7)} ms/s  ${name}`);
 console.log(`WINDOW seconds=${seconds.toFixed(1)} busy_ms_per_s=${(busy / seconds).toFixed(1)} idle_ms_per_s=${(idle / seconds).toFixed(1)}`);
 console.log('INCLUSIVE');

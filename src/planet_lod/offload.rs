@@ -15,10 +15,32 @@ use wasm_bindgen::{JsCast, JsValue};
 
 const POLL_LIMIT: usize = 1 << 20;
 
+thread_local! {
+    static READY_POOL: RefCell<Option<JsValue>> = const { RefCell::new(None) };
+    static KEYS: RefCell<Vec<(&'static str, JsValue)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn key(name: &'static str) -> JsValue {
+    KEYS.with_borrow_mut(|keys| {
+        if let Some((_, value)) = keys.iter().find(|(cached, _)| core::ptr::eq(*cached, name) || *cached == name) {
+            return value.clone();
+        }
+        let value = JsValue::from_str(name);
+        keys.push((name, value.clone()));
+        value
+    })
+}
+
 fn pool() -> Option<JsValue> {
+    if let Some(pool) = READY_POOL.with_borrow(Clone::clone) {
+        return Some(pool);
+    }
     let window = web_sys::window()?;
-    let pool = js_sys::Reflect::get(&window, &JsValue::from_str("__pumpWorkers")).ok()?;
-    let ready = js_sys::Reflect::get(&pool, &JsValue::from_str("ready")).ok()?.as_bool()?;
+    let pool = js_sys::Reflect::get(&window, &key("__pumpWorkers")).ok()?;
+    let ready = js_sys::Reflect::get(&pool, &key("ready")).ok()?.as_bool()?;
+    if ready {
+        READY_POOL.with_borrow_mut(|cached| *cached = Some(pool.clone()));
+    }
     ready.then_some(pool)
 }
 
@@ -26,25 +48,25 @@ pub fn available() -> bool {
     pool().is_some()
 }
 
-fn call_pool(pool: &JsValue, method: &str, args: &js_sys::Array) -> Option<JsValue> {
-    let run: js_sys::Function = js_sys::Reflect::get(pool, &JsValue::from_str(method)).ok()?.dyn_into().ok()?;
+fn call_pool(pool: &JsValue, method: &'static str, args: &js_sys::Array) -> Option<JsValue> {
+    let run: js_sys::Function = js_sys::Reflect::get(pool, &key(method)).ok()?.dyn_into().ok()?;
     run.apply(pool, args).ok()
 }
 
-fn start_job(pool: &JsValue, method: &str, args: &js_sys::Array) -> Option<wasm_bindgen_futures::JsFuture> {
+fn start_job(pool: &JsValue, method: &'static str, args: &js_sys::Array) -> Option<wasm_bindgen_futures::JsFuture> {
     let promise: js_sys::Promise = call_pool(pool, method, args)?.dyn_into().ok()?;
     Some(wasm_bindgen_futures::JsFuture::from(promise))
 }
 
-async fn run_job(method: &str, args: &js_sys::Array) -> Option<Vec<u8>> {
+async fn run_job(method: &'static str, args: &js_sys::Array) -> Option<Vec<u8>> {
     let value = start_job(&pool()?, method, args)?.await.ok()?;
     Some(js_sys::Uint8Array::new(&value).to_vec())
 }
 
 async fn ready_pool() -> Option<JsValue> {
     let window = web_sys::window()?;
-    let pool = js_sys::Reflect::get(&window, &JsValue::from_str("__pumpWorkers")).ok().filter(|pool| pool.is_object())?;
-    let ready: js_sys::Promise = js_sys::Reflect::get(&pool, &JsValue::from_str("whenReady")).ok()?.dyn_into().ok()?;
+    let pool = js_sys::Reflect::get(&window, &key("__pumpWorkers")).ok().filter(|pool| pool.is_object())?;
+    let ready: js_sys::Promise = js_sys::Reflect::get(&pool, &key("whenReady")).ok()?.dyn_into().ok()?;
     wasm_bindgen_futures::JsFuture::from(ready).await.ok()?;
     Some(pool)
 }

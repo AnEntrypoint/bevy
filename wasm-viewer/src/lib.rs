@@ -332,7 +332,7 @@ fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep
             app.add_plugins(bevy::gltf::GltfPlugin::default());
         }),
         Box::new(|app: &mut App| {
-            app.add_plugins(bevy::pbr::PbrPlugin::default());
+            app.add_plugins(bevy::pbr::PbrPlugin { add_default_deferred_lighting_plugin: false, ..default() });
         }),
         Box::new(move |app: &mut App| {
             app.add_plugins(bevy::gizmos::GizmoPlugin);

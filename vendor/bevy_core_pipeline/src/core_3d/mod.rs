@@ -787,11 +787,14 @@ pub fn prepare_prepass_textures(
         Has<DepthPrepassDoubleBuffer>,
         Has<DeferredPrepassDoubleBuffer>,
     )>,
+    mut motion_vector_storage: Local<Option<bool>>,
 ) {
-    let motion_vector_storage_binding = render_adapter
-        .get_texture_format_features(MOTION_VECTOR_PREPASS_FORMAT)
-        .allowed_usages
-        .contains(TextureUsages::STORAGE_BINDING);
+    let motion_vector_storage_binding = *motion_vector_storage.get_or_insert_with(|| {
+        render_adapter
+            .get_texture_format_features(MOTION_VECTOR_PREPASS_FORMAT)
+            .allowed_usages
+            .contains(TextureUsages::STORAGE_BINDING)
+    });
 
     let mut depth_textures1 = <HashMap<_, _>>::default();
     let mut depth_textures2 = <HashMap<_, _>>::default();
