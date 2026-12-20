@@ -52,6 +52,7 @@ systrace = ["dep:bevy_ecs_trace"]
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "=0.3.106"
 wasm-bindgen-futures = "=0.4.79"
+raw-window-handle = "0.6.2"
 web-sys = { version = "=0.3.106", features = ["Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "MessageChannel", "MessagePort", "UrlSearchParams", "Window", "Performance", "console"] }
 getrandom = { version = "0.3", features = ["wasm_js"] }
 console_error_panic_hook = "0.1.7"

@@ -73,7 +73,7 @@ thread_local! {
     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
     static FRAME: RefCell<HashMap<String, f64>> = RefCell::new(HashMap::new());
     static SPIKES: RefCell<Spikes> = RefCell::new(Spikes::default());
-    static PERFORMANCE: Option<web_sys::Performance> = web_sys::window().and_then(|window| window.performance());
+    static PERFORMANCE: Option<web_sys::Performance> = js_sys::Reflect::get(&js_sys::global(), &wasm_bindgen::JsValue::from_str("performance")).ok().and_then(|value| wasm_bindgen::JsCast::dyn_into::<web_sys::Performance>(value).ok());
 }
 
 fn now_ms() -> f64 {
@@ -143,7 +143,7 @@ pub fn install() -> bool {
 }
 
 fn reset_requested() -> bool {
-    let Some(window) = web_sys::window() else { return false };
+    let window = js_sys::global();
     let key = wasm_bindgen::JsValue::from_str("__systraceReset");
     let requested = js_sys::Reflect::get(&window, &key).ok().is_some_and(|value| value.is_truthy());
     if requested {

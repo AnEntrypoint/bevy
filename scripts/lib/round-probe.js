@@ -21,12 +21,15 @@ while (Date.now() < readyBy) {
 await new Promise((r) => setTimeout(r, Number(probeEnv.SETTLE_MS || 8000)));
 const from = await page.evaluate(() => performance.now());
 await new Promise((r) => setTimeout(r, Number(probeEnv.HOLD_MS || 15000)));
-const result = await page.evaluate((start) => {
-  const presents = window.__roundPresents.filter((t) => t >= start);
+const to = await page.evaluate(() => performance.now());
+await new Promise((r) => setTimeout(r, 400));
+const result = await page.evaluate(([start, end]) => {
+  const source = window.__roundPresents.length ? window.__roundPresents : window.__workerPresents || [];
+  const presents = source.filter((t) => t >= start && t <= end);
   const intervals = presents.slice(1).map((t, k) => t - presents[k]);
   const sorted = intervals.slice().sort((a, b) => a - b);
   const at = (p) => (sorted.length ? +sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))].toFixed(2) : null);
   return { n: intervals.length, p50: at(0.5), p99: at(0.99), max: sorted.length ? +sorted[sorted.length - 1].toFixed(1) : null, missed: intervals.filter((dt) => dt > 25).length, over33: intervals.filter((dt) => dt > 33.4).length, panic: window.__bevyPanic || null };
-}, from);
+}, [from, to]);
 await page.close();
 return 'RESULT ' + JSON.stringify({ ready, ...result });

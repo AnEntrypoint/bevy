@@ -32,6 +32,7 @@ mod render_stats;
 #[path = "../../src/startup_warmup.rs"]
 mod startup_warmup;
 mod planet_lod;
+mod worker_app;
 mod planet_veg;
 mod planet_water;
 mod planet_sky;
@@ -94,6 +95,8 @@ fn report_panics() {
         if !REPORTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
             if let Some(window) = web_sys::window() {
                 let _ = js_sys::Reflect::set(&window, &JsValue::from_str("__bevyPanic"), &JsValue::from_str(&info.to_string()));
+            } else {
+                worker_app::post_fields("panic", &[("message", &info.to_string())]);
             }
         }
         console_error_panic_hook::hook(info);
@@ -131,15 +134,15 @@ pub fn worker_climate_face(seed: i32, face: u32, res: u32, max_level: u32) -> Ve
 }
 
 #[wasm_bindgen]
+pub async fn start_offscreen(canvas: JsValue, width: u32, height: u32) {
+    worker_app::set_canvas(canvas, width, height);
+    start().await;
+}
+
+#[wasm_bindgen]
 pub async fn start() {
     report_panics();
-    let inspector_enabled = js_sys::Reflect::get(
-        &web_sys::window().expect("window"),
-        &JsValue::from_str("__BEVY_INSPECTOR_ENABLED"),
-    )
-    .ok()
-    .and_then(|value| value.as_bool())
-    .unwrap_or(false);
+    let inspector_enabled = worker_app::global_flag("__BEVY_INSPECTOR_ENABLED").unwrap_or(false);
     let model = model_request();
     let planet = model.is_none();
     let clear_only = query_value("clearonly").as_deref() == Some("1");
@@ -210,7 +213,11 @@ pub async fn start() {
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeRun"));
     crate::startup_warmup::begin_stepping(&mut app, bevy::ecs::schedule::ScheduleLabel::intern(&Render));
     app.insert_resource(bevy::winit::WinitStartupWarmup(warmup_step)).insert_resource(bevy::winit::WinitUpdateGate { open: crate::planet_lod::yield_slice::frame_gate_open, finished: crate::planet_lod::yield_slice::frame_finished });
-    app.run();
+    if worker_app::active() {
+        worker_app::run(app);
+    } else {
+        app.run();
+    }
 }
 
 type BuildStep = Box<dyn FnOnce(&mut App)>;
@@ -252,7 +259,7 @@ async fn run_sliced(app: &mut App, steps: Vec<BuildStep>) {
 
 async fn next_frame() {
     let promise = js_sys::Promise::new(&mut |resolve, _| {
-        let _ = web_sys::window().expect("window").request_animation_frame(&resolve);
+        worker_app::request_frame(&resolve);
     });
     let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
 }
@@ -270,8 +277,7 @@ fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep
             crate::planet_material::terrain::TERM_SKIP.store(skip_mask(query_value("skip").as_deref()), std::sync::atomic::Ordering::Relaxed);
             crate::planet_material::terrain::FLAT_SHADE.store(query_value("shade").as_deref() == Some("flat"), std::sync::atomic::Ordering::Relaxed);
             let frame_latency = query_value("latency").and_then(|value| value.parse::<u32>().ok()).and_then(std::num::NonZero::new);
-            app.add_plugins(
-                DefaultPlugins
+            let group = DefaultPlugins
                     .set(bevy::log::LogPlugin { filter: format!("{},bevy_ecs=warn", bevy::log::DEFAULT_FILTER), ..default() })
                     .set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() })
                     .set(WindowPlugin {
@@ -302,8 +308,9 @@ fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep
                     .disable::<bevy::pbr::PbrPlugin>()
                     .disable::<bevy::gizmos::GizmoPlugin>()
                     .disable::<bevy::gizmos_render::GizmoRenderPlugin>()
-                    .disable::<bevy::state::app::StatesPlugin>(),
-            );
+                    .disable::<bevy::state::app::StatesPlugin>();
+            app.add_plugins(if worker_app::active() { group.disable::<bevy::winit::WinitPlugin>() } else { group });
+            worker_app::attach_window(app);
         }),
         Box::new(|app: &mut App| {
             app.add_plugins((
@@ -697,7 +704,7 @@ fn setup(
 }
 
 fn model_request() -> Option<String> {
-    let search = web_sys::window()?.location().search().ok()?;
+    let search = worker_app::search()?;
     let model = web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("model")?;
     let path = model.trim_start_matches('/').to_string();
     (!path.is_empty() && !path.split('/').any(|part| part == "..")).then_some(path)
@@ -715,7 +722,7 @@ fn skip_mask(value: Option<&str>) -> u8 {
 }
 
 fn query_value(name: &str) -> Option<String> {
-    let search = web_sys::window()?.location().search().ok()?;
+    let search = worker_app::search()?;
     web_sys::UrlSearchParams::new_with_str(&search).ok()?.get(name)
 }
 
@@ -727,7 +734,7 @@ fn device_request(disable_bc: bool, disable_astc: bool) -> RenderCreation {
     if disable_astc {
         disabled |= WgpuFeatures::TEXTURE_COMPRESSION_ASTC;
     }
-    let timestamps = js_sys::Reflect::get(&web_sys::window().expect("window"), &JsValue::from_str("__timestampQuery")).ok().and_then(|value| value.as_bool()).unwrap_or(false);
+    let timestamps = worker_app::global_flag("__timestampQuery").unwrap_or(false);
     RenderCreation::Automatic(Box::new(WgpuSettings {
         features: if timestamps { WgpuFeatures::TIMESTAMP_QUERY } else { WgpuFeatures::empty() },
         disabled_features: (!disabled.is_empty()).then_some(disabled),
@@ -822,10 +829,11 @@ fn publish_status_attribute(name: &str, value: &str) {
         }
     });
     if changed {
-        STATUS_ELEMENT.with(|element| {
-            if let Some(element) = element {
+        STATUS_ELEMENT.with(|element| match element {
+            Some(element) => {
                 let _ = element.set_attribute(name, value);
             }
+            None => worker_app::post_fields("attr", &[("name", name), ("value", value)]),
         });
     }
 }
@@ -874,8 +882,7 @@ fn report_model(
 const MODEL_DEPENDENCY_TIMEOUT_S: f32 = 90.0;
 
 fn publish_model_state(state: &str, detail: &str) {
-    let window = web_sys::window().expect("window");
-    if let Some(element) = window.document().expect("document").get_element_by_id("app-status") {
+    if let Some(element) = web_sys::window().and_then(|window| window.document()).and_then(|document| document.get_element_by_id("app-status")) {
         let _ = element.set_attribute("data-model-state", state);
         let _ = element.set_attribute("data-model-detail", detail);
     }
@@ -917,7 +924,11 @@ fn mark_ready(
     }
     sent.0 = true;
     ready.0 = true;
-    let window = web_sys::window().expect("window");
+    let Some(window) = web_sys::window() else {
+        mark_startup(0);
+        worker_app::post_fields("ready", &[]);
+        return;
+    };
     let document = window.document().expect("document");
     if let Some(element) = document.get_element_by_id("app-status") {
         mark_startup(0);
@@ -946,13 +957,7 @@ fn publish_diagnostics(
         return;
     }
     state.last_update = time.elapsed_secs_f64();
-    let enabled = js_sys::Reflect::get(
-        &web_sys::window().expect("window"),
-        &JsValue::from_str("__BEVY_INSPECTOR_ENABLED"),
-    )
-    .ok()
-    .and_then(|value| value.as_bool())
-    .unwrap_or(state.enabled);
+    let enabled = worker_app::global_flag("__BEVY_INSPECTOR_ENABLED").unwrap_or(state.enabled);
     state.enabled = enabled;
     if !enabled {
         return;
@@ -1052,8 +1057,7 @@ fn publish_diagnostics(
         material_assets.len(),
         UNSUPPORTED
     );
-    let window = web_sys::window().expect("window");
-    let _ = js_sys::Reflect::set(&window, &JsValue::from_str("__BEVY_INSPECTOR_SNAPSHOT"), &JsValue::from_str(&json));
+    let _ = js_sys::Reflect::set(&worker_app::global(), &JsValue::from_str("__BEVY_INSPECTOR_SNAPSHOT"), &JsValue::from_str(&json));
 }
 
 const NO_FRAME: &str = "no completed frame has been timed yet";
@@ -1096,8 +1100,7 @@ fn mib(bytes: f64) -> f64 {
 }
 
 fn js_heap_bytes() -> Option<f64> {
-    let window: JsValue = web_sys::window()?.into();
-    let performance = js_sys::Reflect::get(&window, &JsValue::from_str("performance")).ok()?;
+    let performance = js_sys::Reflect::get(&worker_app::global(), &JsValue::from_str("performance")).ok()?;
     let memory = js_sys::Reflect::get(&performance, &JsValue::from_str("memory")).ok()?;
     js_sys::Reflect::get(&memory, &JsValue::from_str("usedJSHeapSize")).ok()?.as_f64()
 }

@@ -140,14 +140,21 @@ if (!hasWebGpu) {
       bootMark('bootImportEnd');
       bootMark('bootModuleInitBegin');
       const compiled = await WebAssembly.compileStreaming(fetch(new URL('./bevy-jayzee-wasm_bg.wasm', import.meta.url))).catch(() => null);
-      const exports = compiled ? await module.default({ module_or_path: compiled }) : await module.default();
-      if (compiled) startPumpWorkers(compiled);
-      window.__wasmMemory = exports && exports.memory;
-      bootMark('bootModuleInitEnd');
-      if (typeof module.start !== 'function') throw new Error('wasm-bindgen glue did not export start()');
-      bootMark('bootStartCall');
-      module.start();
-      console.log('[bevy-wasm] start() returned');
+      const canvas = document.getElementById('bevy-canvas');
+      const offscreen = new URLSearchParams(location.search).get('offscreen') === '1' && compiled && canvas && typeof canvas.transferControlToOffscreen === 'function' && typeof Worker !== 'undefined';
+      if (offscreen) {
+        startAppWorker(compiled, canvas);
+        bootMark('bootModuleInitEnd');
+      } else {
+        const exports = compiled ? await module.default({ module_or_path: compiled }) : await module.default();
+        if (compiled) startPumpWorkers(compiled);
+        window.__wasmMemory = exports && exports.memory;
+        bootMark('bootModuleInitEnd');
+        if (typeof module.start !== 'function') throw new Error('wasm-bindgen glue did not export start()');
+        bootMark('bootStartCall');
+        module.start();
+        console.log('[bevy-wasm] start() returned');
+      }
     } catch (error) {
       if (!showTrap(String(error && error.message || error))) showError('wasm boot failed', error);
     }
@@ -458,6 +465,38 @@ window.__installGpuHooks = () => {
 const bootQuery = new URLSearchParams(location.search);
 if (bootQuery.get('gputimer') !== '0') installPassTimer();
 if (bootQuery.get('inspector') === '1' || bootQuery.has('inspector')) window.__installGpuHooks();
+
+function startAppWorker(compiled, canvas) {
+  const width = Math.max(1, Math.round(canvas.clientWidth * (window.devicePixelRatio || 1)));
+  const height = Math.max(1, Math.round(canvas.clientHeight * (window.devicePixelRatio || 1)));
+  canvas.width = width;
+  canvas.height = height;
+  const target = canvas.transferControlToOffscreen();
+  const worker = new Worker(new URL('./app-worker.js', import.meta.url), { type: 'module' });
+  const presents = [];
+  window.__workerPresents = presents;
+  window.__appWorker = worker;
+  worker.onmessage = (event) => {
+    const message = event.data || {};
+    if (message.type === 'presents') {
+      for (const at of message.at) presents.push(at - performance.timeOrigin);
+      if (presents.length > 65536) presents.splice(0, presents.length - 32768);
+    } else if (message.type === 'attr') {
+      statusEl.setAttribute(message.name, message.value);
+    } else if (message.type === 'ready') {
+      statusEl.dataset.appReady = 'true';
+      statusEl.textContent = 'Bevy WebGPU WASM initialized (worker)';
+      window.__BEVY_WASM_READY = true;
+    } else if (message.type === 'panic') {
+      window.__bevyPanic = message.message;
+      showError('wasm panic', message.message);
+    } else if (message.type === 'failed') {
+      showError('app worker failed', message.error);
+    }
+  };
+  worker.onerror = (event) => showError('app worker error', event.message || String(event));
+  worker.postMessage({ type: 'start', module: compiled, canvas: target, width, height, search: location.search, labels: globalThis.__keepGpuLabels }, [target]);
+}
 
 function startPumpWorkers(compiled) {
   const query = new URLSearchParams(location.search);

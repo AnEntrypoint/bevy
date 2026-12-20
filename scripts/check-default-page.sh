@@ -8,7 +8,7 @@ mkdir -p "$out"
 pw=${PLAYWRITER_BIN:-/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project}
 export PATH="$(dirname "$pw"):$PATH"
 cache_root=${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}
-wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs scripts/wasm-glue-labels.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/favicon.svg web/inspector.js web/status.json"
+wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs scripts/wasm-glue-labels.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/app-worker.js web/favicon.svg web/inspector.js web/status.json"
 dir=
 if [ -n "${FAST_WASM_DIR:-}" ]; then dir=$FAST_WASM_DIR; fi
 if [ -z "$dir" ]; then

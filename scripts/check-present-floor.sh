@@ -8,7 +8,7 @@ mkdir -p "$out"
 pw=${PLAYWRITER_BIN:-/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project}
 export PATH="$(dirname "$pw"):$PATH"
 cache_root=${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}
-wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs scripts/wasm-glue-labels.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/favicon.svg web/inspector.js web/status.json"
+wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs scripts/wasm-glue-labels.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/app-worker.js web/favicon.svg web/inspector.js web/status.json"
 dir=${FAST_WASM_DIR:-}
 if [ -z "$dir" ]; then
   for d in "$cache_root"/*/; do
@@ -68,7 +68,7 @@ run_gpu() {
     fi
     local sid line
     sid=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 60 "$pw" session 2>&1 | grep -o "Session [0-9]*" | grep -o "[0-9]*")
-    line=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 300 playwriter -s "$sid" --timeout 280000 -e "const probeEnv = $(URL="$url" HOLD="${PRESENT_FLOOR_HOLD_MS:-}" SETTLE="${PRESENT_FLOOR_SETTLE_MS:-}" CATEGORIES="${PRESENT_FLOOR_CATEGORIES:-}" node -e 'console.log(JSON.stringify({ URL: process.env.URL, HOLD_MS: process.env.HOLD || undefined, SETTLE_MS: process.env.SETTLE || undefined, CATEGORIES: process.env.CATEGORIES || undefined }))');
+    line=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 300 playwriter -s "$sid" --timeout 280000 -e "const probeEnv = $(URL="$url" SHOT="${PRESENT_FLOOR_SHOT:+$PRESENT_FLOOR_SHOT-$gpu.png}" HOLD="${PRESENT_FLOOR_HOLD_MS:-}" SETTLE="${PRESENT_FLOOR_SETTLE_MS:-}" CATEGORIES="${PRESENT_FLOOR_CATEGORIES:-}" node -e 'console.log(JSON.stringify({ URL: process.env.URL, SHOT: process.env.SHOT || undefined, HOLD_MS: process.env.HOLD || undefined, SETTLE_MS: process.env.SETTLE || undefined, CATEGORIES: process.env.CATEGORIES || undefined }))');
 $(cat "${PRESENT_FLOOR_PROBE:-scripts/lib/present-floor-probe.js}")" 2>&1 | grep -o 'RESULT {.*' | head -1 | cut -c8-)
     echo "PRESENT-FLOOR $gpu $entry $line" >> "$out/summary.txt"
   done
