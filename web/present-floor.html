@@ -37,6 +37,14 @@ const bindGroupBuffer = device.createBuffer({ size: 256, usage: GPUBufferUsage.U
 const bindGroups = [];
 const churn = query.get('churn') === '1';
 const heldMemory = Number(query.get('wasmmem') || 0) > 0 ? new WebAssembly.Memory({ initial: Number(query.get('wasmmem')) * 16 }) : null;
+const grownMemory = Number(query.get('wasmgrow') || 0) > 0 ? new WebAssembly.Memory({ initial: 1 }) : null;
+if (grownMemory) {
+  for (let step = 0; step < Number(query.get('wasmgrow')); step++) {
+    grownMemory.grow(1);
+    new Uint8Array(grownMemory.buffer)[step * 65536] = 1;
+  }
+  window.__grownMemory = grownMemory;
+}
 if (heldMemory) new Uint8Array(heldMemory.buffer).fill(1);
 const garbageKb = Number(query.get('garbage') || 0);
 window.__heldMemory = heldMemory;

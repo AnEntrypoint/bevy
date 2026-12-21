@@ -149,8 +149,13 @@ async fn gpu() -> Option<Gpu> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::BROWSER_WEBGPU, ..wgpu::InstanceDescriptor::new_without_display_handle() });
     let surface = instance.create_surface(wgpu::SurfaceTarget::Canvas(canvas)).ok()?;
     let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() }).await.ok()?;
-    let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor::default()).await.ok()?;
-    let config = surface.get_default_config(&adapter, width, height)?;
+    let full = query_number("fulldevice", 0) == 1;
+    let descriptor = if full { wgpu::DeviceDescriptor { required_features: adapter.features(), required_limits: adapter.limits(), ..Default::default() } } else { wgpu::DeviceDescriptor::default() };
+    let (device, queue) = adapter.request_device(&descriptor).await.ok()?;
+    let mut config = surface.get_default_config(&adapter, width, height)?;
+    if full {
+        config.view_formats = vec![config.format.add_srgb_suffix()];
+    }
     surface.configure(&device, &config);
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,

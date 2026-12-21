@@ -166,8 +166,19 @@ pub async fn start() {
     crate::systrace::ENABLED.store(cfg!(feature = "systrace") && query_value("systrace").as_deref() == Some("1"), std::sync::atomic::Ordering::Relaxed);
     crate::systrace::install();
     next_frame().await;
+    if halted_at("start") {
+        return;
+    }
     let mut app = App::new();
+    if halted_at("app") {
+        std::mem::forget(app);
+        return;
+    }
     register_derived_types_sliced(&app).await;
+    if halted_at("registered") {
+        std::mem::forget(app);
+        return;
+    }
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeDefaultPlugins"));
     install_pump_frame(&mut app);
     let inspector_at_boot = inspector_enabled || query_value("inspector").is_some();
@@ -220,6 +231,10 @@ pub async fn start() {
         }));
     }
     run_sliced(&mut app, steps).await;
+    if halted_at("built") {
+        std::mem::forget(app);
+        return;
+    }
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeRun"));
     crate::startup_warmup::begin_stepping(&mut app, bevy::ecs::schedule::ScheduleLabel::intern(&Render));
     app.insert_resource(bevy::winit::WinitStartupWarmup(warmup_step)).insert_resource(bevy::winit::WinitUpdateGate { open: crate::planet_lod::yield_slice::frame_gate_open, finished: crate::planet_lod::yield_slice::frame_finished });
@@ -227,6 +242,14 @@ pub async fn start() {
 }
 
 type BuildStep = Box<dyn FnOnce(&mut App)>;
+
+fn halted_at(stage: &str) -> bool {
+    let halted = query_value("haltat").as_deref() == Some(stage);
+    if halted {
+        let _ = js_sys::Reflect::set(&js_sys::global(), &JsValue::from_str("__floorReady"), &JsValue::TRUE);
+    }
+    halted
+}
 
 unsafe extern "C" {
     fn __wasm_call_ctors();
