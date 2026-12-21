@@ -488,6 +488,12 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     if query_value("passmerge").as_deref() == Some("0") {
         crate::planet_veg::gpu::draw::MERGE_INTO_OPAQUE_PASS.store(false, std::sync::atomic::Ordering::Relaxed);
     }
+    if query_value("farfaces").as_deref() == Some("0") {
+        crate::planet_lod::quadtree::FAR_FACE_CACHE.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    if query_value("texstage").as_deref() == Some("0") {
+        wgpu::TEXTURE_STAGING_ON.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
     if query_value("colliderworkers").as_deref() == Some("0") {
         crate::planet_lod::offload::COLLIDER_OFFLOAD.store(false, std::sync::atomic::Ordering::Relaxed);
     }

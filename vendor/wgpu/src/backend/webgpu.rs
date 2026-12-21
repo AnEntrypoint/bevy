@@ -77,8 +77,11 @@ std::thread_local! {
 const TEXTURE_STAGING_LIMIT: usize = 4 << 20;
 
 #[cfg(std)]
+pub static TEXTURE_STAGING_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+#[cfg(std)]
 fn with_staged_texture_data<R>(data: &[u8], use_view: impl FnOnce(&js_sys::Uint8Array) -> R) -> Option<R> {
-    if data.len() > TEXTURE_STAGING_LIMIT {
+    if data.len() > TEXTURE_STAGING_LIMIT || !TEXTURE_STAGING_ON.load(core::sync::atomic::Ordering::Relaxed) {
         return None;
     }
     let class = data.len().max(1).next_power_of_two();

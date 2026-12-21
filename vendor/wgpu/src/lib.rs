@@ -270,6 +270,8 @@ pub mod util;
 pub use backend::custom;
 
 pub use api::*;
+#[cfg(all(webgpu, std))]
+pub use backend::webgpu::TEXTURE_STAGING_ON;
 pub use wgt::{
     AdapterInfo, AddressMode, AllocatorReport, AstcBlock, AstcChannel, Backend, BackendOptions,
     Backends, BindGroupLayoutEntry, BindingType, BlendComponent, BlendFactor, BlendOperation,

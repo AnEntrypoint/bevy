@@ -349,6 +349,8 @@ struct FarFace {
     codes: Vec<u64>,
 }
 
+pub static FAR_FACE_CACHE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 #[derive(Default)]
 pub struct FarFaceCache {
     faces: [FarFace; FACE_COUNT],
@@ -370,7 +372,7 @@ impl FarFaceCache {
         let near_face = pick_face(camera);
         let mut leaves = Vec::with_capacity(LEAF_CAPACITY_HINT);
         let mut codes = Vec::with_capacity(LEAF_CAPACITY_HINT);
-        let cacheable = config.aim.is_none() && camera.is_finite() && camera_altitude.is_finite();
+        let cacheable = config.aim.is_none() && camera.is_finite() && camera_altitude.is_finite() && FAR_FACE_CACHE.load(std::sync::atomic::Ordering::Relaxed);
         for (face, cached) in self.faces.iter_mut().enumerate() {
             if face == near_face || !cacheable {
                 face_walk(config, camera, camera_altitude, face, near_face, &mut leaves, &mut codes).recurse(0, 0, 0, -radius, -radius, 2.0 * radius, 0);

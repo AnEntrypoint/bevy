@@ -50,6 +50,7 @@ systrace = ["dep:bevy_ecs_trace"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = "=0.3.106"
+wgpu = { version = "=30.0.2", default-features = false }
 wasm-bindgen-futures = "=0.4.79"
 web-sys = { version = "=0.3.106", features = ["Document", "Element", "HtmlCanvasElement", "HtmlElement", "Location", "MessageChannel", "MessagePort", "UrlSearchParams", "Window", "Performance", "console"] }
 getrandom = { version = "0.3", features = ["wasm_js"] }

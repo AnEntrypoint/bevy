@@ -497,6 +497,7 @@ function startPumpWorkers(compiled) {
   if (!(wanted > 0) || typeof Worker === 'undefined') { markFailed(new Error('pump workers are off')); return; }
   const seedText = query.get('seed');
   const seed = seedText !== null && /^[0-9]+$/.test(seedText) ? Number(seedText) : undefined;
+  const batchJobs = query.get('batch') !== '0';
   const flushOutbox = (worker) => {
     worker.flushQueued = false;
     const jobs = worker.outbox;
@@ -512,6 +513,7 @@ function startPumpWorkers(compiled) {
     worker.load += weight;
     pool.pending.set(id, { resolve, reject, worker, weight });
     worker.outbox.push({ ...message, id });
+    if (!batchJobs) { flushOutbox(worker); return; }
     if (!worker.flushQueued) {
       worker.flushQueued = true;
       queueMicrotask(() => flushOutbox(worker));
