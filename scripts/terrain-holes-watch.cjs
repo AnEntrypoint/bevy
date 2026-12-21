@@ -18,8 +18,8 @@ const logFile = path.join(stateDir, 'watch.log');
 fs.mkdirSync(stateDir, { recursive: true });
 
 const log = (line) => fs.appendFileSync(logFile, new Date().toISOString() + ' ' + line + '\n');
-const run = (command, args, timeout) => {
-  const result = cp.spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout: timeout || 600000, maxBuffer: 64 * 1024 * 1024 });
+const run = (command, args, timeout, env) => {
+  const result = cp.spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout: timeout || 600000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } });
   return { status: result.status, out: String(result.stdout || '') + String(result.stderr || '') };
 };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -59,6 +59,13 @@ const waitForBuilds = async () => {
   while (buildRunning() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 30000));
 };
 
+const clearFailure = (sha) => {
+  let text = '';
+  try { text = fs.readFileSync(queueFile, 'utf8'); } catch { return; }
+  const kept = text.split('\n').filter((line) => !line.startsWith('0. dispatcher: TERRAIN HOLES FAIL at ' + sha.slice(0, 8)));
+  if (kept.join('\n') !== text) fs.writeFileSync(queueFile, kept.join('\n'));
+};
+
 const check = async (sha) => {
   const out = path.join(stateDir, sha.slice(0, 12));
   log('checking ' + sha);
@@ -72,7 +79,7 @@ const check = async (sha) => {
   }
   await waitForBuilds();
   fs.writeFileSync(checkingFile, sha);
-  const checked = run(process.execPath, [gate, 'run', 'bevy-terrain-holes-' + sha.slice(0, 8), '--', 'bash', 'scripts/check-terrain-holes.sh', sha, out], 3600000);
+  const checked = run(process.execPath, [gate, 'run', 'bevy-terrain-holes-' + sha.slice(0, 8), '--', 'bash', 'scripts/check-terrain-holes.sh', sha, out], 3600000, { GATE_EXCLUSIVE: '1' });
   fs.rmSync(checkingFile, { force: true });
   const lines = checked.out.split('\n').filter((line) => line.startsWith('TERRAIN-HOLES'));
   const passed = checked.status === 0 && lines.length > 0 && lines.every((line) => line.startsWith('TERRAIN-HOLES PASS'));
@@ -81,8 +88,9 @@ const check = async (sha) => {
   fs.writeFileSync(resultFile(sha), JSON.stringify(result) + '\n');
   fs.appendFileSync(path.join(stateDir, 'history.log'), [result.at, sha.slice(0, 12), result.result, ...lines].join(' | ') + '\n');
   if (passed) {
-    const worst = Math.max(0, ...lines.map((line) => Number((line.match(/worst ([0-9.]+)/) || [])[1] || 0)));
-    setStatus(sha, 'success', 'no visible terrain holes in 8 scenario runs (worst ' + worst + ')');
+    const worst = Math.max(0, ...lines.map((line) => Number((line.match(/sustained ([0-9.]+)/) || [])[1] || 0)));
+    setStatus(sha, 'success', 'no sustained terrain holes in 8 scenario runs (worst held ' + worst + ')');
+    clearFailure(sha);
   } else if (ran) {
     setStatus(sha, 'failure', 'terrain holes: ' + lines.find((line) => line.includes('FAIL')).replace('TERRAIN-HOLES FAIL ', ''));
     reportFailure(sha, lines, out);

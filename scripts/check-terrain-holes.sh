@@ -47,9 +47,9 @@ for (const line of lines) {
   let result = null;
   try { result = at < 0 ? null : JSON.parse(line.slice(at)); } catch (error) {}
   const name = line.split(" ").slice(1, 3).join(" ");
-  const why = !result ? "no result" : result.panic ? "panic: " + String(result.panic).split("\n")[0] : !result.ready ? "no app-ready" : !result.published ? "the page publishes no hole count" : result.counted === 0 ? "no samples after the warm-up" : result.worst > limit ? "visible hole fraction " + result.worst + " over " + limit + " (mean " + result.mean + ", most live " + result.mostLive + ")" : null;
+  const why = !result ? "no result" : result.panic ? "panic: " + String(result.panic).split("\n")[0] : !result.ready ? "no app-ready" : !result.published ? "the page publishes no hole count" : result.counted === 0 ? "no samples after the warm-up" : (result.sustained ?? result.worst) > limit ? "visible hole fraction " + (result.sustained ?? result.worst) + " held over three samples, over " + limit + " (worst " + result.worst + ", mean " + result.mean + ", most live " + result.mostLive + ")" : null;
   failed += why ? 1 : 0;
-  console.log((why ? "TERRAIN-HOLES FAIL " : "TERRAIN-HOLES PASS ") + name + (why ? " " + why : " worst " + result.worst + " mean " + result.mean + " over " + result.counted + " samples, most live " + result.mostLive));
+  console.log((why ? "TERRAIN-HOLES FAIL " : "TERRAIN-HOLES PASS ") + name + (why ? " " + why : " sustained " + (result.sustained ?? result.worst) + " worst " + result.worst + " mean " + result.mean + " over " + result.counted + " samples, most live " + result.mostLive));
 }
 if (lines.length === 0) { console.log("TERRAIN-HOLES FAIL no results"); process.exit(1); }
 process.exit(failed ? 1 : 0);

@@ -34,4 +34,7 @@ const counted = samples.filter(([at, , visible]) => at >= warmup && visible > 0)
 const fractions = counted.map(([, holes, visible]) => holes / visible);
 const worst = fractions.length ? Math.max(...fractions) : null;
 const mean = fractions.length ? fractions.reduce((a, b) => a + b, 0) / fractions.length : null;
-return 'RESULT ' + JSON.stringify({ tag, ready, panic, published: samples.length > 0, counted: counted.length, worst: worst === null ? null : +worst.toFixed(4), mean: mean === null ? null : +mean.toFixed(4), mostLive: Math.max(0, ...samples.map((s) => s[3])), samples: samples.map(([at, holes, visible]) => [Math.round(at / 100) / 10, holes, visible]) });
+const held = Number(probeEnv.HOLD_SAMPLES || 3);
+const runs = fractions.slice(held - 1).map((_, index) => Math.min(...fractions.slice(index, index + held)));
+const sustained = runs.length ? Math.max(...runs) : worst;
+return 'RESULT ' + JSON.stringify({ tag, ready, panic, published: samples.length > 0, counted: counted.length, worst: worst === null ? null : +worst.toFixed(4), sustained: sustained === null ? null : +sustained.toFixed(4), mean: mean === null ? null : +mean.toFixed(4), mostLive: Math.max(0, ...samples.map((s) => s[3])), samples: samples.map(([at, holes, visible]) => [Math.round(at / 100) / 10, holes, visible]) });

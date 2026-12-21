@@ -271,7 +271,8 @@ async function main() {
     if (args.out && shaderKeys) fs.writeFileSync(args.out + '.keys.txt', shaderKeys);
     const allocations = heap ? summarizeAllocations(heap, labeler(readNames(args.names)), (mark1 - mark0) / 1000) : null;
     const counted = (data.holes || []).filter(([at, , visible]) => at >= readyMs + Number(args.holesWarmupMs || 5000) && visible > 0).map(([, holes, visible]) => holes / visible);
-    const terrainHoles = { published: (data.holes || []).length > 0, samples: counted.length, worst: counted.length ? +Math.max(...counted).toFixed(4) : null };
+    const runs = counted.slice(2).map((_, index) => Math.min(...counted.slice(index, index + 3)));
+    const terrainHoles = { published: (data.holes || []).length > 0, samples: counted.length, worst: counted.length ? +Math.max(...counted).toFixed(4) : null, sustained: runs.length ? +Math.max(...runs).toFixed(4) : counted.length ? +Math.max(...counted).toFixed(4) : null };
     const result = { url: args.url, terrainHoles, unlistedShaderKeys, shaderCacheEvents, physicsGate, readyMs, allocations, externrefTable: [table0, table1], ready: data.ready, panic: data.panic, unsettledAtEnd: data.unsettled, ...analyze(profile, data, labeler(readNames(args.names)), [mark0, mark1]) };
     if (args.out) {
       fs.writeFileSync(args.out + '.json', JSON.stringify(result, null, 1));

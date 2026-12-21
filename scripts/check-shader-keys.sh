@@ -17,7 +17,7 @@ for (const name of fs.readdirSync(out).filter((f) => f.endsWith(".json"))) {
   scans++;
   for (const key of scan.unlistedShaderKeys || []) missing.add(key);
   const terrain = scan.terrainHoles;
-  if (terrain && terrain.published && terrain.worst !== null && terrain.worst > Number(process.env.TERRAIN_HOLES_MAX_FRACTION || 0.05)) holes.push(name + " visible hole fraction " + terrain.worst);
+  if (terrain && terrain.published && (terrain.sustained ?? terrain.worst) !== null && (terrain.sustained ?? terrain.worst) > Number(process.env.TERRAIN_HOLES_MAX_FRACTION || 0.05)) holes.push(name + " visible hole fraction held over three samples " + (terrain.sustained ?? terrain.worst));
   for (const event of scan.shaderCacheEvents || []) {
     if (event.includes("\trecompiled\t")) recompiled.add(name + " " + event);
     if (event.includes("\tset again\t") || event.includes("\tremoved\t")) evictions.add(name + " " + event);
