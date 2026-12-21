@@ -524,11 +524,13 @@ fn update_focus(bodies: Query<&Position, With<GlobeBody>>, mut focus: ResMut<Glo
 fn apply_spherical_gravity(
     globe: Res<GlobeWorld>,
     time: Res<Time<Fixed>>,
-    mut bodies: Query<(&Position, &mut LinearVelocity), With<GlobeBody>>,
+    mut bodies: Query<(&Position, &mut LinearVelocity, &RigidBody), With<GlobeBody>>,
 ) {
     let dt = time.delta_secs();
-    for (position, mut velocity) in &mut bodies {
-        velocity.0 += globe.gravity_vector(position.0) * dt;
+    for (position, mut velocity, body) in &mut bodies {
+        if body.is_dynamic() {
+            velocity.0 += globe.gravity_vector(position.0) * dt;
+        }
     }
 }
 

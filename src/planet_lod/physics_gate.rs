@@ -70,13 +70,16 @@ type UnknownColliders<'w, 's> = Query<'w, 's, (), (Or<(With<Collider>, With<Rigi
 fn gate_physics(mut gate: ResMut<PhysicsGate>, time: Res<Time>, physics: Res<Time<Physics>>, substeps: Res<SubstepCount>, mut last_tick: ResMut<LastPhysicsTick>, ticks: SystemChangeTick, mut bodies: FreeBodies, reaches: Query<&ColliderReach>, unknown: UnknownColliders, mut flying: Local<bool>) {
     let timestep = time.delta().mul_f64(physics.relative_speed_f64());
     let dt = timestep.as_secs_f32();
-    let spheres: Vec<(Vec3, f32)> = bodies
+    let spheres: Vec<(Vec3, f32, bool)> = bodies
         .iter()
-        .map(|(collider, position, _, velocity, ..)| (position.0, bounding_radius(collider) + velocity.0.length() * dt * TRAVEL_REACH_FACTOR + REACH_SLACK_M))
+        .map(|(collider, position, _, velocity, _, body, ..)| (position.0, bounding_radius(collider) + velocity.0.length() * dt * TRAVEL_REACH_FACTOR + REACH_SLACK_M, body.is_dynamic()))
         .collect();
-    let near_ground = spheres.iter().any(|&(centre, reach)| reaches.iter().any(|field| field.reaches(centre, reach)));
-    let near_each_other = spheres.iter().enumerate().any(|(index, &(centre, reach))| spheres[index + 1..].iter().any(|&(other, other_reach)| centre.distance(other) <= reach + other_reach));
-    let beyond_free_flight = bodies.iter().any(|(_, _, _, _, _, body, inertia, locked, sleeping)| !body.is_dynamic() || locked || sleeping || !isotropic(inertia));
+    let near_ground = spheres.iter().any(|&(centre, reach, dynamic)| dynamic && reaches.iter().any(|field| field.reaches(centre, reach)));
+    let near_each_other = spheres
+        .iter()
+        .enumerate()
+        .any(|(index, &(centre, reach, dynamic))| spheres[index + 1..].iter().any(|&(other, other_reach, other_dynamic)| (dynamic || other_dynamic) && centre.distance(other) <= reach + other_reach));
+    let beyond_free_flight = bodies.iter().any(|(_, _, _, _, _, body, inertia, locked, sleeping)| body.is_static() || locked || sleeping || (body.is_dynamic() && !isotropic(inertia)));
     gate.step = !gate.enabled || physics.is_paused() || !unknown.is_empty() || near_ground || near_each_other || beyond_free_flight;
     if gate.step {
         gate.stepped += 1;
@@ -125,9 +128,11 @@ mod tests {
     #[derive(Resource, Clone)]
     struct Teleport(Vec<Option<Vec3>>, usize);
 
-    fn fall(up: Res<FieldUp>, time: Res<Time<Fixed>>, mut bodies: Query<&mut LinearVelocity, With<GlobeBody>>) {
-        for mut velocity in &mut bodies {
-            velocity.0 -= up.0 * GRAVITY * time.delta_secs();
+    fn fall(up: Res<FieldUp>, time: Res<Time<Fixed>>, mut bodies: Query<(&mut LinearVelocity, &RigidBody), With<GlobeBody>>) {
+        for (mut velocity, body) in &mut bodies {
+            if body.is_dynamic() {
+                velocity.0 -= up.0 * GRAVITY * time.delta_secs();
+            }
         }
     }
 
@@ -155,6 +160,10 @@ mod tests {
     }
 
     fn app_with_plan(plugins: PluginGroupBuilder, gated: bool, start_height: f32, heights: Vec<Option<f32>>) -> App {
+        app_with_body(plugins, gated, start_height, heights, RigidBody::Dynamic)
+    }
+
+    fn app_with_body(plugins: PluginGroupBuilder, gated: bool, start_height: f32, heights: Vec<Option<f32>>, body: RigidBody) -> App {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, TransformPlugin, plugins, PhysicsGatePlugin));
         app.insert_resource(Time::<Fixed>::from_hz(60.0)).insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(1.0 / 60.0)));
@@ -168,7 +177,7 @@ mod tests {
         let reach = ColliderReach::of(&collider, &pose).expect("an unscaled pose");
         app.world_mut().spawn((RigidBody::Static, collider, pose, reach));
         let start = pose.translation + pose.rotation * Vec3::new(1.5, start_height, -2.5);
-        app.world_mut().spawn((GlobeBody::default(), RigidBody::Dynamic, Collider::sphere(0.5), GravityScale(0.0), LinearVelocity::default(), Transform::from_translation(start)));
+        app.world_mut().spawn((GlobeBody::default(), body, Collider::sphere(0.5), GravityScale(0.0), LinearVelocity::default(), Transform::from_translation(start)));
         app.finish();
         app.cleanup();
         app
@@ -230,6 +239,16 @@ mod tests {
         let (gated, gate) = trajectory(app_with_plan(planet_physics_plugins(), true, CRUISE_HEIGHT_M, heights));
         assert!(gate.skipped > 150 && gate.stepped > 90, "{gate:?}");
         assert_eq!(first_difference(&reference, &gated), None, "the teleported body left the reference trajectory");
+    }
+
+    #[test]
+    fn a_kinematic_body_held_against_the_field_never_steps_and_keeps_the_reference_bits() {
+        let plan = |frame: usize| Some(if frame % 50 < 25 { 0.3 } else { 0.9 });
+        let heights: Vec<Option<f32>> = (0..FRAMES).map(plan).collect();
+        let (reference, _) = trajectory(app_with_body(viewer_physics_plugins(), false, 0.3, heights.clone(), RigidBody::Kinematic));
+        let (gated, gate) = trajectory(app_with_body(planet_physics_plugins(), true, 0.3, heights, RigidBody::Kinematic));
+        assert!(gate.stepped <= STARTUP_STEPS, "{gate:?}");
+        assert_eq!(first_difference(&reference, &gated), None, "the held kinematic body left the reference trajectory");
     }
 
     #[test]
