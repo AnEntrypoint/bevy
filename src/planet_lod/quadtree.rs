@@ -128,6 +128,14 @@ fn face_local(face: usize, p: DVec3, radius: f64) -> [f64; 2] {
     }
 }
 
+pub fn point_key(point: DVec3, radius: f64) -> NodeKey {
+    let face = pick_face(point);
+    let [cx, cy] = face_local(face, point, radius);
+    let cells = (1u64 << LEVEL_CEILING) as f64;
+    let index = |c: f64| ((c + radius) / (2.0 * radius) * cells).floor().clamp(0.0, cells - 1.0) as u32;
+    NodeKey { face: face as u8, level: LEVEL_CEILING, x: index(cx), y: index(cy) }
+}
+
 fn pick_face(camera: DVec3) -> usize {
     let len = camera.length();
     let dir = camera.to_array().map(|c| c / if len == 0.0 { 1.0 } else { len });

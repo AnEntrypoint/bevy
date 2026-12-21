@@ -133,6 +133,7 @@ pub struct InstanceChanges {
 pub struct InstanceTable {
     records: Vec<InstanceRecord>,
     keys: Vec<Option<NodeKey>>,
+    hidden: Vec<bool>,
     slot_of: HashMap<NodeKey, u32>,
     levels: Vec<Vec<u32>>,
     epoch_origins: [DVec3; EPOCHS],
@@ -150,6 +151,7 @@ impl Default for InstanceTable {
         Self {
             records: vec![InstanceRecord::default(); ATLAS_LAYERS],
             keys: vec![None; ATLAS_LAYERS],
+            hidden: vec![false; ATLAS_LAYERS],
             slot_of: HashMap::new(),
             levels: Vec::new(),
             epoch_origins: [DVec3::ZERO; EPOCHS],
@@ -193,7 +195,19 @@ impl InstanceTable {
         &mut self.levels[level as usize]
     }
 
+    fn list(&mut self, slot: u32) {
+        let record = self.records[slot as usize];
+        let records = std::mem::take(&mut self.records);
+        let slots = self.level_slots(record.level());
+        let at = slots.binary_search_by_key(&record.order(), |other| records[*other as usize].order()).unwrap_or_else(|at| at);
+        slots.insert(at, slot);
+        self.records = records;
+    }
+
     fn unlist(&mut self, slot: u32) {
+        if self.hidden[slot as usize] {
+            return;
+        }
         let record = self.records[slot as usize];
         let order = record.order();
         let records = std::mem::take(&mut self.records);
@@ -205,6 +219,35 @@ impl InstanceTable {
     }
 
     pub fn insert(&mut self, key: NodeKey, origin_local: [f32; 3], layer: u32) {
+        self.insert_drawn(key, origin_local, layer, true);
+    }
+
+    pub fn set_drawn(&mut self, key: NodeKey, drawn: bool) -> bool {
+        let Some(&slot) = self.slot_of.get(&key) else { return false };
+        if self.hidden[slot as usize] != drawn {
+            return false;
+        }
+        if drawn {
+            self.hidden[slot as usize] = false;
+            self.list(slot);
+        } else {
+            self.unlist(slot);
+            self.hidden[slot as usize] = true;
+        }
+        self.order_changed = true;
+        self.generation += 1;
+        true
+    }
+
+    pub fn is_drawn(&self, key: &NodeKey) -> bool {
+        self.slot_of.get(key).is_some_and(|slot| !self.hidden[*slot as usize])
+    }
+
+    pub fn drawn_keys(&self) -> impl Iterator<Item = NodeKey> + '_ {
+        self.levels.iter().flatten().filter_map(|slot| self.keys[*slot as usize])
+    }
+
+    pub fn insert_drawn(&mut self, key: NodeKey, origin_local: [f32; 3], layer: u32, drawn: bool) {
         self.remove(key);
         if let Some(previous) = self.keys[layer as usize] {
             self.remove(previous);
@@ -214,11 +257,10 @@ impl InstanceTable {
         self.keys[layer as usize] = Some(key);
         self.slot_of.insert(key, layer);
         self.epoch_live[self.epoch as usize] += 1;
-        let records = std::mem::take(&mut self.records);
-        let slots = self.level_slots(key.level);
-        let at = slots.binary_search_by_key(&record.order(), |other| records[*other as usize].order()).unwrap_or_else(|at| at);
-        slots.insert(at, layer);
-        self.records = records;
+        self.hidden[layer as usize] = !drawn;
+        if drawn {
+            self.list(layer);
+        }
         self.mark(layer);
         self.order_changed = true;
         self.generation += 1;
@@ -227,6 +269,7 @@ impl InstanceTable {
     pub fn remove(&mut self, key: NodeKey) -> Option<InstanceRecord> {
         let slot = self.slot_of.remove(&key)?;
         self.unlist(slot);
+        self.hidden[slot as usize] = false;
         self.keys[slot as usize] = None;
         let record = self.records[slot as usize];
         self.epoch_live[record.epoch as usize] -= 1;

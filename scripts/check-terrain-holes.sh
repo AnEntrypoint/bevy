@@ -34,12 +34,14 @@ rm -rf "$out"
 mkdir -p "$out/shots"
 pages=""
 for query in ${TERRAIN_HOLES_SCENARIOS:-plain=1 pose=flight\&still=1\&atlas=1 pose=cruise\&still=1 pose=forest\&still=1\&turn=3}; do
-  pages="$pages page@scan:$query"
+  pages="$pages page@scan:$query${TERRAIN_HOLES_QUERY:-}"
 done
 PRESENT_FLOOR_BUILDS="scan=$build" FAST_WASM_DIR="$build" PRESENT_FLOOR_PROBE=scripts/lib/holes-probe.js PRESENT_FLOOR_SHOT_DIR="$out/shots" PRESENT_FLOOR_HOLD_MS="${TERRAIN_HOLES_HOLD_MS:-36000}" PRESENT_FLOOR_SETTLE_MS="${TERRAIN_HOLES_WARMUP_MS:-5000}" PRESENT_FLOOR_PAGES="$pages" bash scripts/check-present-floor.sh "$(git rev-parse HEAD)" "$out/run" > /dev/null 2>&1
 node -e '
 const fs = require("fs");
 const [summary, limit] = [process.argv[1], Number(process.argv[2])];
+const nearScenarios = (process.env.TERRAIN_NEAR_SCENARIOS || "plain=1 pose=cruise pose=forest").split(" ");
+const nearChecked = (name) => nearScenarios.some((scenario) => name.includes(scenario));
 const lines = fs.readFileSync(summary, "utf8").split("\n").filter((l) => l.startsWith("PRESENT-FLOOR "));
 let failed = 0;
 for (const line of lines) {
@@ -47,9 +49,22 @@ for (const line of lines) {
   let result = null;
   try { result = at < 0 ? null : JSON.parse(line.slice(at)); } catch (error) {}
   const name = line.split(" ").slice(1, 3).join(" ");
-  const why = !result ? "no result" : result.panic ? "panic: " + String(result.panic).split("\n")[0] : !result.ready ? "no app-ready" : !result.published ? "the page publishes no hole count" : result.counted === 0 ? "no samples after the warm-up" : (result.sustained ?? result.worst) > limit ? "visible hole fraction " + (result.sustained ?? result.worst) + " held over three samples, over " + limit + " (worst " + result.worst + ", mean " + result.mean + ", most live " + result.mostLive + ")" : null;
+  const reasons = [];
+  if (!result) reasons.push("no result");
+  else if (result.panic) reasons.push("panic: " + String(result.panic).split("\n")[0]);
+  else if (!result.ready) reasons.push("no app-ready");
+  else {
+    if (!result.published) reasons.push("the page publishes no hole count");
+    if (!result.overlaps || !result.overlaps.published) reasons.push("the page publishes no overlap count");
+    else if (result.overlaps.overlapping > 0) reasons.push("drawn patches overlapped a drawn ancestor in " + result.overlaps.overlapping + " of " + result.overlaps.samples + " samples (at most " + result.overlaps.most + " patches)");
+    if (!result.near || !result.near.published) reasons.push("the page publishes no near-ground level");
+    else if (nearChecked(name) && result.near.sustained > 0) reasons.push("the visible ground nearest the camera was drawn " + result.near.sustained + " or more levels coarser than selected for three samples running after the near warm-up (" + result.near.short + " of " + result.near.samples + " samples short, last drawn/expected " + result.near.levels.join(" ") + ")");
+    if (result.published && result.counted === 0) reasons.push("no samples after the warm-up");
+    else if (result.published && (result.sustained ?? result.worst) > limit) reasons.push("visible hole fraction " + (result.sustained ?? result.worst) + " held over three samples, over " + limit + " (worst " + result.worst + ", mean " + result.mean + ", most live " + result.mostLive + ")");
+  }
+  const why = reasons.length ? reasons.join("; ") : null;
   failed += why ? 1 : 0;
-  console.log((why ? "TERRAIN-HOLES FAIL " : "TERRAIN-HOLES PASS ") + name + (why ? " " + why : " sustained " + (result.sustained ?? result.worst) + " worst " + result.worst + " mean " + result.mean + " over " + result.counted + " samples, most live " + result.mostLive));
+  console.log((why ? "TERRAIN-HOLES FAIL " : "TERRAIN-HOLES PASS ") + name + (why ? " " + why : " sustained " + (result.sustained ?? result.worst) + " worst " + result.worst + " mean " + result.mean + " over " + result.counted + " samples, no overlaps in " + result.overlaps.samples + ", near ground short in " + result.near.short + " of " + result.near.samples + " (held " + result.near.sustained + ")" + ", most live " + result.mostLive));
 }
 if (lines.length === 0) { console.log("TERRAIN-HOLES FAIL no results"); process.exit(1); }
 process.exit(failed ? 1 : 0);

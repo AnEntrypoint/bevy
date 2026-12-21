@@ -487,7 +487,7 @@ if (bootQuery.get('inspector') === '1' || bootQuery.has('inspector')) window.__i
 
 function startPumpWorkers(compiled) {
   const query = new URLSearchParams(location.search);
-  const wanted = query.has('workers') ? Number(query.get('workers')) : Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 4) - 2));
+  const wanted = query.has('workers') ? Number(query.get('workers')) : Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 2));
   const pool = { ready: false, workers: [], pending: new Map(), nextId: 1, turn: 0, failures: [], built: 0 };
   let markReady = null;
   let markFailed = null;

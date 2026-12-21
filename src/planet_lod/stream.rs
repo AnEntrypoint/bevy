@@ -3,7 +3,7 @@ use super::collider::ColliderStreamPlugin;
 use super::guard::{mark_main_thread, note_build};
 use super::origin::{FloatingOrigin, OriginRelative, rebase_system};
 use super::patch::{PatchMesh, PatchRow, PATCH_INDICES, PATCH_VERTICES, build_patch_sliced, mesh_from_row};
-use super::quadtree::{FarFaceCache, NodeKey, QuadtreeConfig, select_coded_leaves};
+use super::quadtree::{FarFaceCache, NodeKey, QuadtreeConfig, point_key, select_coded_leaves};
 use super::uploaded::{UploadedMeshes, UploadedMeshesPlugin};
 use super::yield_slice::{set_first_view, sliced, timed_bake};
 use crate::height::Planet;
@@ -22,8 +22,11 @@ pub type KeyMap<V> = HashMap<NodeKey, V, FixedHasher>;
 use std::sync::Arc;
 
 pub const PATCH_SPAWNS_PER_FRAME: usize = 2;
+pub const ATLAS_PATCH_FINISHES_PER_FRAME: usize = 8;
+pub static ATLAS_FINISHES_PER_FRAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(ATLAS_PATCH_FINISHES_PER_FRAME);
+pub static TASKS_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(MAX_TASKS_IN_FLIGHT);
 #[cfg(target_arch = "wasm32")]
-pub const MAX_TASKS_IN_FLIGHT: usize = 8;
+pub const MAX_TASKS_IN_FLIGHT: usize = 24;
 #[cfg(not(target_arch = "wasm32"))]
 pub const MAX_TASKS_IN_FLIGHT: usize = 64;
 const CLIMATE_BAKE_RES: usize = 128;
@@ -92,6 +95,11 @@ pub struct PlanetLodStats {
     pub first_view_done: bool,
     pub visible_leaves: usize,
     pub holes: usize,
+    pub overlaps: usize,
+    pub drawn_patches: usize,
+    pub near_deficit: u32,
+    pub near_expected: u8,
+    pub near_drawn: u8,
     pub far_faces_reused: u64,
     pub far_faces_recorded: u64,
     pub far_faces_walked: u64,
@@ -140,6 +148,154 @@ struct LivePatch {
     row: Option<Box<PatchRow>>,
     min_elevation: f32,
     max_elevation: f32,
+    shown: bool,
+}
+
+pub static DRAW_CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+#[derive(Resource, Clone, Copy)]
+pub struct DrawCut(pub bool);
+
+struct CutItem {
+    code: u64,
+    key: NodeKey,
+    selected: bool,
+}
+
+fn place_cut(items: &[CutItem], lo: usize, hi: usize, node: NodeKey, code: u64, drawn: &mut [bool]) -> bool {
+    if lo == hi {
+        return false;
+    }
+    if items[lo].key == node {
+        if items[lo].selected || !children_cut(items, lo + 1, hi, node, code, drawn) {
+            drawn[lo + 1..hi].fill(false);
+            drawn[lo] = true;
+        }
+        return true;
+    }
+    children_cut(items, lo, hi, node, code, drawn)
+}
+
+fn children_cut(items: &[CutItem], lo: usize, hi: usize, node: NodeKey, code: u64, drawn: &mut [bool]) -> bool {
+    if lo == hi || u32::from(node.level) >= CUT_LEVEL_LIMIT {
+        return false;
+    }
+    let bit = 2 * (31 - u32::from(node.level));
+    let mut at = lo;
+    let mut full = true;
+    for (dx, dy, quarter) in [(0u32, 0u32, 0u64), (1, 0, 1), (0, 1, 2), (1, 1, 3)] {
+        let child = NodeKey { face: node.face, level: node.level + 1, x: 2 * node.x + dx, y: 2 * node.y + dy };
+        let child_code = code | quarter << bit;
+        let limit = u128::from(child_code) + (1u128 << bit);
+        let end = at + items[at..hi].partition_point(|item| u128::from(item.code) < limit);
+        full &= place_cut(items, at, end, child, child_code, drawn);
+        at = end;
+    }
+    full
+}
+
+const CUT_LEVEL_LIMIT: u32 = 32;
+
+fn draw_cut(items: &[CutItem]) -> Vec<bool> {
+    let mut drawn = vec![false; items.len()];
+    let mut at = 0;
+    for face in 0..6u8 {
+        let end = at + items[at..].partition_point(|item| item.key.face <= face);
+        place_cut(items, at, end, NodeKey { face, level: 0, x: 0, y: 0 }, 0, &mut drawn);
+        at = end;
+    }
+    drawn
+}
+
+const NEAR_VIEW_SHARES: [f64; 2] = [0.95, 0.5];
+const DEFAULT_FOV_Y_RAD: f64 = std::f64::consts::FRAC_PI_4;
+
+fn ancestor_in(set: &KeySet, point: NodeKey, coarsest: bool) -> Option<NodeKey> {
+    let mut found = None;
+    for level in 0..=point.level {
+        let shift = point.level - level;
+        let key = NodeKey { face: point.face, level, x: (u64::from(point.x) >> shift) as u32, y: (u64::from(point.y) >> shift) as u32 };
+        if set.contains(&key) {
+            found = Some(key);
+            if coarsest {
+                break;
+            }
+        }
+    }
+    found
+}
+
+pub struct NearGround {
+    pub deficit: u32,
+    pub expected: u8,
+    pub drawn: u8,
+    pub points: [Option<u32>; 2],
+}
+
+pub struct NearView {
+    pub position: DVec3,
+    pub forward: DVec3,
+    pub up: DVec3,
+    pub half_fov: f64,
+    pub ground_radius: f64,
+}
+
+fn ground_hit(origin: DVec3, direction: DVec3, radius: f64) -> Option<DVec3> {
+    let b = origin.dot(direction);
+    let disc = b * b - (origin.length_squared() - radius * radius);
+    if !(disc >= 0.0) {
+        return None;
+    }
+    let t = -b - disc.sqrt();
+    (t > 0.0).then(|| origin + direction * t)
+}
+
+fn near_ground(view: &NearView, radius: f64, selected: &KeySet, drawn: &KeySet) -> NearGround {
+    let mut near = NearGround { deficit: 0, expected: 0, drawn: 0, points: [None; 2] };
+    for (index, share) in NEAR_VIEW_SHARES.iter().enumerate() {
+        let angle = view.half_fov * share;
+        let direction = (view.forward * angle.cos() - view.up * angle.sin()).normalize_or_zero();
+        let Some(hit) = ground_hit(view.position, direction, view.ground_radius) else { continue };
+        let point = point_key(hit.normalize_or_zero() * radius, radius);
+        let Some(expected) = ancestor_in(selected, point, false) else { continue };
+        let drawn_level = ancestor_in(drawn, point, true).map(|key| key.level);
+        let deficit = drawn_level.map_or(u32::from(expected.level) + 1, |level| u32::from(expected.level.saturating_sub(level)));
+        near.deficit = near.deficit.max(deficit);
+        near.points[index] = Some(deficit);
+        if index == 0 {
+            near.expected = expected.level;
+            near.drawn = drawn_level.unwrap_or(0);
+        }
+    }
+    near
+}
+
+fn region_covered(sorted: &[(u128, NodeKey)], node: NodeKey) -> bool {
+    let (_, code, _) = traversal_order(&node);
+    let start = sorted.partition_point(|(order, _)| *order < traversal_key(&node));
+    covered_below(sorted, start, node, code)
+}
+
+fn covered_below(sorted: &[(u128, NodeKey)], at: usize, node: NodeKey, code: u64) -> bool {
+    if sorted.get(at).is_some_and(|(_, key)| *key == node) {
+        return true;
+    }
+    if u32::from(node.level) >= CUT_LEVEL_LIMIT {
+        return false;
+    }
+    let bit = 2 * (31 - u32::from(node.level));
+    let mut from = at;
+    for (dx, dy, quarter) in [(0u32, 0u32, 0u64), (1, 0, 1), (0, 1, 2), (1, 1, 3)] {
+        let child = NodeKey { face: node.face, level: node.level + 1, x: 2 * node.x + dx, y: 2 * node.y + dy };
+        let child_code = code | quarter << bit;
+        let child_start = from + sorted[from..].partition_point(|(order, _)| *order < traversal_key(&child));
+        let end_order = packed_order(node.face, child_code, 0) + (1u128 << (bit + 8));
+        if sorted.get(child_start).is_none_or(|(order, _)| *order >= end_order) || !covered_below(sorted, child_start, child, child_code) {
+            return false;
+        }
+        from = child_start;
+    }
+    true
 }
 
 const REHOMES_PER_FRAME: usize = 32;
@@ -181,6 +337,8 @@ struct Streamer {
     leaf_orders: Vec<u128>,
     leaf_flags: Vec<u8>,
     far_faces: FarFaceCache,
+    cut: Vec<(u128, NodeKey)>,
+    cut_due: bool,
     covers: KeySet,
     planned_forward: Option<DVec3>,
     camera: Option<DVec3>,
@@ -279,6 +437,39 @@ fn priority_class(key: NodeKey, radius: f64, camera: DVec3, forward: DVec3) -> u
     Priority::new(radius, camera, forward).class_and_distance_squared(key).0
 }
 
+const VIEW_RELIEF_M: f64 = 50.0;
+const DEFAULT_VIEW_FOV_RAD: f64 = std::f64::consts::FRAC_PI_4;
+const DEFAULT_VIEW_ASPECT: f64 = 16.0 / 9.0;
+
+struct ViewCone {
+    camera: DVec3,
+    forward: DVec3,
+    ground_radius: f64,
+    half_angle: f64,
+}
+
+impl ViewCone {
+    fn new(projection: Option<&Projection>, camera: DVec3, forward: DVec3, ground_radius: f64) -> Self {
+        let (fov, aspect) = match projection {
+            Some(Projection::Perspective(perspective)) => (f64::from(perspective.fov), f64::from(perspective.aspect_ratio)),
+            _ => (DEFAULT_VIEW_FOV_RAD, DEFAULT_VIEW_ASPECT),
+        };
+        let half_angle = ((fov * 0.5).tan() * (1.0 + aspect * aspect).sqrt()).atan();
+        Self { camera, forward, ground_radius, half_angle }
+    }
+
+    fn contains(&self, key: NodeKey, centre_dir: DVec3, radius: f64) -> bool {
+        let offset = centre_dir * self.ground_radius - self.camera;
+        let distance = offset.length();
+        let reach = key.size_m(radius) * 0.75 + VIEW_RELIEF_M;
+        if distance <= reach {
+            return true;
+        }
+        let angle = (offset.dot(self.forward) / distance).clamp(-1.0, 1.0).acos();
+        angle - (reach / distance).min(1.0).asin() <= self.half_angle
+    }
+}
+
 fn staged_leaves(leaves: Vec<NodeKey>, coarsening: u8) -> Vec<NodeKey> {
     if coarsening == 0 {
         return leaves;
@@ -373,6 +564,8 @@ fn traversal_order(key: &NodeKey) -> (u8, u64, u8) {
 const LIVE: u8 = 1;
 const READY: u8 = 2;
 const HIDDEN: u8 = 4;
+const SHOWN: u8 = 8;
+const FILL_LEVEL_STEP: f64 = 1e-3;
 const LEVEL_PATH_SLOTS: usize = 33;
 
 fn readiness(live: bool, ready: bool) -> u8 {
@@ -466,7 +659,7 @@ fn ordered_stage(leaves: (Vec<NodeKey>, Vec<u64>), coarsening: u8) -> (Vec<NodeK
 fn plan_leaves(
     source: Res<Source>,
     origin: Res<FloatingOrigin>,
-    camera: Query<&Transform, With<Camera3d>>,
+    camera: Query<(&Transform, Option<&Projection>), With<Camera3d>>,
     uploaded: Res<UploadedMeshes>,
     mut streamer: ResMut<Streamer>,
     mut selected: ResMut<SelectedLeaves>,
@@ -474,7 +667,7 @@ fn plan_leaves(
     stages: Option<Res<FirstViewStages>>,
 ) {
     crate::frame_clock::timed(0, || {
-    let Ok(transform) = camera.single() else { return };
+    let Ok((transform, projection)) = camera.single() else { return };
     let position = origin.to_world(transform.translation) - source.centre;
     let forward = transform.forward().as_vec3().as_dvec3();
     let turned = streamer.planned_forward.is_none_or(|planned| planned.dot(forward) < REPLAN_TURN_COS);
@@ -534,8 +727,51 @@ fn plan_leaves(
         return;
     }
     let priority = Priority::new(source.config.radius, position, forward);
+    let view = ViewCone::new(projection, position, forward, source.config.radius + source.planet.height(position.normalize_or_zero().to_array(), source.config.radius));
     let staging = !streamer.first_view_done;
-    let Streamer { leaves, leaf_centres, leaf_flags, live, pending, nearest_last, visible, covers, planned_forward, bookkeeping_due, .. } = streamer;
+    let Streamer { leaves, leaf_centres, leaf_flags, leaf_orders, cut, live, pending, nearest_last, visible, covers, planned_forward, bookkeeping_due, .. } = streamer;
+    let stand_in_over = |index: usize, key: &NodeKey| {
+        let at = cut.partition_point(|(order, _)| *order <= leaf_orders[index]);
+        at.checked_sub(1).is_some_and(|at| cut[at].1.level < key.level && overlaps(cut[at].1, *key))
+    };
+    let mut fills: KeyMap<(u8, f64)> = KeyMap::default();
+    if !staging {
+        let mut hidden_leaves: Vec<(u8, f64, usize)> = Vec::new();
+        for (index, (key, centre)) in leaves.iter().zip(leaf_centres.iter()).enumerate() {
+            if leaf_flags[index] & SHOWN != 0 {
+                continue;
+            }
+            let (class, distance_squared) = priority.class_and_distance_squared_from(*key, *centre);
+            if class == 0 {
+                hidden_leaves.push((u8::from(!view.contains(*key, *centre, source.config.radius)), distance_squared, index));
+            }
+        }
+        hidden_leaves.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut walked = KeySet::default();
+        let absent = |key: &NodeKey| !live.patches.contains_key(key) && !pending.iter().any(|(pending, _)| pending == key);
+        for (out_of_view, distance_squared, index) in hidden_leaves {
+            let key = leaves[index];
+            let at = cut.partition_point(|(order, _)| *order <= leaf_orders[index]);
+            let Some(stand_in) = at.checked_sub(1).map(|at| cut[at].1).filter(|stand_in| stand_in.level < key.level && overlaps(*stand_in, key)) else { continue };
+            let chain_order = |level: u8| (1 + 2 * out_of_view, distance_squared + f64::from(level) * FILL_LEVEL_STEP);
+            if absent(&key) {
+                fills.entry(key).or_insert(chain_order(key.level));
+            }
+            let mut node = key;
+            while let Some(up) = parent(node) {
+                for (dx, dy) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
+                    let sibling = NodeKey { face: up.face, level: node.level, x: 2 * up.x + dx, y: 2 * up.y + dy };
+                    if sibling != node && absent(&sibling) {
+                        fills.entry(sibling).or_insert(chain_order(sibling.level));
+                    }
+                }
+                if up == stand_in || !walked.insert(up) {
+                    break;
+                }
+                node = up;
+            }
+        }
+    }
     let cover_on = !staging && !live.patches.is_empty();
     let is_pending = |key: &NodeKey| pending.iter().any(|(pending, _)| pending == key);
     visible.clear();
@@ -552,11 +788,17 @@ fn plan_leaves(
                     visible.push(index as u32);
                 }
                 if wanted {
-                    missing.push((2 * class + 1, distance_squared, *key, index as u32));
+                    if let Some((queue_class, order)) = fills.remove(key) {
+                        missing.push((queue_class, order, *key, index as u32));
+                    } else if class == 0 {
+                        missing.push((2 + 2 * u8::from(!view.contains(*key, *centre, source.config.radius)), distance_squared, *key, index as u32));
+                    } else {
+                        missing.push((6, distance_squared, *key, index as u32));
+                    }
                     if cover_on {
                         if class != 0 {
                             hidden = true;
-                        } else if let Some(cover) = cover_for(*key, &live.patches) {
+                        } else if let Some(cover) = cover_for(*key, &live.patches).filter(|_| !stand_in_over(index, key)) {
                             if covers.insert(cover) && !is_pending(&cover) {
                                 let (_, cover_distance) = priority.class_and_distance_squared_from(cover, cover.centre_dir());
                                 missing.push((0, cover_distance, cover, index as u32));
@@ -567,6 +809,11 @@ fn plan_leaves(
             }
         }
         *flags = if hidden { *flags | HIDDEN } else { *flags & !HIDDEN };
+    }
+    for (fill, (queue_class, order)) in &fills {
+        if !covers.contains(fill) && leaf_orders.binary_search(&traversal_key(fill)).is_err() {
+            missing.push((*queue_class, *order, *fill, u32::MAX));
+        }
     }
     *planned_forward = Some(forward);
     nearest_last.replace(missing);
@@ -611,7 +858,8 @@ fn start_tasks(source: Res<Source>, climate: Res<ClimateBake>, mut streamer: Res
     stats.waiting_on_climate = 0;
     let time_budget = crate::frame_clock::budget_start();
     let mut started = 0usize;
-    while streamer.pending.len() < MAX_TASKS_IN_FLIGHT {
+    let in_flight = TASKS_IN_FLIGHT.load(std::sync::atomic::Ordering::Relaxed);
+    while streamer.pending.len() < in_flight {
         if started > 0 && !crate::frame_clock::within_budget(time_budget) {
             break;
         }
@@ -651,7 +899,9 @@ fn finish_tasks(
     mut instances: Option<ResMut<InstanceTable>>,
 ) {
     crate::frame_clock::timed(2, || {
-    let spawn_limit = PATCH_SPAWNS_PER_FRAME * budget.as_ref().map_or(1, |budget| budget.scale);
+    let atlas_on = atlas_enabled.as_deref().is_some_and(|flag| flag.0);
+    let finishes = if atlas_on { ATLAS_FINISHES_PER_FRAME.load(std::sync::atomic::Ordering::Relaxed) } else { PATCH_SPAWNS_PER_FRAME };
+    let spawn_limit = finishes * budget.as_ref().map_or(1, |budget| budget.scale);
     let mut finished = Vec::new();
     let mut index = 0;
     while index < streamer.pending.len() && finished.len() < spawn_limit {
@@ -667,7 +917,6 @@ fn finish_tasks(
         streamer.bookkeeping_due = true;
         streamer.retirement.full_due = true;
     }
-    let atlas_on = atlas_enabled.as_deref().is_some_and(|flag| flag.0);
     for (key, patch) in finished {
         let local = origin.to_local(patch.origin + source.centre);
         let (min_elevation, max_elevation) = (patch.min_elevation, patch.max_elevation);
@@ -675,7 +924,7 @@ fn finish_tasks(
             (true, Some(atlas), Some(instances)) => match atlas.layers.allocate(key) {
                 Some(layer) => {
                     atlas.stage_row(layer, patch.row);
-                    instances.insert(key, local.to_array(), layer);
+                    instances.insert_drawn(key, local.to_array(), layer, false);
                     (None, true)
                 }
                 None => (Some(patch), false),
@@ -687,7 +936,7 @@ fn finish_tasks(
                 let mesh = meshes.add(patch_mesh(mesh_from_row(&patch)));
                 let mesh_id = mesh.id();
                 uploaded.watch(mesh_id);
-                let entity = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material.0.clone()), Transform::from_translation(local), OriginRelative, PatchKey(key))).id();
+                let entity = commands.spawn((Mesh3d(mesh), MeshMaterial3d(material.0.clone()), Transform::from_translation(local), OriginRelative, PatchKey(key), Visibility::Hidden)).id();
                 (Some((entity, mesh_id)), atlas_on.then(|| Box::new(patch)))
             }
             None => (None, None),
@@ -697,7 +946,8 @@ fn finish_tasks(
             let flags = &mut streamer.leaf_flags[index];
             *flags = (*flags & HIDDEN) | readiness(true, drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
         }
-        if let Some(old) = streamer.live.insert(key, LivePatch { drawn, row, min_elevation, max_elevation }) {
+        streamer.cut_due = true;
+        if let Some(old) = streamer.live.insert(key, LivePatch { drawn, row, min_elevation, max_elevation, shown: false }) {
             if let Some((entity, mesh)) = old.drawn {
                 uploaded.forget(mesh);
                 commands.entity(entity).despawn();
@@ -707,7 +957,7 @@ fn finish_tasks(
 });
 }
 
-fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploaded: Res<UploadedMeshes>, mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStats>, mut atlas: Option<ResMut<HeightAtlas>>, mut instances: Option<ResMut<InstanceTable>>) {
+fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploaded: Res<UploadedMeshes>, cut: Option<Res<DrawCut>>, mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStats>, mut atlas: Option<ResMut<HeightAtlas>>, mut instances: Option<ResMut<InstanceTable>>) {
     crate::frame_clock::timed(3, || {
     if !streamer.bookkeeping_due {
         return;
@@ -717,7 +967,8 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     let live = &streamer.live.patches;
     let ready = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
     let retirement = &mut streamer.retirement;
-    if retirement.full_due || retirement.generation != Some(selected.generation) {
+    let full_pass = retirement.full_due || retirement.generation != Some(selected.generation);
+    if full_pass {
         for (flags, key) in streamer.leaf_flags.iter_mut().zip(&streamer.leaves) {
             *flags = (*flags & HIDDEN) | readiness(live.contains_key(key), ready(key));
         }
@@ -734,6 +985,13 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
             }
         }
     }
+    let cut_on = cut.map_or_else(|| DRAW_CUT.load(std::sync::atomic::Ordering::Relaxed), |cut| cut.0);
+    if std::mem::take(&mut streamer.cut_due) || full_pass {
+        apply_draw_cut(streamer, &uploaded, instances.as_deref_mut(), &mut commands, cut_on);
+    }
+    let live = &streamer.live.patches;
+    let ready = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
+    let retirement = &mut streamer.retirement;
     let (leaves, flags, orders) = (&streamer.leaves, &streamer.leaf_flags, &streamer.leaf_orders);
     #[cfg(test)]
     {
@@ -776,7 +1034,8 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
         let (leaf, leaf_flags) = (leaves[index], flags[index]);
         leaf.level < key.level && overlaps(leaf, *key) && leaf_flags & READY == 0 && !(under_pressure && leaf_flags & HIDDEN != 0)
     };
-    let replaced: Vec<NodeKey> = retirement.extras.iter().filter(|key| !shields(key)).copied().collect();
+    let shown = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.shown);
+    let replaced: Vec<NodeKey> = retirement.extras.iter().filter(|key| !shields(key) && !shown(key)).copied().collect();
     #[cfg(test)]
     {
         let unready_set: KeySet = selected.keys.iter().filter(|leaf| !ready(leaf)).copied().collect();
@@ -794,7 +1053,7 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
         let walked = |key: &NodeKey| {
             covering_set.contains(key) || std::iter::successors(parent(*key), |up| parent(*up)).any(|up| unready_set.contains(&up) && !(under_pressure && hidden_set.contains(&up)))
         };
-        let expected: KeySet = retirement.extras.iter().filter(|key| !walked(key)).copied().collect();
+        let expected: KeySet = retirement.extras.iter().filter(|key| !walked(key) && !shown(key)).copied().collect();
         assert_eq!(covering, covering_set, "the ordered cover walk differs from the per-leaf walk");
         assert_eq!(replaced.iter().copied().collect::<KeySet>(), expected, "the ordered shields differ from the ancestor walk");
         assert_eq!(unready, unready_set.len());
@@ -830,6 +1089,61 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
 });
 }
 
+fn apply_draw_cut(streamer: &mut Streamer, uploaded: &UploadedMeshes, mut instances: Option<&mut InstanceTable>, commands: &mut Commands, cut_on: bool) {
+    let live = &mut streamer.live.patches;
+    let mut items: Vec<CutItem> = live
+        .iter()
+        .filter(|(_, patch)| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)))
+        .map(|(key, _)| CutItem { code: traversal_order(key).1, key: *key, selected: streamer.leaf_orders.binary_search(&traversal_key(key)).is_ok() })
+        .collect();
+    items.sort_unstable_by_key(|item| traversal_key(&item.key));
+    let drawn = if cut_on { draw_cut(&items) } else { vec![true; items.len()] };
+    for flags in streamer.leaf_flags.iter_mut() {
+        *flags &= !SHOWN;
+    }
+    for (item, wanted) in items.iter().zip(&drawn) {
+        if *wanted && item.selected {
+            if let Ok(index) = streamer.leaf_orders.binary_search(&traversal_key(&item.key)) {
+                streamer.leaf_flags[index] |= SHOWN;
+            }
+        }
+    }
+    let mut show = |key: NodeKey, patch: &mut LivePatch, wanted: bool| {
+        if patch.shown == wanted {
+            return;
+        }
+        patch.shown = wanted;
+        match patch.drawn {
+            Some((entity, _)) => {
+                commands.entity(entity).insert(if wanted { Visibility::Inherited } else { Visibility::Hidden });
+            }
+            None => {
+                if let Some(instances) = instances.as_deref_mut() {
+                    instances.set_drawn(key, wanted);
+                }
+            }
+        }
+    };
+    for (item, wanted) in items.iter().zip(&drawn) {
+        if let Some(patch) = live.get_mut(&item.key) {
+            show(item.key, patch, *wanted);
+        }
+    }
+    for (key, patch) in live.iter_mut() {
+        if patch.shown && !patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)) {
+            show(*key, patch, false);
+        }
+    }
+    streamer.cut = items.iter().zip(&drawn).filter(|(_, wanted)| **wanted).map(|(item, _)| (traversal_key(&item.key), item.key)).collect();
+    #[cfg(test)]
+    if cut_on {
+        let drawn_set: KeySet = streamer.cut.iter().map(|(_, key)| *key).collect();
+        for (_, key) in &streamer.cut {
+            assert!(!std::iter::successors(parent(*key), |up| parent(*up)).any(|up| drawn_set.contains(&up)), "{key:?} is drawn under a drawn ancestor");
+        }
+    }
+}
+
 fn rehome_mesh_patches(mut commands: Commands, source: Res<Source>, origin: Res<FloatingOrigin>, uploaded: Res<UploadedMeshes>, mut streamer: ResMut<Streamer>, mut atlas: Option<ResMut<HeightAtlas>>, mut instances: Option<ResMut<InstanceTable>>) {
     if !std::mem::take(&mut streamer.rehome_due) {
         return;
@@ -846,7 +1160,7 @@ fn rehome_mesh_patches(mut commands: Commands, source: Res<Source>, origin: Res<
         let Some(patch) = streamer.live.patches.get_mut(&key) else { continue };
         let Some(row) = patch.row.take() else { continue };
         let row = *row;
-        instances.insert(key, origin.to_local(row.origin + source.centre).to_array(), layer);
+        instances.insert_drawn(key, origin.to_local(row.origin + source.centre).to_array(), layer, patch.shown);
         atlas.stage_row(layer, row.row);
         streamer.retirement.full_due = true;
         streamer.bookkeeping_due = true;
@@ -896,37 +1210,46 @@ fn publish_stats(mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStat
 
 const HOLE_CHECK_FRAMES: u32 = 30;
 
-fn count_holes(source: Res<Source>, origin: Res<FloatingOrigin>, camera: Query<&Transform, With<Camera3d>>, uploaded: Res<UploadedMeshes>, streamer: Res<Streamer>, mut stats: ResMut<PlanetLodStats>, mut frames: Local<u32>) {
+fn count_holes(source: Res<Source>, origin: Res<FloatingOrigin>, camera: Query<(&Transform, Option<&Projection>), With<Camera3d>>, uploaded: Res<UploadedMeshes>, streamer: Res<Streamer>, instances: Option<Res<InstanceTable>>, patches: Query<(&PatchKey, &Visibility, &Mesh3d)>, mut stats: ResMut<PlanetLodStats>, mut frames: Local<u32>) {
     *frames = frames.wrapping_add(1);
     if *frames % HOLE_CHECK_FRAMES != 0 {
         return;
     }
-    let Ok(transform) = camera.single() else { return };
+    let Ok((transform, projection)) = camera.single() else { return };
     let position = origin.to_world(transform.translation) - source.centre;
     let priority = Priority::new(source.config.radius, position, transform.forward().as_vec3().as_dvec3());
-    let live = &streamer.live.patches;
-    let drawn = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
-    let mut under_drawn = KeySet::default();
-    for key in live.keys().filter(|key| drawn(key)) {
-        let mut up = parent(*key);
-        while let Some(ancestor) = up {
-            if !under_drawn.insert(ancestor) {
-                break;
-            }
-            up = parent(ancestor);
-        }
-    }
+    let half_fov = match projection {
+        Some(Projection::Perspective(perspective)) => f64::from(perspective.fov) * 0.5,
+        _ => DEFAULT_FOV_Y_RAD * 0.5,
+    };
+    let mut drawn: Vec<NodeKey> = instances.as_deref().map(|table| table.drawn_keys().collect()).unwrap_or_default();
+    drawn.extend(patches.iter().filter(|(_, visibility, mesh)| **visibility != Visibility::Hidden && uploaded.is_uploaded(mesh.0.id())).map(|(key, ..)| key.0));
+    let drawn_set: KeySet = drawn.iter().copied().collect();
+    let above = |key: &NodeKey| std::iter::successors(parent(*key), |up| parent(*up)).any(|up| drawn_set.contains(&up));
+    let overlaps = drawn.iter().filter(|key| above(key)).count();
+    let mut sorted: Vec<(u128, NodeKey)> = drawn.iter().map(|key| (traversal_key(key), *key)).collect();
+    sorted.sort_unstable();
     let (mut visible, mut holes) = (0, 0);
     for (key, centre) in streamer.leaves.iter().zip(&streamer.leaf_centres) {
         if priority.class_and_distance_squared_from(*key, *centre).0 != 0 {
             continue;
         }
         visible += 1;
-        let covered = drawn(key) || under_drawn.contains(key) || std::iter::successors(parent(*key), |key| parent(*key)).any(|ancestor| drawn(&ancestor));
+        let covered = drawn_set.contains(key) || above(key) || region_covered(&sorted, *key);
         holes += usize::from(!covered);
     }
     stats.visible_leaves = visible;
     stats.holes = holes;
+    stats.overlaps = overlaps;
+    stats.drawn_patches = drawn.len();
+    let selected: KeySet = streamer.leaves.iter().copied().collect();
+    let radius = source.config.radius;
+    let ground_radius = radius + source.planet.height(position.normalize_or_zero().to_array(), radius);
+    let view = NearView { position, forward: transform.forward().as_vec3().as_dvec3(), up: transform.up().as_vec3().as_dvec3(), half_fov, ground_radius };
+    let near = near_ground(&view, radius, &selected, &drawn_set);
+    stats.near_deficit = near.deficit;
+    stats.near_expected = near.expected;
+    stats.near_drawn = near.drawn;
 }
 
 pub struct PlanetLodPlugin {
@@ -1505,6 +1828,140 @@ mod tests {
         app.world().resource::<UploadedMeshes>().pretend_every_watched_mesh_uploaded();
         run_frames(&mut app, FRAMES_PER_MOVE);
         assert!(settled(&mut app), "the old leaves must retire once the new ones are uploaded");
+    }
+
+    fn cut_of(keys: &[NodeKey]) -> KeySet {
+        let mut items: Vec<CutItem> = keys.iter().map(|key| CutItem { code: traversal_order(key).1, key: *key, selected: false }).collect();
+        items.sort_unstable_by_key(|item| traversal_key(&item.key));
+        let drawn = draw_cut(&items);
+        items.iter().zip(drawn).filter(|(_, drawn)| *drawn).map(|(item, _)| item.key).collect()
+    }
+
+    fn node(face: u8, level: u8, x: u32, y: u32) -> NodeKey {
+        NodeKey { face, level, x, y }
+    }
+
+    #[test]
+    fn the_draw_cut_keeps_one_level_over_any_ground_and_prefers_complete_finer_tilings() {
+        let parent = node(2, 5, 6, 9);
+        let children: Vec<NodeKey> = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(dx, dy)| node(2, 6, 12 + dx, 18 + dy)).collect();
+        let all: Vec<NodeKey> = std::iter::once(parent).chain(children.iter().copied()).collect();
+        assert_eq!(cut_of(&all), children.iter().copied().collect::<KeySet>(), "complete children replace their parent");
+        let three: Vec<NodeKey> = std::iter::once(parent).chain(children[..3].iter().copied()).collect();
+        assert_eq!(cut_of(&three), [parent].into_iter().collect::<KeySet>(), "an incomplete set of children stays hidden under its parent");
+        let grand: Vec<NodeKey> = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|(dx, dy)| node(2, 7, 26 + dx, 38 + dy)).collect();
+        let mixed: Vec<NodeKey> = std::iter::once(parent).chain(children[..3].iter().copied()).chain(grand.iter().copied()).collect();
+        let expected: KeySet = children[..3].iter().copied().chain(grand.iter().copied()).collect();
+        assert_eq!(cut_of(&mixed), expected, "the fourth child's area is tiled by its own children");
+        let orphans: Vec<NodeKey> = children[..2].to_vec();
+        assert_eq!(cut_of(&orphans), orphans.iter().copied().collect::<KeySet>(), "with no ready ancestor the ready pieces draw and the rest is a hole");
+        let roots: Vec<NodeKey> = (0..6).map(|face| node(face, 0, 0, 0)).chain(all.iter().copied()).collect();
+        let cut = cut_of(&roots);
+        assert!(cut.contains(&node(2, 0, 0, 0)) && !cut.contains(&parent), "a ready root with an incomplete subtree draws alone");
+        let mut sorted: Vec<(u128, NodeKey)> = children.iter().map(|key| (traversal_key(key), *key)).collect();
+        sorted.sort_unstable();
+        assert!(region_covered(&sorted, parent));
+        assert!(!region_covered(&sorted[..3], parent));
+        assert!(region_covered(&sorted, children[2]));
+    }
+
+    const CRUISE_PITCH_RAD: f64 = 0.261_799_39;
+    const VIEWER_CRUISE_STEP_M: f64 = 1.5;
+    const VIEWER_CRUISE_FRAMES: usize = 900;
+    const NEAR_DETAIL_SHARE: f64 = 0.9;
+    const NEAR_DEFICIT_ALLOWED: u32 = 1;
+
+    fn aim_along_track(app: &mut App, pitch: f64) {
+        let origin = *app.world().resource::<FloatingOrigin>();
+        let mut camera = app.world_mut().query_filtered::<&mut Transform, With<Camera3d>>();
+        let mut transform = camera.single_mut(app.world_mut()).unwrap();
+        let here = origin.to_world(transform.translation);
+        let up = here.normalize();
+        let track = here.cross(DVec3::Y).normalize();
+        let forward = (track * pitch.cos() - up * pitch.sin()).normalize();
+        transform.look_to(forward.as_vec3(), up.as_vec3());
+    }
+
+    fn test_near_view(app: &mut App) -> NearView {
+        let origin = *app.world().resource::<FloatingOrigin>();
+        let (transform, projection) = app.world_mut().query_filtered::<(&Transform, Option<&Projection>), With<Camera3d>>().single(app.world()).map(|(transform, projection)| (*transform, projection.cloned())).unwrap();
+        let source = app.world().resource::<Source>();
+        let position = origin.to_world(transform.translation) - source.centre;
+        let radius = source.config.radius;
+        let half_fov = match projection {
+            Some(Projection::Perspective(perspective)) => f64::from(perspective.fov) * 0.5,
+            _ => DEFAULT_FOV_Y_RAD * 0.5,
+        };
+        NearView { position, forward: transform.forward().as_vec3().as_dvec3(), up: transform.up().as_vec3().as_dvec3(), half_fov, ground_radius: radius + source.planet.height(position.normalize().to_array(), radius) }
+    }
+
+    fn drawn_state(app: &mut App) -> (usize, f64, u32) {
+        let view = test_near_view(app);
+        let origin = *app.world().resource::<FloatingOrigin>();
+        let transform = *app.world_mut().query_filtered::<&Transform, With<Camera3d>>().single(app.world()).unwrap();
+        let position = origin.to_world(transform.translation) - app.world().resource::<Source>().centre;
+        let radius = app.world().resource::<Source>().config.radius;
+        let priority = Priority::new(radius, position, transform.forward().as_vec3().as_dvec3());
+        let streamer = app.world().resource::<Streamer>();
+        let shown: Vec<NodeKey> = streamer.live.patches.iter().filter(|(_, patch)| patch.shown).map(|(key, _)| *key).collect();
+        let set: KeySet = shown.iter().copied().collect();
+        let above = |key: &NodeKey| std::iter::successors(parent(*key), |up| parent(*up)).any(|up| set.contains(&up));
+        let overlaps = shown.iter().filter(|key| above(key)).count();
+        let mut sorted: Vec<(u128, NodeKey)> = shown.iter().map(|key| (traversal_key(key), *key)).collect();
+        sorted.sort_unstable();
+        let visible: Vec<NodeKey> = app.world().resource::<SelectedLeaves>().keys.iter().copied().filter(|key| priority.class_and_distance_squared(*key).0 == 0).collect();
+        let covered = visible.iter().filter(|key| set.contains(*key) || above(key) || region_covered(&sorted, **key)).count();
+        let selected: KeySet = streamer.leaves.iter().copied().collect();
+        let near = near_ground(&view, radius, &selected, &set);
+        (overlaps, covered as f64 / visible.len().max(1) as f64, near.deficit)
+    }
+
+    fn cruise_draw_state(cut: bool, step: f64, frames: usize) -> (usize, f64, f64) {
+        let radius = 63_600.0;
+        let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
+        app.insert_resource(DrawCut(cut));
+        app.update();
+        let mut altitude = GROUND_ALTITUDE_M;
+        let (mut most_overlaps, mut worst_cover, mut full_detail, mut counted) = (0usize, 1.0f64, 0usize, 0usize);
+        for frame in 0..frames {
+            altitude += (CRUISE_ALTITUDE_M - altitude) * CRUISE_EASE;
+            move_camera_on_surface(&mut app, radius, altitude, step);
+            aim_along_track(&mut app, CRUISE_PITCH_RAD);
+            std::thread::sleep(CRUISE_FRAME_PAUSE);
+            app.update();
+            let (overlaps, cover, near) = drawn_state(&mut app);
+            most_overlaps = most_overlaps.max(overlaps);
+            if frame >= CRUISE_WARMUP_FRAMES {
+                worst_cover = worst_cover.min(cover);
+                counted += 1;
+                full_detail += usize::from(near <= NEAR_DEFICIT_ALLOWED);
+            }
+        }
+        (most_overlaps, worst_cover, full_detail as f64 / counted.max(1) as f64)
+    }
+
+    #[test]
+    fn a_cruising_camera_never_draws_two_levels_over_the_same_ground_and_keeps_its_view_covered() {
+        let (overlaps, cover, _) = cruise_draw_state(true, CRUISE_STEP_M, CRUISE_FRAMES);
+        assert_eq!(overlaps, 0, "a drawn patch overlapped a drawn ancestor while cruising");
+        assert!(cover >= CRUISE_MIN_COVER, "only {cover:.3} of the visible selected leaves were covered by drawn patches");
+        let (overlaps, cover, full_detail) = cruise_draw_state(true, VIEWER_CRUISE_STEP_M, VIEWER_CRUISE_FRAMES);
+        assert_eq!(overlaps, 0, "a drawn patch overlapped a drawn ancestor at the viewer's cruise speed");
+        assert!(cover >= CRUISE_MIN_COVER, "only {cover:.3} of the visible selected leaves were covered at the viewer's cruise speed");
+        assert!(full_detail >= NEAR_DETAIL_SHARE, "the visible ground nearest the camera was drawn at its selected level in only {full_detail:.3} of the cruise frames");
+        let (old_overlaps, _, _) = cruise_draw_state(false, CRUISE_STEP_M, CRUISE_FRAMES);
+        assert!(old_overlaps > 0, "drawing every live patch should overlap while cruising");
+    }
+
+    #[test]
+    fn a_settled_camera_draws_the_ground_below_it_at_its_selected_level() {
+        let radius = 63_600.0;
+        let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
+        settle(&mut app, &KeySet::default());
+        run_frames(&mut app, FRAMES_PER_MOVE);
+        let (overlaps, cover, near) = drawn_state(&mut app);
+        assert_eq!((overlaps, near), (0, 0), "settled: overlaps and near-ground deficit");
+        assert!(cover >= 1.0);
     }
 
     #[test]
