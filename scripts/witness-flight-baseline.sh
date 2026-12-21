@@ -7,6 +7,8 @@ mkdir -p "$out"
 node scripts/check-boot-order.mjs > "$out/boot-order.txt" 2>&1 || { echo "BOOT_ORDER failed before capture: see boot-order.txt" > "$out/summary.txt"; exit 1; }
 bash scripts/check-default-page.sh "${FAST_SHA:-HEAD}" "$out/default-page" > "$out/default-page.txt" 2>&1
 default_page=$?
+bash scripts/check-terrain-holes.sh "${FAST_WASM_DIR:-${FAST_SHA:-HEAD}}" "$out/terrain-holes" > "$out/terrain-holes.txt" 2>&1
+terrain_holes=$?
 settle_pages="viewer:pose=high&still=1&inspector=1&atlas=1&freeze=1 viewer:pose=forest&still=1&inspector=1&atlas=1&freeze=1"
 PRESENT_FLOOR_HOLD_MS=${SETTLE_LIMIT_MS:-150000} PRESENT_FLOOR_PROBE=scripts/lib/settle-probe.js PRESENT_FLOOR_PAGES="$settle_pages" bash scripts/check-present-floor.sh "${FAST_SHA:-HEAD}" "$out/settle" > "$out/settle.txt" 2>&1
 settle=0
@@ -25,7 +27,8 @@ figures=$?
 node scripts/startup-summary.cjs "$out/window.log" > "$out/startup.txt" 2>&1
 page_errors=0
 grep -q '^PAGE_ERRORS.*"count":[1-9]' "$out/window.log" && page_errors=1
-echo "CAPTURE_RC $capture DRAW_RC $draws FIGURES_RC $figures PAGE_ERRORS_RC $page_errors DEFAULT_PAGE_RC $default_page SETTLE_RC $settle" > "$out/summary.txt"
+echo "CAPTURE_RC $capture DRAW_RC $draws FIGURES_RC $figures PAGE_ERRORS_RC $page_errors DEFAULT_PAGE_RC $default_page TERRAIN_HOLES_RC $terrain_holes SETTLE_RC $settle" > "$out/summary.txt"
+grep "^TERRAIN-HOLES" "$out/terrain-holes.txt" >> "$out/summary.txt"
 grep "^DEFAULT-PAGE" "$out/default-page.txt" >> "$out/summary.txt"
 sed 's/^PRESENT-FLOOR/SETTLE/' "$out/settle/summary.txt" 2>/dev/null | cut -c1-1200 >> "$out/summary.txt"
 conn_fail=0

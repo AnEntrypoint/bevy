@@ -460,12 +460,12 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
             let cruise = (query_value("pose").as_deref() == Some("cruise")).then_some(Cruise::default());
             let turn_deg = query_value("turn").and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0);
             app.insert_resource(PoseDriver { pose, frame: None, streak: 0, flight: (query_value("pose").as_deref() == Some("flight")).then_some(0), shore: None, albedo_white: query_value("albedo").as_deref() == Some("white"), cruise, turn_deg, turns: 0 })
-                .add_systems(Update, drive_pose.before(publish_planet_status))
+                .add_systems(Update, drive_pose.before(publish_planet_status).before(crate::planet_lod::stream::LeafSelection))
                 .add_systems(Update, hold_pose_body.run_if(|| query_value("holdbody").as_deref() != Some("0")))
                 .add_systems(FixedFirst, one_fixed_step_per_frame);
         }
         None => {
-            app.add_systems(Update, globe::frame_globe_camera);
+            app.add_systems(Update, globe::frame_globe_camera.before(crate::planet_lod::stream::LeafSelection));
         }
     }
     app.add_plugins(RenderMarksPlugin);
@@ -748,7 +748,7 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
     let physics = world.get_resource::<crate::planet_lod::physics_gate::PhysicsGate>().copied().unwrap_or_default();
     let gpu = bevy::render::renderer::gpu_memory::snapshot();
     format!(
-        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{},\"atlasPeak\":{},\"atlasRefused\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"typeRegistry\":{},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
+        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{},\"atlasPeak\":{},\"atlasRefused\":{},\"selected\":{},\"unready\":{},\"extras\":{},\"covering\":{},\"retired\":{},\"firstViewDone\":{},\"visibleLeaves\":{},\"holes\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"typeRegistry\":{},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
         lod.live_patches,
         lod.vertices,
         lod.triangles,
@@ -761,6 +761,14 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
         lod.stage,
         lod.atlas_peak,
         lod.atlas_refused,
+        lod.selected,
+        lod.unready,
+        lod.extras,
+        lod.covering,
+        lod.retired,
+        lod.first_view_done,
+        lod.visible_leaves,
+        lod.holes,
         veg.resident_chunks,
         veg.queued_chunks,
         veg.refused_chunks,

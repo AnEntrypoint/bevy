@@ -1,0 +1,37 @@
+const page = await context.newPage();
+const url = new URL(probeEnv.URL);
+const dir = probeEnv.SHOT_DIR || null;
+const tag = (url.pathname.split('/').filter(Boolean)[1] || 'page') + '-' + (url.search.replace(/^\?/, '').replace(/[^a-z0-9=]+/gi, '_') || 'plain') + '-' + probeEnv.GPU;
+const hold = Number(probeEnv.HOLD_MS || 36000);
+const warmup = Number(probeEnv.SETTLE_MS || 5000);
+await page.setViewportSize({ width: 960, height: 600 });
+const opened = Date.now();
+await page.goto(probeEnv.URL, { waitUntil: 'load', timeout: 60000 });
+await page.bringToFront();
+let ready = false;
+while (Date.now() - opened < 150000) {
+  ready = await page.evaluate(() => document.getElementById('app-status')?.dataset.appReady === 'true' || Boolean(window.__bevyPanic));
+  if (ready) break;
+  await new Promise((r) => setTimeout(r, 250));
+}
+const readyAt = Date.now();
+const box = await page.evaluate(() => { const c = document.getElementById('bevy-canvas'); const r = c.getBoundingClientRect(); return { x: Math.max(0, r.x), y: Math.max(0, r.y), width: Math.min(r.width, 960), height: Math.min(r.height, 600 - Math.max(0, r.y)) }; });
+const samples = [];
+let shot = 0;
+while (Date.now() - readyAt < hold) {
+  const lod = await page.evaluate(() => { try { return JSON.parse(document.getElementById('app-status').dataset.planetState || '{}').lod || null; } catch (e) { return null; } });
+  const at = Date.now() - readyAt;
+  if (lod && typeof lod.holes === 'number') samples.push([at, lod.holes, lod.visibleLeaves, lod.livePatches]);
+  if (dir && at >= shot * 3000) {
+    await page.screenshot({ path: dir + '/' + tag + '-' + String(shot).padStart(2, '0') + '.png', clip: box }).catch(() => null);
+    shot += 1;
+  }
+  await new Promise((r) => setTimeout(r, 1000));
+}
+const panic = await page.evaluate(() => window.__bevyPanic || null);
+await page.close();
+const counted = samples.filter(([at, , visible]) => at >= warmup && visible > 0);
+const fractions = counted.map(([, holes, visible]) => holes / visible);
+const worst = fractions.length ? Math.max(...fractions) : null;
+const mean = fractions.length ? fractions.reduce((a, b) => a + b, 0) / fractions.length : null;
+return 'RESULT ' + JSON.stringify({ tag, ready, panic, published: samples.length > 0, counted: counted.length, worst: worst === null ? null : +worst.toFixed(4), mean: mean === null ? null : +mean.toFixed(4), mostLive: Math.max(0, ...samples.map((s) => s[3])), samples: samples.map(([at, holes, visible]) => [Math.round(at / 100) / 10, holes, visible]) });

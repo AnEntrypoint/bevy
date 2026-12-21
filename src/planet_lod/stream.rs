@@ -84,6 +84,14 @@ pub struct PlanetLodStats {
     pub stage: u8,
     pub atlas_peak: usize,
     pub atlas_refused: usize,
+    pub selected: usize,
+    pub unready: usize,
+    pub extras: usize,
+    pub covering: usize,
+    pub retired: usize,
+    pub first_view_done: bool,
+    pub visible_leaves: usize,
+    pub holes: usize,
 }
 
 #[derive(Resource)]
@@ -165,6 +173,9 @@ struct Streamer {
     pending: Vec<(NodeKey, Task<PatchRow>)>,
     nearest_last: NearestQueue,
     leaf_centres: Vec<DVec3>,
+    covers: KeySet,
+    hidden: KeySet,
+    planned_forward: Option<DVec3>,
     camera: Option<DVec3>,
     leaves: Vec<NodeKey>,
     bookkeeping_due: bool,
@@ -274,6 +285,23 @@ fn staged_leaves(leaves: Vec<NodeKey>, coarsening: u8) -> Vec<NodeKey> {
 }
 
 const NEAREST_BATCH: usize = 32;
+const COVER_LEVELS: u8 = 3;
+const REPLAN_TURN_COS: f64 = 0.984_807_753;
+const HIDDEN_SHIELD_LIMIT: usize = super::atlas::ATLAS_LAYERS * 3 / 4;
+
+fn cover_for(key: NodeKey, live: &KeyMap<LivePatch>) -> Option<NodeKey> {
+    if key.level < COVER_LEVELS {
+        return None;
+    }
+    let mut ancestor = key;
+    for _ in 0..COVER_LEVELS {
+        ancestor = parent(ancestor)?;
+        if live.contains_key(&ancestor) {
+            return None;
+        }
+    }
+    Some(ancestor)
+}
 
 type MissingLeaf = (u8, f64, NodeKey, u32);
 
@@ -381,42 +409,50 @@ fn plan_leaves(
     crate::frame_clock::timed(0, || {
     let Ok(transform) = camera.single() else { return };
     let position = origin.to_world(transform.translation) - source.centre;
-    if streamer.camera == Some(position) {
+    let forward = transform.forward().as_vec3().as_dvec3();
+    let turned = streamer.planned_forward.is_none_or(|planned| planned.dot(forward) < REPLAN_TURN_COS);
+    let moved_camera = streamer.camera != Some(position);
+    if !moved_camera && !turned {
         return;
     }
-    let anchor = *streamer.stage_anchor.get_or_insert(position);
-    let moved = anchor.distance(position) > STAGE_MOVE_LIMIT_M;
-    if moved || stages.is_some_and(|stages| !stages.0) {
-        streamer.advance_stage(FINAL_STAGE);
-        streamer.end_first_view();
-    }
-    streamer.camera = Some(position);
-    stats.selections += 1;
-    let leaves = staged_leaves(leaves_at(&source, position), STAGE_COARSENING[streamer.stage]);
-    if leaves == streamer.leaves && selected.generation > 0 {
-        return;
-    }
-    let SelectionDiff { added, removed, centres } = selection_diff(&streamer.leaves, &streamer.leaf_centres, &leaves);
-    streamer.leaves = leaves;
-    streamer.leaf_centres = centres;
-    if added.is_empty() && removed.is_empty() && selected.generation > 0 {
-        return;
-    }
-    stats.bookkeeping_passes += 1;
     let streamer = &mut *streamer;
     let selected = &mut *selected;
-    for key in &removed {
-        selected.keys.remove(key);
+    let mut changed = false;
+    if moved_camera {
+        let anchor = *streamer.stage_anchor.get_or_insert(position);
+        let moved = anchor.distance(position) > STAGE_MOVE_LIMIT_M;
+        if moved || stages.is_some_and(|stages| !stages.0) {
+            streamer.advance_stage(FINAL_STAGE);
+            streamer.end_first_view();
+        }
+        streamer.camera = Some(position);
+        stats.selections += 1;
+        let leaves = staged_leaves(leaves_at(&source, position), STAGE_COARSENING[streamer.stage]);
+        if leaves != streamer.leaves || selected.generation == 0 {
+            let SelectionDiff { added, removed, centres } = selection_diff(&streamer.leaves, &streamer.leaf_centres, &leaves);
+            streamer.leaves = leaves;
+            streamer.leaf_centres = centres;
+            if !added.is_empty() || !removed.is_empty() || selected.generation == 0 {
+                changed = true;
+                stats.bookkeeping_passes += 1;
+                for key in &removed {
+                    selected.keys.remove(key);
+                }
+                selected.keys.extend(added.iter().copied());
+                streamer.retirement.changed.extend(added.iter().chain(&removed).copied());
+                streamer.retirement.generation = Some(selected.generation + 1);
+            }
+        }
     }
-    selected.keys.extend(added.iter().copied());
-    streamer.retirement.changed.extend(added.iter().chain(&removed).copied());
-    streamer.retirement.generation = Some(selected.generation + 1);
-    let keys = &selected.keys;
-    streamer.pending.retain(|(key, _)| keys.contains(key));
-    let priority = Priority::new(source.config.radius, position, transform.forward().as_vec3().as_dvec3());
+    if !changed && !turned {
+        return;
+    }
+    let priority = Priority::new(source.config.radius, position, forward);
     let staging = !streamer.first_view_done;
     let mut visible = Vec::new();
     let mut missing: Vec<MissingLeaf> = Vec::new();
+    let mut covers = KeySet::default();
+    let mut hidden = KeySet::default();
     for (index, (key, centre)) in streamer.leaves.iter().zip(&streamer.leaf_centres).enumerate() {
         let wanted = !streamer.live.patches.contains_key(key) && !streamer.is_pending(key);
         if !staging && !wanted {
@@ -426,16 +462,33 @@ fn plan_leaves(
         if staging && class == 0 {
             visible.push(*key);
         }
-        if wanted {
-            missing.push((class, distance_squared, *key, index as u32));
+        if !wanted {
+            continue;
+        }
+        missing.push((2 * class + 1, distance_squared, *key, index as u32));
+        if staging || streamer.live.patches.is_empty() {
+            continue;
+        }
+        if class != 0 {
+            hidden.insert(*key);
+        } else if let Some(cover) = cover_for(*key, &streamer.live.patches) {
+            if covers.insert(cover) && !streamer.is_pending(&cover) {
+                let (_, cover_distance) = priority.class_and_distance_squared_from(cover, cover.centre_dir());
+                missing.push((0, cover_distance, cover, index as u32));
+            }
         }
     }
     streamer.visible = visible;
+    streamer.covers = covers;
+    streamer.hidden = hidden;
+    streamer.planned_forward = Some(forward);
     streamer.nearest_last.replace(missing);
     streamer.bookkeeping_due = true;
-    selected.camera = position;
-    selected.generation += 1;
-    selected.staged = streamer.stage < FINAL_STAGE;
+    if changed {
+        selected.camera = position;
+        selected.generation += 1;
+        selected.staged = streamer.stage < FINAL_STAGE;
+    }
 });
 }
 
@@ -607,6 +660,8 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
         assert_eq!(retirement.extras, extras, "the kept set of unselected live patches drifted");
     }
     let unready = &retirement.unready;
+    let hidden = &streamer.hidden;
+    let under_pressure = live.len() > HIDDEN_SHIELD_LIMIT;
     let mut covering = KeySet::default();
     for leaf in unready {
         let mut key = parent(*leaf);
@@ -624,7 +679,7 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
         }
         let mut ancestor = parent(*key);
         while let Some(up) = ancestor {
-            if unready.contains(&up) {
+            if unready.contains(&up) && !(under_pressure && hidden.contains(&up)) {
                 return true;
             }
             ancestor = parent(up);
@@ -632,11 +687,16 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
         false
     };
     let replaced: Vec<NodeKey> = retirement.extras.iter().filter(|key| !shields(key)).copied().collect();
+    stats.selected = selected.keys.len();
+    stats.unready = unready.len();
+    stats.extras = retirement.extras.len();
+    stats.covering = covering.len();
+    stats.retired += replaced.len();
     for key in replaced {
         streamer.retirement.extras.remove(&key);
         if let Some(patch) = streamer.live.remove(&key) {
             if let Some(atlas) = atlas.as_mut() {
-                streamer.rehome_due |= atlas.layers.release(key).is_some();
+                streamer.rehome_due |= atlas.release(key).is_some();
             }
             if let Some(instances) = instances.as_mut() {
                 instances.remove(key);
@@ -704,6 +764,7 @@ fn publish_stats(mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStat
     }
     stats.tasks_in_flight = streamer.pending.len();
     stats.stage = streamer.stage as u8;
+    stats.first_view_done = streamer.first_view_done;
     if !std::mem::take(&mut streamer.bookkeeping_due) {
         return;
     }
@@ -719,6 +780,41 @@ fn publish_stats(mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStat
     stats.min_elevation = lowest.unwrap_or(0.0);
     stats.max_elevation = highest;
 });
+}
+
+const HOLE_CHECK_FRAMES: u32 = 30;
+
+fn count_holes(source: Res<Source>, origin: Res<FloatingOrigin>, camera: Query<&Transform, With<Camera3d>>, uploaded: Res<UploadedMeshes>, streamer: Res<Streamer>, mut stats: ResMut<PlanetLodStats>, mut frames: Local<u32>) {
+    *frames = frames.wrapping_add(1);
+    if *frames % HOLE_CHECK_FRAMES != 0 {
+        return;
+    }
+    let Ok(transform) = camera.single() else { return };
+    let position = origin.to_world(transform.translation) - source.centre;
+    let priority = Priority::new(source.config.radius, position, transform.forward().as_vec3().as_dvec3());
+    let live = &streamer.live.patches;
+    let drawn = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
+    let mut under_drawn = KeySet::default();
+    for key in live.keys().filter(|key| drawn(key)) {
+        let mut up = parent(*key);
+        while let Some(ancestor) = up {
+            if !under_drawn.insert(ancestor) {
+                break;
+            }
+            up = parent(ancestor);
+        }
+    }
+    let (mut visible, mut holes) = (0, 0);
+    for (key, centre) in streamer.leaves.iter().zip(&streamer.leaf_centres) {
+        if priority.class_and_distance_squared_from(*key, *centre).0 != 0 {
+            continue;
+        }
+        visible += 1;
+        let covered = drawn(key) || under_drawn.contains(key) || std::iter::successors(parent(*key), |key| parent(*key)).any(|ancestor| drawn(&ancestor));
+        holes += usize::from(!covered);
+    }
+    stats.visible_leaves = visible;
+    stats.holes = holes;
 }
 
 pub struct PlanetLodPlugin {
@@ -741,7 +837,7 @@ impl Plugin for PlanetLodPlugin {
             .init_resource::<SelectedLeaves>()
             .init_resource::<PlanetLodStats>()
             .add_plugins((ColliderStreamPlugin, UploadedMeshesPlugin))
-            .add_systems(Update, (rebase_system, plan_leaves.in_set(LeafSelection), poll_climate, start_tasks, finish_tasks, retire_patches, rehome_mesh_patches, publish_stats).chain());
+            .add_systems(Update, (rebase_system, plan_leaves.in_set(LeafSelection), poll_climate, start_tasks, finish_tasks, retire_patches, rehome_mesh_patches, publish_stats, count_holes).chain());
     }
 }
 
@@ -770,6 +866,16 @@ mod tests {
     const STILL_FRAMES: usize = 60;
     const FRAMES_PER_MOVE: usize = 3;
     const NUDGE_M: f32 = 0.001;
+    const CRUISE_FRAMES: usize = 300;
+    const CRUISE_STEP_M: f64 = 10.0;
+    const CRUISE_WARMUP_FRAMES: usize = 120;
+    const CRUISE_MIN_COVER: f64 = 0.9;
+    const TURN_FRAMES: usize = 360;
+    const TURN_WARMUP_FRAMES: usize = 240;
+    const TURN_STEP_RAD: f32 = 0.052_359_88;
+    const CRUISE_ALTITUDE_M: f64 = 60.0;
+    const CRUISE_EASE: f64 = 0.05;
+    const CRUISE_FRAME_PAUSE: Duration = Duration::from_millis(4);
     const PASSES_PER_STREAMING_FRAME: usize = 3;
 
     fn altitudes(radius: f64) -> [(&'static str, f64); 5] {
@@ -822,6 +928,65 @@ mod tests {
         let selected = app.world().resource::<SelectedLeaves>();
         assert!(!selected.staged);
         assert_eq!(selected.keys, expected);
+    }
+
+    #[test]
+    fn the_hole_count_sees_an_unbuilt_view_and_clears_once_it_streams() {
+        let radius = 63_600.0;
+        let mut app = unstaged(app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M)));
+        let never_ready = AsyncComputeTaskPool::get().spawn(std::future::pending());
+        app.insert_resource(ClimateBake { baking: Some(never_ready), ready: None });
+        run_frames(&mut app, HOLE_CHECK_FRAMES as usize);
+        let stats = app.world().resource::<PlanetLodStats>();
+        assert!(stats.visible_leaves > 0 && stats.holes == stats.visible_leaves, "nothing is built, so every visible leaf is a hole: {} of {}", stats.holes, stats.visible_leaves);
+        let baked = bevy::tasks::block_on(bake_climate(TEST_SEED));
+        app.insert_resource(ClimateBake { baking: None, ready: Some(baked) });
+        settle(&mut app, &KeySet::default());
+        run_frames(&mut app, HOLE_CHECK_FRAMES as usize);
+        let stats = app.world().resource::<PlanetLodStats>();
+        assert_eq!(stats.holes, 0, "a settled view has no holes ({} visible leaves)", stats.visible_leaves);
+    }
+
+    #[test]
+    fn a_camera_turning_in_place_keeps_its_view_covered() {
+        let radius = 63_600.0;
+        let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
+        let up = Dir3::new(surface_direction().as_vec3()).unwrap();
+        let mut worst_cover = 1.0f64;
+        for frame in 0..TURN_FRAMES {
+            app.world_mut().query_filtered::<&mut Transform, With<Camera3d>>().single_mut(app.world_mut()).unwrap().rotate_axis(up, TURN_STEP_RAD);
+            std::thread::sleep(CRUISE_FRAME_PAUSE);
+            app.update();
+            if frame >= TURN_WARMUP_FRAMES {
+                worst_cover = worst_cover.min(visible_cover(&mut app));
+            }
+        }
+        assert!(worst_cover >= CRUISE_MIN_COVER, "only {worst_cover:.3} of the visible selected leaves had a live patch or live ancestor while turning");
+    }
+
+    #[test]
+    fn a_cruising_camera_retires_what_it_leaves_and_settles_on_its_selection() {
+        let radius = 63_600.0;
+        let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
+        app.update();
+        let mut altitude = GROUND_ALTITUDE_M;
+        let mut most_live = 0;
+        let mut worst_cover = 1.0f64;
+        for frame in 0..CRUISE_FRAMES {
+            altitude += (CRUISE_ALTITUDE_M - altitude) * CRUISE_EASE;
+            move_camera_on_surface(&mut app, radius, altitude, CRUISE_STEP_M);
+            std::thread::sleep(CRUISE_FRAME_PAUSE);
+            app.update();
+            most_live = most_live.max(app.world().resource::<Streamer>().live.patches.len());
+            if frame >= CRUISE_WARMUP_FRAMES {
+                worst_cover = worst_cover.min(visible_cover(&mut app));
+            }
+        }
+        let selected = app.world().resource::<SelectedLeaves>().keys.len();
+        assert!(!app.world().resource::<SelectedLeaves>().staged, "the cruise should have left the staging");
+        assert!(worst_cover >= CRUISE_MIN_COVER, "only {worst_cover:.3} of the visible selected leaves had a live patch or live ancestor");
+        assert!(most_live <= super::super::atlas::ATLAS_LAYERS, "{most_live} live patches for a selection of {selected} overflow the atlas: retirement stopped");
+        settle(&mut app, &KeySet::default());
     }
 
     #[test]
@@ -910,6 +1075,19 @@ mod tests {
             }
         }
         panic!("the patch set never settled");
+    }
+
+    fn visible_cover(app: &mut App) -> f64 {
+        let origin = *app.world().resource::<FloatingOrigin>();
+        let transform = *app.world_mut().query_filtered::<&Transform, With<Camera3d>>().single(app.world()).unwrap();
+        let position = origin.to_world(transform.translation) - app.world().resource::<Source>().centre;
+        let radius = app.world().resource::<Source>().config.radius;
+        let priority = Priority::new(radius, position, transform.forward().as_vec3().as_dvec3());
+        let streamer = app.world().resource::<Streamer>();
+        let live = &streamer.live.patches;
+        let visible: Vec<NodeKey> = app.world().resource::<SelectedLeaves>().keys.iter().copied().filter(|key| priority.class_and_distance_squared(*key).0 == 0).collect();
+        let covered = visible.iter().filter(|key| std::iter::successors(Some(**key), |key| parent(*key)).any(|key| live.contains_key(&key))).count();
+        covered as f64 / visible.len().max(1) as f64
     }
 
     fn camera_world(app: &mut App) -> DVec3 {
@@ -1012,7 +1190,8 @@ mod tests {
         }
         let wanted = expected_leaves(&mut app).len();
         assert!(wanted > 0);
-        assert_eq!(app.world().resource::<PlanetLodStats>().waiting_on_climate, wanted);
+        let covers = app.world().resource::<Streamer>().covers.len();
+        assert_eq!(app.world().resource::<PlanetLodStats>().waiting_on_climate, wanted + covers);
         assert_eq!(app.world().resource::<PlanetLodStats>().tasks_in_flight, 0);
         assert!(live_keys(&mut app).is_empty());
         let baked = bevy::tasks::block_on(bake_climate(TEST_SEED));

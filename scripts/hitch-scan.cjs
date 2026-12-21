@@ -24,8 +24,14 @@ function gatePort(gate) {
 
 
 function hook() {
-  const rec = { present: [], raf: [], gpu: [], longtask: [] };
+  const rec = { present: [], raf: [], gpu: [], longtask: [], holes: [] };
   window.__hitch = rec;
+  setInterval(() => {
+    try {
+      const lod = JSON.parse(document.getElementById('app-status')?.dataset.planetState || '{}').lod;
+      if (lod && typeof lod.holes === 'number') rec.holes.push([performance.now(), lod.holes, lod.visibleLeaves]);
+    } catch (error) {}
+  }, 1000);
   const nativeRaf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (callback) => nativeRaf((time) => {
     const start = performance.now();
@@ -255,7 +261,7 @@ async function main() {
     const mark1 = await evaluate('window.__hitchMark()');
     const { profile } = await on('Profiler.stop');
     const heap = args.allocations ? (await on('HeapProfiler.stopSampling')).profile : null;
-    const page = await evaluate('JSON.stringify({ present: window.__hitch.present, raf: window.__hitch.raf, gpu: window.__hitch.gpu, longtask: window.__hitch.longtask, pump: Array.from(window.__pumpFrames || []), bakes: window.__startupBakes || [], gpuSamples: ((window.__gpuPassTimer && window.__gpuPassTimer.samples) || []).map((s) => [s.at, s.total]), panic: window.__bevyPanic || null, unsettled: document.getElementById("app-status")?.dataset.unsettled || null, ready: document.getElementById("app-status")?.dataset.appReady === "true" })');
+    const page = await evaluate('JSON.stringify({ holes: window.__hitch.holes, present: window.__hitch.present, raf: window.__hitch.raf, gpu: window.__hitch.gpu, longtask: window.__hitch.longtask, pump: Array.from(window.__pumpFrames || []), bakes: window.__startupBakes || [], gpuSamples: ((window.__gpuPassTimer && window.__gpuPassTimer.samples) || []).map((s) => [s.at, s.total]), panic: window.__bevyPanic || null, unsettled: document.getElementById("app-status")?.dataset.unsettled || null, ready: document.getElementById("app-status")?.dataset.appReady === "true" })');
     const data = JSON.parse(page);
     const table1 = await evaluate('(window.__wasmTable && window.__wasmTable.length) || null');
     const shaderKeys = await evaluate('window.__shaderKeys || ""');
@@ -264,12 +270,14 @@ async function main() {
     const physicsGate = await evaluate('(() => { try { return (s => s.physics ? { ...s.physics, typeRegistry: s.typeRegistry, atlasPeak: s.lod && s.lod.atlasPeak, atlasRefused: s.lod && s.lod.atlasRefused } : null)(JSON.parse(document.getElementById("app-status").dataset.planetState || "{}")); } catch (e) { return null; } })()');
     if (args.out && shaderKeys) fs.writeFileSync(args.out + '.keys.txt', shaderKeys);
     const allocations = heap ? summarizeAllocations(heap, labeler(readNames(args.names)), (mark1 - mark0) / 1000) : null;
-    const result = { url: args.url, unlistedShaderKeys, shaderCacheEvents, physicsGate, readyMs, allocations, externrefTable: [table0, table1], ready: data.ready, panic: data.panic, unsettledAtEnd: data.unsettled, ...analyze(profile, data, labeler(readNames(args.names)), [mark0, mark1]) };
+    const counted = (data.holes || []).filter(([at, , visible]) => at >= readyMs + Number(args.holesWarmupMs || 5000) && visible > 0).map(([, holes, visible]) => holes / visible);
+    const terrainHoles = { published: (data.holes || []).length > 0, samples: counted.length, worst: counted.length ? +Math.max(...counted).toFixed(4) : null };
+    const result = { url: args.url, terrainHoles, unlistedShaderKeys, shaderCacheEvents, physicsGate, readyMs, allocations, externrefTable: [table0, table1], ready: data.ready, panic: data.panic, unsettledAtEnd: data.unsettled, ...analyze(profile, data, labeler(readNames(args.names)), [mark0, mark1]) };
     if (args.out) {
       fs.writeFileSync(args.out + '.json', JSON.stringify(result, null, 1));
       if (args.keepProfile) fs.writeFileSync(args.out + '.cpuprofile', JSON.stringify(profile));
     }
-    const brief = { unlisted: result.unlistedShaderKeys.length, recompiled: result.shaderCacheEvents.filter((e) => e.includes('\trecompiled\t')).length, reused: result.shaderCacheEvents.filter((e) => e.includes('\treused\t')).length, physicsGate: result.physicsGate, allocations: result.allocations && { kbPerSecond: result.allocations.kbPerSecond, top: result.allocations.bySite.slice(0, 8) }, readyMs: result.readyMs, compiles: result.compiles, gcPauses10: result.gcPauses10, gcMaxMs: result.gcMaxMs, externrefTable: result.externrefTable, n: result.n, p50: result.p50, p99: result.p99, max: result.max, over33: result.over33, over50: result.over50, top1: result.top1, calibration: result.calibration, panic: result.panic, byLabel: result.byLabel, worst: result.hitches.slice(0, 8).map((h) => [h.at, h.dt, h.label, Object.keys(h.systems)[0] || '-']) };
+    const brief = { terrainHoles: result.terrainHoles, unlisted: result.unlistedShaderKeys.length, recompiled: result.shaderCacheEvents.filter((e) => e.includes('\trecompiled\t')).length, reused: result.shaderCacheEvents.filter((e) => e.includes('\treused\t')).length, physicsGate: result.physicsGate, allocations: result.allocations && { kbPerSecond: result.allocations.kbPerSecond, top: result.allocations.bySite.slice(0, 8) }, readyMs: result.readyMs, compiles: result.compiles, gcPauses10: result.gcPauses10, gcMaxMs: result.gcMaxMs, externrefTable: result.externrefTable, n: result.n, p50: result.p50, p99: result.p99, max: result.max, over33: result.over33, over50: result.over50, top1: result.top1, calibration: result.calibration, panic: result.panic, byLabel: result.byLabel, worst: result.hitches.slice(0, 8).map((h) => [h.at, h.dt, h.label, Object.keys(h.systems)[0] || '-']) };
     console.log('HITCH-SCAN ' + JSON.stringify(brief));
   } finally {
     const { targetInfos } = await send('Target.getTargets').catch(() => ({ targetInfos: [] }));

@@ -59,6 +59,12 @@ impl HeightAtlas {
     pub fn take_rows(&mut self) -> Vec<(u32, Row)> {
         std::mem::take(&mut self.staged)
     }
+
+    pub fn release(&mut self, key: NodeKey) -> Option<u32> {
+        let layer = self.layers.release(key)?;
+        self.staged.retain(|(staged, _)| *staged != layer);
+        Some(layer)
+    }
 }
 
 pub fn placeholder_image() -> Image {
