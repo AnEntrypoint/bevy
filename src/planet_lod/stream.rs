@@ -260,7 +260,47 @@ fn staged_leaves(leaves: &[NodeKey], coarsening: u8) -> Vec<NodeKey> {
     }
     let finest = leaves.iter().map(|key| key.level).max().unwrap_or(0);
     let level = finest.saturating_sub(coarsening);
-    leaves.iter().map(|key| ancestor_at(*key, level)).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    let mut staged: Vec<NodeKey> = leaves.iter().map(|key| ancestor_at(*key, level)).collect();
+    staged.dedup();
+    staged
+}
+
+fn spread_bits(value: u64) -> u64 {
+    let mut bits = value & 0xffff_ffff;
+    bits = (bits | (bits << 16)) & 0x0000_ffff_0000_ffff;
+    bits = (bits | (bits << 8)) & 0x00ff_00ff_00ff_00ff;
+    bits = (bits | (bits << 4)) & 0x0f0f_0f0f_0f0f_0f0f;
+    bits = (bits | (bits << 2)) & 0x3333_3333_3333_3333;
+    (bits | (bits << 1)) & 0x5555_5555_5555_5555
+}
+
+fn traversal_order(key: &NodeKey) -> (u8, u64, u8) {
+    let shift = 32 - u32::from(key.level);
+    (key.face, spread_bits(u64::from(key.x) << shift) | (spread_bits(u64::from(key.y) << shift) << 1), key.level)
+}
+
+fn selection_diff(old: &[NodeKey], new: &[NodeKey]) -> (Vec<NodeKey>, Vec<NodeKey>) {
+    let (mut added, mut removed) = (Vec::new(), Vec::new());
+    let (mut at_old, mut at_new) = (0, 0);
+    while at_old < old.len() && at_new < new.len() {
+        match traversal_order(&old[at_old]).cmp(&traversal_order(&new[at_new])) {
+            std::cmp::Ordering::Equal => {
+                at_old += 1;
+                at_new += 1;
+            }
+            std::cmp::Ordering::Less => {
+                removed.push(old[at_old]);
+                at_old += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                added.push(new[at_new]);
+                at_new += 1;
+            }
+        }
+    }
+    removed.extend_from_slice(&old[at_old..]);
+    added.extend_from_slice(&new[at_new..]);
+    (added, removed)
 }
 
 fn leaves_at(source: &Source, position: DVec3) -> Vec<NodeKey> {
@@ -296,18 +336,26 @@ fn plan_leaves(
     if leaves == streamer.leaves && selected.generation > 0 {
         return;
     }
-    let keys: KeySet = leaves.iter().copied().collect();
+    let (added, removed) = selection_diff(&streamer.leaves, &leaves);
     streamer.leaves = leaves;
-    if keys == selected.keys {
+    if added.is_empty() && removed.is_empty() && selected.generation > 0 {
         return;
     }
     stats.bookkeeping_passes += 1;
     let streamer = &mut *streamer;
+    let selected = &mut *selected;
+    for key in &removed {
+        selected.keys.remove(key);
+    }
+    selected.keys.extend(added.iter().copied());
+    streamer.retirement.changed.extend(added.iter().chain(&removed).copied());
+    streamer.retirement.generation = Some(selected.generation + 1);
+    let keys = &selected.keys;
     streamer.pending.retain(|(key, _)| keys.contains(key));
     let priority = Priority::new(source.config.radius, position, transform.forward().as_vec3().as_dvec3());
     let mut visible = Vec::new();
     let mut missing: Vec<(u8, f64, NodeKey)> = Vec::new();
-    for key in &keys {
+    for key in &streamer.leaves {
         let (class, distance_squared) = priority.class_and_distance_squared(*key);
         if class == 0 {
             visible.push(*key);
@@ -320,7 +368,9 @@ fn plan_leaves(
     missing.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
     streamer.nearest_last = missing.into_iter().map(|(_, _, key)| key).collect();
     streamer.bookkeeping_due = true;
-    *selected = SelectedLeaves { keys, camera: position, generation: selected.generation + 1, staged: streamer.stage < FINAL_STAGE };
+    selected.camera = position;
+    selected.generation += 1;
+    selected.staged = streamer.stage < FINAL_STAGE;
 });
 }
 
@@ -468,15 +518,19 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     } else {
         for key in retirement.changed.drain(..) {
             if selected.keys.contains(&key) {
+                retirement.extras.remove(&key);
                 if ready(&key) {
                     retirement.unready.remove(&key);
                 } else {
                     retirement.unready.insert(key);
                 }
-            } else if live.contains_key(&key) {
-                retirement.extras.insert(key);
             } else {
-                retirement.extras.remove(&key);
+                retirement.unready.remove(&key);
+                if live.contains_key(&key) {
+                    retirement.extras.insert(key);
+                } else {
+                    retirement.extras.remove(&key);
+                }
             }
         }
     }
@@ -1129,6 +1183,35 @@ mod tests {
                 }
             }
             assert_eq!(staged_leaves(&full, 0), full);
+        }
+    }
+
+    #[test]
+    fn leaves_come_in_traversal_order_and_the_merge_diff_equals_the_set_difference() {
+        let globe = crate::globe::GlobeWorld::default();
+        let config = globe.quadtree_config();
+        let source = Source { planet: globe.planet.clone(), config: config.clone(), centre: DVec3::ZERO };
+        let spawn = globe.lat_lon_to_unit(0.0, 0.0).as_dvec3().normalize();
+        let aside = (spawn + spawn.any_orthogonal_vector() * 0.004).normalize();
+        let mut cuts = Vec::new();
+        for (direction, altitude) in [(spawn, 2.0), (spawn, 40.0), (aside, 40.0), (spawn, 2000.0)] {
+            let full = leaves_at(&source, direction * (config.radius + altitude));
+            for coarsening in STAGE_COARSENING {
+                cuts.push(staged_leaves(&full, coarsening));
+            }
+        }
+        for cut in &cuts {
+            assert!(cut.windows(2).all(|pair| traversal_order(&pair[0]) < traversal_order(&pair[1])), "a cut is not in traversal order");
+        }
+        for old in &cuts {
+            for new in &cuts {
+                let (added, removed) = selection_diff(old, new);
+                let old_set: KeySet = old.iter().copied().collect();
+                let new_set: KeySet = new.iter().copied().collect();
+                assert_eq!(added.iter().copied().collect::<KeySet>(), new_set.difference(&old_set).copied().collect::<KeySet>());
+                assert_eq!(removed.iter().copied().collect::<KeySet>(), old_set.difference(&new_set).copied().collect::<KeySet>());
+                assert_eq!(added.len() + removed.len(), new_set.symmetric_difference(&old_set).count());
+            }
         }
     }
 }
