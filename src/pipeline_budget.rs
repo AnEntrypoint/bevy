@@ -107,7 +107,7 @@ fn open_when_ready(ready: Extract<Res<AppReady>>, mut policy: ResMut<PipelineQue
     }
 }
 
-fn prepare_shaders_between_frames(mut cache: ResMut<PipelineCache>, mut policy: ResMut<PipelineQueuePolicy>, warmth: Res<PipelineWarmth>, record: Option<Res<RecordShaderKeys>>, mut frames: Local<u32>, mut published_unlisted: Local<usize>) {
+fn prepare_shaders_between_frames(mut cache: ResMut<PipelineCache>, mut policy: ResMut<PipelineQueuePolicy>, warmth: Res<PipelineWarmth>, record: Option<Res<RecordShaderKeys>>, mut frames: Local<u32>, mut published_unlisted: Local<usize>, mut published_events: Local<usize>) {
     for job in cache.take_prewarm_jobs() {
         AsyncComputeTaskPool::get().spawn(crate::planet_lod::yield_slice::sliced(async move { job.run() })).detach();
     }
@@ -135,6 +135,11 @@ fn prepare_shaders_between_frames(mut cache: ResMut<PipelineCache>, mut policy: 
         if unlisted.len() != *published_unlisted {
             *published_unlisted = unlisted.len();
             publish_shader_keys("__unlistedShaderKeys", &format_shader_keys(&unlisted));
+        }
+        let events = PipelineCache::shader_cache_events();
+        if events.len() != *published_events {
+            *published_events = events.len();
+            publish_shader_keys("__shaderCacheEvents", &events.join("\n"));
         }
     }
 }

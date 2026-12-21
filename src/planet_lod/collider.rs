@@ -161,6 +161,30 @@ pub struct GroundField {
 #[derive(Component)]
 pub struct GroundFieldOf(pub Entity);
 
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct ColliderReach {
+    translation: Vec3,
+    rotation: Quat,
+    min: Vec3,
+    max: Vec3,
+}
+
+impl ColliderReach {
+    pub fn of(collider: &Collider, pose: &Transform) -> Option<Self> {
+        if pose.scale != Vec3::ONE {
+            return None;
+        }
+        let local = avian3d::collision::collider::SimpleCollider::aabb(collider, Vec3::ZERO, Quat::IDENTITY, 0.0);
+        Some(Self { translation: pose.translation, rotation: pose.rotation, min: local.min, max: local.max })
+    }
+
+    pub fn reaches(&self, point: Vec3, distance: f32) -> bool {
+        let local = self.rotation.inverse() * (point - self.translation);
+        let pad = Vec3::splat(distance);
+        local.cmpge(self.min - pad).all() && local.cmple(self.max + pad).all()
+    }
+}
+
 fn chart_xz(pose: &Transform, world: Vec3) -> [f64; 2] {
     let local = pose.compute_affine().inverse().transform_point3(world);
     [local.x as f64, local.z as f64]
@@ -208,12 +232,24 @@ fn finish_builds(mut commands: Commands, mut pending: Query<(Entity, &mut Pendin
     let ready = pending.iter_mut().filter_map(|(entity, mut build, field)| check_ready(&mut build.0).map(|built| (entity, built, field)));
     for (entity, built, field) in ready.take(COLLIDER_BUILDS_PER_FRAME) {
         let transform = built.pose * Transform::from_xyz(built.centre[0] as f32, 0.0, built.centre[1] as f32);
+        let reach = ColliderReach::of(&built.collider, &transform);
         let collider_entity = match field {
             Some(f) => {
-                commands.entity(f.collider_entity).insert((built.collider, transform));
+                let mut existing = commands.entity(f.collider_entity);
+                existing.insert((built.collider, transform));
+                match reach {
+                    Some(reach) => existing.insert(reach),
+                    None => existing.remove::<ColliderReach>(),
+                };
                 f.collider_entity
             }
-            None => commands.spawn((RigidBody::Static, built.collider, transform, GroundFieldOf(entity))).id(),
+            None => {
+                let mut spawned = commands.spawn((RigidBody::Static, built.collider, transform, GroundFieldOf(entity)));
+                if let Some(reach) = reach {
+                    spawned.insert(reach);
+                }
+                spawned.id()
+            }
         };
         commands.entity(entity).remove::<PendingBuild>().insert(GroundField { centre: built.centre, pose: built.pose, collider_entity });
     }

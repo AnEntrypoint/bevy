@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<body style="margin:0;background:#000">
+<canvas id="c" width="958" height="430"></canvas>
+<div id="app-status"></div>
+<script type="module">
+import init from './wgpu_floor.js';
+const query = new URLSearchParams(location.search);
+const garbage = Number(query.get('garbage') || 0);
+const retainFrames = Number(query.get('retain') || 0);
+const retained = [];
+let frame = 0;
+const churn = () => {
+  frame++;
+  for (let k = 0; k < garbage; k++) window.__garbage = Array.from({ length: 32 }, (_, i) => ({ i }));
+  if (retainFrames > 0) {
+    retained.push(Array.from({ length: 2000 }, (_, i) => ({ i, frame })));
+    if (retained.length > retainFrames) retained.shift();
+  }
+  requestAnimationFrame(churn);
+};
+requestAnimationFrame(churn);
+const canvas = document.getElementById('c');
+const status = document.getElementById('app-status');
+if (query.get('winit') === '1') {
+  for (const type of ['pointerdown', 'pointerup', 'pointermove', 'pointercancel', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'wheel', 'keydown', 'keyup', 'focus', 'blur', 'touchstart', 'touchend', 'contextmenu']) canvas.addEventListener(type, () => {});
+  for (const type of ['resize', 'pagehide', 'pageshow', 'visibilitychange']) window.addEventListener(type, () => {});
+  new ResizeObserver(() => {}).observe(canvas);
+  new IntersectionObserver(() => {}).observe(canvas);
+  matchMedia('(resolution: ' + devicePixelRatio + 'dppx)').addEventListener('change', () => {});
+}
+if (query.get('mutations') === '1') new MutationObserver(() => {}).observe(status, { attributes: true });
+const attrs = Number(query.get('attrs') || 0);
+if (attrs > 0) {
+  let tick = 0;
+  const write = () => {
+    tick++;
+    if (tick % 60 === 0) for (let k = 0; k < attrs; k++) status.setAttribute('data-a' + k, JSON.stringify({ tick, k, values: Array.from({ length: 200 }, (_, i) => i * tick) }));
+    requestAnimationFrame(write);
+  };
+  requestAnimationFrame(write);
+}
+if (query.get('gcobserver') === '1') {
+  window.__gcEntries = 0;
+  for (const type of ['gc', 'longtask']) {
+    try { new PerformanceObserver((list) => { window.__gcEntries += list.getEntries().length; }).observe({ type, buffered: true }); } catch (error) { window.__gcObserverError = String(error); }
+  }
+}
+const wasm = await init();
+window.__wasmMemory = wasm.memory;
+document.getElementById('app-status').dataset.appReady = 'true';
+</script>
+</body>
+</html>

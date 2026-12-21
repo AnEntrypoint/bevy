@@ -18,7 +18,7 @@ use bevy_ecs::{
     component::Component,
     entity::Entity,
     error::BevyError,
-    query::{Has, With},
+    query::Has,
     resource::Resource,
     schedule::{IntoScheduleConfigs, ScheduleConfigs, ScheduleLabel},
     system::{BoxedSystem, Commands, Local, Query, Res, ResMut},

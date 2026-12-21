@@ -171,6 +171,16 @@ struct Streamer {
     visible: Vec<NodeKey>,
     first_view_done: bool,
     rehome_due: bool,
+    retirement: Retirement,
+}
+
+#[derive(Default)]
+struct Retirement {
+    generation: Option<u64>,
+    full_due: bool,
+    unready: KeySet,
+    extras: KeySet,
+    changed: Vec<NodeKey>,
 }
 
 impl Streamer {
@@ -397,7 +407,11 @@ fn finish_tasks(
     }
     stats.spawned_this_frame = finished.len();
     stats.max_spawned_in_frame = stats.max_spawned_in_frame.max(finished.len());
-    streamer.bookkeeping_due |= !finished.is_empty() || uploaded.take_news();
+    streamer.bookkeeping_due |= !finished.is_empty();
+    if uploaded.take_news() {
+        streamer.bookkeeping_due = true;
+        streamer.retirement.full_due = true;
+    }
     let atlas_on = atlas_enabled.as_deref().is_some_and(|flag| flag.0);
     for (key, patch) in finished {
         let local = origin.to_local(patch.origin + source.centre);
@@ -423,6 +437,7 @@ fn finish_tasks(
             }
             None => (None, None),
         };
+        streamer.retirement.changed.push(key);
         if let Some(old) = streamer.live.insert(key, LivePatch { drawn, row, min_elevation, max_elevation }) {
             if let Some((entity, mesh)) = old.drawn {
                 uploaded.forget(mesh);
@@ -442,10 +457,39 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     let streamer = &mut *streamer;
     let live = &streamer.live.patches;
     let ready = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
-    let mut unready = KeySet::with_capacity_and_hasher(selected.keys.len(), Default::default());
-    unready.extend(selected.keys.iter().filter(|leaf| !ready(leaf)).copied());
+    let retirement = &mut streamer.retirement;
+    if retirement.full_due || retirement.generation != Some(selected.generation) {
+        retirement.unready = KeySet::with_capacity_and_hasher(selected.keys.len(), Default::default());
+        retirement.unready.extend(selected.keys.iter().filter(|leaf| !ready(leaf)).copied());
+        retirement.extras = live.keys().filter(|key| !selected.keys.contains(*key)).copied().collect();
+        retirement.generation = Some(selected.generation);
+        retirement.full_due = false;
+        retirement.changed.clear();
+    } else {
+        for key in retirement.changed.drain(..) {
+            if selected.keys.contains(&key) {
+                if ready(&key) {
+                    retirement.unready.remove(&key);
+                } else {
+                    retirement.unready.insert(key);
+                }
+            } else if live.contains_key(&key) {
+                retirement.extras.insert(key);
+            } else {
+                retirement.extras.remove(&key);
+            }
+        }
+    }
+    #[cfg(test)]
+    {
+        let unready: KeySet = selected.keys.iter().filter(|leaf| !ready(leaf)).copied().collect();
+        let extras: KeySet = live.keys().filter(|key| !selected.keys.contains(*key)).copied().collect();
+        assert_eq!(retirement.unready, unready, "the kept unready set drifted from the selection");
+        assert_eq!(retirement.extras, extras, "the kept set of unselected live patches drifted");
+    }
+    let unready = &retirement.unready;
     let mut covering = KeySet::default();
-    for leaf in &unready {
+    for leaf in unready {
         let mut key = parent(*leaf);
         while let Some(ancestor) = key {
             if live.contains_key(&ancestor) && (!covering.insert(ancestor) || ready(&ancestor)) {
@@ -468,8 +512,9 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
         }
         false
     };
-    let replaced: Vec<NodeKey> = live.keys().filter(|key| !selected.keys.contains(key) && !shields(key)).copied().collect();
+    let replaced: Vec<NodeKey> = retirement.extras.iter().filter(|key| !shields(key)).copied().collect();
     for key in replaced {
+        streamer.retirement.extras.remove(&key);
         if let Some(patch) = streamer.live.remove(&key) {
             if let Some(atlas) = atlas.as_mut() {
                 streamer.rehome_due |= atlas.layers.release(key).is_some();
@@ -512,6 +557,8 @@ fn rehome_mesh_patches(mut commands: Commands, source: Res<Source>, origin: Res<
         let row = *row;
         instances.insert(key, origin.to_local(row.origin + source.centre).to_array(), layer);
         atlas.stage_row(layer, row.row);
+        streamer.retirement.full_due = true;
+        streamer.bookkeeping_due = true;
         if let Some((entity, mesh)) = patch.drawn.take() {
             uploaded.forget(mesh);
             commands.entity(entity).despawn();

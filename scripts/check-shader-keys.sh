@@ -8,13 +8,21 @@ node -e '
 const fs = require("fs");
 const out = process.argv[1];
 const missing = new Set();
+const recompiled = new Set();
+const evictions = new Set();
 let scans = 0;
 for (const name of fs.readdirSync(out).filter((f) => f.endsWith(".json"))) {
   const scan = JSON.parse(fs.readFileSync(out + "/" + name, "utf8"));
   scans++;
   for (const key of scan.unlistedShaderKeys || []) missing.add(key);
+  for (const event of scan.shaderCacheEvents || []) {
+    if (event.includes("\trecompiled\t")) recompiled.add(name + " " + event);
+    if (event.includes("\tset again\t") || event.includes("\tremoved\t")) evictions.add(name + " " + event);
+  }
 }
 if (!scans) { console.log("SHADER-KEYS FAIL no scan results in " + out); process.exit(1); }
+for (const event of evictions) console.log("SHADER-CACHE EVICTION " + event);
+if (recompiled.size) { console.log("SHADER-KEYS FAIL " + recompiled.size + " shader sources were compiled twice:"); for (const event of recompiled) console.log(event); process.exit(1); }
 if (missing.size) { console.log("SHADER-KEYS FAIL " + missing.size + " compiled shader keys are missing from src/planet_shader_keys.txt:"); for (const key of missing) console.log(key); process.exit(1); }
 console.log("SHADER-KEYS PASS " + scans + " scans compiled only listed shader keys");
 ' "$out"

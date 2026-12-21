@@ -378,9 +378,7 @@ fn planet_steps(pose: Option<Pose>) -> Vec<BuildStep> {
         Box::new(|app: &mut App| {
             app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforePhysics"));
             app.add_plugins(
-                avian3d::prelude::PhysicsPlugins::default()
-                    .build()
-                    .disable::<avian3d::dynamics::rigid_body::body_size_metrics::BodySizeMetricsPlugin<avian3d::prelude::Collider>>()
+                crate::planet_lod::physics_gate::planet_physics_plugins()
                     .add_after::<avian3d::prelude::BvhBroadPhasePlugin>(crate::planet_lod::yield_slice::BuildMark("afterBvh"))
                     .add_after::<avian3d::prelude::ColliderBackendPlugin<avian3d::prelude::Collider>>(crate::planet_lod::yield_slice::BuildMark("afterColliderBackend")),
             );
@@ -416,6 +414,10 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     }
     if query_value("layerpieces").as_deref() == Some("0") {
         app.world_mut().remove_resource::<crate::planet_material::terrain::PieceUploads>();
+    }
+    app.add_plugins(crate::planet_lod::physics_gate::PhysicsGatePlugin);
+    if query_value("physicsgate").as_deref() == Some("0") {
+        app.world_mut().resource_mut::<crate::planet_lod::physics_gate::PhysicsGate>().enabled = false;
     }
     if query_value("directout").as_deref() == Some("0") {
         bevy::core_pipeline::fullscreen_material::WRITE_OUTPUT_DIRECTLY.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -671,9 +673,10 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
     let budget_scale = world.get_resource::<crate::planet_veg::stream::StreamBudget>().map_or(1, |budget| budget.scale);
     let origin = world.get_resource::<crate::planet_lod::origin::FloatingOrigin>().map_or([0.0; 3], |origin| origin.position.to_array());
     let tick_hz = 1.0 / world.resource::<Time<Fixed>>().timestep().as_secs_f64();
+    let physics = world.get_resource::<crate::planet_lod::physics_gate::PhysicsGate>().copied().unwrap_or_default();
     let gpu = bevy::render::renderer::gpu_memory::snapshot();
     format!(
-        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
+        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
         lod.live_patches,
         lod.vertices,
         lod.triangles,
@@ -698,6 +701,8 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
         gpu[2],
         gpu[3],
         origin,
+        physics.stepped,
+        physics.skipped,
         tick_hz,
         budget_scale,
         reasons,

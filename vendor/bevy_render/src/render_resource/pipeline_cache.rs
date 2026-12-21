@@ -107,11 +107,63 @@ impl LayoutCache {
     }
 }
 
+static SHADER_CACHE_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static MODULE_SOURCES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static CACHE_CLOCK: std::sync::OnceLock<bevy_platform::time::Instant> = std::sync::OnceLock::new();
+const SHADER_CACHE_EVENT_LIMIT: usize = 256;
+
+fn note_shader_cache_event(event: impl FnOnce(u128) -> String) {
+    let elapsed = CACHE_CLOCK.get_or_init(bevy_platform::time::Instant::now).elapsed().as_millis();
+    let mut events = SHADER_CACHE_EVENTS.lock().unwrap_or_else(PoisonError::into_inner);
+    if events.len() < SHADER_CACHE_EVENT_LIMIT {
+        events.push(event(elapsed));
+    }
+}
+
+fn first_entry_point(source: &str) -> &str {
+    ["@fragment", "@vertex", "@compute"]
+        .iter()
+        .filter_map(|stage| source.find(stage))
+        .min()
+        .and_then(|at| source[at..].find("fn ").map(|name| at + name + 3))
+        .map_or("?", |name| source[name..].split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or("?"))
+}
+
+fn source_hash(source: &str) -> u64 {
+    use core::hash::BuildHasher;
+    bevy_platform::hash::FixedHasher.hash_one(source)
+}
+
+fn note_module_source(source: &str, hash: u64) {
+    let mut seen = MODULE_SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
+    match seen.binary_search(&hash) {
+        Ok(_) => note_shader_cache_event(|ms| format!("{ms}\trecompiled\t{}\t{hash:016x}\t{} bytes", first_entry_point(source), source.len())),
+        Err(at) => seen.insert(at, hash),
+    }
+}
+
+std::thread_local! {
+    static COMPILED_MODULES: core::cell::RefCell<HashMap<u64, ShaderModule>> = core::cell::RefCell::new(HashMap::default());
+}
+
 fn load_module(
     render_device: &RenderDevice,
     shader_source: ShaderCacheSource,
     validate_shader: &ValidateShader,
 ) -> Result<WgpuShaderModule, ShaderCacheError> {
+    let hash = match &shader_source {
+        ShaderCacheSource::Wgsl(source) => Some((source_hash(source), first_entry_point(source).to_owned(), source.len())),
+        _ => None,
+    };
+    if let Some((hash, entry, bytes)) = &hash {
+        if let Some(module) = COMPILED_MODULES.with_borrow(|modules| modules.get(hash).cloned()) {
+            note_shader_cache_event(|ms| format!("{ms}\treused\t{entry}\t{hash:016x}\t{bytes} bytes"));
+            return Ok(WgpuShaderModule::new(module));
+        }
+    }
+    if let (ShaderCacheSource::Wgsl(source), Some((hash, ..))) = (&shader_source, &hash) {
+        note_module_source(source, *hash);
+    }
     let shader_source = match shader_source {
         #[cfg(feature = "shader_format_spirv")]
         ShaderCacheSource::SpirV(data) => wgpu::util::make_spirv(data),
@@ -147,6 +199,9 @@ fn load_module(
         return Err(ShaderCacheError::CreateShaderModule(description));
     }
 
+    if let Some((hash, ..)) = hash {
+        COMPILED_MODULES.with_borrow_mut(|modules| modules.insert(hash, (*shader_module).clone()));
+    }
     Ok(shader_module)
 }
 
@@ -299,6 +354,7 @@ pub struct PipelineCache {
     compiled_keys: Mutex<bevy_platform::collections::HashSet<(AssetId<Shader>, Vec<ShaderDefVal>)>>,
     prewarm: Arc<Mutex<Prewarm>>,
     listed: bevy_platform::collections::HashSet<ShaderKey>,
+    shader_fingerprints: HashMap<AssetId<Shader>, u64>,
 }
 
 impl PipelineCache {
@@ -354,6 +410,7 @@ impl PipelineCache {
             compiled_keys: default(),
             prewarm: default(),
             listed: default(),
+            shader_fingerprints: default(),
         }
     }
 
@@ -539,9 +596,23 @@ impl PipelineCache {
             .get(&self.device, bind_group_layout_descriptor)
     }
 
+    pub fn shader_cache_events() -> Vec<String> {
+        SHADER_CACHE_EVENTS.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     pub fn set_shader(&mut self, id: AssetId<Shader>, shader: Shader) {
-        self.shader_paths.insert(id, shader.path.clone());
-        let pipelines_to_queue: Vec<CachedPipelineId> = self.shader_cache.lock().unwrap().set_shader(id, shader).into_iter().filter(|pipeline| *pipeline != PREWARM_PIPELINE).collect();
+        let path = shader.path.clone();
+        let fingerprint = source_hash(&format!("{:?}{:?}{:?}{:?}", shader.source, shader.import_path, shader.imports, shader.shader_defs));
+        if self.shader_fingerprints.insert(id, fingerprint) == Some(fingerprint) {
+            note_shader_cache_event(|ms| format!("{ms}\tset unchanged\t{path}\t0 pipelines"));
+            return;
+        }
+        let known = self.shader_paths.insert(id, path.clone()).is_some();
+        let cleared = self.shader_cache.lock().unwrap().set_shader(id, shader);
+        if known {
+            note_shader_cache_event(|ms| format!("{ms}\tset again\t{path}\t{} pipelines", cleared.len()));
+        }
+        let pipelines_to_queue: Vec<CachedPipelineId> = cleared.into_iter().filter(|pipeline| *pipeline != PREWARM_PIPELINE).collect();
         for cached_pipeline in pipelines_to_queue {
             self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
             self.enqueue(cached_pipeline);
@@ -549,8 +620,11 @@ impl PipelineCache {
     }
 
     pub fn remove_shader(&mut self, shader: AssetId<Shader>) {
-        self.shader_paths.remove(&shader);
-        let pipelines_to_queue: Vec<CachedPipelineId> = self.shader_cache.lock().unwrap().remove(shader).into_iter().filter(|pipeline| *pipeline != PREWARM_PIPELINE).collect();
+        self.shader_fingerprints.remove(&shader);
+        let path = self.shader_paths.remove(&shader);
+        let cleared = self.shader_cache.lock().unwrap().remove(shader);
+        note_shader_cache_event(|ms| format!("{ms}\tremoved\t{}\t{} pipelines", path.as_deref().unwrap_or("?"), cleared.len()));
+        let pipelines_to_queue: Vec<CachedPipelineId> = cleared.into_iter().filter(|pipeline| *pipeline != PREWARM_PIPELINE).collect();
         for cached_pipeline in pipelines_to_queue {
             self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
             self.enqueue(cached_pipeline);
@@ -1204,6 +1278,32 @@ mod preparation_tests {
 
     fn queued(cache: &PipelineCache, id: CachedComputePipelineId) -> bool {
         matches!(cache.get_compute_pipeline_state(id), CachedPipelineState::Queued)
+    }
+
+    #[test]
+    fn an_identical_shader_set_again_keeps_its_pipelines_and_a_changed_one_requeues_them() {
+        let mut cache = cache_with_broken_shader();
+        let id = compute(&cache);
+        cache.process_queue_under(IN_PLACE);
+        assert!(failed(&cache, id));
+        cache.set_shader(SHADER.id(), Shader::from_wgsl("this is not a shader", "preparation_test.wgsl"));
+        assert!(failed(&cache, id), "an identical shader cleared the cache and requeued its pipeline");
+        cache.set_shader(SHADER.id(), Shader::from_wgsl("this is still not a shader", "preparation_test.wgsl"));
+        assert!(queued(&cache, id), "a changed shader must requeue its pipeline");
+    }
+
+    #[test]
+    fn a_source_compiled_once_is_reused_instead_of_created_again() {
+        let (device, _) = create_dummy_device();
+        let source = String::from("@compute @workgroup_size(1) fn reused_once_main() {}");
+        let hash = source_hash(&source);
+        assert!(load_module(&device, ShaderCacheSource::Wgsl(source.clone()), &ValidateShader::Disabled).is_ok());
+        assert!(COMPILED_MODULES.with_borrow(|modules| modules.contains_key(&hash)));
+        assert!(load_module(&device, ShaderCacheSource::Wgsl(source), &ValidateShader::Disabled).is_ok());
+        let events = PipelineCache::shader_cache_events();
+        let mark = format!("{hash:016x}");
+        assert!(events.iter().any(|event| event.contains("\treused\t") && event.contains(&mark)), "{events:?}");
+        assert!(!events.iter().any(|event| event.contains("\trecompiled\t") && event.contains(&mark)), "{events:?}");
     }
 
     #[test]
