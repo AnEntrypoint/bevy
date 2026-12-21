@@ -68,10 +68,12 @@ run_gpu() {
     if [ -n "$extra" ]; then
       case "$url" in *\?*) url="$url$extra" ;; *) url="$url?${extra#&}" ;; esac
     fi
-    local sid line
+    local sid line raw
     sid=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 60 "$pw" session 2>&1 | grep -o "Session [0-9]*" | grep -o "[0-9]*")
-    line=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 300 playwriter -s "$sid" --timeout 280000 -e "const probeEnv = $(URL="$url" SHOT="${PRESENT_FLOOR_SHOT:+$PRESENT_FLOOR_SHOT-$gpu.png}" HOLD="${PRESENT_FLOOR_HOLD_MS:-}" SETTLE="${PRESENT_FLOOR_SETTLE_MS:-}" CATEGORIES="${PRESENT_FLOOR_CATEGORIES:-}" node -e 'console.log(JSON.stringify({ URL: process.env.URL, SHOT: process.env.SHOT || undefined, HOLD_MS: process.env.HOLD || undefined, SETTLE_MS: process.env.SETTLE || undefined, CATEGORIES: process.env.CATEGORIES || undefined }))');
-$(cat "${PRESENT_FLOOR_PROBE:-scripts/lib/present-floor-probe.js}")" 2>&1 | grep -o 'RESULT {.*' | head -1 | cut -c8-)
+    raw=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 300 playwriter -s "$sid" --timeout 280000 -e "const probeEnv = $(URL="$url" SHOT="${PRESENT_FLOOR_SHOT:+$PRESENT_FLOOR_SHOT-$gpu.png}" HOLD="${PRESENT_FLOOR_HOLD_MS:-}" SETTLE="${PRESENT_FLOOR_SETTLE_MS:-}" CATEGORIES="${PRESENT_FLOOR_CATEGORIES:-}" node -e 'console.log(JSON.stringify({ URL: process.env.URL, SHOT: process.env.SHOT || undefined, HOLD_MS: process.env.HOLD || undefined, SETTLE_MS: process.env.SETTLE || undefined, CATEGORIES: process.env.CATEGORIES || undefined }))');
+$(cat "${PRESENT_FLOOR_PROBE:-scripts/lib/present-floor-probe.js}")" 2>&1)
+    line=$(printf '%s\n' "$raw" | grep -o 'RESULT {.*' | head -1 | cut -c8-)
+    [ -z "$line" ] && line="NO-RESULT $(printf '%s' "$raw" | tr '\n' ' ' | tail -c 600)"
     echo "PRESENT-FLOOR $gpu $entry $line" >> "$out/summary.txt"
   done
 }

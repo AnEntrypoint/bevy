@@ -19,6 +19,7 @@ pub fn upscaling(
         &ViewTarget,
         &ViewUpscalingPipeline,
         Option<&ExtractedCamera>,
+        Has<super::OutputWrittenByPostProcess>,
     )>,
     pipeline_cache: Res<PipelineCache>,
     blit_pipeline: Res<BlitPipeline>,
@@ -26,7 +27,10 @@ pub fn upscaling(
     mut cache: Local<UpscalingBindGroupCache>,
     mut ctx: RenderContext,
 ) {
-    let (target, upscaling_target, camera) = view.into_inner();
+    let (target, upscaling_target, camera, written) = view.into_inner();
+    if written {
+        return;
+    }
 
     let clear_color = if let Some(camera) = camera {
         match camera.output_mode {

@@ -13,6 +13,9 @@ mod node;
 
 pub use node::upscaling;
 
+#[derive(Component)]
+pub struct OutputWrittenByPostProcess;
+
 pub struct UpscalingPlugin;
 
 impl Plugin for UpscalingPlugin {

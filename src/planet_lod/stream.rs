@@ -81,6 +81,7 @@ pub struct PlanetLodStats {
     pub max_elevation: f32,
     pub selections: usize,
     pub bookkeeping_passes: usize,
+    pub stage: u8,
 }
 
 #[derive(Resource)]
@@ -166,6 +167,7 @@ struct Streamer {
     bookkeeping_due: bool,
     stage: usize,
     stage_frames: u32,
+    stage_anchor: Option<DVec3>,
     visible: Vec<NodeKey>,
     first_view_done: bool,
     rehome_due: bool,
@@ -212,14 +214,34 @@ fn patch_mesh(patch: PatchMesh) -> Mesh {
         .with_inserted_indices(Indices::U32(patch.indices))
 }
 
+struct Priority {
+    radius: f64,
+    camera: DVec3,
+    forward: DVec3,
+    relief: f64,
+    horizon: f64,
+}
+
+impl Priority {
+    fn new(radius: f64, camera: DVec3, forward: DVec3) -> Self {
+        let relief = relief_bound_m(radius);
+        let horizon = horizon_m(radius, camera.length() - radius) + horizon_m(radius, relief);
+        Self { radius, camera, forward, relief, horizon }
+    }
+
+    fn class_and_distance_squared(&self, key: NodeKey) -> (u8, f64) {
+        let reach = key.size_m(self.radius) * 0.75 + self.relief;
+        let offset = key.centre_dir() * self.radius - self.camera;
+        let ahead = offset.dot(self.forward) > -reach;
+        let distance_squared = offset.length_squared();
+        let within = distance_squared.sqrt() <= self.horizon + reach;
+        (u8::from(!(ahead && within)), distance_squared)
+    }
+}
+
+#[cfg(test)]
 fn priority_class(key: NodeKey, radius: f64, camera: DVec3, forward: DVec3) -> u8 {
-    let relief = relief_bound_m(radius);
-    let reach = key.size_m(radius) * 0.75 + relief;
-    let offset = key.centre_dir() * radius - camera;
-    let horizon = horizon_m(radius, camera.length() - radius) + horizon_m(radius, relief);
-    let ahead = offset.dot(forward) > -reach;
-    let within = offset.length() <= horizon + reach;
-    u8::from(!(ahead && within))
+    Priority::new(radius, camera, forward).class_and_distance_squared(key).0
 }
 
 fn staged_leaves(leaves: &[NodeKey], coarsening: u8) -> Vec<NodeKey> {
@@ -252,7 +274,8 @@ fn plan_leaves(
     if streamer.camera == Some(position) {
         return;
     }
-    let moved = streamer.camera.is_some_and(|previous| previous.distance(position) > STAGE_MOVE_LIMIT_M);
+    let anchor = *streamer.stage_anchor.get_or_insert(position);
+    let moved = anchor.distance(position) > STAGE_MOVE_LIMIT_M;
     if moved || stages.is_some_and(|stages| !stages.0) {
         streamer.advance_stage(FINAL_STAGE);
         streamer.end_first_view();
@@ -271,14 +294,19 @@ fn plan_leaves(
     stats.bookkeeping_passes += 1;
     let streamer = &mut *streamer;
     streamer.pending.retain(|(key, _)| keys.contains(key));
-    let forward = transform.forward().as_vec3().as_dvec3();
-    let radius = source.config.radius;
-    streamer.visible = keys.iter().filter(|key| priority_class(**key, radius, position, forward) == 0).copied().collect();
-    let mut missing: Vec<(u8, f64, NodeKey)> = keys
-        .iter()
-        .filter(|key| !streamer.live.patches.contains_key(key) && !streamer.is_pending(key))
-        .map(|key| (priority_class(*key, radius, position, forward), (key.centre_dir() * radius - position).length_squared(), *key))
-        .collect();
+    let priority = Priority::new(source.config.radius, position, transform.forward().as_vec3().as_dvec3());
+    let mut visible = Vec::new();
+    let mut missing: Vec<(u8, f64, NodeKey)> = Vec::new();
+    for key in &keys {
+        let (class, distance_squared) = priority.class_and_distance_squared(*key);
+        if class == 0 {
+            visible.push(*key);
+        }
+        if !streamer.live.patches.contains_key(key) && !streamer.is_pending(key) {
+            missing.push((class, distance_squared, *key));
+        }
+    }
+    streamer.visible = visible;
     missing.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
     streamer.nearest_last = missing.into_iter().map(|(_, _, key)| key).collect();
     streamer.bookkeeping_due = true;
@@ -414,7 +442,8 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     let streamer = &mut *streamer;
     let live = &streamer.live.patches;
     let ready = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
-    let unready: KeySet = selected.keys.iter().filter(|leaf| !ready(leaf)).copied().collect();
+    let mut unready = KeySet::with_capacity_and_hasher(selected.keys.len(), Default::default());
+    unready.extend(selected.keys.iter().filter(|leaf| !ready(leaf)).copied());
     let mut covering = KeySet::default();
     for leaf in &unready {
         let mut key = parent(*leaf);
@@ -504,6 +533,7 @@ fn publish_stats(mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStat
         }
     }
     stats.tasks_in_flight = streamer.pending.len();
+    stats.stage = streamer.stage as u8;
     if !std::mem::take(&mut streamer.bookkeeping_due) {
         return;
     }
@@ -616,12 +646,36 @@ mod tests {
         let mut app = app_at(radius, 13, surface_direction() * (radius + altitude));
         app.update();
         assert!(app.world().resource::<SelectedLeaves>().staged);
-        move_camera_on_surface(&mut app, radius, altitude);
+        move_camera_on_surface(&mut app, radius, altitude, MOVE_M);
         app.update();
         let expected = expected_leaves(&mut app);
         let selected = app.world().resource::<SelectedLeaves>();
         assert!(!selected.staged);
         assert_eq!(selected.keys, expected);
+    }
+
+    #[test]
+    fn a_camera_that_drifts_slowly_leaves_the_coarse_stages_once_it_has_moved_the_limit() {
+        let radius = 63_600.0;
+        let altitude = 60.0;
+        let step_m = 1.5;
+        let mut app = app_at(radius, 13, surface_direction() * (radius + altitude));
+        app.update();
+        let start = camera_world(&mut app);
+        while camera_world(&mut app).distance(start) + step_m <= STAGE_MOVE_LIMIT_M {
+            move_camera_on_surface(&mut app, radius, altitude, step_m);
+            app.update();
+        }
+        assert!(app.world().resource::<SelectedLeaves>().staged, "every move was under the limit, so only patch readiness could have ended the staging this early");
+        while camera_world(&mut app).distance(start) <= STAGE_MOVE_LIMIT_M {
+            move_camera_on_surface(&mut app, radius, altitude, step_m);
+        }
+        app.update();
+        let expected = expected_leaves(&mut app);
+        let selected = app.world().resource::<SelectedLeaves>();
+        assert!(!selected.staged);
+        assert_eq!(selected.keys, expected);
+        assert_eq!(app.world().resource::<PlanetLodStats>().stage as usize, FINAL_STAGE);
     }
 
     fn insert_terrain_handle(mut commands: Commands, mut materials: ResMut<Assets<TerrainMaterial>>, mut images: ResMut<Assets<Image>>) {
@@ -688,11 +742,16 @@ mod tests {
         panic!("the patch set never settled");
     }
 
-    fn move_camera_on_surface(app: &mut App, radius: f64, altitude: f64) {
+    fn camera_world(app: &mut App) -> DVec3 {
+        let origin = *app.world().resource::<FloatingOrigin>();
+        origin.to_world(camera_local(app))
+    }
+
+    fn move_camera_on_surface(app: &mut App, radius: f64, altitude: f64, metres: f64) {
         let origin = *app.world().resource::<FloatingOrigin>();
         let here = origin.to_world(camera_local(app));
         let tangent = here.cross(DVec3::Y).normalize();
-        let moved = (here + tangent * MOVE_M).normalize() * (radius + altitude);
+        let moved = (here + tangent * metres).normalize() * (radius + altitude);
         let mut camera = app.world_mut().query_filtered::<&mut Transform, With<Camera3d>>();
         camera.single_mut(app.world_mut()).unwrap().translation = origin.to_local(moved);
     }
@@ -734,7 +793,7 @@ mod tests {
             assert_eq!(builds_on_main_thread(), 0, "{name}");
 
             let origin_before = app.world().resource::<FloatingOrigin>().position;
-            move_camera_on_surface(&mut app, radius, altitude);
+            move_camera_on_surface(&mut app, radius, altitude, MOVE_M);
             settle(&mut app, &first);
             let second = expected_leaves(&mut app);
             if altitude <= GROUND_ALTITUDE_M {
@@ -875,7 +934,7 @@ mod tests {
         run_frames(&mut app, FRAMES_PER_MOVE);
         assert_eq!(counts(&app).0, 2, "a nudge is one more selection");
         assert_eq!(generation(&app), 1, "an unchanged set keeps its generation");
-        move_camera_on_surface(&mut app, radius, altitude);
+        move_camera_on_surface(&mut app, radius, altitude, MOVE_M);
         run_frames(&mut app, FRAMES_PER_MOVE);
         let second = expected_leaves(&mut app);
         assert_ne!(first, second);
@@ -967,7 +1026,7 @@ mod tests {
         settle(&mut app, &KeySet::default());
         app.world().resource::<UploadedMeshes>().pretend_every_watched_mesh_uploaded();
         let first = expected_leaves(&mut app);
-        move_camera_on_surface(&mut app, radius, altitude);
+        move_camera_on_surface(&mut app, radius, altitude, MOVE_M);
         let second = expected_leaves(&mut app);
         assert_ne!(first, second);
         for _ in 0..SETTLE_FRAME_LIMIT {

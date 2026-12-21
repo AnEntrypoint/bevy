@@ -417,6 +417,9 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     if query_value("layerpieces").as_deref() == Some("0") {
         app.world_mut().remove_resource::<crate::planet_material::terrain::PieceUploads>();
     }
+    if query_value("directout").as_deref() == Some("0") {
+        bevy::core_pipeline::fullscreen_material::WRITE_OUTPUT_DIRECTLY.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
     if query_value("passmerge").as_deref() == Some("0") {
         crate::planet_veg::gpu::draw::MERGE_INTO_OPAQUE_PASS.store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -670,7 +673,7 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
     let tick_hz = 1.0 / world.resource::<Time<Fixed>>().timestep().as_secs_f64();
     let gpu = bevy::render::renderer::gpu_memory::snapshot();
     format!(
-        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
+        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
         lod.live_patches,
         lod.vertices,
         lod.triangles,
@@ -680,6 +683,7 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
         lod.max_spawned_in_frame,
         lod.highest_level,
         lod.bookkeeping_passes,
+        lod.stage,
         veg.resident_chunks,
         veg.queued_chunks,
         veg.refused_chunks,

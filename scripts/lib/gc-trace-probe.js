@@ -42,7 +42,7 @@ const cdp = await page.context().newCDPSession(page);
 const events = [];
 cdp.on('Tracing.dataCollected', (message) => { for (const event of message.value) events.push(event); });
 const complete = new Promise((resolve) => cdp.on('Tracing.tracingComplete', resolve));
-await cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { recordMode: 'recordContinuously', includedCategories: ['v8', 'devtools.timeline', 'disabled-by-default-v8.gc', 'blink_gc', 'disabled-by-default-blink_gc', 'blink', 'toplevel', 'v8.wasm', 'disabled-by-default-v8.wasm.detailed', 'disabled-by-default-cppgc'] } });
+await cdp.send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { recordMode: 'recordContinuously', includedCategories: variant === 'gconly' ? ['v8', 'disabled-by-default-v8.gc'] : ['v8', 'devtools.timeline', 'disabled-by-default-v8.gc', 'blink_gc', 'disabled-by-default-blink_gc', 'blink', 'toplevel', 'v8.wasm', 'disabled-by-default-v8.wasm.detailed', 'disabled-by-default-cppgc'] } });
 await new Promise((r) => setTimeout(r, Number(probeEnv.HOLD_MS || 20000)));
 await cdp.send('Tracing.end');
 await complete;

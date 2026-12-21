@@ -91,6 +91,10 @@ impl FullscreenMaterial for ToneMap {
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Handle(TONEMAP_SHADER)
     }
+
+    fn writes_output() -> bool {
+        true
+    }
 }
 
 pub fn reference_view(quality: Quality) -> impl Bundle {

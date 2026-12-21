@@ -7,14 +7,18 @@
 use core::any::type_name;
 use core::marker::PhantomData;
 
-use crate::{schedule::Core3d, tonemapping::tonemapping, Core3dSystems, FullscreenShader};
+use crate::{
+    schedule::Core3d, tonemapping::tonemapping, upscaling::OutputWrittenByPostProcess,
+    Core3dSystems, FullscreenShader,
+};
+use bevy_camera::{CameraOutputMode, ClearColor, ClearColorConfig, CompositingSpace};
 use bevy_app::{App, Plugin};
 use bevy_asset::AssetServer;
 use bevy_ecs::{
     component::Component,
     entity::Entity,
     error::BevyError,
-    query::With,
+    query::{Has, With},
     resource::Resource,
     schedule::{IntoScheduleConfigs, ScheduleConfigs, ScheduleLabel},
     system::{BoxedSystem, Commands, Local, Query, Res, ResMut},
@@ -38,7 +42,8 @@ use bevy_render::{
     },
     renderer::{RenderContext, RenderDevice, ViewQuery},
     view::{
-        ExtractedView, PostProcessBindGroupCache, PostProcessBindGroupCacheBuilder, ViewTarget,
+        ExtractedView, PostProcessBindGroupCache, PostProcessBindGroupCacheBuilder,
+        ResolvedCompositingSpace, ViewTarget,
     },
     Render, RenderApp, RenderStartup, RenderSystems,
 };
@@ -97,6 +102,39 @@ pub trait FullscreenMaterial:
         system
             .in_set(Core3dSystems::PostProcess)
             .before(tonemapping)
+    }
+
+    fn writes_output() -> bool {
+        false
+    }
+}
+
+pub static WRITE_OUTPUT_DIRECTLY: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(true);
+
+fn direct_output_format(
+    target: &ViewTarget,
+    camera: &ExtractedCamera,
+    space: Option<&ResolvedCompositingSpace>,
+) -> Option<TextureFormat> {
+    let writes_alone = matches!(
+        camera.output_mode,
+        CameraOutputMode::Write {
+            blend_state: None,
+            ..
+        }
+    ) && camera.sorted_camera_index_for_target == 0
+        && camera.viewport.is_none()
+        && camera.physical_viewport_size == camera.physical_target_size;
+    let linear = matches!(
+        ResolvedCompositingSpace::space(space),
+        None | Some(CompositingSpace::Linear)
+    );
+    let enabled = WRITE_OUTPUT_DIRECTLY.load(core::sync::atomic::Ordering::Relaxed);
+    if writes_alone && linear && enabled {
+        target.out_texture_view_format()
+    } else {
+        None
     }
 }
 
@@ -197,26 +235,54 @@ fn prepare_fullscreen_material_pipelines<T: FullscreenMaterial>(
     mut commands: Commands,
     pipeline_cache: Res<PipelineCache>,
     mut pipeline: ResMut<FullscreenMaterialPipeline<T>>,
-    views: Query<(Entity, &ExtractedView, Option<&T>), With<ExtractedCamera>>,
+    views: Query<(
+        Entity,
+        &ExtractedView,
+        &ExtractedCamera,
+        Option<&ViewTarget>,
+        Option<&ResolvedCompositingSpace>,
+        Option<&T>,
+    )>,
 ) -> Result<(), BevyError> {
-    for (entity, view, material) in &views {
+    for (entity, view, camera, target, space, material) in &views {
         if material.is_none() {
             commands
                 .entity(entity)
-                .remove::<FullscreenMaterialPipelineId<T>>();
+                .remove::<(FullscreenMaterialPipelineId<T>, OutputWrittenByPostProcess)>();
             continue;
         }
 
-        let pipeline_key = FullscreenMaterialPipelineKey {
-            target_format: view.target_format,
+        let direct_format = target
+            .filter(|_| T::writes_output())
+            .and_then(|target| direct_output_format(target, camera, space));
+        let direct_id = match direct_format {
+            Some(target_format) => Some(
+                pipeline
+                    .variants
+                    .specialize(&pipeline_cache, FullscreenMaterialPipelineKey { target_format })?,
+            ),
+            None => None,
         };
-        let pipeline_id = pipeline
-            .variants
-            .specialize(&pipeline_cache, pipeline_key)?;
+        let ready_direct_id =
+            direct_id.filter(|id| pipeline_cache.get_render_pipeline(*id).is_some());
 
-        commands
-            .entity(entity)
-            .insert(FullscreenMaterialPipelineId::<T>(pipeline_id, PhantomData));
+        let pipeline_id = match ready_direct_id {
+            Some(id) => id,
+            None => pipeline.variants.specialize(
+                &pipeline_cache,
+                FullscreenMaterialPipelineKey {
+                    target_format: view.target_format,
+                },
+            )?,
+        };
+
+        let mut entity_commands = commands.entity(entity);
+        entity_commands.insert(FullscreenMaterialPipelineId::<T>(pipeline_id, PhantomData));
+        if ready_direct_id.is_some() {
+            entity_commands.insert(OutputWrittenByPostProcess);
+        } else {
+            entity_commands.remove::<OutputWrittenByPostProcess>();
+        }
     }
 
     Ok(())
@@ -296,20 +362,45 @@ pub fn fullscreen_material_system<T: FullscreenMaterial>(
         &DynamicUniformIndex<T>,
         &FullscreenMaterialBindGroup<T>,
         &FullscreenMaterialPipelineId<T>,
+        Option<&ExtractedCamera>,
+        Has<OutputWrittenByPostProcess>,
     )>,
     pipeline_cache: Res<PipelineCache>,
+    clear_color_global: Res<ClearColor>,
     mut ctx: RenderContext,
     mut pass_label: Local<String>,
 ) {
-    let (view_target, settings_index, bind_groups, pipeline_id) = view.into_inner();
+    let (view_target, settings_index, bind_groups, pipeline_id, camera, writes_output) =
+        view.into_inner();
 
     let Some(pipeline) = pipeline_cache.get_render_pipeline(pipeline_id.0) else {
         return;
     };
 
-    let post_process = view_target.post_process_write();
-    let source = post_process.source;
-    let destination = post_process.destination;
+    let (source, attachment) = if writes_output {
+        let clear_color = match camera.map(|camera| camera.output_mode) {
+            Some(CameraOutputMode::Write { clear_color, .. }) => {
+                clear_color_of(clear_color, &clear_color_global)
+            }
+            Some(CameraOutputMode::Skip) => return,
+            None => clear_color_of(ClearColorConfig::Default, &clear_color_global),
+        };
+        let Some(attachment) = view_target.out_texture_color_attachment(clear_color) else {
+            return;
+        };
+        (view_target.main_texture_view(), attachment)
+    } else {
+        let post_process = view_target.post_process_write();
+        (
+            post_process.source,
+            RenderPassColorAttachment {
+                view: post_process.destination,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations::default(),
+            },
+        )
+    };
 
     let bind_group = bind_groups.cache.get_current_bind_group(source);
 
@@ -318,12 +409,7 @@ pub fn fullscreen_material_system<T: FullscreenMaterial>(
     }
     let pass_descriptor = RenderPassDescriptor {
         label: Some(&pass_label),
-        color_attachments: &[Some(RenderPassColorAttachment {
-            view: destination,
-            depth_slice: None,
-            resolve_target: None,
-            ops: Operations::default(),
-        })],
+        color_attachments: &[Some(attachment)],
         depth_stencil_attachment: None,
         timestamp_writes: None,
         occlusion_query_set: None,
@@ -341,5 +427,16 @@ pub fn fullscreen_material_system<T: FullscreenMaterial>(
         render_pass.set_bind_group(0, bind_group, &[settings_index.index()]);
         render_pass.draw(0..3, 0..1);
         pass_span.end(&mut render_pass);
+    }
+}
+
+fn clear_color_of(
+    config: ClearColorConfig,
+    global: &ClearColor,
+) -> Option<bevy_color::LinearRgba> {
+    match config {
+        ClearColorConfig::Default => Some(global.0.into()),
+        ClearColorConfig::Custom(color) => Some(color.into()),
+        ClearColorConfig::None => None,
     }
 }
