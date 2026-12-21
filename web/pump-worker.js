@@ -10,6 +10,35 @@ const jobs = {
   layers: () => worker_terrain_layers(),
   collider: (message) => worker_collider_field(message.x, message.y, message.z, message.n, message.spacing, message.extent),
 };
+const FLUSH_MS = 16;
+let outbox = [];
+let transfers = [];
+let firstAt = 0;
+const flush = () => {
+  if (!outbox.length) return;
+  const results = outbox;
+  const moved = transfers;
+  outbox = [];
+  transfers = [];
+  self.postMessage({ type: 'results', results }, moved);
+};
+const runJob = (message) => {
+  const job = jobs[message.type];
+  if (!job) return;
+  if (!outbox.length) firstAt = performance.now();
+  if (!configured) {
+    outbox.push({ type: 'error', id: message.id, error: 'worker not configured' });
+  } else {
+    try {
+      const bytes = job(message);
+      outbox.push({ type: 'done', id: message.id, bytes });
+      transfers.push(bytes.buffer);
+    } catch (error) {
+      outbox.push({ type: 'error', id: message.id, error: String(error && error.message || error) });
+    }
+  }
+  if (performance.now() - firstAt >= FLUSH_MS) flush();
+};
 self.onmessage = async (event) => {
   const message = event.data;
   if (message.type === 'init') {
@@ -32,16 +61,10 @@ self.onmessage = async (event) => {
     else pendingClimate = message;
     return;
   }
-  const job = jobs[message.type];
-  if (!job) return;
-  if (!configured) {
-    self.postMessage({ type: 'error', id: message.id, error: 'worker not configured' });
-    return;
+  if (message.type === 'batch') {
+    for (const job of message.jobs) runJob(job);
+  } else {
+    runJob(message);
   }
-  try {
-    const bytes = job(message);
-    self.postMessage({ type: 'done', id: message.id, bytes }, [bytes.buffer]);
-  } catch (error) {
-    self.postMessage({ type: 'error', id: message.id, error: String(error && error.message || error) });
-  }
+  flush();
 };

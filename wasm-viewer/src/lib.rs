@@ -748,7 +748,7 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
     let physics = world.get_resource::<crate::planet_lod::physics_gate::PhysicsGate>().copied().unwrap_or_default();
     let gpu = bevy::render::renderer::gpu_memory::snapshot();
     format!(
-        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{},\"atlasPeak\":{},\"atlasRefused\":{},\"selected\":{},\"unready\":{},\"extras\":{},\"covering\":{},\"retired\":{},\"firstViewDone\":{},\"visibleLeaves\":{},\"holes\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"typeRegistry\":{},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
+        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{},\"atlasPeak\":{},\"atlasRefused\":{},\"selected\":{},\"unready\":{},\"extras\":{},\"covering\":{},\"retired\":{},\"firstViewDone\":{},\"visibleLeaves\":{},\"holes\":{},\"farFacesReused\":{},\"farFacesRecorded\":{},\"farFacesWalked\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"typeRegistry\":{},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
         lod.live_patches,
         lod.vertices,
         lod.triangles,
@@ -769,6 +769,9 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
         lod.first_view_done,
         lod.visible_leaves,
         lod.holes,
+        lod.far_faces_reused,
+        lod.far_faces_recorded,
+        lod.far_faces_walked,
         veg.resident_chunks,
         veg.queued_chunks,
         veg.refused_chunks,

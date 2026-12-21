@@ -34,7 +34,7 @@ run_gpu() {
       [ "$arm" = b ] && q=$qb && build=wasmb
       local sid
       sid=$(PLAYWRITER_PROJECT_DIR="$gate" "$pw" session 2>&1 | grep -o "Session [0-9]*" | grep -o "[0-9]*")
-      local url="http://127.0.0.1:$port/web/$build/index.html?pose=$pose&still=1&freeze=1&atlas=1&labels=1$q"
+      local url="http://127.0.0.1:$port/web/$build/index.html?pose=$pose&still=1&freeze=1&atlas=1&labels=1&gputimer=1$q"
       local line
       line=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 330 playwriter -s "$sid" --timeout 310000 -e "const probeEnv = $(URL="$url" node -e 'console.log(JSON.stringify({ URL: process.env.URL }))');
 $(cat scripts/lib/pose-pass-probe.js)" 2>&1 | grep -o 'RESULT {.*' | head -1 | cut -c8-)

@@ -3,7 +3,7 @@ use super::collider::ColliderStreamPlugin;
 use super::guard::{mark_main_thread, note_build};
 use super::origin::{FloatingOrigin, OriginRelative, rebase_system};
 use super::patch::{PatchMesh, PatchRow, PATCH_INDICES, PATCH_VERTICES, build_patch_sliced, mesh_from_row};
-use super::quadtree::{NodeKey, QuadtreeConfig, select_coded_leaves};
+use super::quadtree::{FarFaceCache, NodeKey, QuadtreeConfig, select_coded_leaves};
 use super::uploaded::{UploadedMeshes, UploadedMeshesPlugin};
 use super::yield_slice::{set_first_view, sliced, timed_bake};
 use crate::height::Planet;
@@ -92,6 +92,9 @@ pub struct PlanetLodStats {
     pub first_view_done: bool,
     pub visible_leaves: usize,
     pub holes: usize,
+    pub far_faces_reused: u64,
+    pub far_faces_recorded: u64,
+    pub far_faces_walked: u64,
 }
 
 #[derive(Resource)]
@@ -175,6 +178,7 @@ struct Streamer {
     leaf_centres: Vec<DVec3>,
     leaf_orders: Vec<u128>,
     leaf_flags: Vec<u8>,
+    far_faces: FarFaceCache,
     covers: KeySet,
     planned_forward: Option<DVec3>,
     camera: Option<DVec3>,
@@ -434,6 +438,12 @@ fn leaves_at(source: &Source, position: DVec3) -> Vec<NodeKey> {
     coded_leaves_at(source, position).0
 }
 
+fn cached_leaves_at(source: &Source, far_faces: &mut FarFaceCache, position: DVec3) -> (Vec<NodeKey>, Vec<u64>) {
+    let radius = source.config.radius;
+    let ground = source.planet.height(position.normalize().to_array(), radius);
+    far_faces.select(&source.config.at(position, ground), position, position.length() - radius)
+}
+
 fn coded_leaves_at(source: &Source, position: DVec3) -> (Vec<NodeKey>, Vec<u64>) {
     let radius = source.config.radius;
     let ground = source.planet.height(position.normalize().to_array(), radius);
@@ -482,7 +492,10 @@ fn plan_leaves(
         }
         streamer.camera = Some(position);
         stats.selections += 1;
-        let (leaves, orders) = ordered_stage(coded_leaves_at(&source, position), STAGE_COARSENING[streamer.stage]);
+        let (leaves, orders) = ordered_stage(cached_leaves_at(&source, &mut streamer.far_faces, position), STAGE_COARSENING[streamer.stage]);
+        stats.far_faces_reused = streamer.far_faces.reused;
+        stats.far_faces_recorded = streamer.far_faces.recorded;
+        stats.far_faces_walked = streamer.far_faces.walked;
         let same_cut = orders.len() == streamer.leaf_orders.len() && orders.iter().zip(&streamer.leaf_orders).all(|(new, old)| new == old);
         if !same_cut || selected.generation == 0 {
             let live = &streamer.live.patches;

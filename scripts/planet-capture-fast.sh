@@ -58,6 +58,8 @@ def query_suffix(pose):
     q = os.environ.get('FAST_QUERY', '')
     if pose == 'flight' and 'inspector=' not in q and os.environ.get('FAST_INSPECTOR', '1') != '0':
         q += '&inspector=1'
+    elif pose == 'flight' and 'gputimer=' not in q:
+        q += '&gputimer=1'
     return q
 for pose in os.environ["POSES"].split(","):
     name = f"{tag}-{gpu}-{pose}"

@@ -68,6 +68,38 @@ fn with_memory_views<R>(end: usize, use_views: impl FnOnce(&js_sys::Uint8Array, 
     })
 }
 
+#[cfg(std)]
+std::thread_local! {
+    static TEXTURE_STAGING: core::cell::RefCell<(Vec<u8>, Vec<Option<js_sys::Uint8Array>>)> = const { core::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+#[cfg(std)]
+const TEXTURE_STAGING_LIMIT: usize = 4 << 20;
+
+#[cfg(std)]
+fn with_staged_texture_data<R>(data: &[u8], use_view: impl FnOnce(&js_sys::Uint8Array) -> R) -> Option<R> {
+    if data.len() > TEXTURE_STAGING_LIMIT {
+        return None;
+    }
+    let class = data.len().max(1).next_power_of_two();
+    TEXTURE_STAGING.with_borrow_mut(|(staging, views)| {
+        if staging.len() < class {
+            *staging = alloc::vec![0; class];
+            views.clear();
+        }
+        staging[..data.len()].copy_from_slice(data);
+        let slot = class.trailing_zeros() as usize;
+        if views.len() <= slot {
+            views.resize(slot + 1, None);
+        }
+        if views[slot].as_ref().is_none_or(|view| view.byte_length() as usize != class) {
+            let buffer = wasm_bindgen::memory().unchecked_into::<js_sys::WebAssembly::Memory>().buffer();
+            views[slot] = Some(js_sys::Uint8Array::new_with_byte_offset_and_length(&buffer, staging.as_ptr() as u32, class as u32));
+        }
+        Some(use_view(views[slot].as_ref().expect("the staging view exists once made")))
+    })
+}
+
 #[derive(Clone)]
 pub struct ContextWebGpu {
     /// `None` if browser does not advertise support for WebGPU.
@@ -2842,6 +2874,22 @@ impl dispatch::QueueInterface for WebQueue {
             mapped_data_layout.set_rows_per_image(rows_per_image);
         }
         mapped_data_layout.set_offset_f64(data_layout.offset as f64);
+
+        #[cfg(std)]
+        if with_staged_texture_data(data, |view| {
+            self.inner
+                .write_texture_with_u8_array_and_gpu_extent_3d_dict(
+                    &map_texture_copy_view(texture),
+                    view,
+                    &mapped_data_layout,
+                    &map_extent_3d(size),
+                )
+                .unwrap()
+        })
+        .is_some()
+        {
+            return;
+        }
 
         self.inner
             .write_texture_with_u8_slice_and_gpu_extent_3d_dict(

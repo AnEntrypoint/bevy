@@ -1,10 +1,11 @@
 globalThis.__keepGpuLabels = ['labels', 'inspector'].some((key) => new URLSearchParams(location.search).has(key));
 window.__rafCalls = [];
 window.__frameTiming = [];
-const bootHooks = new URLSearchParams(location.search).get('boothooks') !== '0';
+const hookQuery = new URLSearchParams(location.search);
+const bootHooks = hookQuery.get('boothooks') !== '0' && (hookQuery.get('boothooks') === '1' || hookQuery.get('gputimer') === '1' || hookQuery.has('inspector'));
 const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window);
 let bevyFrameSerial = 0;
-if (bootHooks) window.requestAnimationFrame = (callback) => nativeRequestAnimationFrame((time) => {
+const wrappedRequestAnimationFrame = (callback) => nativeRequestAnimationFrame((time) => {
   bevyFrameSerial += 1;
   const startPerf = performance.now();
   const frame = { lag: startPerf - time, cpu: 0, done: null };
@@ -62,7 +63,14 @@ const rafTick = (time) => {
   rafLog.last = epoch;
   nativeRequestAnimationFrame(rafTick);
 };
-if (bootHooks) nativeRequestAnimationFrame(rafTick);
+let bootHooksInstalled = false;
+const installBootHooks = () => {
+  if (bootHooksInstalled || hookQuery.get('boothooks') === '0') return;
+  bootHooksInstalled = true;
+  window.requestAnimationFrame = wrappedRequestAnimationFrame;
+  nativeRequestAnimationFrame(rafTick);
+};
+if (bootHooks) installBootHooks();
 const gcLog = { gc: 0, gcMs: 0, lastGc: null, longTasks: 0, longTaskMs: 0, longTaskStarts: [] };
 window.__gcLog = gcLog;
 for (const type of ['gc', 'longtask']) {
@@ -401,6 +409,7 @@ const installPassTimer = () => {
 window.__installGpuHooks = () => {
   if (window.__gpuHooksInstalled || typeof GPURenderPassEncoder === 'undefined' || typeof GPUCommandEncoder === 'undefined') return;
   window.__gpuHooksInstalled = true;
+  installBootHooks();
   installPassTimer();
   installSlowCallAttribution();
   const current = { render: {}, compute: {} };
@@ -473,7 +482,7 @@ if (bootQuery.get('gapprobe') === '1') {
   };
   channel.port2.postMessage(0);
 }
-if (bootQuery.get('gputimer') !== '0') installPassTimer();
+if (bootQuery.get('gputimer') === '1') installPassTimer();
 if (bootQuery.get('inspector') === '1' || bootQuery.has('inspector')) window.__installGpuHooks();
 
 function startPumpWorkers(compiled) {
@@ -488,6 +497,13 @@ function startPumpWorkers(compiled) {
   if (!(wanted > 0) || typeof Worker === 'undefined') { markFailed(new Error('pump workers are off')); return; }
   const seedText = query.get('seed');
   const seed = seedText !== null && /^[0-9]+$/.test(seedText) ? Number(seedText) : undefined;
+  const flushOutbox = (worker) => {
+    worker.flushQueued = false;
+    const jobs = worker.outbox;
+    worker.outbox = [];
+    if (jobs.length === 1) worker.handle.postMessage(jobs[0]);
+    else if (jobs.length > 1) worker.handle.postMessage({ type: 'batch', jobs });
+  };
   const dispatch = (message, weight = 1) => new Promise((resolve, reject) => {
     const ready = pool.workers.filter((worker) => worker.ready);
     if (!ready.length) { reject(new Error('no pump worker is ready')); return; }
@@ -495,8 +511,19 @@ function startPumpWorkers(compiled) {
     const id = pool.nextId++;
     worker.load += weight;
     pool.pending.set(id, { resolve, reject, worker, weight });
-    worker.handle.postMessage({ ...message, id });
+    worker.outbox.push({ ...message, id });
+    if (!worker.flushQueued) {
+      worker.flushQueued = true;
+      queueMicrotask(() => flushOutbox(worker));
+    }
   });
+  const settle = (message) => {
+    const job = pool.pending.get(message.id);
+    if (!job) return;
+    pool.pending.delete(message.id);
+    job.worker.load -= job.weight;
+    if (message.type === 'done') { pool.built += 1; job.resolve(message.bytes); } else job.reject(new Error(message.error));
+  };
   pool.buildPatch = (face, level, x, y) => dispatch({ type: 'patch', face, level, x, y });
   pool.placeChunk = (kind, keyHigh, keyLow) => dispatch({ type: 'chunk', kind, keyHigh, keyLow });
   pool.landHeights = (keys) => dispatch({ type: 'land', keys });
@@ -505,7 +532,7 @@ function startPumpWorkers(compiled) {
   pool.colliderField = (x, y, z, n, spacing, extent) => dispatch({ type: 'collider', x, y, z, n, spacing, extent }, 100);
   pool.setClimate = (res, bytes) => { for (const worker of pool.workers) worker.handle.postMessage({ type: 'climate', res, bytes }); };
   for (let index = 0; index < wanted; index++) {
-    const entry = { ready: false, load: 0, handle: new Worker(new URL('./pump-worker.js', import.meta.url), { type: 'module' }) };
+    const entry = { ready: false, load: 0, outbox: [], flushQueued: false, handle: new Worker(new URL('./pump-worker.js', import.meta.url), { type: 'module' }) };
     entry.handle.onmessage = (event) => {
       const message = event.data;
       if (message.type === 'ready') { entry.ready = true; pool.ready = true; markReady(pool); return; }
@@ -514,11 +541,8 @@ function startPumpWorkers(compiled) {
         if (pool.failures.length >= pool.workers.length && !pool.ready) markFailed(new Error(message.error));
         return;
       }
-      const job = pool.pending.get(message.id);
-      if (!job) return;
-      pool.pending.delete(message.id);
-      job.worker.load -= job.weight;
-      if (message.type === 'done') { pool.built += 1; job.resolve(message.bytes); } else job.reject(new Error(message.error));
+      if (message.type === 'results') { for (const result of message.results) settle(result); return; }
+      settle(message);
     };
     entry.handle.onerror = (event) => { pool.failures.push(String(event.message || event)); };
     entry.handle.postMessage({ type: 'init', module: compiled, seed });
