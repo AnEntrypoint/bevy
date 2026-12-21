@@ -49,7 +49,8 @@ for _ in $(seq 60); do [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0
 pages=${PRESENT_FLOOR_PAGES:-floor clearonly flight}
 run_gpu() {
   local gpu=$1 icd=$2 gate=$3
-  PLAYWRITER_CLIENTLESS_MS=900000 PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth "$pw" start > /dev/null 2>&1 || true
+  mkdir -p "$gate"
+  PLAYWRITER_CHROMIUM_ARGS="${PRESENT_FLOOR_CHROMIUM_ARGS:-[]}" PLAYWRITER_CLIENTLESS_MS="${PRESENT_FLOOR_CLIENTLESS_MS:-900000}" PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth "$pw" start > /dev/null 2>&1 || true
   sleep 3
   for entry in $pages; do
     local page=${entry%%:*} extra=
@@ -74,9 +75,9 @@ $(cat "${PRESENT_FLOOR_PROBE:-scripts/lib/present-floor-probe.js}")" 2>&1 | grep
     echo "PRESENT-FLOOR $gpu $entry $line" >> "$out/summary.txt"
   done
 }
-run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy &
+run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy${PRESENT_FLOOR_GATE_SUFFIX:-} &
 nvidia_run=$!
-run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy &
+run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy${PRESENT_FLOOR_GATE_SUFFIX:-} &
 amd_run=$!
 wait "$nvidia_run" "$amd_run"
 cat "$out/summary.txt"

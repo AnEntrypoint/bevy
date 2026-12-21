@@ -36,6 +36,19 @@ const bindGroupLayout = device.createBindGroupLayout({ entries: [{ binding: 0, v
 const bindGroupBuffer = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM });
 const bindGroups = [];
 const churn = query.get('churn') === '1';
+const heldMemory = Number(query.get('wasmmem') || 0) > 0 ? new WebAssembly.Memory({ initial: Number(query.get('wasmmem')) * 16 }) : null;
+if (heldMemory) new Uint8Array(heldMemory.buffer).fill(1);
+const garbageKb = Number(query.get('garbage') || 0);
+window.__heldMemory = heldMemory;
+const retainFrames = Number(query.get('retain') || 0);
+const retained = [];
+const liveCount = Number(query.get('live') || 0);
+if (query.get('module')) WebAssembly.compileStreaming(fetch(query.get('module'))).then((module) => {
+  window.__heldModule = module;
+  if (query.get('instance') !== '1') return;
+  const stub = new Proxy({}, { get: () => new Proxy({}, { get: () => () => 0 }) });
+  return WebAssembly.instantiate(module, stub).then((instance) => { window.__heldInstance = instance; window.__instanceError = null; }, (error) => { window.__instanceError = String(error); });
+});
 const churnTexture = device.createTexture({ size: [256, 256], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
 const churnWrite = device.createBuffer({ size: 65536, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
 const churnData = new Uint8Array(2048);
@@ -61,6 +74,9 @@ const allocateFrame = () => {
 let frame = 0;
 const draw = () => {
   frame += 1;
+  for (let kb = 0; kb < garbageKb; kb++) window.__garbage = Array.from({ length: 32 }, (_, i) => ({ i }));
+  if (retainFrames > 0) { retained.push(Array.from({ length: 2000 }, (_, i) => ({ i, frame }))); if (retained.length > retainFrames) retained.shift(); }
+  if (liveCount > 0 && !window.__liveObjects) window.__liveObjects = Array.from({ length: liveCount }, () => device.createBindGroup({ layout: bindGroupLayout, entries: [{ binding: 0, resource: { buffer: bindGroupBuffer } }] }));
   if (allocate) allocateFrame();
   if (churn) churnFrame();
   bindGroups.length = 0;

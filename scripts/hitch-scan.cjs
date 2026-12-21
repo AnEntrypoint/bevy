@@ -259,14 +259,15 @@ async function main() {
     const data = JSON.parse(page);
     const table1 = await evaluate('(window.__wasmTable && window.__wasmTable.length) || null');
     const shaderKeys = await evaluate('window.__shaderKeys || ""');
+    const unlistedShaderKeys = (await evaluate('window.__unlistedShaderKeys || ""')).split('\n').filter(Boolean);
     if (args.out && shaderKeys) fs.writeFileSync(args.out + '.keys.txt', shaderKeys);
     const allocations = heap ? summarizeAllocations(heap, labeler(readNames(args.names)), (mark1 - mark0) / 1000) : null;
-    const result = { url: args.url, readyMs, allocations, externrefTable: [table0, table1], ready: data.ready, panic: data.panic, unsettledAtEnd: data.unsettled, ...analyze(profile, data, labeler(readNames(args.names)), [mark0, mark1]) };
+    const result = { url: args.url, unlistedShaderKeys, readyMs, allocations, externrefTable: [table0, table1], ready: data.ready, panic: data.panic, unsettledAtEnd: data.unsettled, ...analyze(profile, data, labeler(readNames(args.names)), [mark0, mark1]) };
     if (args.out) {
       fs.writeFileSync(args.out + '.json', JSON.stringify(result, null, 1));
       if (args.keepProfile) fs.writeFileSync(args.out + '.cpuprofile', JSON.stringify(profile));
     }
-    const brief = { allocations: result.allocations && { kbPerSecond: result.allocations.kbPerSecond, top: result.allocations.bySite.slice(0, 8) }, readyMs: result.readyMs, compiles: result.compiles, gcPauses10: result.gcPauses10, gcMaxMs: result.gcMaxMs, externrefTable: result.externrefTable, n: result.n, p50: result.p50, p99: result.p99, max: result.max, over33: result.over33, over50: result.over50, top1: result.top1, calibration: result.calibration, panic: result.panic, byLabel: result.byLabel, worst: result.hitches.slice(0, 8).map((h) => [h.at, h.dt, h.label, Object.keys(h.systems)[0] || '-']) };
+    const brief = { unlisted: result.unlistedShaderKeys.length, allocations: result.allocations && { kbPerSecond: result.allocations.kbPerSecond, top: result.allocations.bySite.slice(0, 8) }, readyMs: result.readyMs, compiles: result.compiles, gcPauses10: result.gcPauses10, gcMaxMs: result.gcMaxMs, externrefTable: result.externrefTable, n: result.n, p50: result.p50, p99: result.p99, max: result.max, over33: result.over33, over50: result.over50, top1: result.top1, calibration: result.calibration, panic: result.panic, byLabel: result.byLabel, worst: result.hitches.slice(0, 8).map((h) => [h.at, h.dt, h.label, Object.keys(h.systems)[0] || '-']) };
     console.log('HITCH-SCAN ' + JSON.stringify(brief));
   } finally {
     const { targetInfos } = await send('Target.getTargets').catch(() => ({ targetInfos: [] }));

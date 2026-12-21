@@ -298,6 +298,7 @@ pub struct PipelineCache {
     shader_paths: HashMap<AssetId<Shader>, String>,
     compiled_keys: Mutex<bevy_platform::collections::HashSet<(AssetId<Shader>, Vec<ShaderDefVal>)>>,
     prewarm: Arc<Mutex<Prewarm>>,
+    listed: bevy_platform::collections::HashSet<ShaderKey>,
 }
 
 impl PipelineCache {
@@ -352,11 +353,17 @@ impl PipelineCache {
             shader_paths: default(),
             compiled_keys: default(),
             prewarm: default(),
+            listed: default(),
         }
     }
 
     pub fn set_prewarm(&mut self, keys: Vec<ShaderKey>) {
+        self.listed = keys.iter().cloned().collect();
         self.prewarm.lock().unwrap_or_else(PoisonError::into_inner).waiting = keys;
+    }
+
+    pub fn unlisted_shader_keys(&self) -> Vec<ShaderKey> {
+        self.compiled_shader_keys().into_iter().filter(|key| !self.listed.contains(key)).collect()
     }
 
     pub fn take_prewarm_jobs(&mut self) -> Vec<ShaderWarm> {

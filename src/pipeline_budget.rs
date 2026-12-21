@@ -107,7 +107,7 @@ fn open_when_ready(ready: Extract<Res<AppReady>>, mut policy: ResMut<PipelineQue
     }
 }
 
-fn prepare_shaders_between_frames(mut cache: ResMut<PipelineCache>, mut policy: ResMut<PipelineQueuePolicy>, warmth: Res<PipelineWarmth>, record: Option<Res<RecordShaderKeys>>, mut frames: Local<u32>) {
+fn prepare_shaders_between_frames(mut cache: ResMut<PipelineCache>, mut policy: ResMut<PipelineQueuePolicy>, warmth: Res<PipelineWarmth>, record: Option<Res<RecordShaderKeys>>, mut frames: Local<u32>, mut published_unlisted: Local<usize>) {
     for job in cache.take_prewarm_jobs() {
         AsyncComputeTaskPool::get().spawn(crate::planet_lod::yield_slice::sliced(async move { job.run() })).detach();
     }
@@ -127,18 +127,25 @@ fn prepare_shaders_between_frames(mut cache: ResMut<PipelineCache>, mut policy: 
         warmth.settled_frames.store(0, Ordering::Release);
     }
     *frames = frames.wrapping_add(1);
-    if record.is_some() && *frames % 60 == 0 {
-        publish_shader_keys(&format_shader_keys(&cache.compiled_shader_keys()));
+    if *frames % 60 == 0 {
+        if record.is_some() {
+            publish_shader_keys("__shaderKeys", &format_shader_keys(&cache.compiled_shader_keys()));
+        }
+        let unlisted = cache.unlisted_shader_keys();
+        if unlisted.len() != *published_unlisted {
+            *published_unlisted = unlisted.len();
+            publish_shader_keys("__unlistedShaderKeys", &format_shader_keys(&unlisted));
+        }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
-fn publish_shader_keys(keys: &str) {
-    let _ = js_sys::Reflect::set(&js_sys::global(), &wasm_bindgen::JsValue::from_str("__shaderKeys"), &wasm_bindgen::JsValue::from_str(keys));
+fn publish_shader_keys(name: &str, keys: &str) {
+    let _ = js_sys::Reflect::set(&js_sys::global(), &wasm_bindgen::JsValue::from_str(name), &wasm_bindgen::JsValue::from_str(keys));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn publish_shader_keys(_keys: &str) {}
+fn publish_shader_keys(_name: &str, _keys: &str) {}
 
 #[cfg(test)]
 mod tests {

@@ -69,7 +69,7 @@ const timeline = samples.map((s) => [s.t, s.dark, s.lowerDark, +diff(s.grid).toF
 const settledFrom = (pred) => { let at = null; for (const row of timeline) { if (pred(row)) { if (at === null) at = row[0]; } else at = null; } return at; };
 const drawnMs = settledFrom((row) => row[1] < 0.005);
 const finalMs = settledFrom((row) => row[3] < 0.02);
-const final = await page.evaluate(() => ({ panic: window.__bevyPanic || null, status: document.getElementById('app-status')?.textContent || null, adapter: document.getElementById('app-status')?.dataset.webgpu || null }));
+const final = await page.evaluate(() => ({ unlistedShaderKeys: (window.__unlistedShaderKeys || '').split('\n').filter(Boolean), panic: window.__bevyPanic || null, status: document.getElementById('app-status')?.textContent || null, adapter: document.getElementById('app-status')?.dataset.webgpu || null }));
 await page.close();
 const { grid, ...shown } = stats;
 return 'RESULT ' + JSON.stringify({ ready, readyMs: readyAt - navigated, drawnMs, finalMs, ...final, ...shown, pageErrors: errors.slice(0, 3), timeline: timeline.filter((row, k) => k % 2 === 0 || k < 12).map((row) => row.slice(0, 5)) });
