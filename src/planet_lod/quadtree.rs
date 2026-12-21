@@ -182,6 +182,24 @@ fn near_floor_at(field: &NearField, camera: DVec3, radius: f64, ground_m: f64) -
     NearFloor::new(field.max_leaf_m, reach.outer_span_leaves, Some(clearance), reach.inner_span_leaves)
 }
 
+#[derive(Clone, Copy)]
+struct FloorTerms {
+    leaf_m: f64,
+    altitude_term: f64,
+    outer_reach: f64,
+    inner_reach: f64,
+}
+
+impl FloorTerms {
+    fn new(floor: NearFloor, config: &QuadtreeConfig, altitude_term: f64) -> Self {
+        let altitude_term = match floor.ground_clearance_m {
+            None => altitude_term,
+            Some(clearance) => (clearance / config.dist_factor()).max(0.0),
+        };
+        Self { leaf_m: floor.leaf_m, altitude_term, outer_reach: floor.leaf_m * floor.span_leaves, inner_reach: floor.leaf_m * floor.inner_span_leaves }
+    }
+}
+
 struct FaceWalk<'a> {
     face: u8,
     config: &'a QuadtreeConfig,
@@ -191,8 +209,9 @@ struct FaceWalk<'a> {
     near_protect: f64,
     far_floor: f64,
     split_dist: f64,
-    floor: Option<NearFloor>,
+    floor: Option<FloorTerms>,
     leaves: &'a mut Vec<NodeKey>,
+    codes: &'a mut Vec<u64>,
 }
 
 impl FaceWalk<'_> {
@@ -208,71 +227,107 @@ impl FaceWalk<'_> {
         (point[0] - nx).abs().max((point[1] - ny).abs())
     }
 
-    fn forced(&self, floor: NearFloor, level: u8, ox: f64, oy: f64, l: f64) -> bool {
+    fn forced(&self, floor: FloorTerms, level: u8, ox: f64, oy: f64, l: f64) -> bool {
         if !(l > floor.leaf_m && level < LEVEL_CEILING) {
             return false;
         }
         let [cx, cy] = self.cam;
         let gx = (ox - cx).max(0.0).max(cx - (ox + l));
         let gy = (oy - cy).max(0.0).max(cy - (oy + l));
+        let gap = floor.altitude_term.max(gx).max(gy);
+        if !(gap <= floor.outer_reach) {
+            return false;
+        }
         let fx = (cx - ox).abs().max((cx - (ox + l)).abs());
         let fy = (cy - oy).abs().max((cy - (oy + l)).abs());
-        let floor_altitude_term = match floor.ground_clearance_m {
-            None => self.altitude_term,
-            Some(clearance) => (clearance / self.config.dist_factor()).max(0.0),
-        };
-        let gap = floor_altitude_term.max(gx).max(gy);
-        let far_gap = floor_altitude_term.max(fx).max(fy);
-        gap <= floor.leaf_m * floor.span_leaves && far_gap > floor.leaf_m * floor.inner_span_leaves
+        floor.altitude_term.max(fx).max(fy) > floor.inner_reach
     }
 
-    fn recurse(&mut self, level: u8, tx: u32, ty: u32, ox: f64, oy: f64, l: f64) {
-        let dist = self.camera_dist(ox, oy, l);
-        let mut lat = self.lateral(self.cam, ox, oy, l);
-        if let Some(aim) = self.aim {
-            lat = lat.min(self.lateral(aim, ox, oy, l));
+    fn splits(&self, level: u8, ox: f64, oy: f64, l: f64) -> bool {
+        if level < self.config.max_level {
+            let dist = self.camera_dist(ox, oy, l);
+            let mut lat = self.lateral(self.cam, ox, oy, l);
+            if let Some(aim) = self.aim {
+                lat = lat.min(self.lateral(aim, ox, oy, l));
+            }
+            let fall = if lat <= self.near_protect && self.near_protect > 0.0 { 1.0 } else { 1.0 / (1.0 + (lat - self.near_protect).max(0.0) / self.near_protect) };
+            if dist < l * (self.split_dist * self.far_floor.max(fall)) {
+                return true;
+            }
         }
-        let fall = 1.0 / (1.0 + (lat - self.near_protect).max(0.0) / self.near_protect);
-        let eff_split = self.split_dist * self.far_floor.max(fall);
-        let forced = self.floor.is_some_and(|floor| self.forced(floor, level, ox, oy, l));
-        if (dist < l * eff_split && level < self.config.max_level) || forced {
-            let hl = l / 2.0;
-            self.recurse(level + 1, 2 * tx, 2 * ty, ox, oy, hl);
-            self.recurse(level + 1, 2 * tx + 1, 2 * ty, ox + hl, oy, hl);
-            self.recurse(level + 1, 2 * tx, 2 * ty + 1, ox, oy + hl, hl);
-            self.recurse(level + 1, 2 * tx + 1, 2 * ty + 1, ox + hl, oy + hl, hl);
+        self.floor.is_some_and(|floor| self.forced(floor, level, ox, oy, l))
+    }
+
+    fn recurse(&mut self, level: u8, tx: u32, ty: u32, ox: f64, oy: f64, l: f64, code: u64) {
+        if self.splits(level, ox, oy, l) {
+            self.recurse_children(level, tx, ty, ox, oy, l, code);
         } else {
-            self.leaves.push(NodeKey { face: self.face, level, x: tx, y: ty });
+            self.push_leaf(level, tx, ty, code);
         }
+    }
+
+    fn recurse_children(&mut self, level: u8, tx: u32, ty: u32, ox: f64, oy: f64, l: f64, code: u64) {
+        for (dx, dy, quarter) in CHILD_QUARTERS {
+            let hl = l / 2.0;
+            let (cx, cy) = (if dx == 0 { ox } else { ox + hl }, if dy == 0 { oy } else { oy + hl });
+            self.recurse(level + 1, 2 * tx + dx, 2 * ty + dy, cx, cy, hl, code | quarter << child_bit(level));
+        }
+    }
+
+    fn push_leaf(&mut self, level: u8, tx: u32, ty: u32, code: u64) {
+        self.leaves.push(NodeKey { face: self.face, level, x: tx, y: ty });
+        self.codes.push(code);
     }
 }
 
+#[cfg(test)]
 pub fn select_leaves(config: &QuadtreeConfig, camera: DVec3, camera_altitude: f64) -> Vec<NodeKey> {
+    select_coded_leaves(config, camera, camera_altitude).0
+}
+
+const CHILD_QUARTERS: [(u32, u32, u64); 4] = [(0, 0, 0), (1, 0, 1), (0, 1, 2), (1, 1, 3)];
+
+fn child_bit(level: u8) -> u32 {
+    2 * (31 - u32::from(level))
+}
+
+fn near_protect_at(radius: f64, altitude: f64) -> f64 {
+    let horizon = (2.0 * radius * altitude.max(0.0)).sqrt();
+    (altitude * 2.0).max(horizon * 0.2).max(NEAR_PROTECT_FLOOR_M * (radius / REFERENCE_RADIUS))
+}
+
+fn far_floor_at(altitude: f64) -> f64 {
+    let far_octaves = (altitude.max(FAR_FLOOR_KNEE_M) / FAR_FLOOR_KNEE_M).log2();
+    (0.60 - far_octaves * 0.05).min(0.60).max(0.30)
+}
+
+fn face_walk<'a>(config: &'a QuadtreeConfig, camera: DVec3, camera_altitude: f64, face: usize, near_face: usize, leaves: &'a mut Vec<NodeKey>, codes: &'a mut Vec<u64>) -> FaceWalk<'a> {
     let radius = config.radius;
-    let horizon = (2.0 * radius * camera_altitude.max(0.0)).sqrt();
-    let far_octaves = (camera_altitude.max(FAR_FLOOR_KNEE_M) / FAR_FLOOR_KNEE_M).log2();
-    let near_face = pick_face(camera);
-    let split_dist = config.split_dist();
-    let mut leaves = Vec::with_capacity(LEAF_CAPACITY_HINT);
-    for face in 0..FACE_COUNT {
-        let cam = face_local(face, camera, radius);
-        FaceWalk {
-            face: face as u8,
-            config,
-            cam,
-            aim: config.aim.map(|aim| face_local(face, aim, radius)),
-            altitude_term: (camera_altitude / config.dist_factor()).max(0.0),
-            near_protect: (camera_altitude * 2.0)
-                .max(horizon * 0.2)
-                .max(NEAR_PROTECT_FLOOR_M * (radius / REFERENCE_RADIUS)),
-            far_floor: (0.60 - far_octaves * 0.05).min(0.60).max(0.30),
-            split_dist,
-            floor: config.near_floor.filter(|_| face == near_face),
-            leaves: &mut leaves,
-        }
-        .recurse(0, 0, 0, -radius, -radius, 2.0 * radius);
+    let altitude_term = (camera_altitude / config.dist_factor()).max(0.0);
+    FaceWalk {
+        face: face as u8,
+        config,
+        cam: face_local(face, camera, radius),
+        aim: config.aim.map(|aim| face_local(face, aim, radius)),
+        altitude_term,
+        near_protect: near_protect_at(radius, camera_altitude),
+        far_floor: far_floor_at(camera_altitude),
+        split_dist: config.split_dist(),
+        floor: config.near_floor.filter(|_| face == near_face).map(|floor| FloorTerms::new(floor, config, altitude_term)),
+        leaves,
+        codes,
     }
-    leaves
+}
+
+pub fn select_coded_leaves(config: &QuadtreeConfig, camera: DVec3, camera_altitude: f64) -> (Vec<NodeKey>, Vec<u64>) {
+    let radius = config.radius;
+    let near_face = pick_face(camera);
+    let mut leaves = Vec::with_capacity(LEAF_CAPACITY_HINT);
+    let mut codes = Vec::with_capacity(LEAF_CAPACITY_HINT);
+    for face in 0..FACE_COUNT {
+        face_walk(config, camera, camera_altitude, face, near_face, &mut leaves, &mut codes).recurse(0, 0, 0, -radius, -radius, 2.0 * radius, 0);
+    }
+    (leaves, codes)
 }
 
 #[cfg(test)]

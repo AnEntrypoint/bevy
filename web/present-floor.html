@@ -36,6 +36,14 @@ const bindGroupLayout = device.createBindGroupLayout({ entries: [{ binding: 0, v
 const bindGroupBuffer = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM });
 const bindGroups = [];
 const churn = query.get('churn') === '1';
+const freshViews = Number(query.get('freshviews') || 0);
+const cachedViews = Number(query.get('cachedviews') || 0);
+const viewMemory = freshViews + cachedViews > 0 ? new Uint8Array(16 << 20) : null;
+const viewTarget = freshViews + cachedViews > 0 ? device.createBuffer({ size: 65536, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }) : null;
+const viewFrame = () => {
+  for (let index = 0; index < freshViews; index++) device.queue.writeBuffer(viewTarget, index * 256, viewMemory.subarray(index * 4096, index * 4096 + 256), 0, 256);
+  for (let index = 0; index < cachedViews; index++) device.queue.writeBuffer(viewTarget, index * 256, viewMemory, index * 4096, 256);
+};
 const heldMemory = Number(query.get('wasmmem') || 0) > 0 ? new WebAssembly.Memory({ initial: Number(query.get('wasmmem')) * 16 }) : null;
 const grownMemory = Number(query.get('wasmgrow') || 0) > 0 ? new WebAssembly.Memory({ initial: 1 }) : null;
 if (grownMemory) {
@@ -87,6 +95,7 @@ const draw = () => {
   if (liveCount > 0 && !window.__liveObjects) window.__liveObjects = Array.from({ length: liveCount }, () => device.createBindGroup({ layout: bindGroupLayout, entries: [{ binding: 0, resource: { buffer: bindGroupBuffer } }] }));
   if (allocate) allocateFrame();
   if (churn) churnFrame();
+  if (viewMemory) viewFrame();
   bindGroups.length = 0;
   for (let index = 0; index < bindGroupCount; index++) bindGroups.push(device.createBindGroup({ layout: bindGroupLayout, entries: [{ binding: 0, resource: { buffer: bindGroupBuffer } }] }));
   let view = acquireEarly ? context.getCurrentTexture().createView() : null;

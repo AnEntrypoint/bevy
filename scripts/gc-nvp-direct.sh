@@ -13,6 +13,11 @@ mkdir -p "$root/web"
 ln -s "$build" "$root/web/w"
 cp web/present-floor.html "$root/web/present-floor.html"
 [ -d "$build/assets" ] || cp -r assets "$build/assets"
+if [ -n "${GC_NVP_COUNTERS:-}" ]; then
+  GC_NVP_START_BLANK=1
+  GC_NVP_ATTACH="$out/counters-attach.json"
+  node -e 'const fs = require("fs"); fs.writeFileSync(process.argv[2], JSON.stringify([["Page.enable", {}], ["Page.addScriptToEvaluateOnNewDocument", { source: fs.readFileSync(process.argv[1], "utf8") }], ["Page.navigate", { url: "__URL__" }]]));' scripts/lib/gc-counters.js "$GC_NVP_ATTACH"
+fi
 port=${GC_NVP_PORT:-9620}
 debug=${GC_NVP_DEBUG:-9621}
 SERVE_ROOT="$root" PORT="$port" python3 scripts/serve-wasm.py > "$out/serve.log" 2>&1 &
@@ -22,13 +27,13 @@ for _ in $(seq 60); do [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0
 case "$query" in floor:*) url="http://127.0.0.1:$port/web/present-floor.html?${query#floor:}" ;; *) url="http://127.0.0.1:$port/web/w/index.html?$query" ;; esac
 offload=()
 case "$icd" in *nvidia*) offload=(__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia) ;; esac
-env VK_ICD_FILENAMES="$icd" "${offload[@]}" DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth /data/cache/bin/chromium --user-data-dir="$profile" --remote-debugging-port="$debug" --no-first-run --no-default-browser-check --disable-extensions --enable-unsafe-webgpu --enable-features=Vulkan --use-vulkan --enable-webgpu-developer-features --js-flags="--trace-gc-nvp ${GC_NVP_JS_FLAGS:-}" --enable-logging=stderr --v=0 "$url" > "$out/chrome.log" 2>&1 &
+env VK_ICD_FILENAMES="$icd" "${offload[@]}" DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth /data/cache/bin/chromium --user-data-dir="$profile" --remote-debugging-port="$debug" --no-first-run --no-default-browser-check --disable-extensions --enable-unsafe-webgpu --enable-features=Vulkan --use-vulkan --enable-webgpu-developer-features --js-flags="--trace-gc-nvp ${GC_NVP_JS_FLAGS:-}" --enable-logging=stderr --v=0 "${GC_NVP_START_BLANK:+about:blank}${GC_NVP_START_BLANK:-$url}" > "$out/chrome.log" 2>&1 &
 browser=$!
 attach_pid=
 if [ -n "${GC_NVP_ATTACH:-}" ]; then
   for _ in $(seq 30); do curl -s "http://127.0.0.1:$debug/json" | grep -q webSocketDebuggerUrl && break; sleep 1; done
   node -e '
-const [port, methods, hold] = process.argv.slice(1);
+const [port, methods, hold, url] = process.argv.slice(1);
 (async () => {
   const pages = await (await fetch("http://127.0.0.1:" + port + "/json")).json();
   const page = pages.find((p) => p.type === "page");
@@ -43,7 +48,7 @@ const [port, methods, hold] = process.argv.slice(1);
     if (data.method === "Tracing.dataCollected") events.push(...data.params.value);
     if (data.method === "Tracing.tracingComplete") complete();
   });
-  const commands = JSON.parse(require("fs").readFileSync(methods, "utf8"));
+  const commands = JSON.parse(require("fs").readFileSync(methods, "utf8").split("__URL__").join(url));
   for (const [method, params] of commands) ws.send(JSON.stringify({ id: ++id, method, params: params || {} }));
   setTimeout(async () => {
     if (JSON.stringify(commands).includes("Tracing.start")) {
@@ -58,7 +63,7 @@ const [port, methods, hold] = process.argv.slice(1);
     process.exit(0);
   }, Number(hold) * 1000);
 })();
-' "$debug" "$GC_NVP_ATTACH" "$seconds" > "$out/attach.log" 2>&1 &
+' "$debug" "$GC_NVP_ATTACH" "$seconds" "$url" > "$out/attach.log" 2>&1 &
   attach_pid=$!
 fi
 sleep "$seconds"
@@ -70,7 +75,7 @@ const port = process.argv[1];
   const page = pages.find((p) => p.type === "page");
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((r) => ws.addEventListener("open", r));
-  ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "JSON.stringify({ ready: document.getElementById(\"app-status\")?.dataset.appReady ?? null, floor: window.__floorReady ?? null, panic: window.__bevyPanic ?? null, gaps: window.__gapProbe ? (() => { const g = window.__gapProbe.filter((x) => x[0] > 15000).map((x) => x[1]); const s = [...g].sort((a, b) => b - a); const k = Math.min(40, s.length); return { count: g.length, over8: g.filter((x) => x > 8).length, over12: g.filter((x) => x > 12).length, over16: g.filter((x) => x > 16).length, top40Mean: k ? +(s.slice(0, k).reduce((a, b) => a + b, 0) / k).toFixed(2) : null, top: s.slice(0, 8) }; })() : null })", returnByValue: true } }));
+  ws.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "JSON.stringify({ mem: window.__memStats ? { msgsIn: window.__memStats.msgsIn, bytesIn: window.__memStats.bytesIn, msgsOut: window.__memStats.msgsOut, bytesOut: window.__memStats.bytesOut, calls: window.__memStats.calls, samples: window.__memStats.samples } : null, ready: document.getElementById(\"app-status\")?.dataset.appReady ?? null, floor: window.__floorReady ?? null, panic: window.__bevyPanic ?? null, gaps: window.__gapProbe ? (() => { const g = window.__gapProbe.filter((x) => x[0] > 15000).map((x) => x[1]); const s = [...g].sort((a, b) => b - a); const k = Math.min(40, s.length); return { count: g.length, over8: g.filter((x) => x > 8).length, over12: g.filter((x) => x > 12).length, over16: g.filter((x) => x > 16).length, top40Mean: k ? +(s.slice(0, k).reduce((a, b) => a + b, 0) / k).toFixed(2) : null, top: s.slice(0, 8) }; })() : null })", returnByValue: true } }));
   ws.addEventListener("message", (m) => { const d = JSON.parse(m.data); if (d.id === 1) { console.log("STATE " + d.result.result.value); process.exit(0); } });
   setTimeout(() => { console.log("STATE timeout"); process.exit(0); }, 5000);
 })();

@@ -77,3 +77,4 @@ bevy_render = { path = "../vendor/bevy_render" }
 bevy_core_pipeline = { path = "../vendor/bevy_core_pipeline" }
 bevy_pbr = { path = "../vendor/bevy_pbr" }
 bevy_winit = { path = "../vendor/bevy_winit" }
+wgpu = { path = "../vendor/wgpu" }

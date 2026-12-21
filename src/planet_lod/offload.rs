@@ -58,9 +58,22 @@ fn start_job(pool: &JsValue, method: &'static str, args: &js_sys::Array) -> Opti
     Some(wasm_bindgen_futures::JsFuture::from(promise))
 }
 
+fn release(bytes: &js_sys::Uint8Array) {
+    let buffer = bytes.buffer();
+    if let Some(transfer) = js_sys::Reflect::get(&buffer, &key("transfer")).ok().and_then(|transfer| transfer.dyn_into::<js_sys::Function>().ok()) {
+        let _ = transfer.call1(&buffer, &JsValue::from(0));
+    }
+}
+
+fn taken(value: JsValue) -> Option<Vec<u8>> {
+    let bytes: js_sys::Uint8Array = value.dyn_into().ok()?;
+    let copied = bytes.to_vec();
+    release(&bytes);
+    Some(copied)
+}
+
 async fn run_job(method: &'static str, args: &js_sys::Array) -> Option<Vec<u8>> {
-    let value = start_job(&pool()?, method, args)?.await.ok()?;
-    Some(value.dyn_into::<js_sys::Uint8Array>().ok()?.to_vec())
+    taken(start_job(&pool()?, method, args)?.await.ok()?)
 }
 
 async fn ready_pool() -> Option<JsValue> {
@@ -78,7 +91,7 @@ pub async fn bake_climate(seed: i32, res: usize, max_level: u32) -> Option<HpfFa
         .collect::<Option<_>>()?;
     let mut faces = Vec::with_capacity(jobs.len());
     for job in jobs {
-        faces.push(face_from_bytes(&job.await.ok()?.dyn_into::<js_sys::Uint8Array>().ok()?.to_vec()));
+        faces.push(face_from_bytes(&taken(job.await.ok()?)?));
     }
     let climate = HpfFaces::from_faces(res, faces)?;
     let bytes = js_sys::Uint8Array::from(climate.to_bytes().as_slice());
@@ -114,7 +127,9 @@ pub async fn terrain_layers() -> Option<crate::planet_material::layers::LayerArr
     let half = array_bytes() as u32;
     let albedo = copy_sliced(&bytes, 0, half).await;
     let normals = copy_sliced(&bytes, half, 2 * half).await;
-    LayerArrays::from_parts(albedo, normals, &bytes.subarray(2 * half, bytes.length()).to_vec())
+    let means = bytes.subarray(2 * half, bytes.length()).to_vec();
+    release(&bytes);
+    LayerArrays::from_parts(albedo, normals, &means)
 }
 
 pub async fn collider_field(lattice: &super::collider::Lattice, body: bevy::math::Vec3) -> Option<super::collider::Field> {

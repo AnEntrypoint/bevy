@@ -3,7 +3,7 @@ use super::collider::ColliderStreamPlugin;
 use super::guard::{mark_main_thread, note_build};
 use super::origin::{FloatingOrigin, OriginRelative, rebase_system};
 use super::patch::{PatchMesh, PatchRow, PATCH_INDICES, PATCH_VERTICES, build_patch_sliced, mesh_from_row};
-use super::quadtree::{NodeKey, QuadtreeConfig, select_leaves};
+use super::quadtree::{NodeKey, QuadtreeConfig, select_coded_leaves};
 use super::uploaded::{UploadedMeshes, UploadedMeshesPlugin};
 use super::yield_slice::{set_first_view, sliced, timed_bake};
 use crate::height::Planet;
@@ -173,8 +173,9 @@ struct Streamer {
     pending: Vec<(NodeKey, Task<PatchRow>)>,
     nearest_last: NearestQueue,
     leaf_centres: Vec<DVec3>,
+    leaf_orders: Vec<u128>,
+    leaf_flags: Vec<u8>,
     covers: KeySet,
-    hidden: KeySet,
     planned_forward: Option<DVec3>,
     camera: Option<DVec3>,
     leaves: Vec<NodeKey>,
@@ -182,7 +183,7 @@ struct Streamer {
     stage: usize,
     stage_frames: u32,
     stage_anchor: Option<DVec3>,
-    visible: Vec<NodeKey>,
+    visible: Vec<u32>,
     first_view_done: bool,
     rehome_due: bool,
     retirement: Retirement,
@@ -192,14 +193,13 @@ struct Streamer {
 struct Retirement {
     generation: Option<u64>,
     full_due: bool,
-    unready: KeySet,
     extras: KeySet,
     changed: Vec<NodeKey>,
 }
 
 impl Streamer {
-    fn is_pending(&self, key: &NodeKey) -> bool {
-        self.pending.iter().any(|(pending, _)| pending == key)
+    fn leaf_index(&self, key: &NodeKey) -> Option<usize> {
+        self.leaf_orders.binary_search(&traversal_key(key)).ok()
     }
 
     fn advance_stage(&mut self, to: usize) {
@@ -321,6 +321,13 @@ impl NearestQueue {
         self.sorted = 0;
     }
 
+    fn take(&mut self) -> Vec<MissingLeaf> {
+        self.sorted = 0;
+        let mut leaves = std::mem::take(&mut self.leaves);
+        leaves.clear();
+        leaves
+    }
+
     fn len(&self) -> usize {
         self.leaves.len()
     }
@@ -357,50 +364,98 @@ fn traversal_order(key: &NodeKey) -> (u8, u64, u8) {
     (key.face, spread_bits(u64::from(key.x) << shift) | (spread_bits(u64::from(key.y) << shift) << 1), key.level)
 }
 
+const LIVE: u8 = 1;
+const READY: u8 = 2;
+const HIDDEN: u8 = 4;
+const LEVEL_PATH_SLOTS: usize = 33;
+
+fn readiness(live: bool, ready: bool) -> u8 {
+    (if live { LIVE } else { 0 }) | if ready { READY } else { 0 }
+}
+
+fn packed_order(face: u8, code: u64, level: u8) -> u128 {
+    (u128::from(face) << 72) | (u128::from(code) << 8) | u128::from(level)
+}
+
+fn traversal_key(key: &NodeKey) -> u128 {
+    let (face, code, level) = traversal_order(key);
+    packed_order(face, code, level)
+}
+
 struct SelectionDiff {
     added: Vec<NodeKey>,
     removed: Vec<NodeKey>,
     centres: Vec<DVec3>,
+    flags: Vec<u8>,
 }
 
-fn selection_diff(old: &[NodeKey], old_centres: &[DVec3], new: &[NodeKey]) -> SelectionDiff {
-    let reusable = old_centres.len() == old.len();
-    let mut diff = SelectionDiff { added: Vec::new(), removed: Vec::new(), centres: Vec::with_capacity(new.len()) };
+struct Cut<'a> {
+    keys: &'a [NodeKey],
+    orders: &'a [u128],
+}
+
+fn selection_diff(old: Cut, old_centres: &[DVec3], old_flags: &[u8], new: Cut, flags_of: impl Fn(&NodeKey) -> u8) -> SelectionDiff {
+    let reusable = old_centres.len() == old.keys.len() && old_flags.len() == old.keys.len();
+    let mut diff = SelectionDiff { added: Vec::new(), removed: Vec::new(), centres: Vec::with_capacity(new.keys.len()), flags: Vec::with_capacity(new.keys.len()) };
     let (mut at_old, mut at_new) = (0, 0);
-    while at_old < old.len() && at_new < new.len() {
-        match traversal_order(&old[at_old]).cmp(&traversal_order(&new[at_new])) {
+    while at_old < old.keys.len() && at_new < new.keys.len() {
+        match old.orders[at_old].cmp(&new.orders[at_new]) {
             std::cmp::Ordering::Equal => {
-                diff.centres.push(if reusable { old_centres[at_old] } else { new[at_new].centre_dir() });
+                let key = &new.keys[at_new];
+                diff.centres.push(if reusable { old_centres[at_old] } else { key.centre_dir() });
+                diff.flags.push(if reusable { old_flags[at_old] } else { flags_of(key) });
                 at_old += 1;
                 at_new += 1;
             }
             std::cmp::Ordering::Less => {
-                diff.removed.push(old[at_old]);
+                diff.removed.push(old.keys[at_old]);
                 at_old += 1;
             }
             std::cmp::Ordering::Greater => {
-                diff.added.push(new[at_new]);
-                diff.centres.push(new[at_new].centre_dir());
+                let key = &new.keys[at_new];
+                diff.added.push(*key);
+                diff.centres.push(key.centre_dir());
+                diff.flags.push(flags_of(key));
                 at_new += 1;
             }
         }
     }
-    diff.removed.extend_from_slice(&old[at_old..]);
-    diff.added.extend_from_slice(&new[at_new..]);
-    diff.centres.extend(new[at_new..].iter().map(NodeKey::centre_dir));
+    diff.removed.extend_from_slice(&old.keys[at_old..]);
+    for key in &new.keys[at_new..] {
+        diff.added.push(*key);
+        diff.centres.push(key.centre_dir());
+        diff.flags.push(flags_of(key));
+    }
     diff
 }
 
+#[cfg(test)]
 fn leaves_at(source: &Source, position: DVec3) -> Vec<NodeKey> {
+    coded_leaves_at(source, position).0
+}
+
+fn coded_leaves_at(source: &Source, position: DVec3) -> (Vec<NodeKey>, Vec<u64>) {
     let radius = source.config.radius;
     let ground = source.planet.height(position.normalize().to_array(), radius);
-    select_leaves(&source.config.at(position, ground), position, position.length() - radius)
+    select_coded_leaves(&source.config.at(position, ground), position, position.length() - radius)
+}
+
+fn ordered_stage(leaves: (Vec<NodeKey>, Vec<u64>), coarsening: u8) -> (Vec<NodeKey>, Vec<u128>) {
+    let (keys, codes) = leaves;
+    if coarsening == 0 {
+        let orders = keys.iter().zip(&codes).map(|(key, code)| packed_order(key.face, *code, key.level)).collect();
+        return (keys, orders);
+    }
+    let staged = staged_leaves(keys, coarsening);
+    let orders = staged.iter().map(traversal_key).collect();
+    (staged, orders)
 }
 
 fn plan_leaves(
     source: Res<Source>,
     origin: Res<FloatingOrigin>,
     camera: Query<&Transform, With<Camera3d>>,
+    uploaded: Res<UploadedMeshes>,
     mut streamer: ResMut<Streamer>,
     mut selected: ResMut<SelectedLeaves>,
     mut stats: ResMut<PlanetLodStats>,
@@ -427,11 +482,25 @@ fn plan_leaves(
         }
         streamer.camera = Some(position);
         stats.selections += 1;
-        let leaves = staged_leaves(leaves_at(&source, position), STAGE_COARSENING[streamer.stage]);
-        if leaves != streamer.leaves || selected.generation == 0 {
-            let SelectionDiff { added, removed, centres } = selection_diff(&streamer.leaves, &streamer.leaf_centres, &leaves);
+        let (leaves, orders) = ordered_stage(coded_leaves_at(&source, position), STAGE_COARSENING[streamer.stage]);
+        let same_cut = orders.len() == streamer.leaf_orders.len() && orders.iter().zip(&streamer.leaf_orders).all(|(new, old)| new == old);
+        if !same_cut || selected.generation == 0 {
+            let live = &streamer.live.patches;
+            let flags_of = |key: &NodeKey| match live.get(key) {
+                Some(patch) => readiness(true, patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh))),
+                None => 0,
+            };
+            let SelectionDiff { added, removed, centres, flags } = selection_diff(
+                Cut { keys: &streamer.leaves, orders: &streamer.leaf_orders },
+                &streamer.leaf_centres,
+                &streamer.leaf_flags,
+                Cut { keys: &leaves, orders: &orders },
+                flags_of,
+            );
             streamer.leaves = leaves;
+            streamer.leaf_orders = orders;
             streamer.leaf_centres = centres;
+            streamer.leaf_flags = flags;
             if !added.is_empty() || !removed.is_empty() || selected.generation == 0 {
                 changed = true;
                 stats.bookkeeping_passes += 1;
@@ -449,41 +518,42 @@ fn plan_leaves(
     }
     let priority = Priority::new(source.config.radius, position, forward);
     let staging = !streamer.first_view_done;
-    let mut visible = Vec::new();
-    let mut missing: Vec<MissingLeaf> = Vec::new();
-    let mut covers = KeySet::default();
-    let mut hidden = KeySet::default();
-    for (index, (key, centre)) in streamer.leaves.iter().zip(&streamer.leaf_centres).enumerate() {
-        let wanted = !streamer.live.patches.contains_key(key) && !streamer.is_pending(key);
-        if !staging && !wanted {
-            continue;
-        }
-        let (class, distance_squared) = priority.class_and_distance_squared_from(*key, *centre);
-        if staging && class == 0 {
-            visible.push(*key);
-        }
-        if !wanted {
-            continue;
-        }
-        missing.push((2 * class + 1, distance_squared, *key, index as u32));
-        if staging || streamer.live.patches.is_empty() {
-            continue;
-        }
-        if class != 0 {
-            hidden.insert(*key);
-        } else if let Some(cover) = cover_for(*key, &streamer.live.patches) {
-            if covers.insert(cover) && !streamer.is_pending(&cover) {
-                let (_, cover_distance) = priority.class_and_distance_squared_from(cover, cover.centre_dir());
-                missing.push((0, cover_distance, cover, index as u32));
+    let Streamer { leaves, leaf_centres, leaf_flags, live, pending, nearest_last, visible, covers, planned_forward, bookkeeping_due, .. } = streamer;
+    let cover_on = !staging && !live.patches.is_empty();
+    let is_pending = |key: &NodeKey| pending.iter().any(|(pending, _)| pending == key);
+    visible.clear();
+    covers.clear();
+    let mut missing = nearest_last.take();
+    for (index, ((key, centre), flags)) in leaves.iter().zip(leaf_centres.iter()).zip(leaf_flags.iter_mut()).enumerate() {
+        let is_live = *flags & LIVE != 0;
+        let mut hidden = false;
+        if staging || !is_live {
+            let wanted = !is_live && !is_pending(key);
+            if staging || wanted {
+                let (class, distance_squared) = priority.class_and_distance_squared_from(*key, *centre);
+                if staging && class == 0 {
+                    visible.push(index as u32);
+                }
+                if wanted {
+                    missing.push((2 * class + 1, distance_squared, *key, index as u32));
+                    if cover_on {
+                        if class != 0 {
+                            hidden = true;
+                        } else if let Some(cover) = cover_for(*key, &live.patches) {
+                            if covers.insert(cover) && !is_pending(&cover) {
+                                let (_, cover_distance) = priority.class_and_distance_squared_from(cover, cover.centre_dir());
+                                missing.push((0, cover_distance, cover, index as u32));
+                            }
+                        }
+                    }
+                }
             }
         }
+        *flags = if hidden { *flags | HIDDEN } else { *flags & !HIDDEN };
     }
-    streamer.visible = visible;
-    streamer.covers = covers;
-    streamer.hidden = hidden;
-    streamer.planned_forward = Some(forward);
-    streamer.nearest_last.replace(missing);
-    streamer.bookkeeping_due = true;
+    *planned_forward = Some(forward);
+    nearest_last.replace(missing);
+    *bookkeeping_due = true;
     if changed {
         selected.camera = position;
         selected.generation += 1;
@@ -606,6 +676,10 @@ fn finish_tasks(
             None => (None, None),
         };
         streamer.retirement.changed.push(key);
+        if let Some(index) = streamer.leaf_index(&key) {
+            let flags = &mut streamer.leaf_flags[index];
+            *flags = (*flags & HIDDEN) | readiness(true, drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
+        }
         if let Some(old) = streamer.live.insert(key, LivePatch { drawn, row, min_elevation, max_elevation }) {
             if let Some((entity, mesh)) = old.drawn {
                 uploaded.forget(mesh);
@@ -627,68 +701,89 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     let ready = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
     let retirement = &mut streamer.retirement;
     if retirement.full_due || retirement.generation != Some(selected.generation) {
-        retirement.unready = KeySet::with_capacity_and_hasher(selected.keys.len(), Default::default());
-        retirement.unready.extend(selected.keys.iter().filter(|leaf| !ready(leaf)).copied());
+        for (flags, key) in streamer.leaf_flags.iter_mut().zip(&streamer.leaves) {
+            *flags = (*flags & HIDDEN) | readiness(live.contains_key(key), ready(key));
+        }
         retirement.extras = live.keys().filter(|key| !selected.keys.contains(*key)).copied().collect();
         retirement.generation = Some(selected.generation);
         retirement.full_due = false;
         retirement.changed.clear();
     } else {
         for key in retirement.changed.drain(..) {
-            if selected.keys.contains(&key) {
-                retirement.extras.remove(&key);
-                if ready(&key) {
-                    retirement.unready.remove(&key);
-                } else {
-                    retirement.unready.insert(key);
-                }
+            if !selected.keys.contains(&key) && live.contains_key(&key) {
+                retirement.extras.insert(key);
             } else {
-                retirement.unready.remove(&key);
-                if live.contains_key(&key) {
-                    retirement.extras.insert(key);
-                } else {
-                    retirement.extras.remove(&key);
-                }
+                retirement.extras.remove(&key);
             }
         }
     }
+    let (leaves, flags, orders) = (&streamer.leaves, &streamer.leaf_flags, &streamer.leaf_orders);
     #[cfg(test)]
     {
-        let unready: KeySet = selected.keys.iter().filter(|leaf| !ready(leaf)).copied().collect();
         let extras: KeySet = live.keys().filter(|key| !selected.keys.contains(*key)).copied().collect();
-        assert_eq!(retirement.unready, unready, "the kept unready set drifted from the selection");
         assert_eq!(retirement.extras, extras, "the kept set of unselected live patches drifted");
+        assert_eq!(leaves.iter().copied().collect::<KeySet>(), selected.keys, "the ordered leaves drifted from the selection");
+        for (key, flags) in leaves.iter().zip(flags) {
+            assert_eq!(flags & (LIVE | READY), readiness(live.contains_key(key), ready(key)), "the kept readiness of {key:?} drifted");
+        }
     }
-    let unready = &retirement.unready;
-    let hidden = &streamer.hidden;
     let under_pressure = live.len() > HIDDEN_SHIELD_LIMIT;
     let mut covering = KeySet::default();
-    for leaf in unready {
+    let mut reached = [None::<NodeKey>; LEVEL_PATH_SLOTS];
+    let mut unready = 0;
+    for (leaf, leaf_flags) in leaves.iter().zip(flags) {
+        if leaf_flags & READY != 0 {
+            continue;
+        }
+        unready += 1;
         let mut key = parent(*leaf);
         while let Some(ancestor) = key {
+            let slot = &mut reached[ancestor.level as usize];
+            if *slot == Some(ancestor) {
+                break;
+            }
+            *slot = Some(ancestor);
             if live.contains_key(&ancestor) && (!covering.insert(ancestor) || ready(&ancestor)) {
                 break;
             }
             key = parent(ancestor);
         }
     }
-    let visible_ready = streamer.visible.iter().all(|key| !unready.contains(key));
+    let visible_ready = streamer.visible.iter().all(|index| flags[*index as usize] & READY != 0);
     let shields = |key: &NodeKey| {
         if covering.contains(key) {
             return true;
         }
-        let mut ancestor = parent(*key);
-        while let Some(up) = ancestor {
-            if unready.contains(&up) && !(under_pressure && hidden.contains(&up)) {
-                return true;
-            }
-            ancestor = parent(up);
-        }
-        false
+        let order = traversal_key(key);
+        let Some(index) = orders.partition_point(|leaf| *leaf <= order).checked_sub(1) else { return false };
+        let (leaf, leaf_flags) = (leaves[index], flags[index]);
+        leaf.level < key.level && overlaps(leaf, *key) && leaf_flags & READY == 0 && !(under_pressure && leaf_flags & HIDDEN != 0)
     };
     let replaced: Vec<NodeKey> = retirement.extras.iter().filter(|key| !shields(key)).copied().collect();
+    #[cfg(test)]
+    {
+        let unready_set: KeySet = selected.keys.iter().filter(|leaf| !ready(leaf)).copied().collect();
+        let hidden_set: KeySet = leaves.iter().zip(flags).filter(|(_, flags)| *flags & HIDDEN != 0).map(|(key, _)| *key).collect();
+        let mut covering_set = KeySet::default();
+        for leaf in &unready_set {
+            let mut key = parent(*leaf);
+            while let Some(ancestor) = key {
+                if live.contains_key(&ancestor) && (!covering_set.insert(ancestor) || ready(&ancestor)) {
+                    break;
+                }
+                key = parent(ancestor);
+            }
+        }
+        let walked = |key: &NodeKey| {
+            covering_set.contains(key) || std::iter::successors(parent(*key), |up| parent(*up)).any(|up| unready_set.contains(&up) && !(under_pressure && hidden_set.contains(&up)))
+        };
+        let expected: KeySet = retirement.extras.iter().filter(|key| !walked(key)).copied().collect();
+        assert_eq!(covering, covering_set, "the ordered cover walk differs from the per-leaf walk");
+        assert_eq!(replaced.iter().copied().collect::<KeySet>(), expected, "the ordered shields differ from the ancestor walk");
+        assert_eq!(unready, unready_set.len());
+    }
     stats.selected = selected.keys.len();
-    stats.unready = unready.len();
+    stats.unready = unready;
     stats.extras = retirement.extras.len();
     stats.covering = covering.len();
     stats.retired += replaced.len();
@@ -847,6 +942,7 @@ mod tests {
     use crate::height::{HashVersion, PlanetConfig};
     use crate::planet_lod::guard::builds_on_main_thread;
     use crate::planet_lod::origin::REBASE_DISTANCE_M;
+    use crate::planet_lod::quadtree::select_leaves;
     use crate::planet_material::terrain::{TerrainKey, TerrainMaterial, terrain_material};
     use bevy::asset::AssetPlugin;
     use bevy::ecs::schedule::SingleThreadedExecutor;
@@ -1396,6 +1492,31 @@ mod tests {
 
     #[test]
     #[ignore]
+    fn walk_counts_per_face() {
+        let globe = crate::globe::GlobeWorld::default();
+        let config = globe.quadtree_config();
+        let radius = config.radius;
+        let source = Source { planet: globe.planet.clone(), config: config.clone(), centre: DVec3::ZERO };
+        let spawn = globe.lat_lon_to_unit(0.0, 0.0).as_dvec3().normalize();
+        let ground = globe.planet.height(spawn.to_array(), radius);
+        for altitude in [2.0, 60.0, 300.0] {
+            let position = spawn * (radius + ground.max(0.0) + altitude);
+            let (keys, _) = coded_leaves_at(&source, position);
+            let mut per_face = [0usize; 6];
+            for key in &keys {
+                per_face[key.face as usize] += 1;
+            }
+            let deepest: Vec<u8> = (0..6).map(|face| keys.iter().filter(|key| key.face == face).map(|key| key.level).max().unwrap_or(0)).collect();
+            let started = std::time::Instant::now();
+            for _ in 0..200 {
+                std::hint::black_box(coded_leaves_at(&source, position));
+            }
+            println!("WALK alt {altitude} leaves {} per face {per_face:?} deepest {deepest:?} {:.1} us per walk", keys.len(), started.elapsed().as_secs_f64() * 1e6 / 200.0);
+        }
+    }
+
+    #[test]
+    #[ignore]
     fn staging_counts() {
         let globe = crate::globe::GlobeWorld::default();
         let config = globe.quadtree_config();
@@ -1461,7 +1582,10 @@ mod tests {
         let aside = (spawn + spawn.any_orthogonal_vector() * 0.004).normalize();
         let mut cuts = Vec::new();
         for (direction, altitude) in [(spawn, 2.0), (spawn, 40.0), (aside, 40.0), (spawn, 2000.0)] {
+            let (keys, codes) = coded_leaves_at(&source, direction * (config.radius + altitude));
+            assert!(keys.iter().zip(&codes).all(|(key, code)| traversal_order(key).1 == *code), "the walk's codes are the traversal codes");
             let full = leaves_at(&source, direction * (config.radius + altitude));
+            assert_eq!(full, keys);
             for coarsening in STAGE_COARSENING {
                 cuts.push(staged_leaves(full.clone(), coarsening));
             }
@@ -1472,8 +1596,13 @@ mod tests {
         for old in &cuts {
             for new in &cuts {
                 let old_centres: Vec<DVec3> = old.iter().map(NodeKey::centre_dir).collect();
-                let SelectionDiff { added, removed, centres } = selection_diff(old, &old_centres, new);
+                let marked = |key: &NodeKey| (key.x % 3) as u8;
+                let old_flags: Vec<u8> = old.iter().map(marked).collect();
+                let old_orders: Vec<u128> = old.iter().map(traversal_key).collect();
+                let new_orders: Vec<u128> = new.iter().map(traversal_key).collect();
+                let SelectionDiff { added, removed, centres, flags } = selection_diff(Cut { keys: old, orders: &old_orders }, &old_centres, &old_flags, Cut { keys: new, orders: &new_orders }, marked);
                 assert_eq!(centres, new.iter().map(NodeKey::centre_dir).collect::<Vec<_>>());
+                assert_eq!(flags, new.iter().map(marked).collect::<Vec<_>>());
                 let old_set: KeySet = old.iter().copied().collect();
                 let new_set: KeySet = new.iter().copied().collect();
                 assert_eq!(added.iter().copied().collect::<KeySet>(), new_set.difference(&old_set).copied().collect::<KeySet>());
