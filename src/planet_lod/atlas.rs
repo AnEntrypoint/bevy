@@ -13,7 +13,7 @@ use super::quadtree::NodeKey;
 pub const ATLAS_LEVEL: u8 = 11;
 pub const PLANET_RADIUS_M: f32 = 63_600.0;
 pub const RELIEF_MARGIN_M: f32 = 2_000.0;
-pub const ATLAS_LAYERS: usize = 2048;
+pub const ATLAS_LAYERS: usize = 4096;
 pub const TEXELS_PER_CORNER: usize = 3;
 pub const ROW_TEXELS: usize = CORNER_COUNT * TEXELS_PER_CORNER;
 pub const NO_LAYER: f32 = -1.0;
@@ -320,11 +320,13 @@ pub struct LayerAllocator {
     next: u32,
     free: Vec<u32>,
     layers: HashMap<NodeKey, u32>,
+    peak: usize,
+    refused: usize,
 }
 
 impl LayerAllocator {
     pub fn new(capacity: usize) -> Self {
-        Self { capacity, next: 0, free: Vec::new(), layers: HashMap::new() }
+        Self { capacity, next: 0, free: Vec::new(), layers: HashMap::new(), peak: 0, refused: 0 }
     }
 
     pub fn allocate(&mut self, key: NodeKey) -> Option<u32> {
@@ -337,9 +339,13 @@ impl LayerAllocator {
                 self.next += 1;
                 self.next - 1
             }
-            None => return None,
+            None => {
+                self.refused += 1;
+                return None;
+            }
         };
         self.layers.insert(key, layer);
+        self.peak = self.peak.max(self.layers.len());
         Some(layer)
     }
 
@@ -355,6 +361,14 @@ impl LayerAllocator {
 
     pub fn resident(&self) -> usize {
         self.layers.len()
+    }
+
+    pub fn peak(&self) -> usize {
+        self.peak
+    }
+
+    pub fn refused(&self) -> usize {
+        self.refused
     }
 }
 

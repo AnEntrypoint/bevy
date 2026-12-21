@@ -10,7 +10,7 @@ const TEXELS_PER_CORNER: u32 = 3u;
 const NO_LAYER: f32 = -1.0;
 const EPOCH_WORDS: u32 = 256u;
 const RECORD_WORDS: u32 = 8u;
-const VISIBLE_BASE: u32 = 16640u;
+const VISIBLE_BASE: u32 = 33024u;
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(2) @binding(100) var<storage, read> words: array<u32>;

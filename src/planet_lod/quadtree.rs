@@ -11,6 +11,7 @@ const LOD_STEP: f64 = 7.2;
 const LOD_POP_ALTITUDE_MUL: f64 = 8.0;
 const MIN_SPLIT_DIST: f64 = 1.1;
 const LEVEL_CEILING: u8 = 32;
+const LEAF_CAPACITY_HINT: usize = 2048;
 const FACE_COUNT: usize = 6;
 const NEAR_PROTECT_FLOOR_M: f64 = 10_000.0;
 const FAR_FLOOR_KNEE_M: f64 = 5_000.0;
@@ -252,7 +253,7 @@ pub fn select_leaves(config: &QuadtreeConfig, camera: DVec3, camera_altitude: f6
     let far_octaves = (camera_altitude.max(FAR_FLOOR_KNEE_M) / FAR_FLOOR_KNEE_M).log2();
     let near_face = pick_face(camera);
     let split_dist = config.split_dist();
-    let mut leaves = Vec::new();
+    let mut leaves = Vec::with_capacity(LEAF_CAPACITY_HINT);
     for face in 0..FACE_COUNT {
         let cam = face_local(face, camera, radius);
         FaceWalk {

@@ -82,6 +82,8 @@ pub struct PlanetLodStats {
     pub selections: usize,
     pub bookkeeping_passes: usize,
     pub stage: u8,
+    pub atlas_peak: usize,
+    pub atlas_refused: usize,
 }
 
 #[derive(Resource)]
@@ -161,7 +163,8 @@ impl LiveSet {
 struct Streamer {
     live: LiveSet,
     pending: Vec<(NodeKey, Task<PatchRow>)>,
-    nearest_last: Vec<NodeKey>,
+    nearest_last: NearestQueue,
+    leaf_centres: Vec<DVec3>,
     camera: Option<DVec3>,
     leaves: Vec<NodeKey>,
     bookkeeping_due: bool,
@@ -239,9 +242,14 @@ impl Priority {
         Self { radius, camera, forward, relief, horizon }
     }
 
+    #[cfg(test)]
     fn class_and_distance_squared(&self, key: NodeKey) -> (u8, f64) {
+        self.class_and_distance_squared_from(key, key.centre_dir())
+    }
+
+    fn class_and_distance_squared_from(&self, key: NodeKey, centre_dir: DVec3) -> (u8, f64) {
         let reach = key.size_m(self.radius) * 0.75 + self.relief;
-        let offset = key.centre_dir() * self.radius - self.camera;
+        let offset = centre_dir * self.radius - self.camera;
         let ahead = offset.dot(self.forward) > -reach;
         let distance_squared = offset.length_squared();
         let within = distance_squared.sqrt() <= self.horizon + reach;
@@ -254,15 +262,57 @@ fn priority_class(key: NodeKey, radius: f64, camera: DVec3, forward: DVec3) -> u
     Priority::new(radius, camera, forward).class_and_distance_squared(key).0
 }
 
-fn staged_leaves(leaves: &[NodeKey], coarsening: u8) -> Vec<NodeKey> {
+fn staged_leaves(leaves: Vec<NodeKey>, coarsening: u8) -> Vec<NodeKey> {
     if coarsening == 0 {
-        return leaves.to_vec();
+        return leaves;
     }
     let finest = leaves.iter().map(|key| key.level).max().unwrap_or(0);
     let level = finest.saturating_sub(coarsening);
     let mut staged: Vec<NodeKey> = leaves.iter().map(|key| ancestor_at(*key, level)).collect();
     staged.dedup();
     staged
+}
+
+const NEAREST_BATCH: usize = 32;
+
+type MissingLeaf = (u8, f64, NodeKey, u32);
+
+fn nearest_order(leaf: &MissingLeaf) -> (std::cmp::Reverse<u8>, std::cmp::Reverse<u64>, u32) {
+    (std::cmp::Reverse(leaf.0), std::cmp::Reverse(leaf.1.to_bits()), leaf.3)
+}
+
+#[derive(Default)]
+struct NearestQueue {
+    leaves: Vec<MissingLeaf>,
+    sorted: usize,
+}
+
+impl NearestQueue {
+    fn replace(&mut self, leaves: Vec<MissingLeaf>) {
+        self.leaves = leaves;
+        self.sorted = 0;
+    }
+
+    fn len(&self) -> usize {
+        self.leaves.len()
+    }
+
+    fn pop(&mut self) -> Option<NodeKey> {
+        let count = self.leaves.len();
+        if count == 0 {
+            return None;
+        }
+        if self.sorted == 0 {
+            let batch = NEAREST_BATCH.min(count);
+            if batch < count {
+                self.leaves.select_nth_unstable_by_key(count - batch, nearest_order);
+            }
+            self.leaves[count - batch..].sort_unstable_by_key(nearest_order);
+            self.sorted = batch;
+        }
+        self.sorted -= 1;
+        self.leaves.pop().map(|leaf| leaf.2)
+    }
 }
 
 fn spread_bits(value: u64) -> u64 {
@@ -279,28 +329,38 @@ fn traversal_order(key: &NodeKey) -> (u8, u64, u8) {
     (key.face, spread_bits(u64::from(key.x) << shift) | (spread_bits(u64::from(key.y) << shift) << 1), key.level)
 }
 
-fn selection_diff(old: &[NodeKey], new: &[NodeKey]) -> (Vec<NodeKey>, Vec<NodeKey>) {
-    let (mut added, mut removed) = (Vec::new(), Vec::new());
+struct SelectionDiff {
+    added: Vec<NodeKey>,
+    removed: Vec<NodeKey>,
+    centres: Vec<DVec3>,
+}
+
+fn selection_diff(old: &[NodeKey], old_centres: &[DVec3], new: &[NodeKey]) -> SelectionDiff {
+    let reusable = old_centres.len() == old.len();
+    let mut diff = SelectionDiff { added: Vec::new(), removed: Vec::new(), centres: Vec::with_capacity(new.len()) };
     let (mut at_old, mut at_new) = (0, 0);
     while at_old < old.len() && at_new < new.len() {
         match traversal_order(&old[at_old]).cmp(&traversal_order(&new[at_new])) {
             std::cmp::Ordering::Equal => {
+                diff.centres.push(if reusable { old_centres[at_old] } else { new[at_new].centre_dir() });
                 at_old += 1;
                 at_new += 1;
             }
             std::cmp::Ordering::Less => {
-                removed.push(old[at_old]);
+                diff.removed.push(old[at_old]);
                 at_old += 1;
             }
             std::cmp::Ordering::Greater => {
-                added.push(new[at_new]);
+                diff.added.push(new[at_new]);
+                diff.centres.push(new[at_new].centre_dir());
                 at_new += 1;
             }
         }
     }
-    removed.extend_from_slice(&old[at_old..]);
-    added.extend_from_slice(&new[at_new..]);
-    (added, removed)
+    diff.removed.extend_from_slice(&old[at_old..]);
+    diff.added.extend_from_slice(&new[at_new..]);
+    diff.centres.extend(new[at_new..].iter().map(NodeKey::centre_dir));
+    diff
 }
 
 fn leaves_at(source: &Source, position: DVec3) -> Vec<NodeKey> {
@@ -332,12 +392,13 @@ fn plan_leaves(
     }
     streamer.camera = Some(position);
     stats.selections += 1;
-    let leaves = staged_leaves(&leaves_at(&source, position), STAGE_COARSENING[streamer.stage]);
+    let leaves = staged_leaves(leaves_at(&source, position), STAGE_COARSENING[streamer.stage]);
     if leaves == streamer.leaves && selected.generation > 0 {
         return;
     }
-    let (added, removed) = selection_diff(&streamer.leaves, &leaves);
+    let SelectionDiff { added, removed, centres } = selection_diff(&streamer.leaves, &streamer.leaf_centres, &leaves);
     streamer.leaves = leaves;
+    streamer.leaf_centres = centres;
     if added.is_empty() && removed.is_empty() && selected.generation > 0 {
         return;
     }
@@ -353,20 +414,24 @@ fn plan_leaves(
     let keys = &selected.keys;
     streamer.pending.retain(|(key, _)| keys.contains(key));
     let priority = Priority::new(source.config.radius, position, transform.forward().as_vec3().as_dvec3());
+    let staging = !streamer.first_view_done;
     let mut visible = Vec::new();
-    let mut missing: Vec<(u8, f64, NodeKey)> = Vec::new();
-    for key in &streamer.leaves {
-        let (class, distance_squared) = priority.class_and_distance_squared(*key);
-        if class == 0 {
+    let mut missing: Vec<MissingLeaf> = Vec::new();
+    for (index, (key, centre)) in streamer.leaves.iter().zip(&streamer.leaf_centres).enumerate() {
+        let wanted = !streamer.live.patches.contains_key(key) && !streamer.is_pending(key);
+        if !staging && !wanted {
+            continue;
+        }
+        let (class, distance_squared) = priority.class_and_distance_squared_from(*key, *centre);
+        if staging && class == 0 {
             visible.push(*key);
         }
-        if !streamer.live.patches.contains_key(key) && !streamer.is_pending(key) {
-            missing.push((class, distance_squared, *key));
+        if wanted {
+            missing.push((class, distance_squared, *key, index as u32));
         }
     }
     streamer.visible = visible;
-    missing.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
-    streamer.nearest_last = missing.into_iter().map(|(_, _, key)| key).collect();
+    streamer.nearest_last.replace(missing);
     streamer.bookkeeping_due = true;
     selected.camera = position;
     selected.generation += 1;
@@ -620,8 +685,12 @@ fn rehome_mesh_patches(mut commands: Commands, source: Res<Source>, origin: Res<
     }
 }
 
-fn publish_stats(mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStats>) {
+fn publish_stats(mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStats>, atlas: Option<Res<HeightAtlas>>) {
     crate::frame_clock::timed(4, || {
+    if let Some(atlas) = atlas.as_deref() {
+        stats.atlas_peak = atlas.layers.peak();
+        stats.atlas_refused = atlas.layers.refused();
+    }
     if !streamer.first_view_done {
         streamer.stage_frames += 1;
         if streamer.stage_frames > STAGE_FRAME_LIMIT {
@@ -729,7 +798,7 @@ mod tests {
         app.update();
         let expected = expected_leaves(&mut app);
         let ordered: Vec<NodeKey> = expected.iter().copied().collect();
-        let coarse: KeySet = staged_leaves(&ordered, STAGE_COARSENING[0]).into_iter().collect();
+        let coarse: KeySet = staged_leaves(ordered.clone(), STAGE_COARSENING[0]).into_iter().collect();
         assert!(coarse.len() < expected.len());
         let selected = app.world().resource::<SelectedLeaves>();
         assert!(selected.staged);
@@ -1161,7 +1230,7 @@ mod tests {
             let forward = spawn.cross(east).normalize();
             let full = leaves_at(&source, position);
             for coarsening in STAGE_COARSENING {
-                let leaves = staged_leaves(&full, coarsening);
+                let leaves = staged_leaves(full.clone(), coarsening);
                 let visible = leaves.iter().filter(|key| priority_class(**key, radius, position, forward) == 0).count();
                 println!("STAGE alt {altitude} coarsening {coarsening} leaves {} visible {}", leaves.len(), visible);
             }
@@ -1177,13 +1246,31 @@ mod tests {
         for altitude in [2.0, 2000.0] {
             let full = leaves_at(&source, spawn * (config.radius + altitude));
             for coarsening in STAGE_COARSENING {
-                let staged = staged_leaves(&full, coarsening);
+                let staged = staged_leaves(full.clone(), coarsening);
                 for leaf in &full {
                     assert_eq!(staged.iter().filter(|cover| overlaps(**cover, *leaf) && cover.level <= leaf.level).count(), 1, "{leaf:?} at coarsening {coarsening}");
                 }
             }
-            assert_eq!(staged_leaves(&full, 0), full);
+            assert_eq!(staged_leaves(full.clone(), 0), full);
         }
+    }
+
+    #[test]
+    fn the_nearest_queue_pops_in_the_full_sort_order() {
+        let leaves: Vec<MissingLeaf> = (0..500u32)
+            .map(|index| {
+                let class = u8::from(index % 7 == 0);
+                let distance = f64::from((index * 7919) % 211) * 1.5;
+                (class, distance, NodeKey { face: (index % 6) as u8, level: 9, x: index, y: index / 3 }, index)
+            })
+            .collect();
+        let mut sorted = leaves.clone();
+        sorted.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
+        let expected: Vec<NodeKey> = sorted.iter().rev().map(|leaf| leaf.2).collect();
+        let mut queue = NearestQueue::default();
+        queue.replace(leaves);
+        let popped: Vec<NodeKey> = std::iter::from_fn(|| queue.pop()).collect();
+        assert_eq!(popped, expected);
     }
 
     #[test]
@@ -1197,7 +1284,7 @@ mod tests {
         for (direction, altitude) in [(spawn, 2.0), (spawn, 40.0), (aside, 40.0), (spawn, 2000.0)] {
             let full = leaves_at(&source, direction * (config.radius + altitude));
             for coarsening in STAGE_COARSENING {
-                cuts.push(staged_leaves(&full, coarsening));
+                cuts.push(staged_leaves(full.clone(), coarsening));
             }
         }
         for cut in &cuts {
@@ -1205,7 +1292,9 @@ mod tests {
         }
         for old in &cuts {
             for new in &cuts {
-                let (added, removed) = selection_diff(old, new);
+                let old_centres: Vec<DVec3> = old.iter().map(NodeKey::centre_dir).collect();
+                let SelectionDiff { added, removed, centres } = selection_diff(old, &old_centres, new);
+                assert_eq!(centres, new.iter().map(NodeKey::centre_dir).collect::<Vec<_>>());
                 let old_set: KeySet = old.iter().copied().collect();
                 let new_set: KeySet = new.iter().copied().collect();
                 assert_eq!(added.iter().copied().collect::<KeySet>(), new_set.difference(&old_set).copied().collect::<KeySet>());
