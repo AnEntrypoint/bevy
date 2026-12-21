@@ -457,6 +457,22 @@ window.__installGpuHooks = () => {
   }, 1000);
 };
 const bootQuery = new URLSearchParams(location.search);
+if (bootQuery.get('gapprobe') === '1') {
+  const gaps = [];
+  window.__gapProbe = gaps;
+  let last = performance.now();
+  const channel = new MessageChannel();
+  channel.port1.onmessage = () => {
+    const now = performance.now();
+    if (now - last > 3) {
+      gaps.push([Math.round(now), +(now - last).toFixed(1)]);
+      if (gaps.length > 20000) gaps.shift();
+    }
+    last = performance.now();
+    channel.port2.postMessage(0);
+  };
+  channel.port2.postMessage(0);
+}
 if (bootQuery.get('gputimer') !== '0') installPassTimer();
 if (bootQuery.get('inspector') === '1' || bootQuery.has('inspector')) window.__installGpuHooks();
 

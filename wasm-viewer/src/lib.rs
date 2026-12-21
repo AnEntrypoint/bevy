@@ -235,9 +235,16 @@ pub async fn start() {
             app.add_systems(Startup, setup);
         }));
     }
-    run_sliced(&mut app, steps).await;
-    if halted_at("built") {
-        std::mem::forget(app);
+    let _ = js_sys::Reflect::set(&js_sys::global(), &JsValue::from_str("__buildSteps"), &JsValue::from_f64(steps.len() as f64));
+    let halt_step = query_value("haltstep").and_then(|value| value.parse::<usize>().ok());
+    let halted_early = run_sliced(&mut app, steps, halt_step).await;
+    if halted_early || halted_at("built") {
+        let _ = js_sys::Reflect::set(&js_sys::global(), &JsValue::from_str("__floorReady"), &JsValue::TRUE);
+        if query_value("dropapp").as_deref() == Some("1") {
+            drop(app);
+        } else {
+            std::mem::forget(app);
+        }
         return;
     }
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeRun"));
@@ -271,11 +278,19 @@ async fn register_derived_types_sliced(app: &App, default_share: f64) {
     let share = query_value("regshare").and_then(|value| value.parse::<f64>().ok()).unwrap_or(default_share).clamp(0.0, 1.0);
     let applied = (derived.len() as f64 * share).round() as usize;
     let registrations = &derived[..applied];
-    let mut pending = registrations.iter();
-    loop {
-        next_frame().await;
-        if crate::startup_warmup::register_some(app, &mut pending, REGISTRATION_SLICE) {
-            break;
+    if query_value("regdrop").as_deref() == Some("1") {
+        let mut scratch = bevy::reflect::TypeRegistry::empty();
+        for registration in registrations {
+            registration(&mut scratch);
+        }
+        drop(scratch);
+    } else {
+        let mut pending = registrations.iter();
+        loop {
+            next_frame().await;
+            if crate::startup_warmup::register_some(app, &mut pending, REGISTRATION_SLICE) {
+                break;
+            }
         }
     }
     let registry = app.world().resource::<AppTypeRegistry>().read().iter().count();
@@ -288,9 +303,12 @@ const BUILD_SLICE_MS: f64 = 50.0;
 
 const REGISTRATION_SLICE: std::time::Duration = std::time::Duration::from_millis(10);
 
-async fn run_sliced(app: &mut App, steps: Vec<BuildStep>) {
+async fn run_sliced(app: &mut App, steps: Vec<BuildStep>, halt_step: Option<usize>) -> bool {
     let mut slice_start = js_sys::Date::now();
-    for step in steps {
+    for (index, step) in steps.into_iter().enumerate() {
+        if halt_step == Some(index) {
+            return true;
+        }
         step(app);
         if js_sys::Date::now() - slice_start >= BUILD_SLICE_MS {
             next_frame().await;
@@ -298,6 +316,7 @@ async fn run_sliced(app: &mut App, steps: Vec<BuildStep>) {
         }
     }
     next_frame().await;
+    false
 }
 
 async fn next_frame() {
@@ -309,19 +328,23 @@ async fn next_frame() {
 
 fn warmup_step(app: &mut App) -> bool {
     if let Some(stage) = crate::startup_warmup::current_stage(app) {
+        if query_value("haltwarm").as_deref() == Some(crate::startup_warmup::stage_name(stage)) {
+            let _ = js_sys::Reflect::set(&js_sys::global(), &JsValue::from_str("__floorReady"), &JsValue::TRUE);
+            return false;
+        }
         crate::planet_lod::yield_slice::record_build(crate::startup_warmup::stage_name(stage), "warmup");
     }
     crate::startup_warmup::step(app)
 }
 
 fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep> {
+    let lean = planet && query_value("fullplugins").as_deref() != Some("1");
     let mut steps: Vec<BuildStep> = vec![
         Box::new(move |app: &mut App| {
             crate::planet_material::terrain::TERM_SKIP.store(skip_mask(query_value("skip").as_deref()), std::sync::atomic::Ordering::Relaxed);
             crate::planet_material::terrain::FLAT_SHADE.store(query_value("shade").as_deref() == Some("flat"), std::sync::atomic::Ordering::Relaxed);
             let frame_latency = query_value("latency").and_then(|value| value.parse::<u32>().ok()).and_then(std::num::NonZero::new);
-            app.add_plugins(
-                DefaultPlugins
+            let defaults = DefaultPlugins
                     .set(bevy::log::LogPlugin { filter: format!("{},bevy_ecs=warn", bevy::log::DEFAULT_FILTER), ..default() })
                     .set(AssetPlugin { file_path: asset_root.to_string(), meta_check: AssetMetaCheck::Never, ..default() })
                     .set(WindowPlugin {
@@ -350,8 +373,8 @@ fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep
                     .disable::<bevy::ui_render::UiRenderPlugin>()
                     .disable::<bevy::gltf::GltfPlugin>()
                     .disable::<bevy::pbr::PbrPlugin>()
-                    .disable::<bevy::state::app::StatesPlugin>(),
-            );
+                    .disable::<bevy::state::app::StatesPlugin>();
+            app.add_plugins(if lean { defaults.disable::<bevy::world_serialization::WorldSerializationPlugin>() } else { defaults });
         }),
         Box::new(|app: &mut App| {
             app.add_plugins((
@@ -376,17 +399,19 @@ fn default_plugin_steps(asset_root: &'static str, planet: bool) -> Vec<BuildStep
     if !planet {
         steps.extend(overlay_plugin_steps());
     }
-    steps.extend::<[BuildStep; 3]>([
-        Box::new(|app: &mut App| {
+    if !lean {
+        steps.push(Box::new(|app: &mut App| {
             app.add_plugins(bevy::gltf::GltfPlugin::default());
-        }),
-        Box::new(move |app: &mut App| {
-            app.add_plugins(bevy::pbr::PbrPlugin { add_default_deferred_lighting_plugin: false, optional_effects: !planet, ..default() });
-        }),
-        Box::new(|app: &mut App| {
+        }));
+    }
+    steps.push(Box::new(move |app: &mut App| {
+        app.add_plugins(bevy::pbr::PbrPlugin { add_default_deferred_lighting_plugin: false, optional_effects: !planet, ..default() });
+    }));
+    if !lean {
+        steps.push(Box::new(|app: &mut App| {
             app.add_plugins(bevy::state::app::StatesPlugin);
-        }),
-    ]);
+        }));
+    }
     steps
 }
 
@@ -723,7 +748,7 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
     let physics = world.get_resource::<crate::planet_lod::physics_gate::PhysicsGate>().copied().unwrap_or_default();
     let gpu = bevy::render::renderer::gpu_memory::snapshot();
     format!(
-        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"typeRegistry\":{},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
+        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{},\"atlasPeak\":{},\"atlasRefused\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"typeRegistry\":{},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
         lod.live_patches,
         lod.vertices,
         lod.triangles,
@@ -734,6 +759,8 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
         lod.highest_level,
         lod.bookkeeping_passes,
         lod.stage,
+        lod.atlas_peak,
+        lod.atlas_refused,
         veg.resident_chunks,
         veg.queued_chunks,
         veg.refused_chunks,

@@ -11,6 +11,9 @@ use bevy_ecs::prelude::*;
 use bevy_asset::LoadContext;
 
 pub(crate) fn add_gltf(app: &mut App) {
+    if !app.world().contains_resource::<GltfExtensionHandlers>() {
+        return;
+    }
     #[cfg(target_family = "wasm")]
     bevy_tasks::block_on(async {
         app.world_mut()
