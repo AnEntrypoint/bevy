@@ -174,7 +174,12 @@ pub async fn start() {
         std::mem::forget(app);
         return;
     }
-    register_derived_types_sliced(&app).await;
+    call_static_constructors();
+    if halted_at("ctors") {
+        std::mem::forget(app);
+        return;
+    }
+    register_derived_types_sliced(&app, if model.is_some() { 1.0 } else { 0.0 }).await;
     if halted_at("registered") {
         std::mem::forget(app);
         return;
@@ -255,11 +260,17 @@ unsafe extern "C" {
     fn __wasm_call_ctors();
 }
 
-async fn register_derived_types_sliced(app: &App) {
+fn call_static_constructors() {
     unsafe {
         __wasm_call_ctors();
     }
-    let registrations = crate::startup_warmup::derived_registrations();
+}
+
+async fn register_derived_types_sliced(app: &App, default_share: f64) {
+    let derived = crate::startup_warmup::derived_registrations();
+    let share = query_value("regshare").and_then(|value| value.parse::<f64>().ok()).unwrap_or(default_share).clamp(0.0, 1.0);
+    let applied = (derived.len() as f64 * share).round() as usize;
+    let registrations = &derived[..applied];
     let mut pending = registrations.iter();
     loop {
         next_frame().await;
@@ -267,6 +278,9 @@ async fn register_derived_types_sliced(app: &App) {
             break;
         }
     }
+    let registry = app.world().resource::<AppTypeRegistry>().read().iter().count();
+    let counts = format!("{{\"derived\":{},\"applied\":{applied},\"registry\":{registry}}}", derived.len());
+    let _ = js_sys::Reflect::set(&js_sys::global(), &JsValue::from_str("__typeRegistrations"), &JsValue::from_str(&counts));
     next_frame().await;
 }
 
@@ -422,6 +436,7 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
             let turn_deg = query_value("turn").and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0);
             app.insert_resource(PoseDriver { pose, frame: None, streak: 0, flight: (query_value("pose").as_deref() == Some("flight")).then_some(0), shore: None, albedo_white: query_value("albedo").as_deref() == Some("white"), cruise, turn_deg, turns: 0 })
                 .add_systems(Update, drive_pose.before(publish_planet_status))
+                .add_systems(Update, hold_pose_body.run_if(|| query_value("holdbody").as_deref() != Some("0")))
                 .add_systems(FixedFirst, one_fixed_step_per_frame);
         }
         None => {
@@ -462,6 +477,15 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
         }
     }
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterGlobe"));
+}
+
+#[derive(Component)]
+struct HeldByPose;
+
+fn hold_pose_body(mut commands: Commands, bodies: Query<Entity, (With<globe::GlobeBody>, Without<HeldByPose>)>) {
+    for entity in &bodies {
+        commands.entity(entity).insert((HeldByPose, avian3d::prelude::RigidBody::Kinematic, avian3d::prelude::LinearVelocity::ZERO, avian3d::prelude::AngularVelocity::ZERO));
+    }
 }
 
 fn pose_request() -> Option<Pose> {
@@ -699,7 +723,7 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
     let physics = world.get_resource::<crate::planet_lod::physics_gate::PhysicsGate>().copied().unwrap_or_default();
     let gpu = bevy::render::renderer::gpu_memory::snapshot();
     format!(
-        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
+        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"typeRegistry\":{},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
         lod.live_patches,
         lod.vertices,
         lod.triangles,
@@ -726,6 +750,7 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
         origin,
         physics.stepped,
         physics.skipped,
+        world.resource::<AppTypeRegistry>().read().iter().count(),
         tick_hz,
         budget_scale,
         reasons,

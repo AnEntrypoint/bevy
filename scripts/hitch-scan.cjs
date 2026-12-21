@@ -261,7 +261,7 @@ async function main() {
     const shaderKeys = await evaluate('window.__shaderKeys || ""');
     const unlistedShaderKeys = (await evaluate('window.__unlistedShaderKeys || ""')).split('\n').filter(Boolean);
     const shaderCacheEvents = (await evaluate('window.__shaderCacheEvents || ""')).split('\n').filter(Boolean);
-    const physicsGate = await evaluate('(() => { try { return JSON.parse(document.getElementById("app-status").dataset.planetState || "{}").physics || null; } catch (e) { return null; } })()');
+    const physicsGate = await evaluate('(() => { try { return (s => s.physics ? { ...s.physics, typeRegistry: s.typeRegistry } : null)(JSON.parse(document.getElementById("app-status").dataset.planetState || "{}")); } catch (e) { return null; } })()');
     if (args.out && shaderKeys) fs.writeFileSync(args.out + '.keys.txt', shaderKeys);
     const allocations = heap ? summarizeAllocations(heap, labeler(readNames(args.names)), (mark1 - mark0) / 1000) : null;
     const result = { url: args.url, unlistedShaderKeys, shaderCacheEvents, physicsGate, readyMs, allocations, externrefTable: [table0, table1], ready: data.ready, panic: data.panic, unsettledAtEnd: data.unsettled, ...analyze(profile, data, labeler(readNames(args.names)), [mark0, mark1]) };
