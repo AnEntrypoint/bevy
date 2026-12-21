@@ -138,7 +138,10 @@ fn note_module_source(source: &str, hash: u64) {
     let mut seen = MODULE_SOURCES.lock().unwrap_or_else(PoisonError::into_inner);
     match seen.binary_search(&hash) {
         Ok(_) => note_shader_cache_event(|ms| format!("{ms}\trecompiled\t{}\t{hash:016x}\t{} bytes", first_entry_point(source), source.len())),
-        Err(at) => seen.insert(at, hash),
+        Err(at) => {
+            seen.insert(at, hash);
+            note_shader_cache_event(|ms| format!("{ms}\tcompiled\t{}\t{hash:016x}\t{} bytes", first_entry_point(source), source.len()));
+        }
     }
 }
 
@@ -547,6 +550,9 @@ impl PipelineCache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let id = CachedRenderPipelineId::new(self.pipelines.len() + new_pipelines.len());
+        let path = |shader: &Handle<Shader>| self.shader_paths.get(&shader.id()).cloned().unwrap_or_else(|| String::from("?"));
+        let fragment = descriptor.fragment.as_ref().map_or_else(|| String::from("-"), |fragment| format!("{} {}", path(&fragment.shader), fragment.shader_defs.len()));
+        note_shader_cache_event(|ms| format!("{ms}\tqueued render\t{}\t{} {} | {fragment}", descriptor.label.as_deref().unwrap_or("-"), path(&descriptor.vertex.shader), descriptor.vertex.shader_defs.len()));
         new_pipelines.push(CachedPipeline {
             descriptor: PipelineDescriptor::RenderPipelineDescriptor(Box::new(descriptor)),
             state: CachedPipelineState::Queued,
@@ -563,6 +569,8 @@ impl PipelineCache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let id = CachedComputePipelineId::new(self.pipelines.len() + new_pipelines.len());
+        let path = self.shader_paths.get(&descriptor.shader.id()).cloned().unwrap_or_else(|| String::from("?"));
+        note_shader_cache_event(|ms| format!("{ms}\tqueued compute\t{}\t{path} {}", descriptor.label.as_deref().unwrap_or("-"), descriptor.shader_defs.len()));
         new_pipelines.push(CachedPipeline {
             descriptor: PipelineDescriptor::ComputePipelineDescriptor(Box::new(descriptor)),
             state: CachedPipelineState::Queued,

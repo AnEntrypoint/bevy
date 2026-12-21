@@ -2,6 +2,7 @@ embedded://bevy_core_pipeline/blit/blit.wesl
 embedded://bevy_core_pipeline/deferred/copy_deferred_lighting_id.wesl	
 embedded://bevy_core_pipeline/fullscreen_vertex_shader.wesl	
 embedded://bevy_core_pipeline/tonemapping/tonemapping_frag.wesl	U:TONEMAPPING_LUT_TEXTURE_BINDING_INDEX=3;U:TONEMAPPING_LUT_SAMPLER_BINDING_INDEX=4;B:TONEMAP_METHOD_LINEAR=1
+embedded://bevy_pbr/prepass/prepass.wesl	B:PREPASS_PIPELINE=1;U:MATERIAL_BIND_GROUP=3;B:VERTEX_OUTPUT_INSTANCE_INDEX=1;B:VIEW_PROJECTION_ORTHOGRAPHIC=1;B:DEPTH_PREPASS=1;B:VERTEX_POSITIONS=1;B:VERTEX_UVS=1;B:VERTEX_UVS_A=1;B:VERTEX_UVS=1;B:VERTEX_UVS_B=1
 embedded://bevy_pbr/render/build_indirect_params.wesl	
 embedded://bevy_pbr/render/build_indirect_params.wesl	B:INDEXED=1
 embedded://bevy_pbr/render/mesh_preprocess.wesl	B:WRITE_INDIRECT_PARAMETERS_METADATA=1
@@ -13,7 +14,9 @@ shaders/planet/atmosphere_sky.wgsl
 shaders/planet/atmosphere_tonemap.wgsl	
 shaders/planet/cull_vegetation.wgsl	
 shaders/planet/cull_vegetation_stats.wgsl	
+shaders/planet/terrain_material.wesl	B:MESH_PIPELINE=1;B:VERTEX_OUTPUT_INSTANCE_INDEX=1;B:VERTEX_POSITIONS=1;B:VERTEX_NORMALS=1;B:VERTEX_UVS=1;B:VERTEX_UVS_A=1;B:VERTEX_UVS=1;B:VERTEX_UVS_B=1;B:MULTISAMPLED=1;B:VIEW_PROJECTION_PERSPECTIVE=1;B:SHADOW_FILTER_METHOD_GAUSSIAN=1;B:VIEW_TRANSMISSION_TEXTURE=1;I:SCREEN_SPACE_SPECULAR_TRANSMISSION_BLUR_TAPS=8;U:MATERIAL_BIND_GROUP=3
 shaders/planet/terrain_material.wesl	B:MESH_PIPELINE=1;B:VERTEX_OUTPUT_INSTANCE_INDEX=1;B:VERTEX_POSITIONS=1;B:VERTEX_NORMALS=1;B:VERTEX_UVS=1;B:VERTEX_UVS_A=1;B:VERTEX_UVS=1;B:VERTEX_UVS_B=1;B:MULTISAMPLED=1;B:VIEW_PROJECTION_PERSPECTIVE=1;B:SHADOW_FILTER_METHOD_GAUSSIAN=1;B:VIEW_TRANSMISSION_TEXTURE=1;I:SCREEN_SPACE_SPECULAR_TRANSMISSION_BLUR_TAPS=8;U:MATERIAL_BIND_GROUP=3;B:ATLAS_FRAME=1
+shaders/planet/terrain_vertex.wesl	B:MESH_PIPELINE=1;B:VERTEX_OUTPUT_INSTANCE_INDEX=1;B:VERTEX_POSITIONS=1;B:VERTEX_NORMALS=1;B:VERTEX_UVS=1;B:VERTEX_UVS_A=1;B:VERTEX_UVS=1;B:VERTEX_UVS_B=1;B:MULTISAMPLED=1;B:VIEW_PROJECTION_PERSPECTIVE=1;B:SHADOW_FILTER_METHOD_GAUSSIAN=1;B:VIEW_TRANSMISSION_TEXTURE=1;I:SCREEN_SPACE_SPECULAR_TRANSMISSION_BLUR_TAPS=8;U:MATERIAL_BIND_GROUP=3
 shaders/planet/vegetation_capture.wgsl	
 shaders/planet/vegetation_grass.wgsl	
 shaders/planet/vegetation_impostor.wgsl	
