@@ -145,8 +145,24 @@ fn note_module_source(source: &str, hash: u64) {
     }
 }
 
+#[derive(Default)]
+struct CompiledModules {
+    generation: u64,
+    modules: HashMap<u64, ShaderModule>,
+}
+
+impl CompiledModules {
+    fn for_device(&mut self, device: &RenderDevice) -> &mut HashMap<u64, ShaderModule> {
+        if self.generation != device.generation() {
+            self.modules.clear();
+            self.generation = device.generation();
+        }
+        &mut self.modules
+    }
+}
+
 std::thread_local! {
-    static COMPILED_MODULES: core::cell::RefCell<HashMap<u64, ShaderModule>> = core::cell::RefCell::new(HashMap::default());
+    static COMPILED_MODULES: core::cell::RefCell<CompiledModules> = core::cell::RefCell::new(CompiledModules::default());
 }
 
 fn load_module(
@@ -159,7 +175,7 @@ fn load_module(
         _ => None,
     };
     if let Some((hash, entry, bytes)) = &hash {
-        if let Some(module) = COMPILED_MODULES.with_borrow(|modules| modules.get(hash).cloned()) {
+        if let Some(module) = COMPILED_MODULES.with_borrow_mut(|modules| modules.for_device(render_device).get(hash).cloned()) {
             note_shader_cache_event(|ms| format!("{ms}\treused\t{entry}\t{hash:016x}\t{bytes} bytes"));
             return Ok(WgpuShaderModule::new(module));
         }
@@ -203,7 +219,7 @@ fn load_module(
     }
 
     if let Some((hash, ..)) = hash {
-        COMPILED_MODULES.with_borrow_mut(|modules| modules.insert(hash, (*shader_module).clone()));
+        COMPILED_MODULES.with_borrow_mut(|modules| modules.for_device(render_device).insert(hash, (*shader_module).clone()));
     }
     Ok(shader_module)
 }
@@ -1306,7 +1322,7 @@ mod preparation_tests {
         let source = String::from("@compute @workgroup_size(1) fn reused_once_main() {}");
         let hash = source_hash(&source);
         assert!(load_module(&device, ShaderCacheSource::Wgsl(source.clone()), &ValidateShader::Disabled).is_ok());
-        assert!(COMPILED_MODULES.with_borrow(|modules| modules.contains_key(&hash)));
+        assert!(COMPILED_MODULES.with_borrow_mut(|modules| modules.for_device(&device).contains_key(&hash)));
         assert!(load_module(&device, ShaderCacheSource::Wgsl(source), &ValidateShader::Disabled).is_ok());
         let events = PipelineCache::shader_cache_events();
         let mark = format!("{hash:016x}");

@@ -21,7 +21,7 @@ for (let i = 0; i < count; i++) {
   const at = Date.now() - opened;
   const path = dir + '/' + tag + '-' + String(i).padStart(2, '0') + '.png';
   const ok = await page.screenshot({ path, clip: box }).then(() => true, () => false);
-  const lod = await page.evaluate(() => { try { const s = JSON.parse(document.getElementById('app-status').dataset.planetState || '{}'); return s.lod ? { live: s.lod.livePatches, peak: s.lod.atlasPeak, refused: s.lod.atlasRefused, stage: s.lod.stage, sel: s.lod.selected, unready: s.lod.unready, extras: s.lod.extras, cov: s.lod.covering, retired: s.lod.retired, fvd: s.lod.firstViewDone, tasks: s.lod.tasksInFlight, farReused: s.lod.farFacesReused, farRecorded: s.lod.farFacesRecorded, farWalked: s.lod.farFacesWalked, selections: s.lod.selections } : null; } catch (e) { return null; } });
+  const lod = await page.evaluate(() => { try { const s = JSON.parse(document.getElementById('app-status').dataset.planetState || '{}'); return s.lod ? { live: s.lod.livePatches, peak: s.lod.atlasPeak, refused: s.lod.atlasRefused, stage: s.lod.stage, sel: s.lod.selected, unready: s.lod.unready, extras: s.lod.extras, cov: s.lod.covering, retired: s.lod.retired, fvd: s.lod.firstViewDone, tasks: s.lod.tasksInFlight, farReused: s.lod.farFacesReused, farRecorded: s.lod.farFacesRecorded, farWalked: s.lod.farFacesWalked, tooFast: s.lod.facesTooFast, cameraFace: s.lod.cameraFaceReused, selections: s.lod.selections } : null; } catch (e) { return null; } });
   shots.push({ i, at, ok, lod });
   await new Promise((r) => setTimeout(r, every));
 }

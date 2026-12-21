@@ -52,7 +52,7 @@ use bevy_render::{
     render_phase::{GpuRenderBinnedMeshInstance, UNIFORM_ALLOCATION_WORKGROUP_SIZE},
     render_resource::{
         binding_types::{storage_buffer, storage_buffer_read_only, texture_2d, uniform_buffer},
-        BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+        BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, ComputePass,
         BindingResource, Buffer, BufferBinding, BufferVec, CachedComputePipelineId,
         ComputePassDescriptor, ComputePipelineDescriptor, DynamicBindGroupLayoutEntries,
         PartialBufferVec, PipelineCache, RawBufferVec, ShaderStages, ShaderType,
@@ -580,6 +580,18 @@ impl Plugin for GpuMeshPreprocessPlugin {
     }
 }
 
+pub type ComputePassAppend = for<'w, 'p, 'e> fn(&'w World, &'p mut ComputePass<'e>);
+
+#[derive(Resource, Default)]
+pub struct ComputePassAppends(Vec<(u8, ComputePassAppend)>);
+
+impl ComputePassAppends {
+    pub fn add(&mut self, order: u8, append: ComputePassAppend) {
+        self.0.push((order, append));
+        self.0.sort_by_key(|(order, _)| *order);
+    }
+}
+
 /// A rendering system that invokes a compute shader for each batch set in order
 /// to determine where `MeshUniform`s should be placed.
 ///
@@ -721,73 +733,69 @@ pub fn unpack_bins(
     bin_unpacking_bind_groups: Res<BinUnpackingBindGroups>,
     mut render_context: RenderContext,
 ) {
-    let diagnostics = render_context.diagnostic_recorder();
-    let diagnostics = diagnostics.as_deref();
+    let Some(bin_unpacking_pipeline) = preprocess_pipelines
+        .bin_unpacking
+        .pipeline_id
+        .and_then(|id| pipeline_cache.get_compute_pipeline(id))
+    else {
+        return;
+    };
 
-    let command_encoder = render_context.command_encoder();
-    let mut compute_pass = command_encoder.begin_compute_pass(&ComputePassDescriptor {
-        label: Some("bin unpacking"),
-        timestamp_writes: None,
-    });
-
-    let pass_span = diagnostics.pass_span(&mut compute_pass, "bin_unpacking");
-
-    // Gather up all views.
     let view_entity = current_view.entity();
     let shadow_cascade_views = current_view.into_inner();
     let all_views =
         gather_shadow_cascades_for_view(view_entity, shadow_cascade_views, &light_query);
 
-    // Don't run if the shaders haven't been compiled yet.
-    if let Some(bin_unpacking_pipeline_id) = preprocess_pipelines.bin_unpacking.pipeline_id
-        && let Some(bin_unpacking_pipeline) =
-            pipeline_cache.get_compute_pipeline(bin_unpacking_pipeline_id)
-    {
-        compute_pass.set_pipeline(bin_unpacking_pipeline);
-
-        // Loop over each view…
-        for view_entity in all_views {
-            let Ok(view) = view_query.get(view_entity) else {
+    let mut work = Vec::new();
+    for view_entity in all_views {
+        let Ok(view) = view_query.get(view_entity) else {
+            continue;
+        };
+        for phase_type_id in batched_instance_buffers.phase_instance_buffers.keys() {
+            let scene_unpacking_buffers_key = SceneUnpackingBuffersKey {
+                phase: *phase_type_id,
+                view: view.retained_view_entity,
+            };
+            let Some(phase_bin_unpacking_bind_groups) =
+                bin_unpacking_bind_groups.get(&scene_unpacking_buffers_key)
+            else {
                 continue;
             };
-
-            // …and each phase within each view.
-            for phase_type_id in batched_instance_buffers.phase_instance_buffers.keys() {
-                let scene_unpacking_buffers_key = SceneUnpackingBuffersKey {
-                    phase: *phase_type_id,
-                    view: view.retained_view_entity,
-                };
-
-                // Fetch the bind groups for this (view, phase) combination.
-                let Some(phase_bin_unpacking_bind_groups) =
-                    bin_unpacking_bind_groups.get(&scene_unpacking_buffers_key)
-                else {
-                    continue;
-                };
-
-                // Invoke the shader for all batch sets corresponding to indexed
-                // meshes and then for all batch sets corresponding to
-                // non-indexed meshes.
-                for bin_unpacking_bind_group in phase_bin_unpacking_bind_groups
-                    .indexed
-                    .iter()
-                    .chain(phase_bin_unpacking_bind_groups.non_indexed.iter())
-                {
-                    compute_pass.set_bind_group(0, &bin_unpacking_bind_group.bind_group, &[]);
-                    let workgroup_count = (bin_unpacking_bind_group.mesh_instance_count as usize)
-                        .div_ceil(WORKGROUP_SIZE);
-                    if workgroup_count > 0 {
-                        compute_pass.dispatch_workgroups(workgroup_count as u32, 1, 1);
-                    }
+            for bin_unpacking_bind_group in phase_bin_unpacking_bind_groups
+                .indexed
+                .iter()
+                .chain(phase_bin_unpacking_bind_groups.non_indexed.iter())
+            {
+                let workgroup_count = (bin_unpacking_bind_group.mesh_instance_count as usize)
+                    .div_ceil(WORKGROUP_SIZE);
+                if workgroup_count > 0 {
+                    work.push((&bin_unpacking_bind_group.bind_group, workgroup_count as u32));
                 }
             }
         }
     }
+    if work.is_empty() {
+        return;
+    }
 
+    let diagnostics = render_context.diagnostic_recorder();
+    let diagnostics = diagnostics.as_deref();
+    let command_encoder = render_context.command_encoder();
+    let mut compute_pass = command_encoder.begin_compute_pass(&ComputePassDescriptor {
+        label: Some("bin unpacking"),
+        timestamp_writes: None,
+    });
+    let pass_span = diagnostics.pass_span(&mut compute_pass, "bin_unpacking");
+    compute_pass.set_pipeline(bin_unpacking_pipeline);
+    for (bind_group, workgroup_count) in work {
+        compute_pass.set_bind_group(0, bind_group, &[]);
+        compute_pass.dispatch_workgroups(workgroup_count, 1, 1);
+    }
     pass_span.end(&mut compute_pass);
 }
 
 pub fn early_gpu_preprocess(
+    world: &World,
     current_view: ViewQuery<Option<&ViewLightEntities>, Without<SkipGpuPreprocess>>,
     view_query: Query<
         (
@@ -972,6 +980,12 @@ pub fn early_gpu_preprocess(
                     }
                 }
             }
+        }
+    }
+
+    if let Some(appends) = world.get_resource::<ComputePassAppends>() {
+        for (_, append) in &appends.0 {
+            append(world, &mut compute_pass);
         }
     }
 

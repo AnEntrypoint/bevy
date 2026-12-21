@@ -488,6 +488,9 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     if query_value("passmerge").as_deref() == Some("0") {
         crate::planet_veg::gpu::draw::MERGE_INTO_OPAQUE_PASS.store(false, std::sync::atomic::Ordering::Relaxed);
     }
+    if query_value("cullmerge").as_deref() == Some("0") {
+        crate::planet_veg::gpu::cull::MERGE_CULL_INTO_PREPROCESS.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
     if query_value("farfaces").as_deref() == Some("0") {
         crate::planet_lod::quadtree::FAR_FACE_CACHE.store(false, std::sync::atomic::Ordering::Relaxed);
     }
@@ -754,7 +757,7 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
     let physics = world.get_resource::<crate::planet_lod::physics_gate::PhysicsGate>().copied().unwrap_or_default();
     let gpu = bevy::render::renderer::gpu_memory::snapshot();
     format!(
-        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{},\"atlasPeak\":{},\"atlasRefused\":{},\"selected\":{},\"unready\":{},\"extras\":{},\"covering\":{},\"retired\":{},\"firstViewDone\":{},\"visibleLeaves\":{},\"holes\":{},\"farFacesReused\":{},\"farFacesRecorded\":{},\"farFacesWalked\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"typeRegistry\":{},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
+        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{},\"atlasPeak\":{},\"atlasRefused\":{},\"selected\":{},\"unready\":{},\"extras\":{},\"covering\":{},\"retired\":{},\"firstViewDone\":{},\"visibleLeaves\":{},\"holes\":{},\"farFacesReused\":{},\"farFacesRecorded\":{},\"farFacesWalked\":{},\"facesTooFast\":{},\"cameraFaceReused\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"typeRegistry\":{},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
         lod.live_patches,
         lod.vertices,
         lod.triangles,
@@ -778,6 +781,8 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
         lod.far_faces_reused,
         lod.far_faces_recorded,
         lod.far_faces_walked,
+        lod.faces_too_fast,
+        lod.camera_face_reused,
         veg.resident_chunks,
         veg.queued_chunks,
         veg.refused_chunks,

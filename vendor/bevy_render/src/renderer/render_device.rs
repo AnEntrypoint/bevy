@@ -35,7 +35,10 @@ pub struct RenderDevice {
     limits: wgpu::Limits,
     upload_queue: Option<RenderQueue>,
     reuse: Option<std::sync::Arc<std::sync::Mutex<ReuseCaches>>>,
+    generation: u64,
 }
+
+static DEVICE_GENERATIONS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
 
 const REUSE_KEEP_FRAMES: u64 = 3;
 const POOLED_BUFFER_MAX_BYTES: usize = 1 << 20;
@@ -107,7 +110,12 @@ impl RenderDevice {
             device: WgpuDevice::new(device),
             upload_queue: None,
             reuse: None,
+            generation: DEVICE_GENERATIONS.fetch_add(1, core::sync::atomic::Ordering::Relaxed),
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn with_upload_queue(mut self, queue: &RenderQueue) -> Self {

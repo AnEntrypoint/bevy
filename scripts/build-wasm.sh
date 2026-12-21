@@ -5,6 +5,12 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 profile=${WASM_PROFILE:-release}
 out="${WASM_OUT:-$root/web/wasm}"
 cli="$root/target/tools-wasm/bin/wasm-bindgen"
+opt_level=${WASM_OPT_LEVEL:-O3}
+binaryen="$root/target/tools-wasm/binaryen"
+if [ "$opt_level" != none ] && [ ! -x "$binaryen/bin/wasm-opt" ]; then
+  mkdir -p "$binaryen"
+  curl -sSfL "https://github.com/WebAssembly/binaryen/releases/download/version_124/binaryen-version_124-x86_64-linux.tar.gz" | tar -xz -C "$binaryen" --strip-components=1
+fi
 if [ ! -x "$cli" ]; then
   cargo install wasm-bindgen-cli --version 0.2.129 --offline --locked --root "$root/target/tools-wasm"
 fi
@@ -21,6 +27,9 @@ mkdir -p "$out"
 stripped="${wasm%.wasm}.bindgen.wasm"
 node "$root/scripts/wasm-strip.cjs" "$wasm" "$stripped"
 "$cli" --target web --out-dir "$out" --out-name bevy-jayzee-wasm "$stripped"
+if [ "$opt_level" != none ]; then
+  "$binaryen/bin/wasm-opt" "-$opt_level" -g --enable-bulk-memory --enable-reference-types --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-multivalue "$out/bevy-jayzee-wasm_bg.wasm" -o "$out/bevy-jayzee-wasm_bg.wasm"
+fi
 WASM_STRIP_SAVE_NAMES="$out/bevy-jayzee-wasm.names" node "$root/scripts/wasm-strip.cjs" "$out/bevy-jayzee-wasm_bg.wasm" "$out/bevy-jayzee-wasm_bg.wasm" name
 node "$root/scripts/wasm-glue-labels.cjs" "$out/bevy-jayzee-wasm.js"
 cp "$root/web/wasm-index.html" "$out/index.html"

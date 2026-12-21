@@ -9,7 +9,7 @@ use bevy::render::RenderApp;
 use bevy::render::extract_resource::ExtractResource;
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, Buffer, BufferBindingType, BufferDescriptor, BufferUsages, CachedComputePipelineId,
-    ComputePassDescriptor, ComputePipelineDescriptor, MapMode, PipelineCache, ShaderStages,
+    ComputePass, ComputePassDescriptor, ComputePipeline, ComputePipelineDescriptor, MapMode, PipelineCache, ShaderStages,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
 use bevy::render::view::ExtractedView;
@@ -599,51 +599,79 @@ fn groups_for(count: u32) -> u32 {
     count.div_ceil(WORKGROUP_SIZE)
 }
 
+pub static MERGE_CULL_INTO_PREPROCESS: AtomicBool = AtomicBool::new(cfg!(target_arch = "wasm32"));
+static CULL_IN_PREPROCESS: AtomicBool = AtomicBool::new(false);
+
+fn cull_pipelines<'a>(pipelines: &VegCullPipelines, cache: &'a PipelineCache, variant: usize) -> Option<Vec<Vec<&'a ComputePipeline>>> {
+    pipelines.ids.each_ref().map(|steps| steps.iter().map(|ids| cache.get_compute_pipeline(ids[variant])).collect::<Option<Vec<_>>>()).into_iter().collect::<Option<Vec<_>>>()
+}
+
+fn record_cull(pass: &mut ComputePass, gpu: &VegGpu, pipelines: &VegCullPipelines, config: &VegGpuConfig, compute: &[Vec<&ComputePipeline>]) {
+    for kind in VegKind::ALL {
+        let steps = &compute[kind.index()];
+        let slots = groups_for(config.slot_count(kind));
+        let instances = groups_for(gpu.instance_counts[kind.index()]);
+        pass.set_bind_group(0, &pipelines.groups[kind.index()], &[]);
+        pass.set_pipeline(steps[0]);
+        pass.dispatch_workgroups(slots, 1, 1);
+        if kind == VegKind::Grass {
+            pass.set_pipeline(steps[1]);
+            pass.dispatch_workgroups(groups_for(config.chunk_slots[kind.index()]), 1, 1);
+            if instances > 0 {
+                pass.set_bind_group(0, &pipelines.groups[GRASS_INDIRECT_GROUP], &[]);
+                pass.set_pipeline(steps[2]);
+                pass.dispatch_workgroups_indirect(&gpu.grass_dispatch, 0);
+                pass.set_bind_group(0, &pipelines.groups[kind.index()], &[]);
+            }
+        } else {
+            let ordered = groups_for(gpu.ordered_totals[kind.index()]);
+            if ordered > 0 {
+                pass.set_pipeline(steps[1]);
+                pass.dispatch_workgroups(ordered, 1, 1);
+            }
+            if instances > 0 {
+                pass.set_pipeline(steps[2]);
+                pass.dispatch_workgroups(instances, 1, 1);
+            }
+        }
+        pass.set_pipeline(steps[steps.len() - 1]);
+        pass.dispatch_workgroups(slots, 1, 1);
+    }
+}
+
+pub fn append_cull(world: &World, pass: &mut ComputePass) {
+    if !CULL_IN_PREPROCESS.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let (Some(gpu), Some(pipelines), Some(config), Some(cache), Some(witness)) = (world.get_resource::<VegGpu>(), world.get_resource::<VegCullPipelines>(), world.get_resource::<VegGpuConfig>(), world.get_resource::<PipelineCache>(), world.get_resource::<VegWitness>()) else { return };
+    let Some(compute) = cull_pipelines(pipelines, cache, 0) else { return };
+    witness.frame_seq.fetch_add(1, Ordering::SeqCst);
+    record_cull(pass, gpu, pipelines, config, &compute);
+    witness.dispatches.fetch_add(1, Ordering::SeqCst);
+}
+
 pub fn run_cull(mut ctx: RenderContext, gpu: Option<Res<VegGpu>>, pipelines: Option<Res<VegCullPipelines>>, config: Res<VegGpuConfig>, cache: Res<PipelineCache>, witness: Res<VegWitness>, staging: Option<Res<StatsStaging>>, draws_staging: Option<Res<DrawsStaging>>) {
     let (Some(gpu), Some(pipelines)) = (gpu, pipelines) else { return };
     if !gpu.view_ready {
         return;
     }
-    witness.frame_seq.fetch_add(1, Ordering::SeqCst);
     let stats = witness.readback.load(Ordering::SeqCst);
+    let draws_wanted = draws_staging.is_some() && witness.draws_readback.load(Ordering::SeqCst);
+    let merged = MERGE_CULL_INTO_PREPROCESS.load(Ordering::Relaxed) && !stats && !draws_wanted && cull_pipelines(&pipelines, &cache, 0).is_some();
+    CULL_IN_PREPROCESS.store(merged, Ordering::SeqCst);
+    if merged {
+        return;
+    }
+    witness.frame_seq.fetch_add(1, Ordering::SeqCst);
     let variant = usize::from(stats);
-    let Some(compute) = pipelines.ids.each_ref().map(|steps| steps.iter().map(|ids| cache.get_compute_pipeline(ids[variant])).collect::<Option<Vec<_>>>()).into_iter().collect::<Option<Vec<_>>>() else { return };
+    let Some(compute) = cull_pipelines(&pipelines, &cache, variant) else { return };
     let encoder = ctx.command_encoder();
     if stats {
         encoder.clear_buffer(&gpu.stats, 0, None);
     }
     {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: Some("veg_cull"), timestamp_writes: None });
-        for kind in VegKind::ALL {
-            let steps = &compute[kind.index()];
-            let slots = groups_for(config.slot_count(kind));
-            let instances = groups_for(gpu.instance_counts[kind.index()]);
-            pass.set_bind_group(0, &pipelines.groups[kind.index()], &[]);
-            pass.set_pipeline(steps[0]);
-            pass.dispatch_workgroups(slots, 1, 1);
-            if kind == VegKind::Grass {
-                pass.set_pipeline(steps[1]);
-                pass.dispatch_workgroups(groups_for(config.chunk_slots[kind.index()]), 1, 1);
-                if instances > 0 {
-                    pass.set_bind_group(0, &pipelines.groups[GRASS_INDIRECT_GROUP], &[]);
-                    pass.set_pipeline(steps[2]);
-                    pass.dispatch_workgroups_indirect(&gpu.grass_dispatch, 0);
-                    pass.set_bind_group(0, &pipelines.groups[kind.index()], &[]);
-                }
-            } else {
-                let ordered = groups_for(gpu.ordered_totals[kind.index()]);
-                if ordered > 0 {
-                    pass.set_pipeline(steps[1]);
-                    pass.dispatch_workgroups(ordered, 1, 1);
-                }
-                if instances > 0 {
-                    pass.set_pipeline(steps[2]);
-                    pass.dispatch_workgroups(instances, 1, 1);
-                }
-            }
-            pass.set_pipeline(steps[steps.len() - 1]);
-            pass.dispatch_workgroups(slots, 1, 1);
-        }
+        record_cull(&mut pass, &gpu, &pipelines, &config, &compute);
     }
     witness.dispatches.fetch_add(1, Ordering::SeqCst);
     if let Some(draws) = draws_staging.as_deref()

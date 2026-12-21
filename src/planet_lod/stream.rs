@@ -95,6 +95,8 @@ pub struct PlanetLodStats {
     pub far_faces_reused: u64,
     pub far_faces_recorded: u64,
     pub far_faces_walked: u64,
+    pub faces_too_fast: u64,
+    pub camera_face_reused: u64,
 }
 
 #[derive(Resource)]
@@ -496,6 +498,8 @@ fn plan_leaves(
         stats.far_faces_reused = streamer.far_faces.reused;
         stats.far_faces_recorded = streamer.far_faces.recorded;
         stats.far_faces_walked = streamer.far_faces.walked;
+        stats.faces_too_fast = streamer.far_faces.too_fast;
+        stats.camera_face_reused = streamer.far_faces.camera_face_reused;
         let same_cut = orders.len() == streamer.leaf_orders.len() && orders.iter().zip(&streamer.leaf_orders).all(|(new, old)| new == old);
         if !same_cut || selected.generation == 0 {
             let live = &streamer.live.patches;

@@ -185,6 +185,7 @@ fn near_floor_at(field: &NearField, camera: DVec3, radius: f64, ground_m: f64) -
 #[derive(Clone, Copy)]
 struct FloorTerms {
     leaf_m: f64,
+    term_input: f64,
     altitude_term: f64,
     outer_reach: f64,
     inner_reach: f64,
@@ -192,11 +193,11 @@ struct FloorTerms {
 
 impl FloorTerms {
     fn new(floor: NearFloor, config: &QuadtreeConfig, altitude_term: f64) -> Self {
-        let altitude_term = match floor.ground_clearance_m {
-            None => altitude_term,
-            Some(clearance) => (clearance / config.dist_factor()).max(0.0),
+        let (term_input, altitude_term) = match floor.ground_clearance_m {
+            None => (altitude_term * config.dist_factor(), altitude_term),
+            Some(clearance) => (clearance, (clearance / config.dist_factor()).max(0.0)),
         };
-        Self { leaf_m: floor.leaf_m, altitude_term, outer_reach: floor.leaf_m * floor.span_leaves, inner_reach: floor.leaf_m * floor.inner_span_leaves }
+        Self { leaf_m: floor.leaf_m, term_input, altitude_term, outer_reach: floor.leaf_m * floor.span_leaves, inner_reach: floor.leaf_m * floor.inner_span_leaves }
     }
 }
 
@@ -280,39 +281,67 @@ impl FaceWalk<'_> {
         self.codes.push(code);
     }
 
-    fn holds_over(&self, level: u8, ox: f64, oy: f64, l: f64, reach_m: f64) -> Option<bool> {
-        if level >= self.config.max_level {
-            return Some(false);
-        }
+    fn holds_over(&self, level: u8, ox: f64, oy: f64, l: f64, reach_m: f64, cam_reach_m: f64) -> Option<bool> {
         let factor = self.config.dist_factor();
         let slack = |value: f64| value.abs() * ROUND_SLACK + ROUND_SLACK;
         let [cx, cy] = self.cam;
-        let near = (cx - ox).abs().min((cx - (ox + l)).abs()).max((cy - oy).abs().min((cy - (oy + l)).abs()));
         let (low, high) = (self.altitude - reach_m, self.altitude + reach_m);
-        let dist_lo = (low / factor).max(0.0).max(near);
-        let dist_hi = (high / factor).max(0.0).max(near);
-        let lat = self.lateral(self.cam, ox, oy, l);
-        let radius = self.config.radius;
-        let fall = |protect: f64| if lat <= protect && protect > 0.0 { 1.0 } else { 1.0 / (1.0 + (lat - protect).max(0.0) / protect) };
-        let split_lo = l * (self.split_dist * far_floor_at(high).max(fall(near_protect_at(radius, low))));
-        let split_hi = l * (self.split_dist * far_floor_at(low).max(fall(near_protect_at(radius, high))));
-        if dist_hi + slack(dist_hi) < split_lo - slack(split_lo) {
-            Some(true)
-        } else if dist_lo - slack(dist_lo) > split_hi + slack(split_hi) {
-            Some(false)
+        let by_distance = if level < self.config.max_level {
+            let near = (cx - ox).abs().min((cx - (ox + l)).abs()).max((cy - oy).abs().min((cy - (oy + l)).abs()));
+            let dist_lo = (low / factor).max(0.0).max((near - cam_reach_m).max(0.0));
+            let dist_hi = (high / factor).max(0.0).max(near + cam_reach_m);
+            let lat = self.lateral(self.cam, ox, oy, l);
+            let (lat_lo, lat_hi) = ((lat - cam_reach_m).max(0.0), lat + cam_reach_m);
+            let radius = self.config.radius;
+            let fall = |lat: f64, protect: f64| if lat <= protect && protect > 0.0 { 1.0 } else { 1.0 / (1.0 + (lat - protect).max(0.0) / protect) };
+            let split_lo = l * (self.split_dist * far_floor_at(high).max(fall(lat_hi, near_protect_at(radius, low))));
+            let split_hi = l * (self.split_dist * far_floor_at(low).max(fall(lat_lo, near_protect_at(radius, high))));
+            if dist_hi + slack(dist_hi) < split_lo - slack(split_lo) {
+                Some(true)
+            } else if dist_lo - slack(dist_lo) > split_hi + slack(split_hi) {
+                Some(false)
+            } else {
+                None
+            }
         } else {
-            None
+            Some(false)
+        };
+        let by_floor = match self.floor {
+            None => Some(false),
+            Some(floor) if !(l > floor.leaf_m && level < LEVEL_CEILING) => Some(false),
+            Some(floor) => {
+                let gap = (ox - cx).max(0.0).max(cx - (ox + l)).max((oy - cy).max(0.0).max(cy - (oy + l)));
+                let far = (cx - ox).abs().max((cx - (ox + l)).abs()).max((cy - oy).abs().max((cy - (oy + l)).abs()));
+                let (term_lo, term_hi) = (((floor.term_input - reach_m) / factor).max(0.0), ((floor.term_input + reach_m) / factor).max(0.0));
+                let (gap_lo, gap_hi) = (term_lo.max((gap - cam_reach_m).max(0.0)), term_hi.max(gap + cam_reach_m));
+                let (far_lo, far_hi) = (term_lo.max((far - cam_reach_m).max(0.0)), term_hi.max(far + cam_reach_m));
+                let (inner_lo, inner_hi) = (floor.inner_reach - reach_m, floor.inner_reach + reach_m);
+                let outer = floor.outer_reach;
+                if gap_hi + slack(gap_hi) < outer - slack(outer) && far_lo - slack(far_lo) > inner_hi + slack(inner_hi) {
+                    Some(true)
+                } else if gap_lo - slack(gap_lo) > outer + slack(outer) || far_hi + slack(far_hi) < inner_lo - slack(inner_lo) {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+        };
+        match (by_distance, by_floor) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
         }
     }
 
-    fn record(&mut self, level: u8, tx: u32, ty: u32, ox: f64, oy: f64, l: f64, code: u64) -> f64 {
+    fn record(&mut self, moving_cam: bool, level: u8, tx: u32, ty: u32, ox: f64, oy: f64, l: f64, code: u64) -> f64 {
         let split = self.splits(level, ox, oy, l);
-        let mut reach = ALTITUDE_REACHES_M.iter().copied().find(|reach| self.holds_over(level, ox, oy, l, *reach) == Some(split)).unwrap_or(NOT_REUSABLE);
+        let reaches: &[f64] = if moving_cam { &CAMERA_REACHES_M } else { &ALTITUDE_REACHES_M };
+        let mut reach = reaches.iter().copied().find(|reach| self.holds_over(level, ox, oy, l, *reach, if moving_cam { *reach } else { 0.0 }) == Some(split)).unwrap_or(NOT_REUSABLE);
         if split {
             for (dx, dy, quarter) in CHILD_QUARTERS {
                 let hl = l / 2.0;
                 let (cx, cy) = (if dx == 0 { ox } else { ox + hl }, if dy == 0 { oy } else { oy + hl });
-                reach = reach.min(self.record(level + 1, 2 * tx + dx, 2 * ty + dy, cx, cy, hl, code | quarter << child_bit(level)));
+                reach = reach.min(self.record(moving_cam, level + 1, 2 * tx + dx, 2 * ty + dy, cx, cy, hl, code | quarter << child_bit(level)));
             }
         } else {
             self.push_leaf(level, tx, ty, code);
@@ -322,6 +351,8 @@ impl FaceWalk<'_> {
 }
 
 const ALTITUDE_REACHES_M: [f64; 10] = [4096.0, 1024.0, 256.0, 64.0, 16.0, 4.0, 1.0, 0.25, 0.0625, 0.015_625];
+const CAMERA_REACHES_M: [f64; 10] = [64.0, 16.0, 4.0, 1.0, 0.25, 0.0625, 0.015_625, 0.003_906_25, 0.000_976_562_5, 0.000_244_140_625];
+const FAST_INPUT_SHARE: f64 = 0.5;
 const NOT_REUSABLE: f64 = -1.0;
 const ROUND_SLACK: f64 = 1e-9;
 const FIRST_BACKOFF_WALKS: u32 = 4;
@@ -335,12 +366,33 @@ struct FaceInputs {
     viewport_height: u64,
     fov_y_rad: u64,
     cam: [u64; 2],
+    floor: Option<(u64, u64, bool)>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct FaceReference {
+    cam: [f64; 2],
+    altitude: f64,
+    clearance: f64,
+    inner_reach: f64,
+}
+
+impl FaceReference {
+    fn moved(&self, other: &FaceReference, moving_cam: bool) -> f64 {
+        let altitude = (self.altitude - other.altitude).abs();
+        if !moving_cam {
+            return altitude;
+        }
+        altitude.max((self.cam[0] - other.cam[0]).abs()).max((self.cam[1] - other.cam[1]).abs()).max((self.clearance - other.clearance).abs()).max((self.inner_reach - other.inner_reach).abs())
+    }
 }
 
 #[derive(Default)]
 struct FarFace {
     inputs: Option<FaceInputs>,
-    altitude: f64,
+    reference: FaceReference,
+    previous: Option<FaceReference>,
+    last_reach: Option<f64>,
     reach: f64,
     hits: u32,
     backoff: u32,
@@ -357,6 +409,8 @@ pub struct FarFaceCache {
     pub reused: u64,
     pub recorded: u64,
     pub walked: u64,
+    pub too_fast: u64,
+    pub camera_face_reused: u64,
 }
 
 impl FarFaceCache {
@@ -374,15 +428,30 @@ impl FarFaceCache {
         let mut codes = Vec::with_capacity(LEAF_CAPACITY_HINT);
         let cacheable = config.aim.is_none() && camera.is_finite() && camera_altitude.is_finite() && FAR_FACE_CACHE.load(std::sync::atomic::Ordering::Relaxed);
         for (face, cached) in self.faces.iter_mut().enumerate() {
-            if face == near_face || !cacheable {
+            if !cacheable {
                 face_walk(config, camera, camera_altitude, face, near_face, &mut leaves, &mut codes).recurse(0, 0, 0, -radius, -radius, 2.0 * radius, 0);
                 continue;
             }
+            let moving_cam = face == near_face;
             let cam = face_local(face, camera, radius);
-            let inputs = FaceInputs { radius: radius.to_bits(), max_level: config.max_level, split_factor: config.split_factor.to_bits(), viewport_height: config.viewport_height.to_bits(), fov_y_rad: config.fov_y_rad.to_bits(), cam: cam.map(f64::to_bits) };
-            if cached.inputs == Some(inputs) && (camera_altitude - cached.altitude).abs() <= cached.reach {
+            let floor = config.near_floor.filter(|_| moving_cam);
+            let (clearance, inner_reach) = floor.map_or((0.0, 0.0), |floor| (floor.ground_clearance_m.unwrap_or(0.0), floor.leaf_m * floor.inner_span_leaves));
+            let now = FaceReference { cam, altitude: camera_altitude, clearance, inner_reach };
+            let inputs = FaceInputs {
+                radius: radius.to_bits(),
+                max_level: config.max_level,
+                split_factor: config.split_factor.to_bits(),
+                viewport_height: config.viewport_height.to_bits(),
+                fov_y_rad: config.fov_y_rad.to_bits(),
+                cam: if moving_cam { [u64::MAX; 2] } else { cam.map(f64::to_bits) },
+                floor: floor.map(|floor| (floor.leaf_m.to_bits(), floor.span_leaves.to_bits(), floor.ground_clearance_m.is_some())),
+            };
+            let step = cached.previous.map(|previous| now.moved(&previous, moving_cam));
+            cached.previous = Some(now);
+            if cached.inputs == Some(inputs) && now.moved(&cached.reference, moving_cam) <= cached.reach {
                 cached.hits += 1;
                 self.reused += 1;
+                self.camera_face_reused += u64::from(moving_cam);
                 leaves.extend_from_slice(&cached.leaves);
                 codes.extend_from_slice(&cached.codes);
                 continue;
@@ -392,9 +461,11 @@ impl FarFaceCache {
                 cached.cooldown = cached.backoff;
                 cached.inputs = None;
             }
-            if cached.cooldown > 0 {
-                cached.cooldown -= 1;
+            let too_fast = matches!((step, cached.last_reach), (Some(step), Some(reach)) if step > reach * FAST_INPUT_SHARE);
+            if cached.cooldown > 0 || too_fast {
+                cached.cooldown = cached.cooldown.saturating_sub(1);
                 self.walked += 1;
+                self.too_fast += u64::from(too_fast);
                 face_walk(config, camera, camera_altitude, face, near_face, &mut leaves, &mut codes).recurse(0, 0, 0, -radius, -radius, 2.0 * radius, 0);
                 continue;
             }
@@ -402,12 +473,14 @@ impl FarFaceCache {
                 cached.backoff = 0;
             }
             self.recorded += 1;
-            cached.leaves.clear();
-            cached.codes.clear();
-            let reach = face_walk(config, camera, camera_altitude, face, near_face, &mut cached.leaves, &mut cached.codes).record(0, 0, 0, -radius, -radius, 2.0 * radius, 0);
-            *cached = FarFace { inputs: Some(inputs), altitude: camera_altitude, reach, hits: 0, backoff: cached.backoff, cooldown: 0, leaves: std::mem::take(&mut cached.leaves), codes: std::mem::take(&mut cached.codes) };
-            leaves.extend_from_slice(&cached.leaves);
-            codes.extend_from_slice(&cached.codes);
+            let mut face_leaves = std::mem::take(&mut cached.leaves);
+            let mut face_codes = std::mem::take(&mut cached.codes);
+            face_leaves.clear();
+            face_codes.clear();
+            let reach = face_walk(config, camera, camera_altitude, face, near_face, &mut face_leaves, &mut face_codes).record(moving_cam, 0, 0, 0, -radius, -radius, 2.0 * radius, 0);
+            leaves.extend_from_slice(&face_leaves);
+            codes.extend_from_slice(&face_codes);
+            *cached = FarFace { inputs: Some(inputs), reference: now, previous: Some(now), last_reach: Some(reach.max(0.0)), reach, hits: 0, backoff: cached.backoff, cooldown: 0, leaves: face_leaves, codes: face_codes };
         }
         (leaves, codes)
     }
@@ -539,6 +612,32 @@ mod tests {
             cache.select(&config, camera, camera.length() - radius);
         }
         assert!(cache.reused > cache.recorded, "{} reused faces against {} recorded: the far faces were rarely reused", cache.reused, cache.recorded);
+    }
+
+    #[test]
+    fn a_settling_camera_reuses_its_own_face_and_matches_the_full_walk() {
+        let radius = SMALL_RADIUS_M;
+        let plain = QuadtreeConfig { max_level: 14, ..QuadtreeConfig::reference(radius, 720.0, 1.0) };
+        let field = collider_field();
+        let mut cache = FarFaceCache::default();
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        let rest = DVec3::new(0.3, 0.8, 0.5).normalize();
+        for step in 0..1500 {
+            let ground = 30.0;
+            let jitter = if step % 500 < 400 { 1e-4 } else { 0.5 };
+            let direction = (rest * radius + DVec3::new(random(), random(), random()) * jitter).normalize();
+            let altitude = 2.0 + random() * jitter;
+            let camera = direction * (radius + ground + altitude);
+            let config = if step < 750 { plain.clone().with_near_field(field, camera, ground) } else { plain.clone() };
+            cache.select(&config, camera, camera.length() - radius);
+        }
+        assert!(cache.camera_face_reused > 500, "the camera's face was reused {} times while the camera settled", cache.camera_face_reused);
     }
 
     #[test]

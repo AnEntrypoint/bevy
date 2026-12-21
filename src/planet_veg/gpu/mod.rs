@@ -15,7 +15,7 @@ use bevy::render::renderer::RenderGraph;
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 
 use buffers::{VegBounds, VegGpuConfig, apply_bounds, apply_frame};
-use cull::{CULL_SHADER, CULL_SHADER_PATH, CULL_STATS_SHADER, CULL_STATS_SHADER_PATH, VegCullSettings, VegWitness, init_cull, poll_draws, poll_stats, prepare_cull, run_cull};
+use cull::{CULL_SHADER, CULL_SHADER_PATH, CULL_STATS_SHADER, CULL_STATS_SHADER_PATH, VegCullSettings, VegWitness, append_cull, init_cull, poll_draws, poll_stats, prepare_cull, run_cull};
 use draw::{VegCamera, VegDrawPipeline, VegDrawSet, VegEnvironment, VegMaterialGroups, init_draw, prepare_draws, render_vegetation};
 use store::{VegFrame, VegStore, publish_frame};
 
@@ -65,6 +65,8 @@ impl Plugin for VegGpuPlugin {
             .add_systems(Core3d, render_vegetation.run_if(draw::drawn_in_own_pass).after(main_opaque_pass_3d).before(main_transmissive_pass_3d))
             .init_resource::<OpaquePassAppends>();
         render_app.world_mut().resource_mut::<OpaquePassAppends>().add(0, draw::append_vegetation);
+        render_app.init_resource::<bevy::pbr::ComputePassAppends>();
+        render_app.world_mut().resource_mut::<bevy::pbr::ComputePassAppends>().add(0, append_cull);
     }
 }
 
