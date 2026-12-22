@@ -1,5 +1,5 @@
 const fs = require('fs');
-const { decodePng } = require('/workspace/oscraft/scripts/reference/png.mjs');
+const { decodePng } = require('./lib/png.mjs');
 const [url, dbgPort, outDir] = process.argv.slice(2);
 const { chromium } = require('playwright-core');
 const log = (m) => { fs.appendFileSync(`${outDir}/capture.log`, `${new Date().toISOString()} ${m}\n`); console.log(m); };

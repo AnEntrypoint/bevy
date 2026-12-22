@@ -1,4 +1,4 @@
-import { decodePng } from '/workspace/oscraft/scripts/reference/png.mjs';
+import { decodePng } from './lib/png.mjs';
 const [refPath, candPath, rangeArg, stepArg] = process.argv.slice(2);
 const R = Number(rangeArg || 60), STEP = Number(stepArg || 2);
 const a = decodePng(refPath), b = decodePng(candPath);

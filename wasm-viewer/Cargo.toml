@@ -66,6 +66,43 @@ strip = "symbols"
 
 [profile.release.package.bevy-jayzee-wasm]
 strip = "debuginfo"
+opt-level = 3
+
+[profile.release.package.bevy_ecs]
+opt-level = 3
+
+[profile.release.package.bevy_render]
+opt-level = 3
+
+[profile.release.package.bevy_pbr]
+opt-level = 3
+
+[profile.release.package.bevy_core_pipeline]
+opt-level = 3
+
+[profile.release.package.bevy_math]
+opt-level = 3
+
+[profile.release.package.bevy_transform]
+opt-level = 3
+
+[profile.release.package.bevy_camera]
+opt-level = 3
+
+[profile.release.package.bevy_light]
+opt-level = 3
+
+[profile.release.package.bevy_app]
+opt-level = 3
+
+[profile.release.package.glam]
+opt-level = 3
+
+[profile.release.package.wgpu]
+opt-level = 3
+
+[profile.release.package.encase]
+opt-level = 3
 
 [profile.dev]
 opt-level = 1

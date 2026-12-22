@@ -29,7 +29,7 @@ function hook() {
   setInterval(() => {
     try {
       const lod = JSON.parse(document.getElementById('app-status')?.dataset.planetState || '{}').lod;
-      if (lod && typeof lod.holes === 'number') rec.holes.push([performance.now(), lod.holes, lod.visibleLeaves, typeof lod.overlaps === 'number' ? lod.overlaps : null, typeof lod.nearDeficit === 'number' ? lod.nearDeficit : null]);
+      if (lod && typeof lod.holes === 'number') rec.holes.push([performance.now(), lod.holes, lod.visibleLeaves, typeof lod.overlaps === 'number' ? lod.overlaps : null, typeof lod.nearDeficit === 'number' ? lod.nearDeficit : null, typeof lod.nearStalled === 'number' ? lod.nearStalled : null]);
     } catch (error) {}
   }, 1000);
   const nativeRaf = window.requestAnimationFrame.bind(window);
@@ -273,9 +273,9 @@ async function main() {
     const counted = (data.holes || []).filter(([at, , visible]) => at >= readyMs + Number(args.holesWarmupMs || 5000) && visible > 0).map(([, holes, visible]) => holes / visible);
     const runs = counted.slice(2).map((_, index) => Math.min(...counted.slice(index, index + 3)));
     const overlapCounts = (data.holes || []).map((sample) => sample[3]).filter((count) => count !== null && count !== undefined);
-    const nearAfter = (data.holes || []).filter((sample) => sample[0] >= readyMs + Number(args.nearWarmupMs || 15000) && sample[4] !== null && sample[4] !== undefined).map((sample) => sample[4]);
-    const nearRuns = nearAfter.slice(2).map((_, index) => Math.min(...nearAfter.slice(index, index + 3)));
-    const terrainHoles = { nearPublished: nearAfter.length > 0, nearShort: nearAfter.filter((deficit) => deficit > 0).length, nearSamples: nearAfter.length, nearSustained: nearRuns.length ? Math.max(...nearRuns) : null, overlapsPublished: overlapCounts.length > 0, overlapping: overlapCounts.filter((count) => count > 0).length, mostOverlaps: overlapCounts.length ? Math.max(...overlapCounts) : null, published: (data.holes || []).length > 0, samples: counted.length, worst: counted.length ? +Math.max(...counted).toFixed(4) : null, sustained: runs.length ? +Math.max(...runs).toFixed(4) : counted.length ? +Math.max(...counted).toFixed(4) : null };
+    const nearAfter = (data.holes || []).filter((sample) => sample[0] >= readyMs + Number(args.nearWarmupMs || 15000) && sample[5] !== null && sample[5] !== undefined);
+    const nearHeld = (column) => { const runs3 = nearAfter.slice(2).map((_, index) => Math.min(...nearAfter.slice(index, index + 3).map((sample) => sample[column]))); return runs3.length ? Math.max(...runs3) : null; };
+    const terrainHoles = { nearPublished: nearAfter.length > 0, nearShort: nearAfter.filter((sample) => sample[4] > 0).length, nearSamples: nearAfter.length, nearSustained: nearHeld(4), nearStalled: nearHeld(5), overlapsPublished: overlapCounts.length > 0, overlapping: overlapCounts.filter((count) => count > 0).length, mostOverlaps: overlapCounts.length ? Math.max(...overlapCounts) : null, published: (data.holes || []).length > 0, samples: counted.length, worst: counted.length ? +Math.max(...counted).toFixed(4) : null, sustained: runs.length ? +Math.max(...runs).toFixed(4) : counted.length ? +Math.max(...counted).toFixed(4) : null };
     const result = { url: args.url, terrainHoles, unlistedShaderKeys, shaderCacheEvents, physicsGate, readyMs, allocations, externrefTable: [table0, table1], ready: data.ready, panic: data.panic, unsettledAtEnd: data.unsettled, ...analyze(profile, data, labeler(readNames(args.names)), [mark0, mark1]) };
     if (args.out) {
       fs.writeFileSync(args.out + '.json', JSON.stringify(result, null, 1));

@@ -6,6 +6,7 @@ pub mod near_field;
 #[cfg(target_arch = "wasm32")]
 pub mod offload;
 pub mod origin;
+pub mod ground_step;
 pub mod physics_gate;
 pub mod patch;
 pub mod quadtree;

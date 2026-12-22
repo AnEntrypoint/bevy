@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
+oscraft=${OSCRAFT_DIR:-/workspace/oscraft}
+pack=${OSCRAFT_PACK_REV:-d8e0e3a09c54f413cf8bfe56c44aee17b053e3cb}
 out=${RTS_OUT:-/workspace/tmp/bevy/next/s3/capture}
 models=target/rts-src/models
 rm -rf target/rts-src && mkdir -p "$models" "$out"
 exec > >(tee "$out/models-check.out") 2>&1
 echo TREE $(git rev-parse --short HEAD)
-git -C /workspace/oscraft archive origin/main scenarios/duel-routes/assets/models/character-archer.glb scenarios/duel-routes/assets/models/arc-warden-skinned.glb scenarios/duel-routes/assets/models/tender-skinned.glb scenarios/duel-routes/assets/models/pillar-obelisk.glb scenarios/duel-routes/assets/models/Textures | tar -x -C "$models" --strip-components=4
+git -C "$oscraft" archive "$pack" scenarios/duel-routes/assets/models/character-archer.glb scenarios/duel-routes/assets/models/arc-warden-skinned.glb scenarios/duel-routes/assets/models/tender-skinned.glb scenarios/duel-routes/assets/models/pillar-obelisk.glb scenarios/duel-routes/assets/models/Textures | tar -x -C "$models" --strip-components=4
 echo DECODE_INPUT $(ls "$models" | tr '\n' ' ')
 cargo test --bin bevy-jayzee glb::tests::quantized_positions_become_float32 > "$out/glb-test.out" 2>&1
 echo GLB_TEST_RC $?

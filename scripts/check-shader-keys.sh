@@ -19,7 +19,7 @@ for (const name of fs.readdirSync(out).filter((f) => f.endsWith(".json"))) {
   scans++;
   for (const key of scan.unlistedShaderKeys || []) missing.add(key);
   const terrain = scan.terrainHoles;
-  if (terrain && terrain.published && !/^flight/.test(name) && (!terrain.nearPublished || terrain.nearSustained > 0)) near.push(name + (terrain.nearPublished ? " visible ground near the camera drawn " + terrain.nearSustained + " levels coarse for three samples running (" + terrain.nearShort + " of " + terrain.nearSamples + " short)" : " publishes no near-ground level"));
+  if (terrain && terrain.published && !/^flight/.test(name) && (!terrain.nearPublished || terrain.nearStalled > 0)) near.push(name + (terrain.nearPublished ? " visible ground near the camera stayed coarse with nothing building or queued for it, three samples running (" + terrain.nearShort + " of " + terrain.nearSamples + " short)" : " publishes no near-ground level"));
   if (terrain && terrain.published && (!terrain.overlapsPublished || terrain.overlapping > 0)) overlaps.push(name + (terrain.overlapsPublished ? " drawn patches overlapped in " + terrain.overlapping + " samples (at most " + terrain.mostOverlaps + ")" : " publishes no overlap count"));
   if (terrain && terrain.published && (terrain.sustained ?? terrain.worst) !== null && (terrain.sustained ?? terrain.worst) > Number(process.env.TERRAIN_HOLES_MAX_FRACTION || 0.05)) holes.push(name + " visible hole fraction held over three samples " + (terrain.sustained ?? terrain.worst));
   for (const event of scan.shaderCacheEvents || []) {
