@@ -22,7 +22,7 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 ## Garbage collection and size
 
 12. Each major collection costs V8 work per compiled wasm function: 119,919 functions, 61.5 MB. Fat LTO gave 106,176 functions but no clear gain per collection.
-13. Transfer size: the wasm is 61.5 MB, 23.7 MB gzipped, and no gate tracks it. 25.2 MB of it is the data section (embedded tables and textures); moving those to files fetched on their own would let the code compile sooner and cache apart from them.
+13. Transfer size: the wasm is 61.5 MB, 23.7 MB gzipped, and no gate tracks it. 25.2 MB of it is the data section, of which the shipped climate, sea, sky and tree tables are 3 MB; the other 22 MB is not attributed yet. Attribute it first, then move what is large into files fetched and cached on their own.
 
 ## Tests and tools
 
