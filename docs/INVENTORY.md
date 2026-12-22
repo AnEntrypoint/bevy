@@ -6,7 +6,8 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 
 1. Fixed: dark band with a stepped edge between the sea and the horizon (cruise on both GPUs, one spot of the plain page). Two causes: the sky took the ground tangent in true kilometres although the camera is scaled into the 6360 km atmosphere, and the limb halo switched on in one step at eye level.
 2. Fixed: the yellow band above the horizon in cruise. Below eye level our halo faded where the reference keeps it; it now equals the reference there (`?skyhalo=0` for the old one).
-3. LOD popping, measured (`cruise_switch_sizes_in_pixels`, 10 s of cruise at 60 m): 160 patches in view jump by more than 1 px when they refine, 131 by more than 2, 61 by more than 4, the largest 12 px; no coarsening is in view. A geomorph from the parent surface is being built.
+3. Done: LOD popping. A refining patch starts on its parent's surface and eases to its own in 0.5 s (`?lodmorph=0` for the old jump). Before, 131 patches jumped by more than 2 px in 10 s of cruise, the largest by 12 px; on screen, frames where more than 100 of 11,520 cells jump went from 4-5 to 0 (NVIDIA) and 60-66 to 21-28 (AMD) in 25 s. Left: what still jumps on AMD.
+   Also fixed: the cruise camera flew under the sea for about 7 of every 20 s, which showed as whole-screen jumps (5,500 to 7,200 of 11,520 cells in one frame; now about 200 at most on both GPUs).
 4. Done: the per-commit terrain check also measures the horizon in the cruise shots (dark notch, rows of saturated sky), and accepted images are named in `scripts/image-baseline.txt`.
 
 ## Main thread
@@ -15,7 +16,7 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 6. Done: `prepare_cull` 24-35 to 8-11 ms/s in the flight and turn (17-19 for turn on AMD): one flat row per chunk settles most chunks, and the order sorts packed keys only when the eye moved enough.
 7. `prepare_atlas` 11-17 in every scenario: it culls every record for every view each frame.
 8. `plan_leaves` 12 in cruise (0.5 in first view, 2 in the flight since the selection lag).
-9. Physics on the plain page, 20: the resting body steps every frame.
+9. Physics on the plain page, 23-28 (solver 14-18): the body is a ball that rolls along the sea floor at about 1 m/s and takes the camera with it. Needs a decision: let it roll, or make it stay put, which would also stop the steps.
 10. `retire_patches` 5-7 in cruise, linear in live patches (about 1700 live). A tighter allowance for out-of-view shields was measured in two alternating rounds per GPU and changed neither the live count nor the time, so it was dropped.
 11. Render schedule overhead (`run` 24-29, `get_component_and_ticks` 10): the number of systems that run each frame on a planet page.
 
@@ -26,6 +27,6 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 
 ## Tests and tools
 
-14. The three wall-clock streaming tests starve each other when `planet_lod` tests run in parallel (they pass with `--test-threads=1`; the same on 9dc5177). They need a shared lock.
+14. Done: the wall-clock streaming tests take turns, so `planet_lod` tests pass in parallel.
 15. Kaggle T4 comparisons hold only within one run; pump-worker memory is unmeasured.
-16. Robustness has no gate: canvas resize, device loss, a WebGPU adapter without timestamp queries.
+16. Done: `scripts/check-robustness.sh` covers canvas resize, a WebGPU adapter without timestamp queries, a lost device (the page reloads once) and whole-screen jumps. The per-commit check runs it.

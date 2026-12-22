@@ -1,4 +1,4 @@
-use super::atlas::{select_visible, AtlasEnabled, EpochShifts, HeightAtlas, InstanceRecord, InstanceTable, LevelOrder, Row, ATLAS_LAYERS, EPOCH_WORDS, RECORD_WORDS, ROW_TEXELS, VISIBLE_BASE_WORDS};
+use super::atlas::{PlacedRecords, AtlasEnabled, EpochShifts, HeightAtlas, InstanceRecord, InstanceTable, LevelOrder, Row, ATLAS_LAYERS, EPOCH_WORDS, RECORD_WORDS, ROW_TEXELS, VISIBLE_BASE_WORDS};
 use crate::planet_veg::gpu::cull::frustum_planes;
 use bevy::render::camera::ExtractedCamera;
 use super::patch::{patch_indices, PATCH_INDICES, SIDE};
@@ -67,6 +67,7 @@ struct AtlasFrame {
     dirty_records: Vec<u32>,
     shifts_dirty: bool,
     terms: Option<TerrainFrameTerms>,
+    morph_clock: f32,
 }
 
 #[derive(Resource, Default)]
@@ -75,7 +76,7 @@ struct AtlasGpu {
     mesh: Option<StorageBuffer<MeshUniform>>,
     indices: Option<Buffer>,
     terms: Option<Buffer>,
-    uploaded_terms: Option<TerrainFrameTerms>,
+    uploaded_terms: Option<(TerrainFrameTerms, f32)>,
     words: Option<Buffer>,
     visible_capacity: usize,
     bind_group: Option<BindGroup>,
@@ -104,11 +105,12 @@ pub struct ViewCull {
 
 pub fn cull_views(records: &[InstanceRecord], order: &[(u8, Vec<u32>)], shifts: &EpochShifts, views: &[[Vec4; 6]], visible: &mut Vec<u32>) -> Vec<ViewCull> {
     visible.clear();
+    let placed = PlacedRecords::new(records, order, shifts);
     views
         .iter()
         .map(|planes| {
             let start = visible.len() as u32;
-            let levels = select_visible(records, order, shifts, planes, visible);
+            let levels = placed.select_visible(planes, visible);
             ViewCull { range: start..visible.len() as u32, levels }
         })
         .collect()
@@ -284,6 +286,7 @@ fn extract_main(mut frame: ResMut<AtlasFrame>, mut main_world: ResMut<MainWorld>
     let Some(mut table) = main_world.get_resource_mut::<InstanceTable>() else { return };
     let changes = table.take_changes();
     let frame = &mut *frame;
+    frame.morph_clock = table.morph_clock();
     if frame.records.is_empty() {
         frame.records = vec![InstanceRecord::default(); ATLAS_LAYERS];
     }
@@ -327,9 +330,9 @@ fn upload_rows(queue: &RenderQueue, texture: &Texture, rows: &mut Vec<(u32, Row)
     rows.clear();
 }
 
-fn terms_words(terms: &TerrainFrameTerms) -> [f32; 12] {
+fn terms_words(terms: &TerrainFrameTerms, morph_clock: f32) -> [f32; 12] {
     let [c, t, s] = [terms.planet_center, terms.tex_cam_frac, terms.sun_dir];
-    [c.x, c.y, c.z, f32::from_bits(terms.skip), t.x, t.y, t.z, 0.0, s.x, s.y, s.z, 0.0]
+    [c.x, c.y, c.z, f32::from_bits(terms.skip), t.x, t.y, t.z, morph_clock, s.x, s.y, s.z, 0.0]
 }
 
 const WORD_BYTES: u64 = 4;
@@ -370,9 +373,9 @@ fn prepare_atlas(
         upload_rows(&queue, texture, &mut frame.rows);
     }
     if let (Some(buffer), Some(terms)) = (gpu.terms.as_ref(), frame.terms) {
-        if gpu.uploaded_terms != Some(terms) {
-            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&terms_words(&terms)));
-            gpu.uploaded_terms = Some(terms);
+        if gpu.uploaded_terms != Some((terms, frame.morph_clock)) {
+            queue.write_buffer(buffer, 0, bytemuck::cast_slice(&terms_words(&terms, frame.morph_clock)));
+            gpu.uploaded_terms = Some((terms, frame.morph_clock));
         }
     }
     let total: u32 = frame.order.iter().map(|(_, slots)| slots.len() as u32).sum();
@@ -680,7 +683,7 @@ mod tests {
     use super::*;
 
     fn records(origins: &[[f32; 3]]) -> Vec<InstanceRecord> {
-        origins.iter().enumerate().map(|(slot, origin)| InstanceRecord { origin: *origin, layer: slot as u32, face_level: 12, ..Default::default() }).collect()
+        origins.iter().enumerate().map(|(slot, origin)| InstanceRecord { origin: *origin, layer: slot as u32, epoch_face_level: 12, ..Default::default() }).collect()
     }
 
     fn cascade_clip_from_world(diameter: f32, depth: f32) -> Mat4 {
@@ -713,7 +716,7 @@ mod tests {
     #[test]
     fn the_cull_places_each_record_by_its_epoch_shift() {
         let mut records = records(&[[0.0, 0.0, 600_000.0]]);
-        records[0].epoch = 3;
+        records[0].set_epoch(3);
         let mut shifts = EpochShifts::default();
         shifts.0[3] = [0.0, 0.0, -620_000.0, 0.0];
         let planes = frustum_planes(cascade_clip_from_world(100_000.0, 100_000.0));
@@ -732,9 +735,9 @@ mod tests {
     #[test]
     fn the_frame_terms_follow_the_uniform_layout() {
         let terms = TerrainFrameTerms { planet_center: Vec3::new(1.0, 2.0, 3.0), tex_cam_frac: Vec3::new(4.0, 5.0, 6.0), sun_dir: Vec3::new(7.0, 8.0, 9.0), skip: 5 };
-        let words = terms_words(&terms);
+        let words = terms_words(&terms, 2.5);
         assert_eq!(words.len() as u64 * WORD_BYTES, FRAME_TERMS_BYTES);
-        assert_eq!(words, [1.0, 2.0, 3.0, f32::from_bits(5), 4.0, 5.0, 6.0, 0.0, 7.0, 8.0, 9.0, 0.0]);
+        assert_eq!(words, [1.0, 2.0, 3.0, f32::from_bits(5), 4.0, 5.0, 6.0, 2.5, 7.0, 8.0, 9.0, 0.0]);
     }
 
     #[test]

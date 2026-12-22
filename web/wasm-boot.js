@@ -274,10 +274,22 @@ if (typeof GPUQueue !== 'undefined') {
     return result;
   };
 }
+const DEVICE_LOSS_KEY = 'planet-device-lost-at';
+const DEVICE_LOSS_RELOAD_GAP_MS = 60000;
+const recoverFromDeviceLoss = ({ reason, message }) => {
+  const lastLoss = Number(sessionStorage.getItem(DEVICE_LOSS_KEY)) || 0;
+  sessionStorage.setItem(DEVICE_LOSS_KEY, String(Date.now()));
+  showError('gpu device lost', `${reason}: ${message}`);
+  if (Date.now() - lastLoss > DEVICE_LOSS_RELOAD_GAP_MS) location.reload();
+};
 if (typeof GPUAdapter !== 'undefined' && GPUAdapter.prototype.requestDevice) {
   const requestDevice = GPUAdapter.prototype.requestDevice;
   GPUAdapter.prototype.requestDevice = function (...args) {
-    return requestDevice.apply(this, args).then((device) => { window.__gpuDevice = device; return device; });
+    return requestDevice.apply(this, args).then((device) => {
+      window.__gpuDevice = device;
+      device.lost.then(recoverFromDeviceLoss);
+      return device;
+    });
   };
 }
 const TIMING_SLOTS = 128;

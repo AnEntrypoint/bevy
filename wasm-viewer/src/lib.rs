@@ -487,11 +487,12 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("afterPhysics"));
     match pose {
         Some(pose) => {
+            let hold_body = query_value("holdbody").as_deref() != Some("0");
             let cruise = (query_value("pose").as_deref() == Some("cruise")).then_some(Cruise::default());
             let turn_deg = query_value("turn").and_then(|value| value.parse::<f64>().ok()).unwrap_or(0.0);
             app.insert_resource(PoseDriver { pose, frame: None, streak: 0, flight: (query_value("pose").as_deref() == Some("flight")).then_some(0), shore: None, albedo_white: query_value("albedo").as_deref() == Some("white"), cruise, turn_deg, turns: 0 })
                 .add_systems(Update, drive_pose.before(publish_planet_status).before(crate::planet_lod::stream::LeafSelection))
-                .add_systems(Update, hold_pose_body.run_if(|| query_value("holdbody").as_deref() != Some("0")))
+                .add_systems(Update, hold_pose_body.run_if(move || hold_body))
                 .add_systems(FixedFirst, one_fixed_step_per_frame);
         }
         None => {
@@ -526,6 +527,9 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     }
     if let Some(finishes) = query_value("patchfinish").and_then(|value| value.parse::<usize>().ok()).filter(|finishes| *finishes > 0) {
         crate::planet_lod::stream::ATLAS_FINISHES_PER_FRAME.store(finishes, std::sync::atomic::Ordering::Relaxed);
+    }
+    if query_value("lodmorph").as_deref() == Some("0") {
+        crate::planet_lod::atlas::LOD_MORPH.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     if query_value("drawcut").as_deref() == Some("0") {
         crate::planet_lod::stream::DRAW_CUT.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -593,6 +597,7 @@ struct PoseDriver {
 }
 
 const CRUISE_METRES_PER_FRAME: f64 = 1.5;
+const SEA_SURFACE_M: f64 = 0.0;
 const CRUISE_CLEARANCE_M: f64 = 60.0;
 const CRUISE_MIN_CLEARANCE_M: f64 = 20.0;
 const CRUISE_PITCH_DOWN_DEG: f64 = 15.0;
@@ -700,7 +705,7 @@ fn drive_pose_inner(world: &mut World) {
         let planet = world.resource::<GlobeWorld>().planet.clone();
         let mut driver = world.resource_mut::<PoseDriver>();
         let cruise = driver.cruise.as_mut().expect("a cruise driver");
-        cruise.step(start, radius, |dir: DVec3| planet.height(dir.to_array(), radius), turn_rad)
+        cruise.step(start, radius, |dir: DVec3| planet.height(dir.to_array(), radius).max(SEA_SURFACE_M), turn_rad)
     } else {
         let still = match flight.filter(|&step| step < FLIGHT_FRAMES) {
             Some(step) => {

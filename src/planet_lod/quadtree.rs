@@ -109,7 +109,6 @@ impl NodeKey {
         [child(0, 0), child(1, 0), child(0, 1), child(1, 1)]
     }
 
-    #[cfg(test)]
     pub fn parent(&self) -> Option<NodeKey> {
         (self.level > 0).then(|| NodeKey { face: self.face, level: self.level - 1, x: self.x >> 1, y: self.y >> 1 })
     }

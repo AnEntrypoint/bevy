@@ -1,4 +1,4 @@
-use super::atlas::{AtlasEnabled, HeightAtlas, InstanceTable, NO_LAYER};
+use super::atlas::{LOD_MORPH, AtlasEnabled, HeightAtlas, InstanceTable, NO_LAYER};
 use super::collider::ColliderStreamPlugin;
 use super::guard::{mark_main_thread, note_build};
 use super::origin::{FloatingOrigin, OriginRelative, rebase_system};
@@ -1102,7 +1102,11 @@ fn finish_tasks(
 });
 }
 
-fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploaded: Res<UploadedMeshes>, cut: Option<Res<DrawCut>>, mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStats>, mut atlas: Option<ResMut<HeightAtlas>>, mut instances: Option<ResMut<InstanceTable>>) {
+fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploaded: Res<UploadedMeshes>, cut: Option<Res<DrawCut>>, mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStats>, mut atlas: Option<ResMut<HeightAtlas>>, mut instances: Option<ResMut<InstanceTable>>, time: Option<Res<Time<Real>>>) {
+    let morph_at = time.map(|time| time.elapsed_secs()).filter(|_| LOD_MORPH.load(std::sync::atomic::Ordering::Relaxed));
+    if let (Some(instances), Some(now)) = (instances.as_deref_mut(), morph_at) {
+        instances.advance_morphs(now);
+    }
     crate::frame_clock::timed(3, || {
     if !streamer.bookkeeping_due {
         return;
@@ -1125,7 +1129,7 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     }
     if cut_now {
         let cut_on = cut.as_ref().map_or_else(|| DRAW_CUT.load(std::sync::atomic::Ordering::Relaxed), |cut| cut.0);
-        apply_draw_cut(streamer, instances.as_deref_mut(), &mut commands, cut_on);
+        apply_draw_cut(streamer, instances.as_deref_mut(), &mut commands, cut_on, morph_at);
     }
     #[cfg(test)]
     if cut.as_ref().map_or_else(|| DRAW_CUT.load(std::sync::atomic::Ordering::Relaxed), |cut| cut.0) {
@@ -1204,7 +1208,7 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
 });
 }
 
-fn apply_draw_cut(streamer: &mut Streamer, mut instances: Option<&mut InstanceTable>, commands: &mut Commands, cut_on: bool) {
+fn apply_draw_cut(streamer: &mut Streamer, mut instances: Option<&mut InstanceTable>, commands: &mut Commands, cut_on: bool, morph_at: Option<f32>) {
     let Streamer { live: LiveSet { patches, ordered, .. }, cut, cut_work, leaf_flags, .. } = streamer;
     if cut_on {
         draw_cut(ordered, cut_work);
@@ -1216,7 +1220,11 @@ fn apply_draw_cut(streamer: &mut Streamer, mut instances: Option<&mut InstanceTa
         *flags &= !SHOWN;
     }
     cut.clear();
+    let mut drawn_before: Option<u64> = None;
     for (item, wanted) in ordered.iter_mut().zip(cut_work.drawn.iter().copied()) {
+        if item.shown {
+            drawn_before = Some(item.order);
+        }
         if wanted {
             cut.push((item.order, item.key));
             if item.leaf != NOT_SELECTED {
@@ -1237,6 +1245,10 @@ fn apply_draw_cut(streamer: &mut Streamer, mut instances: Option<&mut InstanceTa
             None => {
                 if let Some(instances) = instances.as_deref_mut() {
                     instances.set_drawn(item.key, wanted);
+                    let refines = wanted && drawn_before.is_some_and(|before| before != item.order && order_contains(before, item.order));
+                    if let Some(now) = morph_at.filter(|_| refines) {
+                        instances.begin_morph(item.key, now);
+                    }
                 }
             }
         }
@@ -1390,6 +1402,7 @@ mod tests {
     use crate::height::{HashVersion, PlanetConfig};
     use crate::planet_lod::guard::builds_on_main_thread;
     use crate::planet_lod::origin::REBASE_DISTANCE_M;
+    use crate::planet_lod::patch::{CORNER_COUNT, GRID_CELLS};
     use crate::planet_lod::quadtree::select_leaves;
     use crate::planet_material::terrain::{TerrainKey, TerrainMaterial, terrain_material};
     use bevy::asset::AssetPlugin;
@@ -1493,6 +1506,7 @@ mod tests {
 
     #[test]
     fn a_camera_turning_in_place_keeps_its_view_covered() {
+        let _alone = streaming_clock();
         let radius = 63_600.0;
         let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
         let up = Dir3::new(surface_direction().as_vec3()).unwrap();
@@ -1510,6 +1524,7 @@ mod tests {
 
     #[test]
     fn a_cruising_camera_retires_what_it_leaves_and_settles_on_its_selection() {
+        let _alone = streaming_clock();
         let radius = 63_600.0;
         let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
         app.update();
@@ -2119,7 +2134,13 @@ mod tests {
 
     const HOP_ALTITUDES_M: [f64; 6] = [GROUND_ALTITUDE_M, 60.0, 140.0, 300.0, 700.0, 1500.0];
 
+    fn streaming_clock() -> std::sync::MutexGuard<'static, ()> {
+        static CLOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        CLOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn cruise_draw_state(cut: bool, step: f64, frames: usize) -> (usize, f64, f64) {
+        let _alone = streaming_clock();
         let radius = 63_600.0;
         let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
         app.insert_resource(DrawCut(cut));
@@ -2181,6 +2202,7 @@ mod tests {
 
     #[test]
     fn a_camera_that_hops_between_altitudes_keeps_the_cut_of_its_selection() {
+        let _alone = streaming_clock();
         let radius = 63_600.0;
         let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
         settle(&mut app, &KeySet::default());
@@ -2250,6 +2272,88 @@ mod tests {
             println!("in flight {in_flight}: built {} unseen {} retired {} live {} selected {} arrivals {arrivals} off the selection {off_cut} built again {again} per level {levels:?}", end.built - start.built, end.retired_unseen - start.retired_unseen, end.retired - start.retired, end.live_patches, end.selected);
         }
         TASKS_IN_FLIGHT.store(MAX_TASKS_IN_FLIGHT, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    const CORNERS: usize = GRID_CELLS + 1;
+    const PAGE_PIXELS_PER_RADIAN: f64 = 519.0;
+    const PAGE_HALF_EXTENT: [f64; 2] = [0.923, 0.414];
+
+    fn drawn_height(planet: &Planet, radius: f64, key: NodeKey, u: f64, v: f64) -> f64 {
+        let cells = GRID_CELLS as f64;
+        let (x, y) = ((u * cells).floor().clamp(0.0, cells - 1.0), (v * cells).floor().clamp(0.0, cells - 1.0));
+        let (fx, fy) = (u * cells - x, v * cells - y);
+        let corner = |dx: f64, dy: f64| planet.height(key.dir((x + dx) / cells, (y + dy) / cells).to_array(), radius);
+        let lower = corner(0.0, 0.0) * (1.0 - fx) + corner(1.0, 0.0) * fx;
+        let upper = corner(0.0, 1.0) * (1.0 - fx) + corner(1.0, 1.0) * fx;
+        lower * (1.0 - fy) + upper * fy
+    }
+
+    fn switch_pixels(planet: &Planet, radius: f64, eye: &Transform, eye_world: DVec3, fine: NodeKey, coarse: NodeKey) -> f64 {
+        let down = f64::from(1u32 << (fine.level - coarse.level));
+        let offset = [f64::from(fine.x) - f64::from(coarse.x) * down, f64::from(fine.y) - f64::from(coarse.y) * down];
+        let to_view = eye.rotation.inverse().as_dquat();
+        let mut worst: f64 = 0.0;
+        for index in 0..CORNER_COUNT {
+            let corner = [index % CORNERS, index / CORNERS].map(|at| at as f64 / GRID_CELLS as f64);
+            let dir = fine.dir(corner[0], corner[1]);
+            let before = drawn_height(planet, radius, coarse, (offset[0] + corner[0]) / down, (offset[1] + corner[1]) / down);
+            let after = planet.height(dir.to_array(), radius);
+            let screen = [before, after].map(|height| {
+                let seen = to_view * (dir * (radius + height) - eye_world);
+                (seen.z < -0.5).then(|| [seen.x / -seen.z, seen.y / -seen.z])
+            });
+            if let [Some(a), Some(b)] = screen {
+                if b[0].abs() < PAGE_HALF_EXTENT[0] && b[1].abs() < PAGE_HALF_EXTENT[1] {
+                    worst = worst.max((a[0] - b[0]).hypot(a[1] - b[1]) * PAGE_PIXELS_PER_RADIAN);
+                }
+            }
+        }
+        worst
+    }
+
+    #[test]
+    #[ignore]
+    fn cruise_switch_sizes_in_pixels() {
+        let radius = 63_600.0;
+        let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
+        app.update();
+        let mut altitude = GROUND_ALTITUDE_M;
+        let mut drawn = KeySet::default();
+        let mut switches: [Vec<(f64, u8)>; 3] = Default::default();
+        const FRAMES: usize = 1200;
+        const WARMUP: usize = 600;
+        for frame in 0..FRAMES {
+            altitude += (CRUISE_ALTITUDE_M - altitude) * CRUISE_EASE;
+            move_camera_on_surface(&mut app, radius, altitude, VIEWER_CRUISE_STEP_M);
+            aim_along_track(&mut app, CRUISE_PITCH_RAD);
+            std::thread::sleep(CRUISE_FRAME_PAUSE);
+            app.update();
+            let now: KeySet = app.world().resource::<Streamer>().cut.iter().map(|(_, key)| *key).collect();
+            if frame >= WARMUP {
+                let origin = *app.world().resource::<FloatingOrigin>();
+                let eye = *app.world_mut().query_filtered::<&Transform, With<Camera3d>>().single(app.world()).unwrap();
+                let source = app.world().resource::<Source>();
+                let eye_world = origin.to_world(eye.translation) - source.centre;
+                for (kind, fine, coarse) in [(0, &now, &drawn), (1, &drawn, &now)] {
+                    for key in fine.difference(coarse) {
+                        let above = std::iter::successors(key.parent(), |key| key.parent()).find(|above| coarse.contains(above));
+                        if let Some(above) = above {
+                            switches[kind].push((switch_pixels(&source.planet, radius, &eye, eye_world, *key, above), key.level));
+                            if let Some(parent) = key.parent().filter(|parent| kind == 0 && *parent != above) {
+                                switches[2].push((switch_pixels(&source.planet, radius, &eye, eye_world, parent, above), key.level));
+                            }
+                        }
+                    }
+                }
+            }
+            drawn = now;
+        }
+        for (name, mut sizes) in ["finer", "coarser", "finer by several levels, left after the morph"].into_iter().zip(switches) {
+            sizes.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let over = |limit: f64| sizes.iter().filter(|(pixels, _)| *pixels > limit).count();
+            let largest: Vec<(f64, u8)> = sizes.iter().take(12).map(|(pixels, level)| ((pixels * 10.0).round() / 10.0, *level)).collect();
+            println!("{name}: {} patches in {} s, in view {}, over 1 px {}, 2 px {}, 4 px {}, 8 px {}, largest (px, level) {largest:?}", sizes.len(), (FRAMES - WARMUP) / 60, over(0.0), over(1.0), over(2.0), over(4.0), over(8.0));
+        }
     }
 
     #[test]

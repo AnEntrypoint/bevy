@@ -166,10 +166,55 @@ pub async fn build_patch_sliced(planet: &Planet, source: &HpfFaces, config: &Qua
             yield_slice().await;
         }
     }
-    patch_row(key, radius, planet.relief(radius), &shapes, &climate)
+    let mut coarse = Vec::with_capacity(COARSE_PROBES);
+    if let Some(parent) = key.parent() {
+        for index in 0..COARSE_PROBES {
+            coarse.push(coarse_probe(planet, radius, key, parent, &probes, index));
+            if (index + 1) % PROBES_PER_SLICE == 0 {
+                yield_slice().await;
+            }
+        }
+    }
+    patch_row(key, radius, planet.relief(radius), &shapes, &climate, &coarse)
 }
 
-fn patch_row(key: NodeKey, radius: f64, relief: f64, shapes: &[Shape], climate: &[[f32; 2]]) -> PatchRow {
+const COARSE_SIDE: usize = 7;
+const COARSE_PROBES: usize = COARSE_SIDE * COARSE_SIDE - 1;
+
+fn coarse_start(key: NodeKey) -> [usize; 2] {
+    [key.x, key.y].map(|side| (side & 1) as usize * (GRID_CELLS / 2))
+}
+
+fn coarse_probe(planet: &Planet, radius: f64, key: NodeKey, parent: NodeKey, own: &[Probe], index: usize) -> Probe {
+    let start = coarse_start(key);
+    let corner = [start[0] + index % COARSE_SIDE, start[1] + index / COARSE_SIDE];
+    let shared = [(corner[0], key.x), (corner[1], key.y)].map(|(at, side)| (2 * at).checked_sub((side & 1) as usize * GRID_CELLS).filter(|own| *own < CORNERS));
+    if let [Some(x), Some(y)] = shared {
+        return own[y * CORNERS + x];
+    }
+    let dir = parent.dir(corner[0] as f64 / GRID_CELLS as f64, corner[1] as f64 / GRID_CELLS as f64);
+    Probe { dir, height: height_at(planet, radius, dir) }
+}
+
+fn coarse_surface(key: NodeKey, radius: f64, coarse: &[Probe], cx: usize, cy: usize) -> (DVec3, DVec3) {
+    let at = |x: usize, y: usize| {
+        let position = |sample: Probe| sample.dir * (radius + sample.height);
+        let here = coarse[y * COARSE_SIDE + x];
+        (position(here), facing_out(position(here), position(coarse[y * COARSE_SIDE + x + 1]), position(coarse[(y + 1) * COARSE_SIDE + x]), here.dir))
+    };
+    let between = |a: (DVec3, DVec3), b: (DVec3, DVec3)| ((a.0 + b.0) * 0.5, (a.1 + b.1).normalize());
+    let halves = [cx + (key.x & 1) as usize, cy + (key.y & 1) as usize];
+    let ([x, y], start) = (halves.map(|half| half / 2), coarse_start(key));
+    match halves.map(|half| half % 2 == 1) {
+        [false, false] => at(x, y),
+        [true, false] => between(at(x, y), at(x + 1, y)),
+        [false, true] => between(at(x, y), at(x, y + 1)),
+        [true, true] if diagonal_flipped((start[0] + x + 1) as u32, (start[1] + y + 1) as u32) => between(at(x, y), at(x + 1, y + 1)),
+        [true, true] => between(at(x + 1, y), at(x, y + 1)),
+    }
+}
+
+fn patch_row(key: NodeKey, radius: f64, relief: f64, shapes: &[Shape], climate: &[[f32; 2]], coarse: &[Probe]) -> PatchRow {
     let origin = key.centre_dir() * radius;
     let drop = skirt_drop(key.size_m(radius), relief);
     let mut row = Vec::with_capacity(ROW_TEXELS);
@@ -180,7 +225,13 @@ fn patch_row(key: NodeKey, radius: f64, relief: f64, shapes: &[Shape], climate: 
         let [px, py, pz] = to_f32(s.dir * (radius + s.height) - origin);
         let [sx, sy, sz] = if edge { to_f32(s.dir * (radius + s.height - drop) - origin) } else { [px, py, pz] };
         let [nx, ny, nz] = to_f32(s.normal);
-        row.extend([[px, py, pz, s.height as f32], [sx, sy, sz, *temperature], [nx, ny, nz, *humidity]]);
+        let (rise, [mx, my, mz]) = if coarse.is_empty() {
+            (0.0, [nx, ny, nz])
+        } else {
+            let (position, normal) = coarse_surface(key, radius, coarse, cx, cy);
+            (position.length() - (radius + s.height), to_f32(normal))
+        };
+        row.extend([[px, py, pz, s.height as f32], [sx, sy, sz, *temperature], [nx, ny, nz, *humidity], [mx, my, mz, rise as f32]]);
         lowest = lowest.min(s.height);
         highest = highest.max(s.height);
     }
@@ -225,9 +276,12 @@ fn shape(probes: &[Probe], radius: f64, x: usize, y: usize) -> Shape {
     let along_u = if x + 1 < CORNERS { probes[n + 1] } else { probes[CORNER_COUNT + y] };
     let along_v = if y + 1 < CORNERS { probes[n + CORNERS] } else { probes[CORNER_COUNT + CORNERS + x] };
     let position = |sample: Probe| sample.dir * (radius + sample.height);
-    let facing = (position(along_u) - position(here)).cross(position(along_v) - position(here)).normalize();
-    let normal = if facing.dot(here.dir) < 0.0 { -facing } else { facing };
-    Shape { dir: here.dir, height: here.height, normal }
+    Shape { dir: here.dir, height: here.height, normal: facing_out(position(here), position(along_u), position(along_v), here.dir) }
+}
+
+fn facing_out(here: DVec3, along_u: DVec3, along_v: DVec3, up: DVec3) -> DVec3 {
+    let facing = (along_u - here).cross(along_v - here).normalize();
+    if facing.dot(up) < 0.0 { -facing } else { facing }
 }
 
 pub fn corner_index(x: usize, y: usize) -> usize {
@@ -404,6 +458,50 @@ mod tests {
             assert_eq!(mesh.positions.len(), PATCH_VERTICES);
             assert_eq!(mesh.indices.len(), PATCH_INDICES);
         }
+    }
+
+    #[test]
+    fn a_patch_carries_the_drawn_surface_of_its_parent() {
+        let radius = 63_600.0;
+        let planet = planet_of(radius);
+        let config = QuadtreeConfig::reference(radius, 1080.0, FRAC_PI_3);
+        let row_of = |key: NodeKey| bevy::tasks::block_on(build_patch_sliced(&planet, baked(), &config, key));
+        let corner_of = |patch: &PatchRow, x: usize, y: usize| {
+            let at = (y * CORNERS + x) * TEXELS_PER_CORNER;
+            let vector = |texel: [f32; 4]| DVec3::new(f64::from(texel[0]), f64::from(texel[1]), f64::from(texel[2]));
+            (patch.origin + vector(patch.row[at]), vector(patch.row[at + 2]), vector(patch.row[at + 3]), f64::from(patch.row[at + 3][3]))
+        };
+        let (parent, coarse) = (0..40)
+            .map(|step| NodeKey { face: 2, level: 9, x: 11 + step * 12, y: 305 })
+            .map(|key| (key, row_of(key)))
+            .max_by(|a, b| (a.1.max_elevation - a.1.min_elevation).total_cmp(&(b.1.max_elevation - b.1.min_elevation)))
+            .unwrap();
+        let mut largest: f64 = 0.0;
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let fine = row_of(NodeKey { face: 2, level: 10, x: parent.x * 2 + dx, y: parent.y * 2 + dy });
+            for y in 0..CORNERS {
+                for x in 0..CORNERS {
+                    let (position, _, normal, rise) = corner_of(&fine, x, y);
+                    let raised = position + position.normalize() * rise;
+                    let halves = [x + 9 * dx as usize, y + 9 * dy as usize];
+                    largest = largest.max(rise.abs());
+                    let [cell_x, cell_y] = halves.map(|half| half / 2);
+                    let ends = match halves.map(|half| half % 2 == 1) {
+                        [false, false] => [(0, 0), (0, 0)],
+                        [true, false] => [(0, 0), (1, 0)],
+                        [false, true] => [(0, 0), (0, 1)],
+                        [true, true] if diagonal_flipped(cell_x as u32 + 1, cell_y as u32 + 1) => [(0, 0), (1, 1)],
+                        [true, true] => [(1, 0), (0, 1)],
+                    };
+                    let [a, b] = ends.map(|(ex, ey)| corner_of(&coarse, cell_x + ex, cell_y + ey));
+                    assert!(raised.distance((a.0 + b.0) * 0.5) < 0.05, "child {dx} {dy} corner {x} {y} lies {} m off its parent's surface", raised.distance((a.0 + b.0) * 0.5));
+                    assert!(normal.distance((a.1 + b.1).normalize()) < 1.0e-5, "child {dx} {dy} corner {x} {y} normal");
+                }
+            }
+        }
+        assert!(largest > 0.1, "the levels differ by {largest} m at most, so the test shows nothing");
+        let root = row_of(NodeKey { face: 0, level: 0, x: 0, y: 0 });
+        assert!((0..CORNER_COUNT).all(|corner| root.row[corner * TEXELS_PER_CORNER + 3][3] == 0.0));
     }
 
     #[test]

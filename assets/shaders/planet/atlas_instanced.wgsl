@@ -6,7 +6,8 @@ const GRID_SIDE: u32 = 12u;
 const CORNER_SIDE: u32 = 10u;
 const LAST_CELL: u32 = 9u;
 const LAST_RING: u32 = 11u;
-const TEXELS_PER_CORNER: u32 = 3u;
+const TEXELS_PER_CORNER: u32 = 4u;
+const MORPH_SECONDS: f32 = 0.5;
 const NO_LAYER: f32 = -1.0;
 const EPOCH_WORDS: u32 = 256u;
 const RECORD_WORDS: u32 = 8u;
@@ -15,6 +16,14 @@ const VISIBLE_BASE: u32 = 33024u;
 @group(0) @binding(0) var<uniform> view: View;
 @group(2) @binding(100) var<storage, read> words: array<u32>;
 @group(2) @binding(101) var rows: texture_2d<f32>;
+
+struct FrameTerms {
+    planet_center: vec4<f32>,
+    tex_cam_frac_and_morph_clock: vec4<f32>,
+    sun_dir: vec4<f32>,
+}
+
+@group(2) @binding(102) var<uniform> frame: FrameTerms;
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
@@ -49,6 +58,7 @@ struct Placement {
     origin: vec3<f32>,
     shift: vec3<f32>,
     layer: u32,
+    morph_start: f32,
 }
 
 fn word_vec3(at: u32) -> vec3<f32> {
@@ -57,8 +67,8 @@ fn word_vec3(at: u32) -> vec3<f32> {
 
 fn placement(instance_index: u32) -> Placement {
     let base = EPOCH_WORDS + words[VISIBLE_BASE + instance_index] * RECORD_WORDS;
-    let epoch = words[base + 4u];
-    return Placement(word_vec3(base), word_vec3(epoch * 4u), words[base + 3u]);
+    let epoch = words[base + 5u] >> 16u;
+    return Placement(word_vec3(base), word_vec3(epoch * 4u), words[base + 3u], bitcast<f32>(words[base + 4u]));
 }
 
 fn patch_vertex(vertex_index: u32, instance_index: u32) -> PatchVertex {
@@ -80,6 +90,14 @@ fn patch_vertex(vertex_index: u32, instance_index: u32) -> PatchVertex {
     }
     out.climate = vec2<f32>(skirt.w, facing.w);
     out.height = surface.w;
+    let coarse_share = 1.0 - smoothstep(0.0, MORPH_SECONDS, frame.tex_cam_frac_and_morph_clock.w - record.morph_start);
+    if (coarse_share > 0.0 && record.morph_start > 0.0) {
+        let coarse = textureLoad(rows, vec2<i32>(column + 3, row), 0);
+        let rise = coarse.w * coarse_share;
+        out.world += normalize(out.world - frame.planet_center.xyz) * rise;
+        out.normal = normalize(mix(out.normal, coarse.xyz, coarse_share));
+        out.height += rise;
+    }
     return out;
 }
 

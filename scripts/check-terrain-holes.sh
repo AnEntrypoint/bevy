@@ -78,4 +78,10 @@ if [ "${TERRAIN_HORIZON:-1}" != 0 ]; then
   horizon=$?
   sed 's/^HORIZON \(PASS\|FAIL\) /TERRAIN-HOLES \1 horizon /' "$out/horizon.txt"
 fi
-[ "$counters" -eq 0 ] && [ "$horizon" -eq 0 ]
+robust=0
+if [ "${TERRAIN_ROBUSTNESS:-1}" != 0 ]; then
+  bash scripts/check-robustness.sh "$build" "$out/robustness" > "$out/robustness.txt" 2>&1
+  robust=$?
+  grep '^ROBUSTNESS' "$out/robustness.txt" | cut -c1-400 | sed 's/^ROBUSTNESS \(PASS\|FAIL\) /TERRAIN-HOLES \1 robustness /' || echo "TERRAIN-HOLES FAIL robustness no result"
+fi
+[ "$counters" -eq 0 ] && [ "$horizon" -eq 0 ] && [ "$robust" -eq 0 ]

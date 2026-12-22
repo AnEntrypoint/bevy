@@ -14,9 +14,12 @@ pub const ATLAS_LEVEL: u8 = 11;
 pub const PLANET_RADIUS_M: f32 = 63_600.0;
 pub const RELIEF_MARGIN_M: f32 = 2_000.0;
 pub const ATLAS_LAYERS: usize = 4096;
-pub const TEXELS_PER_CORNER: usize = 3;
+pub const TEXELS_PER_CORNER: usize = 4;
 pub const ROW_TEXELS: usize = CORNER_COUNT * TEXELS_PER_CORNER;
 pub const NO_LAYER: f32 = -1.0;
+pub const MORPH_SECONDS: f32 = 0.5;
+const NEVER_MORPHED: f32 = -1.0e9;
+pub static LOD_MORPH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub const INSTANCE_BYTES: usize = 32;
 pub const EPOCHS: usize = 64;
 pub const EPOCH_WORDS: usize = EPOCHS * 4;
@@ -88,23 +91,31 @@ pub fn place(atlas: &mut HeightAtlas, key: NodeKey, row: Row) -> Option<u32> {
 pub struct InstanceRecord {
     pub origin: [f32; 3],
     pub layer: u32,
-    pub epoch: u32,
-    pub face_level: u32,
+    pub morph_start: f32,
+    pub epoch_face_level: u32,
     pub x: u32,
     pub y: u32,
 }
 
 impl InstanceRecord {
     pub fn face(&self) -> u8 {
-        (self.face_level >> 8) as u8
+        (self.epoch_face_level >> 8) as u8
     }
 
     pub fn level(&self) -> u8 {
-        self.face_level as u8
+        self.epoch_face_level as u8
+    }
+
+    pub fn epoch(&self) -> u32 {
+        self.epoch_face_level >> 16
+    }
+
+    pub fn set_epoch(&mut self, epoch: u32) {
+        self.epoch_face_level = (self.epoch_face_level & 0xffff) | (epoch << 16);
     }
 
     pub fn centre(&self, shifts: &EpochShifts) -> Vec3 {
-        let shift = shifts.0[self.epoch as usize];
+        let shift = shifts.0[self.epoch() as usize];
         Vec3::from_array(self.origin) + Vec3::new(shift[0], shift[1], shift[2])
     }
 
@@ -144,6 +155,8 @@ pub struct InstanceTable {
     order_changed: bool,
     shifts_changed: bool,
     generation: u64,
+    morphs_end: f32,
+    morph_clock: f32,
 }
 
 impl Default for InstanceTable {
@@ -162,23 +175,48 @@ impl Default for InstanceTable {
             order_changed: true,
             shifts_changed: true,
             generation: 0,
+            morphs_end: 0.0,
+            morph_clock: 0.0,
         }
     }
 }
 
 pub static COARSE_LEVELS_FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub fn select_visible(records: &[InstanceRecord], order: &[(u8, Vec<u32>)], shifts: &EpochShifts, planes: &[Vec4; 6], out: &mut Vec<u32>) -> u32 {
-    let mut levels = 0;
-    let coarse_first = COARSE_LEVELS_FIRST.load(std::sync::atomic::Ordering::Relaxed);
-    let ordered: Box<dyn Iterator<Item = &(u8, Vec<u32>)>> = if coarse_first { Box::new(order.iter()) } else { Box::new(order.iter().rev()) };
-    for (level, slots) in ordered {
-        let radius = patch_radius(*level);
-        let before = out.len();
-        out.extend(slots.iter().copied().filter(|&slot| sphere_in_frustum(planes, records[slot as usize].centre(shifts), radius)));
-        levels += u32::from(out.len() > before);
+pub struct PlacedLevel {
+    radius: f32,
+    spheres: std::ops::Range<usize>,
+}
+
+pub struct PlacedRecords {
+    spheres: Vec<(Vec3, u32)>,
+    levels: Vec<PlacedLevel>,
+}
+
+impl PlacedRecords {
+    pub fn new(records: &[InstanceRecord], order: &[(u8, Vec<u32>)], shifts: &EpochShifts) -> Self {
+        let mut spheres = Vec::with_capacity(order.iter().map(|(_, slots)| slots.len()).sum());
+        let mut levels = Vec::with_capacity(order.len());
+        for (level, slots) in order {
+            let start = spheres.len();
+            spheres.extend(slots.iter().map(|&slot| (records[slot as usize].centre(shifts), slot)));
+            levels.push(PlacedLevel { radius: patch_radius(*level), spheres: start..spheres.len() });
+        }
+        if !COARSE_LEVELS_FIRST.load(std::sync::atomic::Ordering::Relaxed) {
+            levels.reverse();
+        }
+        Self { spheres, levels }
     }
-    levels
+
+    pub fn select_visible(&self, planes: &[Vec4; 6], out: &mut Vec<u32>) -> u32 {
+        let mut levels = 0;
+        for level in &self.levels {
+            let before = out.len();
+            out.extend(self.spheres[level.spheres.clone()].iter().filter(|(centre, _)| sphere_in_frustum(planes, *centre, level.radius)).map(|(_, slot)| *slot));
+            levels += u32::from(out.len() > before);
+        }
+        levels
+    }
 }
 
 impl InstanceTable {
@@ -239,6 +277,21 @@ impl InstanceTable {
         true
     }
 
+    pub fn begin_morph(&mut self, key: NodeKey, now: f32) {
+        let Some(&slot) = self.slot_of.get(&key) else { return };
+        self.records[slot as usize].morph_start = now;
+        self.morphs_end = now + MORPH_SECONDS;
+        self.mark(slot);
+    }
+
+    pub fn advance_morphs(&mut self, now: f32) {
+        self.morph_clock = now.min(self.morphs_end);
+    }
+
+    pub fn morph_clock(&self) -> f32 {
+        self.morph_clock
+    }
+
     pub fn is_drawn(&self, key: &NodeKey) -> bool {
         self.slot_of.get(key).is_some_and(|slot| !self.hidden[*slot as usize])
     }
@@ -252,7 +305,7 @@ impl InstanceTable {
         if let Some(previous) = self.keys[layer as usize] {
             self.remove(previous);
         }
-        let record = InstanceRecord { origin: origin_local, layer, epoch: self.epoch, face_level: (u32::from(key.face) << 8) | u32::from(key.level), x: key.x, y: key.y };
+        let record = InstanceRecord { origin: origin_local, layer, morph_start: NEVER_MORPHED, epoch_face_level: (self.epoch << 16) | (u32::from(key.face) << 8) | u32::from(key.level), x: key.x, y: key.y };
         self.records[layer as usize] = record;
         self.keys[layer as usize] = Some(key);
         self.slot_of.insert(key, layer);
@@ -272,7 +325,7 @@ impl InstanceTable {
         self.hidden[slot as usize] = false;
         self.keys[slot as usize] = None;
         let record = self.records[slot as usize];
-        self.epoch_live[record.epoch as usize] -= 1;
+        self.epoch_live[record.epoch() as usize] -= 1;
         self.order_changed = true;
         self.generation += 1;
         Some(record)
@@ -295,8 +348,8 @@ impl InstanceTable {
         let slots: Vec<u32> = self.slot_of.values().copied().collect();
         for slot in slots {
             let record = &mut self.records[slot as usize];
-            record.origin = (Vec3::from_array(record.origin) + (self.epoch_origins[record.epoch as usize] - origin).as_vec3()).to_array();
-            record.epoch = 0;
+            record.origin = (Vec3::from_array(record.origin) + (self.epoch_origins[record.epoch() as usize] - origin).as_vec3()).to_array();
+            record.set_epoch(0);
             self.mark(slot);
         }
         self.epoch_live = [0; EPOCHS];
@@ -463,7 +516,7 @@ mod tests {
 
     fn culled(table: &mut InstanceTable, planes: &[Vec4; 6]) -> (Vec<u32>, u32) {
         let mut out = Vec::new();
-        let levels = select_visible(table.records(), &table.order(), &table.shifts(), planes, &mut out);
+        let levels = PlacedRecords::new(table.records(), &table.order(), &table.shifts()).select_visible(planes, &mut out);
         (out, levels)
     }
 
@@ -510,7 +563,8 @@ mod tests {
         assert_eq!(vertex_output_locations(&module, "vertex"), vec![0, 1, 2, 3, 6], "world position, world normal, uv, uv_b and the instance index, as the terrain fragment reads them");
         assert_eq!(vertex_output_locations(&module, "shadow_vertex"), vec![0]);
         let bindings: Vec<(u32, u32)> = module.global_variables.iter().filter_map(|(_, global)| global.binding.as_ref().map(|binding| (binding.group, binding.binding))).collect();
-        assert_eq!(bindings, vec![(0, 0), (2, super::super::atlas_render::RECORDS_BINDING), (2, super::super::atlas_render::ROWS_BINDING)]);
+        assert_eq!(bindings, vec![(0, 0), (2, super::super::atlas_render::RECORDS_BINDING), (2, super::super::atlas_render::ROWS_BINDING), (2, super::super::atlas_render::FRAME_BINDING)]);
+        assert!(source.contains(&format!("const MORPH_SECONDS: f32 = {MORPH_SECONDS:?};")) && source.contains(&format!("const TEXELS_PER_CORNER: u32 = {TEXELS_PER_CORNER}u;")));
         for (name, value) in [("EPOCH_WORDS", EPOCH_WORDS), ("RECORD_WORDS", RECORD_WORDS), ("VISIBLE_BASE", VISIBLE_BASE_WORDS)] {
             assert!(source.contains(&format!("const {name}: u32 = {value}u;")), "{name} matches the Rust layout");
         }
@@ -524,6 +578,26 @@ mod tests {
         atlas.stage_row(3, vec![[4.0; 4]]);
         assert_eq!(atlas.take_rows(), vec![(3, vec![[4.0; 4]]), (5, vec![[2.0; 4]])]);
         assert!(atlas.take_rows().is_empty());
+    }
+
+    #[test]
+    fn the_morph_clock_runs_only_while_a_patch_morphs() {
+        let mut table = InstanceTable::default();
+        let key = NodeKey { face: 3, level: 13, x: 1, y: 1 };
+        table.insert(key, [1.0; 3], 5);
+        table.shift(Vec3::X);
+        table.advance_morphs(4.0);
+        assert_eq!(table.morph_clock(), 0.0, "nothing has morphed yet");
+        table.take_changes();
+        table.begin_morph(key, 10.0);
+        let changes = table.take_changes();
+        assert_eq!(changes.records.len(), 1);
+        let record = changes.records[0].1;
+        assert_eq!((record.morph_start, record.face(), record.level(), record.epoch()), (10.0, 3, 13, 0));
+        for (now, clock) in [(10.0, 10.0), (10.25, 10.25), (11.0, 10.0 + MORPH_SECONDS), (99.0, 10.0 + MORPH_SECONDS)] {
+            table.advance_morphs(now);
+            assert_eq!(table.morph_clock(), clock);
+        }
     }
 
     #[test]
@@ -542,7 +616,7 @@ mod tests {
         assert!(changes.records.is_empty(), "a rebase rewrites no record");
         assert!(changes.order.is_none());
         let shifts = changes.shifts.expect("a rebase publishes the epoch shifts");
-        assert_eq!(shifts.0[table.records()[5].epoch as usize], [-1.0, -0.5, 1.0, 0.0]);
+        assert_eq!(shifts.0[table.records()[5].epoch() as usize], [-1.0, -0.5, 1.0, 0.0]);
         table.insert(NodeKey { face: 2, level: 12, x: 0, y: 9 }, [2.0; 3], 6);
         assert_eq!(table.records()[6].centre(&table.shifts()), Vec3::splat(2.0), "a record placed after the rebase is in the current epoch");
         assert!(table.remove(NodeKey { face: 9, level: 1, x: 0, y: 0 }).is_none());
@@ -578,13 +652,14 @@ mod tests {
     fn instance_records_are_the_thirty_two_byte_layout_the_shader_reads() {
         let mut table = InstanceTable::default();
         table.insert(NodeKey { face: 1, level: 12, x: 7, y: 2 }, [1.5, -2.0, 3.25], 9);
+        table.records[9].set_epoch(3);
         let bytes = bytemuck::bytes_of(&table.records()[9]);
         assert_eq!(bytes.len(), INSTANCE_BYTES);
         assert_eq!(f32::from_le_bytes(bytes[0..4].try_into().unwrap()), 1.5);
         assert_eq!(f32::from_le_bytes(bytes[8..12].try_into().unwrap()), 3.25);
         assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 9, "layer");
-        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 0, "epoch");
-        assert_eq!(u32::from_le_bytes(bytes[20..24].try_into().unwrap()), (1 << 8) | 12, "face and level");
+        assert_eq!(f32::from_le_bytes(bytes[16..20].try_into().unwrap()), NEVER_MORPHED, "morph start");
+        assert_eq!(u32::from_le_bytes(bytes[20..24].try_into().unwrap()), (3 << 16) | (1 << 8) | 12, "epoch, face and level");
         assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 7, "x");
         assert_eq!(u32::from_le_bytes(bytes[28..32].try_into().unwrap()), 2, "y");
     }
