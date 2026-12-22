@@ -160,7 +160,7 @@ const NOT_SELECTED: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
 struct LiveItem {
-    order: u128,
+    order: u64,
     key: NodeKey,
     leaf: u32,
     leaves_before: u32,
@@ -171,28 +171,26 @@ struct LiveItem {
 }
 
 impl LiveItem {
-    fn contains_order(&self, order: u128) -> bool {
+    fn contains_order(&self, order: u64) -> bool {
         order_contains(self.order, order)
     }
 }
 
-fn order_contains(outer: u128, inner: u128) -> bool {
-    let differs = outer ^ inner;
-    differs >> 72 == 0 && ((differs >> 8) as u64).checked_shr(area_bits(outer as u8)).unwrap_or(0) == 0
+fn order_contains(outer: u64, inner: u64) -> bool {
+    (outer ^ inner) >> (ORDER_LEVEL_BITS + area_bits((outer & ORDER_LEVEL_MASK) as u8)) == 0
 }
 
 fn area_bits(level: u8) -> u32 {
     2 * (CUT_LEVEL_LIMIT - u32::from(level))
 }
 
-fn wrapped_area(level: u8) -> u64 {
-    1u64.checked_shl(area_bits(level)).unwrap_or(0)
+fn patch_area(level: u8) -> u64 {
+    1 << area_bits(level)
 }
 
 struct OpenPatch {
     index: usize,
     covered: u64,
-    any: bool,
 }
 
 #[derive(Default)]
@@ -204,7 +202,7 @@ struct CutWork {
     ancestors: Vec<usize>,
 }
 
-const CUT_LEVEL_LIMIT: u32 = 32;
+const CUT_LEVEL_LIMIT: u32 = 28;
 
 fn draw_cut(items: &[LiveItem], work: &mut CutWork) {
     let CutWork { drawn, replaced, ends, open, .. } = work;
@@ -216,7 +214,7 @@ fn draw_cut(items: &[LiveItem], work: &mut CutWork) {
     ends.resize(items.len(), items.len());
     let mut close = |patch: OpenPatch, end: usize| {
         let item = &items[patch.index];
-        replaced[patch.index] = item.leaf == NOT_SELECTED && patch.any && patch.covered == wrapped_area(item.key.level);
+        replaced[patch.index] = item.leaf == NOT_SELECTED && patch.covered == patch_area(item.key.level);
         ends[patch.index] = end;
     };
     for (index, item) in items.iter().enumerate().filter(|(_, item)| item.ready) {
@@ -224,10 +222,9 @@ fn draw_cut(items: &[LiveItem], work: &mut CutWork) {
             close(done, index);
         }
         if let Some(top) = open.last_mut() {
-            top.covered = top.covered.wrapping_add(wrapped_area(item.key.level));
-            top.any = true;
+            top.covered += patch_area(item.key.level);
         }
-        open.push(OpenPatch { index, covered: 0, any: false });
+        open.push(OpenPatch { index, covered: 0 });
     }
     while let Some(done) = open.pop() {
         close(done, items.len());
@@ -243,21 +240,19 @@ fn draw_cut(items: &[LiveItem], work: &mut CutWork) {
     }
 }
 
-fn match_leaves(items: &mut [LiveItem], leaf_orders: &[u128]) {
+fn match_leaves(items: &mut [LiveItem], leaf_orders: &[u64]) {
     let mut at = 0;
     for item in items {
         while at < leaf_orders.len() && leaf_orders[at] < item.order {
             at += 1;
         }
+        item.covers = false;
         item.leaves_before = at as u32;
         item.leaf = if leaf_orders.get(at) == Some(&item.order) { at as u32 } else { NOT_SELECTED };
     }
 }
 
-fn mark_covers(items: &mut [LiveItem], leaf_orders: &[u128], leaf_flags: &[u8], open: &mut Vec<usize>) -> usize {
-    for item in items.iter_mut() {
-        item.covers = false;
-    }
+fn mark_covers(items: &mut [LiveItem], leaf_orders: &[u64], leaf_flags: &[u8], open: &mut Vec<usize>) -> usize {
     open.clear();
     let (mut at, mut marked) = (0, 0);
     for (order, _) in leaf_orders.iter().zip(leaf_flags).filter(|(_, flags)| **flags & READY == 0) {
@@ -284,7 +279,7 @@ fn mark_covers(items: &mut [LiveItem], leaf_orders: &[u128], leaf_flags: &[u8], 
     marked
 }
 
-fn is_shielded(item: &LiveItem, leaf_orders: &[u128], leaf_flags: &[u8], under_pressure: bool) -> bool {
+fn is_shielded(item: &LiveItem, leaf_orders: &[u64], leaf_flags: &[u8], under_pressure: bool) -> bool {
     let Some(at) = (item.leaves_before as usize).checked_sub(1) else { return false };
     let flags = leaf_flags[at];
     flags & READY == 0 && !(under_pressure && flags & HIDDEN != 0) && order_contains(leaf_orders[at], item.order)
@@ -353,13 +348,13 @@ fn near_ground(view: &NearView, radius: f64, selected: &KeySet, drawn: &KeySet) 
     near
 }
 
-fn region_covered(sorted: &[(u128, NodeKey)], node: NodeKey) -> bool {
+fn region_covered(sorted: &[(u64, NodeKey)], node: NodeKey) -> bool {
     let (_, code, _) = traversal_order(&node);
     let start = sorted.partition_point(|(order, _)| *order < traversal_key(&node));
     covered_below(sorted, start, node, code)
 }
 
-fn covered_below(sorted: &[(u128, NodeKey)], at: usize, node: NodeKey, code: u64) -> bool {
+fn covered_below(sorted: &[(u64, NodeKey)], at: usize, node: NodeKey, code: u64) -> bool {
     if sorted.get(at).is_some_and(|(_, key)| *key == node) {
         return true;
     }
@@ -372,7 +367,7 @@ fn covered_below(sorted: &[(u128, NodeKey)], at: usize, node: NodeKey, code: u64
         let child = NodeKey { face: node.face, level: node.level + 1, x: 2 * node.x + dx, y: 2 * node.y + dy };
         let child_code = code | quarter << bit;
         let child_start = from + sorted[from..].partition_point(|(order, _)| *order < traversal_key(&child));
-        let end_order = packed_order(node.face, child_code, 0) + (1u128 << (bit + 8));
+        let end_order = packed_order(node.face, child_code, 0) + (1 << (bit - ORDER_CODE_DROP + ORDER_LEVEL_BITS));
         if sorted.get(child_start).is_none_or(|(order, _)| *order >= end_order) || !covered_below(sorted, child_start, child, child_code) {
             return false;
         }
@@ -389,7 +384,8 @@ struct LiveSet {
     per_level: [u32; LEVEL_SLOTS],
     ordered: Vec<LiveItem>,
     merged: Vec<LiveItem>,
-    touched: Vec<(u128, NodeKey)>,
+    touched: Vec<(u64, NodeKey)>,
+    meshed: usize,
 }
 
 impl LiveSet {
@@ -412,7 +408,7 @@ impl LiveSet {
     }
 
     fn sync_order(&mut self, uploaded: &UploadedMeshes) {
-        let LiveSet { patches, ordered, merged, touched, .. } = self;
+        let LiveSet { patches, ordered, merged, touched, meshed, .. } = self;
         if !touched.is_empty() {
             touched.sort_unstable_by_key(|(order, _)| *order);
             touched.dedup_by_key(|(order, _)| *order);
@@ -424,13 +420,15 @@ impl LiveSet {
                 }
                 kept.next_if(|item| item.order == order);
                 if let Some(patch) = patches.get(&key) {
+                    *meshed += usize::from(patch.drawn.is_some());
                     merged.push(LiveItem { order, key, leaf: NOT_SELECTED, leaves_before: 0, covers: false, meshed: patch.drawn.is_some(), ready: patch.drawn.is_none(), shown: patch.shown });
                 }
             }
             merged.extend(kept);
             std::mem::swap(ordered, merged);
         }
-        for item in ordered.iter_mut().filter(|item| item.meshed) {
+        *meshed = if *meshed > 0 { ordered.iter().filter(|item| item.meshed).count() } else { 0 };
+        for item in ordered.iter_mut().filter(|item| *meshed > 0 && item.meshed) {
             let mesh = patches.get(&item.key).and_then(|patch| patch.drawn).map(|(_, mesh)| mesh);
             item.meshed = mesh.is_some();
             item.ready = mesh.is_none_or(|mesh| uploaded.is_uploaded(mesh));
@@ -457,10 +455,10 @@ struct Streamer {
     pending: Vec<(NodeKey, Task<PatchRow>)>,
     nearest_last: NearestQueue,
     leaf_centres: Vec<DVec3>,
-    leaf_orders: Vec<u128>,
+    leaf_orders: Vec<u64>,
     leaf_flags: Vec<u8>,
     far_faces: FarFaceCache,
-    cut: Vec<(u128, NodeKey)>,
+    cut: Vec<(u64, NodeKey)>,
     cut_work: CutWork,
     cut_due: bool,
     covers: KeySet,
@@ -695,11 +693,16 @@ fn readiness(live: bool, ready: bool) -> u8 {
     (if live { LIVE } else { 0 }) | if ready { READY } else { 0 }
 }
 
-fn packed_order(face: u8, code: u64, level: u8) -> u128 {
-    (u128::from(face) << 72) | (u128::from(code) << 8) | u128::from(level)
+const ORDER_LEVEL_BITS: u32 = 5;
+const ORDER_LEVEL_MASK: u64 = (1 << ORDER_LEVEL_BITS) - 1;
+const ORDER_CODE_DROP: u32 = 64 - 2 * CUT_LEVEL_LIMIT;
+
+fn packed_order(face: u8, code: u64, level: u8) -> u64 {
+    debug_assert!(u32::from(level) <= CUT_LEVEL_LIMIT, "level {level} does not fit a packed order");
+    (u64::from(face) << (ORDER_LEVEL_BITS + 2 * CUT_LEVEL_LIMIT)) | ((code >> ORDER_CODE_DROP) << ORDER_LEVEL_BITS) | u64::from(level)
 }
 
-fn traversal_key(key: &NodeKey) -> u128 {
+fn traversal_key(key: &NodeKey) -> u64 {
     let (face, code, level) = traversal_order(key);
     packed_order(face, code, level)
 }
@@ -713,7 +716,7 @@ struct SelectionDiff {
 
 struct Cut<'a> {
     keys: &'a [NodeKey],
-    orders: &'a [u128],
+    orders: &'a [u64],
 }
 
 fn selection_diff(old: Cut, old_centres: &[DVec3], old_flags: &[u8], new: Cut, flags_of: impl Fn(&NodeKey) -> u8) -> SelectionDiff {
@@ -774,7 +777,7 @@ fn coded_leaves_at(source: &Source, position: DVec3) -> (Vec<NodeKey>, Vec<u64>)
     select_coded_leaves(&source.config.at(position, ground), position, position.length() - radius)
 }
 
-fn ordered_stage(leaves: (Vec<NodeKey>, Vec<u64>), coarsening: u8) -> (Vec<NodeKey>, Vec<u128>) {
+fn ordered_stage(leaves: (Vec<NodeKey>, Vec<u64>), coarsening: u8) -> (Vec<NodeKey>, Vec<u64>) {
     let (keys, codes) = leaves;
     if coarsening == 0 {
         let orders = keys.iter().zip(&codes).map(|(key, code)| packed_order(key.face, *code, key.level)).collect();
@@ -1322,7 +1325,7 @@ fn count_holes(source: Res<Source>, origin: Res<FloatingOrigin>, camera: Query<(
     let drawn_set: KeySet = drawn.iter().copied().collect();
     let above = |key: &NodeKey| std::iter::successors(parent(*key), |up| parent(*up)).any(|up| drawn_set.contains(&up));
     let overlaps = drawn.iter().filter(|key| above(key)).count();
-    let mut sorted: Vec<(u128, NodeKey)> = drawn.iter().map(|key| (traversal_key(key), *key)).collect();
+    let mut sorted: Vec<(u64, NodeKey)> = drawn.iter().map(|key| (traversal_key(key), *key)).collect();
     sorted.sort_unstable();
     let (mut visible, mut holes) = (0, 0);
     for (key, centre) in streamer.leaves.iter().zip(&streamer.leaf_centres) {
@@ -2046,7 +2049,7 @@ mod tests {
         let roots: Vec<NodeKey> = (0..6).map(|face| node(face, 0, 0, 0)).chain(all.iter().copied()).collect();
         let cut = cut_of(&roots);
         assert!(cut.contains(&node(2, 0, 0, 0)) && !cut.contains(&parent), "a ready root with an incomplete subtree draws alone");
-        let mut sorted: Vec<(u128, NodeKey)> = children.iter().map(|key| (traversal_key(key), *key)).collect();
+        let mut sorted: Vec<(u64, NodeKey)> = children.iter().map(|key| (traversal_key(key), *key)).collect();
         sorted.sort_unstable();
         assert!(region_covered(&sorted, parent));
         assert!(!region_covered(&sorted[..3], parent));
@@ -2095,7 +2098,7 @@ mod tests {
         let set: KeySet = shown.iter().copied().collect();
         let above = |key: &NodeKey| std::iter::successors(parent(*key), |up| parent(*up)).any(|up| set.contains(&up));
         let overlaps = shown.iter().filter(|key| above(key)).count();
-        let mut sorted: Vec<(u128, NodeKey)> = shown.iter().map(|key| (traversal_key(key), *key)).collect();
+        let mut sorted: Vec<(u64, NodeKey)> = shown.iter().map(|key| (traversal_key(key), *key)).collect();
         sorted.sort_unstable();
         let visible: Vec<NodeKey> = app.world().resource::<SelectedLeaves>().keys.iter().copied().filter(|key| priority.class_and_distance_squared(*key).0 == 0).collect();
         let covered = visible.iter().filter(|key| set.contains(*key) || above(key) || region_covered(&sorted, **key)).count();
@@ -2305,8 +2308,8 @@ mod tests {
                 let old_centres: Vec<DVec3> = old.iter().map(NodeKey::centre_dir).collect();
                 let marked = |key: &NodeKey| (key.x % 3) as u8;
                 let old_flags: Vec<u8> = old.iter().map(marked).collect();
-                let old_orders: Vec<u128> = old.iter().map(traversal_key).collect();
-                let new_orders: Vec<u128> = new.iter().map(traversal_key).collect();
+                let old_orders: Vec<u64> = old.iter().map(traversal_key).collect();
+                let new_orders: Vec<u64> = new.iter().map(traversal_key).collect();
                 let SelectionDiff { added, removed, centres, flags } = selection_diff(Cut { keys: old, orders: &old_orders }, &old_centres, &old_flags, Cut { keys: new, orders: &new_orders }, marked);
                 assert_eq!(centres, new.iter().map(NodeKey::centre_dir).collect::<Vec<_>>());
                 assert_eq!(flags, new.iter().map(marked).collect::<Vec<_>>());
