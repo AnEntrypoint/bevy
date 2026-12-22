@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import zlib from 'node:zlib';
-import { decodePng } from '/workspace/oscraft/scripts/reference/png.mjs';
+import { decodePng } from './lib/png.mjs';
 const [refPath, candPath, outPath, xArg, yArg, sizeArg] = process.argv.slice(2);
 const x0 = Number(xArg), y0 = Number(yArg), S = Number(sizeArg || 256);
 const a = decodePng(refPath), b = decodePng(candPath);

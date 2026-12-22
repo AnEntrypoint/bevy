@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { decodePng } from '/workspace/oscraft/scripts/reference/png.mjs';
+import { decodePng } from './lib/png.mjs';
 const [refDir, candDir, outDir, ticksArg] = process.argv.slice(2);
 fs.mkdirSync(outDir, { recursive: true });
 const want = new Set((ticksArg || '').split(',').filter(Boolean));

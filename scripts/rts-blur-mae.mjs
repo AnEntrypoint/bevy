@@ -1,4 +1,4 @@
-import { decodePng } from '/workspace/oscraft/scripts/reference/png.mjs';
+import { decodePng } from './lib/png.mjs';
 const [refPath, candPath] = process.argv.slice(2);
 const a = decodePng(refPath), b = decodePng(candPath);
 const y0 = Math.round(a.h * 0.55), y1 = a.h, x0 = 0, x1 = a.w;
