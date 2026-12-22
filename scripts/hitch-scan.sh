@@ -47,9 +47,6 @@ run_gpu() {
     echo "HITCH $gpu $scenario $(grep -o 'HITCH-SCAN.*' "$out/$scenario-$gpu.txt" | head -1)" >> "$out/summary.txt"
   done
 }
-run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy &
-nvidia_run=$!
-run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy &
-amd_run=$!
-wait "$nvidia_run" "$amd_run"
+run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy
+run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy
 cat "$out/summary.txt"

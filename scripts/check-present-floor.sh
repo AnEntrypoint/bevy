@@ -77,9 +77,6 @@ $(cat "${PRESENT_FLOOR_PROBE:-scripts/lib/present-floor-probe.js}")" 2>&1)
     echo "PRESENT-FLOOR $gpu $entry $line" >> "$out/summary.txt"
   done
 }
-run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy${PRESENT_FLOOR_GATE_SUFFIX:-} &
-nvidia_run=$!
-run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy${PRESENT_FLOOR_GATE_SUFFIX:-} &
-amd_run=$!
-wait "$nvidia_run" "$amd_run"
+run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy${PRESENT_FLOOR_GATE_SUFFIX:-}
+run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy${PRESENT_FLOOR_GATE_SUFFIX:-}
 cat "$out/summary.txt"
