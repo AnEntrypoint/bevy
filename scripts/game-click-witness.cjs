@@ -9,6 +9,10 @@ const { execFileSync } = require('child_process');
 const MAP = [340, 16, 924, 688];
 const toScreen = (b, x, y) => { const r = board(b); return [r[0] + (x - b[0]) / Math.max(1, b[2] - b[0]) * r[2], r[1] + (y - b[1]) / Math.max(1, b[3] - b[1]) * r[3]]; };
 const board = (b) => { const aspect = Math.max(1, b[2] - b[0]) / Math.max(1, b[3] - b[1]); let w, h; if (aspect * MAP[3] > MAP[2]) { w = MAP[2]; h = MAP[2] / aspect; } else { h = MAP[3]; w = MAP[3] * aspect; } return [MAP[0] + (MAP[2] - w) / 2, MAP[1] + (MAP[3] - h) / 2, w, h]; };
+const openBoard = async (page) => {
+  await page.keyboard.press('KeyM');
+  return page.waitForFunction((map) => JSON.stringify(JSON.parse(document.body.dataset.rects || '{}').map) === map, JSON.stringify(MAP), { timeout: 10000, polling: 100 }).then(() => true, () => false);
+};
 const ARRIVE_RADIUS = 3;
 const snapCell = (flags, cx, cy) => {
   const [w, h, cells] = flags.split(';');
@@ -66,6 +70,7 @@ const snapCell = (flags, cx, cy) => {
     const mine = parseUnits(s.localUnits);
     if (mine.length === 0) failures.push('the player has no units');
     const verdicts = [];
+    if (!(await openBoard(page))) failures.push('M did not open the full board');
     if (mine.length) {
       const flagsAtStart = s.flags || '';
       const target = mine.reduce((best, u) => (u.hp > (best ? best.hp : -1) ? u : best), null);
@@ -116,10 +121,12 @@ const snapCell = (flags, cx, cy) => {
         else verdicts.push({ id: u.id, verdict: 'not-arrived', hp: v.hp, start: [u.x, u.y], end: [v.x, v.y], distance: Math.round(Math.hypot(v.x - tEng[0], v.y - tEng[1])) });
       }
       const shotPath = await shot('05-moved');
-      const all = (s.allUnits || '').split(';').filter(Boolean).map((t) => { const [id, x, y, hp, owner] = t.split(':').map(Number); return { id, x, y, hp, owner }; });
+      const all = (s.allUnits || '').split(';').filter(Boolean).map((t) => { const [id, x, y, hp, owner, , seen] = t.split(':').map(Number); return { id, x, y, hp, owner, seen: seen === 1 }; });
       const outside = all.filter((u) => u.x < b[0] || u.x > b[2] || u.y < b[1] || u.y > b[3]).map((u) => u.id);
       const px = (u) => { const r = board(b); return [Math.min(r[0] + r[2] - 4, Math.max(r[0] + 4, r[0] + (u.x - b[0]) / Math.max(1, b[2] - b[0]) * r[2])), Math.min(r[1] + r[3] - 4, Math.max(r[1] + 4, r[1] + (u.y - b[1]) / Math.max(1, b[3] - b[1]) * r[3]))]; };
-      const pts = all.map((u) => { const [x, y] = px(u); return { id: u.id, x, y, rgb: u.owner === 0 ? [77, 242, 115] : [242, 89, 77] }; });
+      const picks = new Set((s.selectedIds || '').split(',').filter(Boolean).map(Number));
+      const colourOf = (u) => (picks.has(u.id) ? [255, 255, 128] : u.owner === 0 ? [77, 242, 115] : [242, 89, 77]);
+      const pts = all.filter((u) => u.seen || u.owner === 0).map((u) => { const [x, y] = px(u); return { id: u.id, x, y, rgb: colourOf(u) }; });
       const pointsPath = `${outDir}/unit-points.json`;
       fs.writeFileSync(pointsPath, JSON.stringify(pts));
       const sampled = JSON.parse(execFileSync('python3', ['scripts/game-unit-pixels.py', shotPath, pointsPath]).toString());

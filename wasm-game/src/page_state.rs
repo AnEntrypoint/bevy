@@ -1,0 +1,358 @@
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+use bevy::ui::{CalculatedClip, ComputedNode, UiGlobalTransform};
+use bevy::window::PrimaryWindow;
+use bevy_jayzee::shell::chat_view::Notices;
+use bevy_jayzee::shell::controls::{Aim, Controls, NextClick, Seen, Selection};
+use bevy_jayzee::shell::draft::{hero_title, Mode};
+use bevy_jayzee::shell::fx_view::Projector;
+use bevy_jayzee::shell::hud::{pick_rect, FILL_RECT, MODE_RECT, START_RECT};
+use bevy_jayzee::shell::lobby::Lobby;
+use bevy_jayzee::shell::match_view::{BoardArea, LatestHud, LocalSeat, MapBounds, Outcome, SeenUnits};
+use bevy_jayzee::shell::panels::{Click, PanelState, TextFocus, UiHover, Window as PanelWindow};
+use bevy_jayzee::shell::pick3d::{SceneCamera, ScenePick};
+use bevy_jayzee::shell::plugin::{AppState, GameOut, HashCheck};
+use bevy_jayzee::shell::seam::{AbilityHud, CourierHud, EngineHandle, HeroHud, HudView, ItemHud, OutEvent};
+use jayzee_engine::draft_data::HEROES;
+use jayzee_engine::spell::FLAG_PASSIVE;
+use jayzee_engine::world::EngineWorld;
+use serde_json::{json, Value};
+use wasm_bindgen::JsValue;
+
+const REQUEST: &str = "__watchHud";
+const REPORT: &str = "__hud";
+const PUBLISH_EVERY: Duration = Duration::from_millis(100);
+const UNIT_LIFT: f32 = 0.6;
+const PANELS: [(PanelWindow, &str); 6] = [
+    (PanelWindow::Shop, "shop"),
+    (PanelWindow::Skills, "skills"),
+    (PanelWindow::Scoreboard, "scoreboard"),
+    (PanelWindow::NetWorth, "networth"),
+    (PanelWindow::Settings, "settings"),
+    (PanelWindow::Controls, "controls"),
+];
+
+pub fn requested() -> bool {
+    web_sys::window().and_then(|window| js_sys::Reflect::get(&window, &JsValue::from_str(REQUEST)).ok()).is_some_and(|flag| flag.is_truthy())
+}
+
+#[derive(Resource)]
+pub struct Kits(BTreeMap<&'static str, Vec<u8>>);
+
+impl Kits {
+    pub fn of(world: &EngineWorld) -> Kits {
+        Kits(HEROES.iter().map(|&hero| (hero, basic_targets(world, hero))).collect())
+    }
+}
+
+fn basic_targets(world: &EngineWorld, hero: &str) -> Vec<u8> {
+    let Some(unit) = world.cat.unit_index(hero).and_then(|kind| world.cat.units.get(kind)) else { return Vec::new() };
+    world
+        .cat
+        .uabl
+        .iter()
+        .skip(unit.abil_first as usize)
+        .take(usize::from(unit.abil_count))
+        .filter_map(|&index| {
+            let index = usize::from(index);
+            let ability = world.cat.abilities.get(index)?;
+            let castable = world.ability_gate(index).is_some_and(|gate| gate.0 & FLAG_PASSIVE == 0);
+            (castable && ability.skill.is_some_and(|skill| !skill.ultimate)).then_some(ability.target)
+        })
+        .collect()
+}
+
+pub struct PageStatePlugin;
+
+impl Plugin for PageStatePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Heard>().add_systems(PostUpdate, (hear, publish).chain().after(bevy::ui::UiSystems::Layout));
+    }
+}
+
+struct Last {
+    count: u32,
+    mine: u32,
+    x: i64,
+    y: i64,
+    text: String,
+}
+
+#[derive(Resource, Default)]
+struct Heard {
+    events: BTreeMap<String, Last>,
+    messages: u32,
+    sounds: u32,
+    effects: u32,
+}
+
+fn hear(mut out: MessageReader<GameOut>, seat: Res<LocalSeat>, mut heard: ResMut<Heard>) {
+    for GameOut(event) in out.read() {
+        match event {
+            OutEvent::Message { .. } => heard.messages += 1,
+            OutEvent::Sound { .. } => heard.sounds += 1,
+            OutEvent::Effect(_) => heard.effects += 1,
+            OutEvent::Event { name, player, x, y, text } => {
+                let last = heard.events.entry(name.clone()).or_insert_with(|| Last { count: 0, mine: 0, x: 0, y: 0, text: String::new() });
+                last.count += 1;
+                last.mine += u32::from(*player == Some(seat.0));
+                last.x = *x;
+                last.y = *y;
+                last.text.clone_from(text);
+            }
+            OutEvent::Camera { .. } => {}
+        }
+    }
+}
+
+#[derive(SystemParam)]
+struct Board<'w, 's> {
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+    projector: Projector<'w, 's>,
+    area: Res<'w, BoardArea>,
+    bounds: Res<'w, MapBounds>,
+    camera: Res<'w, SceneCamera>,
+    pick: Res<'w, ScenePick>,
+    hover: Res<'w, UiHover>,
+}
+
+#[derive(SystemParam)]
+struct Match<'w> {
+    state: Res<'w, State<AppState>>,
+    engine: Res<'w, EngineHandle>,
+    seat: Res<'w, LocalSeat>,
+    latest: Res<'w, LatestHud>,
+    seen: Res<'w, SeenUnits>,
+    selection: Res<'w, Selection>,
+    controls: Res<'w, Controls>,
+    panels: Res<'w, PanelState>,
+    notices: Res<'w, Notices>,
+    outcome: Res<'w, Outcome>,
+    check: Res<'w, HashCheck>,
+    lobby: Res<'w, Lobby>,
+    kits: Res<'w, Kits>,
+    heard: Res<'w, Heard>,
+}
+
+type Buttons<'w, 's> = Query<'w, 's, (&'static Click, &'static ComputedNode, &'static UiGlobalTransform, &'static InheritedVisibility, Option<&'static CalculatedClip>)>;
+
+fn publish(time: Res<Time<Real>>, mut last: Local<Option<Duration>>, mut serial: Local<u32>, board: Board, game: Match, buttons: Buttons) {
+    let now = time.elapsed();
+    if last.is_some_and(|last| now.saturating_sub(last) < PUBLISH_EVERY) {
+        return;
+    }
+    *last = Some(now);
+    *serial = serial.wrapping_add(1);
+    let Some(page) = web_sys::window() else { return };
+    let report = report(*serial, &board, &game, &buttons);
+    if let Ok(value) = js_sys::JSON::parse(&report.to_string()) {
+        let _ = js_sys::Reflect::set(&page, &JsValue::from_str(REPORT), &value);
+    }
+}
+
+fn report(serial: u32, board: &Board, game: &Match, buttons: &Buttons) -> Value {
+    let hud = &game.latest.0;
+    let window = board.windows.single().ok();
+    json!({
+        "serial": serial,
+        "state": format!("{:?}", game.state.get()),
+        "tick": game.engine.0.tick_number(),
+        "seat": game.seat.0,
+        "outcome": game.outcome.0,
+        "window": window.map(|w| json!({ "width": w.width(), "height": w.height(), "focused": w.focused })),
+        "hover": board.hover.0,
+        "pickUnit": board.pick.unit,
+        "pickGround": board.pick.ground.map(|(x, y)| [x, y]),
+        "camera": { "x": board.camera.centre.x, "y": board.camera.centre.y, "distance": board.camera.distance },
+        "board": { "rect": board.area.rect, "full": board.area.full, "bounds": board.bounds.0 },
+        "lobby": lobby_report(&game.lobby, &game.kits, game.seat.0),
+        "clock": hud.clock_s,
+        "night": hud.night,
+        "gold": hud.gold,
+        "reliable": hud.reliable,
+        "buyback": { "cost": hud.buyback_cost, "ready": hud.buyback_ready },
+        "glyphLeft": hud.glyph_left_s,
+        "winner": hud.winner,
+        "kills": hud.kills,
+        "recap": hud.recap,
+        "hero": hud.hero.as_ref().map(|hero| hero_report(hero, &game.seen.units)),
+        "courier": hud.courier.as_ref().map(|courier| courier_report(courier, &game.seen.units)),
+        "shop": shop_report(hud),
+        "stash": game.panels.info.stash().map(|held| json!({ "slot": held.slot, "name": held.name, "count": held.count })).collect::<Vec<_>>(),
+        "scoreboard": score_report(hud),
+        "selected": game.selection.0,
+        "armed": game.controls.armed.map(|armed| json!({ "item": armed.item, "slot": armed.slot, "aim": aim_name(armed.aim) })),
+        "next": next_report(game.controls.next),
+        "open": PANELS.iter().filter(|(window, _)| game.panels.is_open(*window)).map(|(_, name)| *name).collect::<Vec<_>>(),
+        "focus": game.panels.focus.map(|focus| match focus {
+            TextFocus::Chat(_) => "chat",
+            TextFocus::Search => "search",
+        }),
+        "draft": game.panels.draft,
+        "search": game.panels.search,
+        "notices": game.notices.lines.iter().map(|line| line.spans.iter().map(|span| span.text.as_str()).collect::<String>()).collect::<Vec<_>>(),
+        "heard": {
+            "messages": game.heard.messages,
+            "sounds": game.heard.sounds,
+            "effects": game.heard.effects,
+            "events": game.heard.events.iter().map(|(name, last)| (name.clone(), json!({ "count": last.count, "mine": last.mine, "x": last.x, "y": last.y, "text": last.text }))).collect::<serde_json::Map<String, Value>>(),
+        },
+        "hash": {
+            "checked": game.check.checked,
+            "mismatches": game.check.mismatches,
+            "refused": game.check.refused,
+            "last": format!("{:016x}", game.check.last_hash),
+            "error": game.check.last_error,
+        },
+        "units": game.seen.units.iter().map(|unit| unit_report(unit, board, game)).collect::<Vec<_>>(),
+        "buttons": buttons.iter().filter_map(button_report).collect::<Vec<_>>(),
+    })
+}
+
+fn lobby_report(lobby: &Lobby, kits: &Kits, seat: u8) -> Value {
+    let offers: Vec<Value> = lobby
+        .offers
+        .get(usize::from(seat))
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(slot, &code)| {
+            let hero = HEROES.get(usize::from(code).checked_sub(1)?)?;
+            Some(json!({ "slot": slot, "hero": hero, "targets": kits.0.get(hero), "rect": pick_rect(slot) }))
+        })
+        .collect();
+    let assigned = lobby.assigned.get(usize::from(seat)).and_then(|&code| HEROES.get(usize::from(code).checked_sub(1)?));
+    json!({
+        "mode": lobby.mode,
+        "modeName": Mode::from_code(lobby.mode).label(),
+        "drafting": lobby.drafting,
+        "started": lobby.started,
+        "clock": lobby.draft_clock,
+        "offers": offers,
+        "assigned": assigned,
+        "assignedTitle": assigned.map(|hero| hero_title(hero)),
+        "fill": FILL_RECT,
+        "start": START_RECT,
+        "modeRect": MODE_RECT,
+    })
+}
+
+fn place_of(unit: u32, units: &[Seen]) -> Option<[f32; 2]> {
+    units.iter().find(|seen| seen.id == unit).map(|seen| [seen.x, seen.y])
+}
+
+fn hero_report(hero: &HeroHud, units: &[Seen]) -> Value {
+    json!({
+        "unit": hero.unit,
+        "name": hero.name,
+        "level": hero.level,
+        "xp": hero.xp,
+        "hp": hero.hp,
+        "hpMax": hero.hp_max,
+        "mana": hero.mana,
+        "manaMax": hero.mana_max,
+        "alive": hero.alive,
+        "respawn": hero.respawn_s,
+        "points": hero.skill_points,
+        "abilities": hero.abilities.iter().map(ability_report).collect::<Vec<_>>(),
+        "items": hero.items.iter().map(item_report).collect::<Vec<_>>(),
+        "statuses": hero.statuses.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+        "at": place_of(hero.unit, units),
+    })
+}
+
+fn ability_report(ability: &AbilityHud) -> Value {
+    let key = if ability.key == char::default() { String::new() } else { ability.key.to_ascii_lowercase().to_string() };
+    json!({
+        "slot": ability.slot,
+        "name": ability.name,
+        "key": key,
+        "rank": ability.rank,
+        "max": ability.max,
+        "cooldown": ability.cooldown_s,
+        "mana": ability.mana,
+        "target": ability.target,
+        "passive": ability.passive,
+        "learnable": ability.learnable,
+        "ready": ability.ready,
+    })
+}
+
+fn item_report(item: &ItemHud) -> Value {
+    json!({ "slot": item.slot, "name": item.name, "count": item.count, "cooldown": item.cooldown_s, "target": item.target, "locked": item.locked })
+}
+
+fn courier_report(courier: &CourierHud, units: &[Seen]) -> Value {
+    json!({ "unit": courier.unit, "alive": courier.alive, "respawn": courier.respawn_s, "items": courier.items.iter().map(item_report).collect::<Vec<_>>(), "at": place_of(courier.unit, units) })
+}
+
+fn shop_report(hud: &HudView) -> Vec<Value> {
+    hud.shop.iter().map(|row| json!({ "index": row.index, "name": row.name, "cost": row.cost, "affordable": row.affordable, "inReach": row.in_reach, "stock": row.stock })).collect()
+}
+
+fn score_report(hud: &HudView) -> Vec<Value> {
+    hud.scoreboard.iter().map(|row| json!({ "seat": row.seat, "team": row.team, "hero": row.hero, "level": row.level, "kills": row.kills, "deaths": row.deaths, "assists": row.assists, "lastHits": row.last_hits, "respawn": row.respawn_s })).collect()
+}
+
+fn aim_name(aim: Aim) -> &'static str {
+    match aim {
+        Aim::Unit => "unit",
+        Aim::Point => "point",
+        Aim::UnitOrPoint => "either",
+    }
+}
+
+fn next_report(next: NextClick) -> Value {
+    match next {
+        NextClick::None => Value::Null,
+        NextClick::Move => json!({ "kind": "move" }),
+        NextClick::AttackMove => json!({ "kind": "attack" }),
+        NextClick::Patrol => json!({ "kind": "patrol" }),
+        NextClick::Drop(slot) => json!({ "kind": "drop", "slot": slot }),
+    }
+}
+
+fn unit_report(unit: &Seen, board: &Board, game: &Match) -> Value {
+    json!({
+        "id": unit.id,
+        "x": unit.x,
+        "y": unit.y,
+        "owner": unit.owner,
+        "hostile": unit.hostile,
+        "mobile": unit.mobile,
+        "structure": game.engine.0.is_structure(unit.id),
+        "hp": unit.hp,
+        "hpMax": unit.hp_max,
+        "pixel": board.projector.pixel(unit.x, unit.y, UNIT_LIFT).map(|at| [at.x, at.y]),
+    })
+}
+
+fn sides(area: Rect, scale: f32) -> [f32; 4] {
+    [area.min.x * scale, area.min.y * scale, area.width() * scale, area.height() * scale]
+}
+
+fn button_report((click, node, transform, visible, clip): (&Click, &ComputedNode, &UiGlobalTransform, &InheritedVisibility, Option<&CalculatedClip>)) -> Option<Value> {
+    let size = node.size();
+    if !visible.get() || size.x <= 0.0 || size.y <= 0.0 {
+        return None;
+    }
+    let area = Rect::from_center_size(transform.translation, size);
+    let open = match clip {
+        None => None,
+        Some(clip) => Some(clip.rects()?.iter().fold(Rect::from_corners(Vec2::MIN, Vec2::MAX), |open, held| {
+            let to_world = held.world_to_clip_local.inverse();
+            open.intersect(Rect::from_corners(to_world.transform_point2(held.rect.min), to_world.transform_point2(held.rect.max)))
+        })),
+    };
+    let scale = node.inverse_scale_factor();
+    let shown = open.map_or(area, |open| area.intersect(open));
+    Some(json!({
+        "act": format!("{:?}", click.0),
+        "rect": sides(area, scale),
+        "shown": (!shown.is_empty()).then(|| sides(shown, scale)),
+        "box": open.filter(|open| open.width().is_finite() && !open.is_empty()).map(|open| sides(open, scale)),
+    }))
+}

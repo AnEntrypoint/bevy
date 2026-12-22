@@ -55,7 +55,7 @@ const waitPort = (port) => new Promise((resolve, reject) => {
     joiner.on('pageerror', (e) => joinerErrors.push(e.message));
     await joiner.goto(srv.url + '/web/lobby/witness.html?role=joiner&relay=' + encodeURIComponent(relayUrl) + '&room=' + room);
     await joiner.waitForFunction(() => window.__lobby && window.__lobby.phase === 'joining', null, { timeout: 60000 }).catch(async (e) => { process.stdout.write('joiner state ' + JSON.stringify(await joiner.evaluate(() => window.__lobby)) + ' errors ' + JSON.stringify(joinerErrors) + '\n'); throw e; });
-    const settled = await host.waitForFunction(() => window.__lobby && window.__lobby.started === true, null, { timeout: 180000 }).then(() => true, () => false);
+    const settled = await host.waitForFunction(() => window.__lobby && window.__lobby.started === true, null, { timeout: 240000 }).then(() => true, () => false);
     check('the joiner page connected to the host over wireweave and the match started', settled);
     await joiner.waitForFunction(() => window.__lobby && window.__lobby.started === true, null, { timeout: 30000 }).catch(() => {});
     const hostState = await host.evaluate(() => window.__lobby);

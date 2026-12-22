@@ -49,15 +49,6 @@ pub fn cleave(
     }
 }
 
-pub fn hit_counts(w: &mut EngineWorld, attacker: usize, victim: usize) -> bool {
-    w.spell.hits_made[attacker] += 1;
-    if w.alive[victim] != 0 {
-        w.spell.hits_taken[victim] += 1;
-        return true;
-    }
-    false
-}
-
 pub fn unit_of(w: &EngineWorld, i: usize) -> Option<Unit> {
     w.cat.units.get(w.type_of[i] as usize).copied()
 }

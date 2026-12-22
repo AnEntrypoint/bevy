@@ -1,66 +1,101 @@
 use std::collections::BTreeMap;
 
-use jayzee_engine::bots::BotWorld;
-use jayzee_engine::inventory::item_bonus;
-use jayzee_engine::spell::{S_ARMOR_X100, S_ATTACK_SPEED, S_DAMAGE, S_HEALTH, S_HEALTH_REGEN, STAT_COUNT};
-use jayzee_engine::status::stat;
-use jayzee_engine::world::EngineWorld;
+use jayzee_engine::spell::{S_ARMOR_X100, S_ATTACK_SPEED, S_DAMAGE, S_HEALTH, S_HEALTH_REGEN};
 
-use super::rules::rule;
+use super::game::Game;
 
 const S_MANA_REGEN: usize = 13;
 const S_MAX_MANA: usize = 15;
-const ATTRIBUTE_STATS: [(&str, usize); 3] = [("strength", 22), ("agility", 23), ("intelligence", 24)];
 
-pub fn apply(w: &mut EngineWorld, applied: &mut BTreeMap<(usize, usize), i32>) {
-    let hp_per_attr = rule(w, "hp_per_attr_a");
-    let hp_regen_per_attr = rule(w, "hp_regen_per_attr_a_x100");
-    let universal_pct = rule(w, "universal_damage_pct");
-    let armour_per_attr = rule(w, "armour_per_attr_b_x100");
-    let armour_penalty = rule(w, "armour_base_penalty_x100");
-    let mana_base = rule(w, "mana_base_default");
-    let mana_per_attr = rule(w, "mana_per_attr_c");
-    let mana_regen_per_attr = rule(w, "mana_regen_per_attr_c_x100");
-    for u in 0..w.n {
-        if w.alive[u] == 0 || !w.is_hero(u) {
-            continue;
-        }
-        let Some(def) = w.attributed.kind_def(w.type_of[u]) else { continue };
-        let level = w.xp_curve().iter().filter(|&&t| t <= w.xp(u)).count() as i64;
-        let attr = |w: &EngineWorld, k: usize| -> i64 {
-            let (name, code) = ATTRIBUTE_STATS[k];
-            i64::from(def.base[k]) + i64::from(def.gain[k]) * level + (i64::from(item_bonus(w, u, name)) + i64::from(stat(w, u, code))) * 100
-        };
-        let (s, a, n) = (attr(w, 0), attr(w, 1), attr(w, 2));
-        let damage_x100 = match def.primary {
-            0 => s,
-            1 => a,
-            2 => n,
-            _ => (s + a + n) * universal_pct / 100,
-        };
-        let mana_default = if def.mana == 0 { mana_base } else { 0 };
-        let targets = [
-            (S_HEALTH, (hp_per_attr * s).div_euclid(100)),
-            (S_HEALTH_REGEN, (hp_regen_per_attr * s).div_euclid(100)),
-            (S_DAMAGE, damage_x100.div_euclid(100)),
-            (S_ARMOR_X100, (a * armour_per_attr).div_euclid(100) - armour_penalty),
-            (S_ATTACK_SPEED, a.div_euclid(100)),
-            (S_MAX_MANA, mana_default + (mana_per_attr * n).div_euclid(100)),
-            (S_MANA_REGEN, (mana_regen_per_attr * n).div_euclid(100)),
-        ];
-        for (code, target) in targets {
-            set_bonus(w, applied, u, code, target as i32);
+struct Attribute {
+    base: &'static str,
+    gain: &'static str,
+    item: &'static str,
+    code: usize,
+    counter: &'static str,
+}
+
+const ATTRIBUTES: [Attribute; 3] = [
+    Attribute { base: "str", gain: "str_gain", item: "strength", code: 22, counter: "attr_str" },
+    Attribute { base: "agi", gain: "agi_gain", item: "agility", code: 23, counter: "attr_agi" },
+    Attribute { base: "int", gain: "int_gain", item: "intelligence", code: 24, counter: "attr_int" },
+];
+
+#[derive(Default)]
+pub struct State {
+    applied: BTreeMap<(usize, usize), i64>,
+    published: BTreeMap<usize, [i64; 3]>,
+}
+
+fn unit_attributes(g: &Game, unit: usize) -> [i64; 3] {
+    let level = g.level_of(unit);
+    ATTRIBUTES.map(|attr| {
+        let base = g.attr_field(unit, attr.base).unwrap_or(0);
+        let gain = g.attr_field(unit, attr.gain).unwrap_or(0);
+        base + gain * level + (g.item_bonus(unit, attr.item) + g.stat_value(unit, attr.code)) * 100
+    })
+}
+
+fn publish_points(g: &mut Game, unit: usize, values: [i64; 3]) {
+    let points = values.map(|value| value.div_euclid(100));
+    let seen = g.r.m.heroes.stats.published.insert(unit, points).unwrap_or([-1; 3]);
+    for (at, attr) in ATTRIBUTES.iter().enumerate() {
+        if seen[at] != points[at] {
+            g.set_counter(unit, attr.counter, points[at]);
         }
     }
 }
 
-fn set_bonus(w: &mut EngineWorld, applied: &mut BTreeMap<(usize, usize), i32>, unit: usize, code: usize, target: i32) {
-    let prev = applied.get(&(unit, code)).copied().unwrap_or(0);
-    if target == prev {
-        return;
+fn set_bonus(g: &mut Game, unit: usize, code: usize, target: i64) {
+    let previous = g.r.m.heroes.stats.applied.get(&(unit, code)).copied().unwrap_or(0);
+    if target != previous {
+        g.cmd_add_stat(unit, code, target - previous);
+        g.r.m.heroes.stats.applied.insert((unit, code), target);
     }
-    if let Some(slot) = w.spell.smod.get_mut(unit * STAT_COUNT + code) {
-        *slot += target - prev;
+}
+
+pub fn refresh(g: &mut Game, unit: usize) {
+    let [s, a, n] = unit_attributes(g, unit);
+    publish_points(g, unit, [s, a, n]);
+    let damage_x100 = match g.attr_field(unit, "primary") {
+        Some(0) => s,
+        Some(1) => a,
+        Some(2) => n,
+        _ => ((s + a + n) * g.rule("universal_damage_pct")).div_euclid(100),
+    };
+    let mana_default = if g.attr_field(unit, "mana").is_none() { g.rule("mana_base_default") } else { 0 };
+    let targets = [
+        (S_HEALTH, (g.rule("hp_per_attr_a") * s).div_euclid(100)),
+        (S_HEALTH_REGEN, (g.rule("hp_regen_per_attr_a_x100") * s).div_euclid(100)),
+        (S_DAMAGE, damage_x100.div_euclid(100)),
+        (S_ARMOR_X100, (a * g.rule("armour_per_attr_b_x100")).div_euclid(100) - g.rule("armour_base_penalty_x100")),
+        (S_ATTACK_SPEED, a.div_euclid(100)),
+        (S_MAX_MANA, mana_default + (g.rule("mana_per_attr_c") * n).div_euclid(100)),
+        (S_MANA_REGEN, (g.rule("mana_regen_per_attr_c_x100") * n).div_euclid(100)),
+    ];
+    for (code, target) in targets {
+        set_bonus(g, unit, code, target);
     }
-    applied.insert((unit, code), target);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::stats::fixture;
+    use super::*;
+
+    #[test]
+    fn every_attribute_point_is_worth_its_rule_and_is_applied_once() {
+        let (mut w, mut r) = fixture::world(&[0, 1]);
+        let g = &mut Game { w: &mut w, r: &mut r };
+        let hero = fixture::hero(g, 0);
+        let [s, a, n] = unit_attributes(g, hero);
+        refresh(g, hero);
+        let applied = g.r.m.heroes.stats.applied.clone();
+        assert_eq!(applied[&(hero, S_HEALTH)], (g.rule("hp_per_attr_a") * s).div_euclid(100));
+        assert_eq!(applied[&(hero, S_ATTACK_SPEED)], a.div_euclid(100));
+        assert_eq!(g.counter(hero, "attr_int"), n.div_euclid(100));
+        let queued = g.r.queued.len();
+        refresh(g, hero);
+        assert_eq!(g.r.queued.len(), queued, "an unchanged hero gets no second bonus");
+    }
 }

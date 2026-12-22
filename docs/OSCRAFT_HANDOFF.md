@@ -4,102 +4,96 @@ oscraft removed its Lua rules and its old client on 2026-12-22; bevy is the one 
 
     git -C /data/workspace/oscraft show d8e0e3a09c54f413cf8bfe56c44aee17b053e3cb:scenarios/moba/courier.lua
 
-A replay that hash-matches proves only the rules that fire inside it, so a match says nothing about a module listed as open here.
+A replay that hash-matches proves only the rules that fire inside it. The other modules are covered by their unit tests, and by `src/games/moba/full_match.rs`, which plays bot matches and casts every ability on two peers.
 
-## Open: no counterpart in bevy
-
-oscraft matched these by file name and public function, not line by line. Check a module against `src/games/moba` and `crates/engine` before porting it, and move its line to "Covered" with the file that holds the rule.
-
-- ability_fx.lua (1031 lines)
-- ability_keys.lua (127 lines)
-- ability_text_688g.lua (450 lines)
-- aegis.lua (103 lines)
-- announce.lua (381 lines)
-- announce_sounds.lua (80 lines)
-- area_spells.lua (342 lines)
-- attack_spells.lua (441 lines)
-- bottle.lua (364 lines)
-- buff_fx.lua (138 lines)
-- chat_cmds.lua (431 lines)
-- chat_core.lua (201 lines)
-- chat_lobby.lua (381 lines)
-- chat_text.lua (141 lines)
-- commands.lua (67 lines)
-- commend.lua (44 lines)
-- controls.lua (871 lines)
-- core/bounty.lua (121 lines)
-- core/counter.lua (22 lines)
-- core/reduction.lua (79 lines)
-- core/respawn.lua (24 lines)
-- courier.lua (470 lines)
-- courier_homes_688g.lua (13 lines)
-- courier_kinds.lua (39 lines)
-- deny_mark.lua (52 lines)
-- effects.lua (257 lines)
-- forms.lua (84 lines)
-- glyph.lua (52 lines)
-- hero_acronyms.lua (130 lines)
-- hero_scale_688g.lua (57 lines)
-- hero_sides.lua (3 lines)
-- hero_spells.lua (340 lines)
-- hotkeys.lua (20 lines)
-- init.lua (63 lines)
-- kill_gold.lua (296 lines)
-- leave.lua (98 lines)
-- levelup.lua (22 lines)
-- match_stats.lua (287 lines)
-- melee_reach.lua (4 lines)
-- mines.lua (247 lines)
-- mode_rules.lua (60 lines)
-- night_stalker.lua (81 lines)
-- observer.lua (110 lines)
-- panels.lua (2409 lines)
-- patrol.lua (11 lines)
-- pings.lua (72 lines)
-- post_view.lua (322 lines)
-- projectiles.lua (251 lines)
-- questlog.lua (29 lines)
-- recap.lua (161 lines)
-- respawn_terms.lua (119 lines)
-- runes.lua (162 lines)
-- scoreboard.lua (156 lines)
-- seat_colours.lua (30 lines)
-- shared/config.lua (12 lines)
-- shared/units.lua (32 lines)
-- skills.lua (18 lines)
-- speed_lock.lua (19 lines)
-- spell_kit.lua (168 lines)
-- spells.lua (370 lines)
-- stack_spells.lua (158 lines)
-- super_creeps.lua (46 lines)
-- talents.lua (52 lines)
-- taunt.lua (14 lines)
-- toggle_spells.lua (271 lines)
-- tome.lua (28 lines)
-- treant.lua (27 lines)
-- trees.lua (279 lines)
-- trees_688g.lua (3478 lines)
-- trigger_earthshaker.lua (42 lines)
-- trigger_huskar.lua (175 lines)
-- trigger_jakiro.lua (171 lines)
-- trigger_lib.lua (128 lines)
-- trigger_lycan.lua (76 lines)
-- trigger_spells.lua (1211 lines)
-- trigger_spells_a_b.lua (1459 lines)
-- trigger_spells_c_d.lua (917 lines)
-- trigger_spells_hero.lua (587 lines)
-- ui_fill.lua (156 lines)
-- upgrades.lua (77 lines)
-- win.lua (36 lines)
-
-## Open in part
-
-- draft.lua: draft_*.rs hold the mode models; the claim phase, bank timers and lobby wiring are not ported (docs/MOBA_DRAFT_MODES.md)
-- heroes.lua: xp share and attribute bonuses are in xp_share.rs and hero_stats.rs; respawn, buyback, assists and seat rules are not
-- modes.lua: only the mode models in draft_*.rs
+Files without a path are in `src/games/moba`.
 
 ## Covered
 
+- ability_fx.lua: ability_fx.rs
+- ability_keys.lua: ability_keys.rs
+- ability_text_688g.lua: ability_text.rs
+- aegis.lua: aegis.rs
+- announce.lua: announce.rs
+- announce_sounds.lua: announce_sounds.rs
+- area_spells.lua: area_spells.rs
+- attack_spells.lua: attack_spells.rs
+- bottle.lua: bottle.rs
+- buff_fx.lua: buff_fx.rs
+- chat_cmds.lua: chat.rs, src/shell/lobby.rs
+- chat_core.lua: chat.rs, src/shell/chat_view.rs
+- chat_lobby.lua: chat.rs, src/shell/lobby.rs
+- chat_text.lua: chat.rs
+- commands.lua: action.rs, dispatch.rs
+- commend.lua: commend.rs
+- controls.lua: src/shell/controls.rs
+- core/bounty.lua: bounty.rs
+- core/counter.lua: game.rs
+- core/reduction.lua: reduction.rs
+- core/respawn.lua: respawn.rs
+- courier.lua: courier.rs
+- courier_homes_688g.lua: courier_data.rs
+- courier_kinds.lua: courier_data.rs
+- deny_mark.lua: deny_mark.rs
+- effects.lua: effects.rs
+- forms.lua: forms.rs
+- glyph.lua: glyph.rs
+- hero_acronyms.lua: hero_acronyms.rs
+- hero_scale_688g.lua: hero_scale.rs
+- hero_sides.lua: hero_sides.rs
+- hero_spells.lua: hero_spells.rs
+- hotkeys.lua: src/shell/controls.rs
+- init.lua: dispatch.rs, mods.rs
+- kill_gold.lua: kill_gold.rs
+- leave.lua: leave.rs
+- levelup.lua: levelup.rs
+- match_stats.lua: match_stats.rs
+- melee_reach.lua: melee_reach.rs
+- mines.lua: mines.rs
+- mode_rules.lua: mode_rules.rs
+- night_stalker.lua: night_stalker.rs
+- observer.lua: observer.rs
+- panels.lua: hud.rs, src/shell/panels.rs
+- patrol.lua: patrol.rs
+- pings.lua: pings.rs
+- post_view.lua: post_view.rs
+- projectiles.lua: projectile_spells.rs
+- questlog.lua: questlog.rs
+- recap.lua: recap.rs
+- respawn_terms.lua: respawn_terms.rs
+- runes.lua: runes.rs
+- scoreboard.lua: scoreboard.rs
+- seat_colours.lua: seat_colours.rs
+- shared/config.lua: game.rs
+- shared/units.lua: units.rs
+- skills.lua: skills.rs
+- speed_lock.lua: speed_lock.rs
+- spell_kit.lua: spell_lib.rs
+- spells.lua: spells.rs
+- stack_spells.lua: stack_spells.rs
+- super_creeps.lua: super_creeps.rs
+- talents.lua: talents.rs
+- taunt.lua: taunt.rs
+- toggle_spells.lua: toggle_spells.rs
+- tome.lua: tome.rs
+- treant.lua: treant.rs
+- trees.lua: trees.rs
+- trees_688g.lua: trees_data.rs
+- trigger_earthshaker.lua: trigger_earthshaker.rs
+- trigger_huskar.lua: trigger_huskar.rs
+- trigger_jakiro.lua: trigger_jakiro.rs
+- trigger_lib.lua: spell_lib.rs
+- trigger_lycan.lua: trigger_lycan.rs
+- trigger_spells.lua: trigger_spells.rs
+- trigger_spells_a_b.lua: trigger_spells_a_b.rs
+- trigger_spells_c_d.lua: trigger_spells_c_d.rs
+- trigger_spells_hero.lua: trigger_spells_hero.rs
+- ui_fill.lua: ui_fill.rs
+- upgrades.lua: upgrades.rs
+- win.lua: win.rs
+- draft.lua: draft_flow.rs, src/shell/draft.rs, src/shell/lobby.rs
+- heroes.lua: heroes.rs, respawn.rs, xp_share.rs, hero_stats.rs
+- modes.lua: modes.rs
 - camps.lua: camps.rs
 - camps_688g.lua: camp_data.rs
 - clock.lua: clock.rs
@@ -113,7 +107,6 @@ oscraft matched these by file name and public function, not line by line. Check 
 - turn_rates.lua: turn_rates.rs
 - unit_rules.lua: unit_rules.rs
 - shared/xp.lua: xp_share.rs
-- stats.lua: hero_stats.rs
 - draft_data.lua: crates/engine/src/draft_data.rs
 - bot_lib.lua: crates/engine/src/bots.rs
 - bots.lua: crates/engine/src/bots.rs

@@ -8,6 +8,7 @@ use jayzee_engine::inventory::{item_def, INV_SLOTS};
 use jayzee_engine::replay_commands::Command;
 use jayzee_engine::world::EngineWorld;
 
+use super::game::Game;
 use super::rules::{MobaRules, TICKS_PER_SECOND};
 use super::targeting::can_strike_pair;
 
@@ -109,7 +110,7 @@ fn ranged_form_wanted(w: &EngineWorld, u: usize, melee_name: &str) -> bool {
     if !w.is_hero(u) {
         return false;
     }
-    if melee_name == "manta" && kind_name(w, u) == "terrorblade" {
+    if melee_name == "manta" && matches!(kind_name(w, u).as_str(), "terrorblade" | "lankdad") {
         return true;
     }
     is_ranged(w, u)
@@ -353,14 +354,172 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
     }
 }
 
+const ALIASES: [(&str, &[&str]); 22] = [
+    ("stout_shield", &["stout_shield_ranged"]),
+    ("poor_mans_shield", &["poor_mans_shield_ranged"]),
+    ("vanguard", &["vanguard_ranged"]),
+    ("orb_of_venom", &["orb_of_venom_ranged"]),
+    ("skadi", &["skadi_ranged"]),
+    ("quelling_blade", &["quelling_blade_ranged"]),
+    ("manta", &["manta_ranged"]),
+    ("diffusal_blade", &["diffusal_blade_empty"]),
+    ("diffusal_blade_2", &["diffusal_blade_2_empty"]),
+    ("ancient_janggo", &["ancient_janggo_empty"]),
+    ("ring_of_basilius", &["ring_of_basilius_normal"]),
+    ("ring_of_aquila", &["ring_of_aquila_normal"]),
+    ("tranquil_boots", &["tranquil_boots_broken"]),
+    ("heart", &["heart_disabled"]),
+    ("sphere", &["sphere_recharging"]),
+    ("power_treads", &["power_treads_strength", "power_treads_intelligence"]),
+    ("armlet", &["armlet_on", "armlet_courier"]),
+    ("radiance", &["radiance_off"]),
+    ("monkey_king_bar", &["monkey_king_bar_inactive"]),
+    ("black_king_bar", &["black_king_bar_9", "black_king_bar_8", "black_king_bar_7", "black_king_bar_6", "black_king_bar_5"]),
+    ("rapier", &["rapier_undroppable"]),
+    ("gem", &["gem_courier"]),
+];
+
+pub fn held_alias(base: &str, holds: impl Fn(&str) -> bool) -> Option<&'static str> {
+    let (_, aliases) = ALIASES.iter().find(|(name, _)| *name == base)?;
+    aliases.iter().copied().find(|alias| holds(alias))
+}
+
+pub fn alternate_parts(item: &str, component: &str) -> &'static [(&'static str, i64)] {
+    match (item, component) {
+        ("power_treads", "boots_of_elves") => &[("belt_of_strength", 1), ("robe", 2)],
+        _ => &[],
+    }
+}
+
+pub fn recharge_of(item: &str) -> Option<(&'static str, i64)> {
+    (item == "ancient_janggo").then_some(("ancient_janggo_empty", 875))
+}
+
+pub fn note_treads_state(g: &mut Game, unit: usize, state: i64) {
+    g.set_counter(unit, "treads_state", state);
+}
+
+const TRANSFER_ABILITY: &str = "item_sphere_transfer";
+const ALCHEMIST_SCEPTER: &str = "item_ultimate_scepter_alchemist";
+const ALCHEMIST_SCEPTER_ITEM: &str = "ultimate_scepter_alchemist";
+const BLESSED: &str = "scepter_blessed";
+const SCEPTER_BIT: i64 = 0;
+const BLESSING: [(usize, i64); 5] = [(22, 10), (23, 10), (24, 10), (2, 200), (15, 150)];
+const BKB_FIRST_STORE: i64 = 9;
+const BKB_LAST_STORE: i64 = 4;
+
+fn allied_hero(g: &Game, caster: usize, target: Option<usize>) -> Option<usize> {
+    target.filter(|&unit| g.alive(unit) && g.is_attributed(unit) && !g.hostile(g.owner(caster), g.owner(unit)))
+}
+
+pub fn can_bless(g: &Game, caster: usize, target: Option<usize>) -> bool {
+    allied_hero(g, caster, target).is_some_and(|unit| g.counter(unit, BLESSED) == 0)
+}
+
+pub fn can_transfer(g: &Game, caster: usize, target: Option<usize>) -> bool {
+    allied_hero(g, caster, target).is_some_and(|unit| unit != caster)
+}
+
+fn transfer_block(g: &mut Game, caster: usize) {
+    let aimed = g.cast_target(caster);
+    if !can_transfer(g, caster, aimed) {
+        return;
+    }
+    let Some(target) = aimed else { return };
+    let Some(row) = g.unit_items(caster).into_iter().find(|row| row.name == SPHERE_READY) else { return };
+    let due = g.ticks() + LINKEN_RECHARGE_TICKS;
+    g.cmd_replace_item(caster, row.slot, SPHERE_RECHARGING, row.count);
+    g.set_counter(caster, "linken_due", due);
+    g.set_spell_block(target, LINKEN_RECHARGE_TICKS);
+}
+
+fn bless(g: &mut Game, caster: usize) {
+    let aimed = g.cast_target(caster);
+    if !can_bless(g, caster, aimed) {
+        return;
+    }
+    let Some(target) = aimed else { return };
+    g.set_counter(target, BLESSED, 1);
+    g.set_upgrade_bit(target, SCEPTER_BIT, true);
+    for (code, bonus) in BLESSING {
+        g.add_stat(target, code, bonus);
+    }
+    if let Some(row) = g.unit_items(caster).into_iter().find(|row| row.name == ALCHEMIST_SCEPTER_ITEM) {
+        g.consume_item_charge(caster, row.slot);
+    }
+}
+
+fn cast_black_king_bar(g: &mut Game, caster: usize) {
+    let store = match g.counter(caster, "bkb_store") {
+        0 => BKB_FIRST_STORE,
+        held => (held - 1).max(BKB_LAST_STORE),
+    };
+    g.set_counter(caster, "bkb_store", store);
+    g.clear_status(caster, "spell_immunity");
+    g.apply_status(caster, "spell_immunity", (store + 1) * TICKS_PER_SECOND);
+}
+
+pub fn on_cast(g: &mut Game, caster: usize, ability: &str) {
+    match ability {
+        ALCHEMIST_SCEPTER => bless(g, caster),
+        TRANSFER_ABILITY => transfer_block(g, caster),
+        _ if ability.strip_prefix("item_").is_some_and(|item| BKB_ITEMS.contains(&item)) && g.is_attributed(caster) => {
+            cast_black_king_bar(g, caster);
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::games::moba::spells::field::Field;
     use jayzee_engine::adapter::load_native;
     use crate::shell::seam::Engine;
 
     const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
     const RULES: &str = include_str!("../../../testdata/moba/attr_rules.txt");
+
+    #[test]
+    fn each_black_king_bar_cast_lasts_a_second_less_down_to_five() {
+        let mut f = Field::duel();
+        let caster = f.caster;
+        let mut seconds = Vec::new();
+        for _ in 0..7 {
+            on_cast(&mut f.game(), caster, "item_black_king_bar");
+            seconds.push(f.game().status_left(caster, "spell_immunity") / TICKS_PER_SECOND);
+        }
+        assert_eq!(seconds, [10, 9, 8, 7, 6, 5, 5]);
+    }
+
+    #[test]
+    fn a_scepter_blesses_an_allied_hero_once_and_never_an_enemy_or_a_creep() {
+        let mut f = Field::duel();
+        let (caster, foe) = (f.caster, f.foe);
+        assert!(can_bless(&f.game(), caster, Some(caster)));
+        assert!(!can_bless(&f.game(), caster, Some(foe)), "an enemy is not blessed");
+        assert!(!can_bless(&f.game(), caster, None));
+        f.game().set_counter(caster, BLESSED, 1);
+        assert!(!can_bless(&f.game(), caster, Some(caster)), "a hero is blessed once");
+    }
+
+    #[test]
+    fn a_sphere_is_not_passed_to_its_own_carrier_or_to_an_enemy() {
+        let mut f = Field::duel();
+        let (caster, foe) = (f.caster, f.foe);
+        assert!(!can_transfer(&f.game(), caster, Some(caster)));
+        assert!(!can_transfer(&f.game(), caster, Some(foe)));
+        assert!(!can_transfer(&f.game(), caster, None));
+    }
+
+    #[test]
+    fn a_held_form_stands_in_for_its_base_item() {
+        assert_eq!(held_alias("power_treads", |name| name == "power_treads_intelligence"), Some("power_treads_intelligence"));
+        assert_eq!(held_alias("power_treads", |_| false), None);
+        assert_eq!(held_alias("boots", |_| true), None);
+        assert_eq!(alternate_parts("power_treads", "boots_of_elves"), [("belt_of_strength", 1), ("robe", 2)]);
+        assert_eq!(recharge_of("ancient_janggo"), Some(("ancient_janggo_empty", 875)));
+    }
 
     #[test]
     fn a_heart_is_disabled_by_a_hero_hit_inside_its_window_and_restored_after() {

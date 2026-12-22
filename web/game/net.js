@@ -1,11 +1,11 @@
-import init, { start_networked as startNetworked, net_take as netTake, net_put as netPut, lobby_action as lobbyAction, set_render_hidden as setRenderHidden } from './bevy-game-wasm.js';
+import init, { start_networked as startNetworked, net_take as netTake, net_put as netPut, lobby_action as lobbyAction, lobby_typed as lobbyTyped, set_render_hidden as setRenderHidden } from './bevy-game-wasm.js';
 import { WireweaveTransport } from '../shell/net.mjs';
 import { setBackgroundTick } from './background-clock.js';
 
 const params = new URLSearchParams(location.search);
 const role = params.get('role') || 'joiner';
 const BROADCAST = 0xffffffff;
-const game = (window.__game = { role, peers: 0, sent: 0, received: 0, pumps: 0, errors: [], events: [], lobbyAction: (kind, arg = 0) => lobbyAction(kind, arg) });
+const game = (window.__game = { role, peers: 0, sent: 0, received: 0, pumps: 0, errors: [], events: [], lobbyAction: (kind, arg = 0) => lobbyAction(kind, arg), lobbyTyped: (text) => lobbyTyped(text) });
 
 const transport = new WireweaveTransport({ relay: params.get('relay'), room: params.get('room'), namespace: 'bevy-game', displayName: role });
 for (const name of ['connected', 'peer-open', 'peer-close', 'peer-error', 'error']) {
@@ -15,6 +15,31 @@ for (const name of ['connected', 'peer-open', 'peer-close', 'peer-error', 'error
     game.events.push(name + ' ' + detail);
   });
 }
+
+const PEER_GONE = 0xe0;
+const PEER_BACK = 0xe1;
+const seated = new Map();
+const gone = new Set();
+const tellHost = (peer, change) => {
+  if (role === 'host') netPut(peer, Uint8Array.of(6, 0, 0, 0, 0, 0, 0, 0, 0, change));
+};
+transport.session.addEventListener('peer-open', ({ detail }) => {
+  const key = detail?.peerPubkey;
+  if (key === undefined || detail.unreliable) return;
+  if (!seated.has(key)) seated.set(key, transport.idFor(key));
+  transport.peerKeys.set(key, seated.get(key));
+  if (gone.delete(key)) tellHost(seated.get(key), PEER_BACK);
+});
+transport.session.addEventListener('peer-close', ({ detail }) => {
+  const key = detail?.peerPubkey;
+  if (!seated.has(key) || gone.has(key)) return;
+  if (detail.unreliable) {
+    transport.peerKeys.set(key, seated.get(key));
+    return;
+  }
+  gone.add(key);
+  tellHost(seated.get(key), PEER_GONE);
+});
 
 const pump = () => {
   game.pumps += 1;

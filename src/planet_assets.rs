@@ -117,6 +117,7 @@ mod tests {
                 files += 1;
             }
             assert!(files > 0);
+            assert_eq!(find(&bytes, "vegetation/tree_layers.bin").is_some(), pack == TREE_PACK);
             assert!(find(&bytes, "vegetation/none.veg").is_none());
             assert!(find(&bytes[..bytes.len() / 2], "textures/snow-normals.jpg").is_none() || pack == TERRAIN_PACK);
         }

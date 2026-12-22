@@ -16,7 +16,7 @@ use super::refusal::Refusal;
 use super::spawn::{self, SpawnHooks};
 use super::spawn_groups;
 use super::spell::{APPLIED, FLAG_PASSIVE, FLAG_PASSIVE_STATS};
-use super::world::{EngineWorld, ABILITY_SLOTS, MAX_PLAYERS};
+use super::world::{EngineWorld, ABILITY_SLOTS, MAX_PLAYERS, TALLY_NAMES};
 
 struct PassiveRefresh;
 
@@ -199,7 +199,7 @@ impl EngineWorld {
         }
     }
 
-    fn resolved_effect(&self, caster: usize, ai: usize, idx: usize) -> Effect {
+    pub fn resolved_effect(&self, caster: usize, ai: usize, idx: usize) -> Effect {
         let first = self.cat.abilities[ai].effect_first as usize;
         let mut eff = self.cat.effects[first + idx];
         let Some(ext) = self.cat.ext.get(ai) else {
@@ -412,5 +412,6 @@ impl EngineWorld {
             .get(&(i, name.to_string()))
             .copied()
             .unwrap_or(0)
+            + TALLY_NAMES.iter().position(|&n| n == name).map_or(0, |kind| self.tallies.get(i).map_or(0, |t| t[kind]))
     }
 }

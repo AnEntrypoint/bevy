@@ -39,6 +39,12 @@ jobs:
           GAME_PROFILE: release
           RTS_OUT: ${{ runner.temp }}/game-release
         run: bash scripts/game-wasm-build.sh
+      - name: Fetch and pack the models the game draws
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/rts-fetch-assets.sh
+          node scripts/pack-game-models.mjs
       - name: Install witness dependencies
         run: npm ci
       - name: Game witness

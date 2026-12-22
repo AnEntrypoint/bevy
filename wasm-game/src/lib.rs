@@ -1,3 +1,5 @@
+#![recursion_limit = "512"]
+
 use bevy::asset::{AssetMetaCheck, AssetPlugin};
 use bevy::prelude::*;
 use bevy::window::{Window, WindowPlugin, WindowResolution};
@@ -12,20 +14,34 @@ use std::sync::Mutex;
 use bevy_jayzee::shell::hud::{FILL_RECT, HudPlugin, HudText, START_RECT, remove_rect};
 use bevy_jayzee::shell::lobby::Lobby;
 use bevy_jayzee::shell::controls::Selection;
-use bevy_jayzee::shell::match_view::{LOCAL_PLAYER, LocalSeat, MatchViewPlugin, MAP, Outcome, map_bounds, visible_units};
+use bevy_jayzee::shell::match_view::{BoardArea, LOCAL_PLAYER, LocalSeat, MatchViewPlugin, Outcome, map_bounds, visible_units};
+use bevy_jayzee::shell::panels::PageRequest;
 use bevy_jayzee::shell::lobby::Action;
-use bevy_jayzee::shell::plugin::{AppState, HashCheck, LOCAL_PEER, LobbyNet, ShellPlugin, SimPaused};
+use bevy_jayzee::shell::plugin::{AppState, HashCheck, LOCAL_PEER, LobbyNet, Replay, ShellPlugin, SimPaused};
 use bevy_jayzee::shell::seam::{EngineHandle, MAX_SEATS};
 use wasm_bindgen::prelude::*;
+
+mod models;
+mod page_state;
+mod scene;
+#[allow(dead_code)]
+#[path = "../../wasm-rts/src/terrain.rs"]
+mod terrain;
 
 const IMAGE: &[u8] = include_bytes!("../../testdata/moba/moba.osdt");
 const RULES: &str = include_str!("../../testdata/moba/attr_rules.txt");
 const MAX_UNITS: usize = 1024;
 const BROADCAST: u32 = u32::MAX;
+const REPLAY_FILE: &str = "match.replay";
 
 static OUTGOING: Mutex<Vec<(u32, Vec<u8>)>> = Mutex::new(Vec::new());
 static INCOMING: Mutex<Vec<(u32, Vec<u8>)>> = Mutex::new(Vec::new());
-static PAGE_ACTIONS: Mutex<Vec<Action>> = Mutex::new(Vec::new());
+static PAGE_ACTIONS: Mutex<Vec<PageAction>> = Mutex::new(Vec::new());
+
+enum PageAction {
+    Act(Action),
+    Typed(String),
+}
 
 struct PageTransport;
 
@@ -68,12 +84,27 @@ pub fn net_put(peer: u32, bytes: &[u8]) {
 pub fn lobby_action(kind: u8, arg: u8) -> Result<(), JsValue> {
     let bytes = if matches!(kind, 2 | 4) { vec![kind] } else { vec![kind, arg] };
     let action = Action::decode(&bytes).map_err(JsValue::from_str)?;
-    PAGE_ACTIONS.lock().expect("page actions").push(action);
+    PAGE_ACTIONS.lock().expect("page actions").push(PageAction::Act(action));
     Ok(())
 }
 
+#[wasm_bindgen]
+pub fn lobby_typed(text: String) {
+    PAGE_ACTIONS.lock().expect("page actions").push(PageAction::Typed(text));
+}
+
 fn apply_page_actions(mut lobby: ResMut<Lobby>) {
-    for action in std::mem::take(&mut *PAGE_ACTIONS.lock().expect("page actions")) {
+    for asked in std::mem::take(&mut *PAGE_ACTIONS.lock().expect("page actions")) {
+        let action = match asked {
+            PageAction::Act(action) => action,
+            PageAction::Typed(text) => {
+                let refused = lobby.typed(LOCAL_PEER, &text).err().unwrap_or("");
+                if let Some(body) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) {
+                    let _ = body.dataset().set("lobbyTypedError", refused);
+                }
+                continue;
+            }
+        };
         if let Action::Claim(seat) = action {
             if !lobby.is_server() {
                 lobby.local_seat = Some(seat);
@@ -93,10 +124,6 @@ fn seat_kinds(lobby: &Lobby) -> String {
             bevy_jayzee::shell::seam::SeatKind::Bot => 'B',
         })
         .collect()
-}
-
-fn spawn_camera(mut commands: Commands) {
-    commands.spawn(Camera2d);
 }
 
 fn apply_script(mut engine: ResMut<EngineHandle>, mut outbox: ResMut<Outbox>, seat: Res<LocalSeat>) {
@@ -149,6 +176,35 @@ fn apply_pause(mut paused: ResMut<SimPaused>) {
     paused.0 = body.dataset().get("pause").as_deref() == Some("1");
 }
 
+fn answer_page_request(mut request: ResMut<PageRequest>, replay: Res<Replay>) {
+    if *request == PageRequest::default() {
+        return;
+    }
+    let asked = std::mem::take(&mut *request);
+    if asked.save_replay {
+        if let Err(error) = download(REPLAY_FILE, &replay.0) {
+            warn!("the replay was not saved: {error:?}");
+        }
+    }
+    if asked.play_again || asked.new_game {
+        if let Some(Err(error)) = web_sys::window().map(|window| window.location().reload()) {
+            warn!("the page did not reload: {error:?}");
+        }
+    }
+}
+
+fn download(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
+    let document = web_sys::window().and_then(|window| window.document()).ok_or("no document")?;
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
+    let blob = web_sys::Blob::new_with_u8_array_sequence(&parts)?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob)?;
+    let link: web_sys::HtmlAnchorElement = document.create_element("a")?.unchecked_into();
+    link.set_href(&url);
+    link.set_download(name);
+    link.click();
+    web_sys::Url::revoke_object_url(&url)
+}
+
 fn status_value<'a>(status: &'a str, key: &str) -> Option<&'a str> {
     status.split(';').find_map(|part| part.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
 }
@@ -172,7 +228,7 @@ fn publish_status(
     selection: Option<Res<Selection>>,
     outcome: Option<Res<Outcome>>,
     network: (Option<Res<HashCheck>>, Option<Res<Lobby>>, Option<Res<LobbyNet>>),
-    seat: Res<LocalSeat>,
+    (seat, area): (Res<LocalSeat>, Res<BoardArea>),
 ) {
     let Some(body) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) else { return };
     let dataset = body.dataset();
@@ -182,7 +238,7 @@ fn publish_status(
     let _ = dataset.set("hudText", &hud.join("|"));
     let all: Vec<String> = labels.iter().map(|t| t.0.clone()).collect();
     let _ = dataset.set("labels", &all.join("|"));
-    let rects = [rect_json("fill", FILL_RECT), rect_json("start", START_RECT), rect_json("map", MAP)];
+    let rects = [rect_json("fill", FILL_RECT), rect_json("start", START_RECT), rect_json("map", area.rect)];
     let remove: Vec<String> = (0..MAX_SEATS).map(|s| rect_json(&format!("remove{s}"), remove_rect(s))).collect();
     let _ = dataset.set("rects", &format!("{{{},{},{},{}}}", rects[0], rects[1], rects[2], remove.join(",")));
     if let Some(sel) = selection {
@@ -228,7 +284,7 @@ fn publish_status(
         let vis = visible_units(engine.0.as_ref());
         let local: Vec<String> = vis.iter().filter(|u| u.owner == seat.0).map(|u| { let o = engine.0.order_of(u.id); format!("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u8::from(!engine.0.is_mobile(u.id)), u.kind, o.map_or(255, |o| o.kind), o.map_or(0, |o| o.tx), o.map_or(0, |o| o.ty), o.map_or(0, |o| u8::from(o.routed)), o.map_or(0, |o| u8::from(o.attacking)), o.map_or(0, |o| u8::from(o.blocked))) }).collect();
         let _ = dataset.set("localUnits", &local.join(";"));
-        let all: Vec<String> = vis.iter().map(|u| format!("{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u.owner, u8::from(engine.0.is_structure(u.id)))).collect();
+        let all: Vec<String> = vis.iter().map(|u| format!("{}:{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u.owner, u8::from(engine.0.is_structure(u.id)), u8::from(engine.0.is_visible(seat.0, u.id)))).collect();
         let _ = dataset.set("allUnits", &all.join(";"));
     }
 }
@@ -253,28 +309,34 @@ pub fn start_networked(role: &str) -> Result<(), JsValue> {
 }
 
 fn run(lobby: Lobby, net: Net) -> Result<(), JsValue> {
-    let engine = MobaEngine::new(load_native(IMAGE, RULES, MAX_UNITS).map_err(|e| JsValue::from_str(&e))?);
-    App::new()
-        .add_plugins(
-            DefaultPlugins
-                .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() })
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "bevy-jayzee".to_string(),
-                        canvas: Some("#bevy-canvas".to_string()),
-                        fit_canvas_to_parent: true,
-                        resolution: WindowResolution::new(1280, 720),
-                        ..default()
-                    }),
+    let world = load_native(IMAGE, RULES, MAX_UNITS).map_err(|e| JsValue::from_str(&e))?;
+    let source = scene::SceneSource::of(&world);
+    let kits = page_state::requested().then(|| page_state::Kits::of(&world));
+    let engine = MobaEngine::new(world);
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "bevy-jayzee".to_string(),
+                    canvas: Some("#bevy-canvas".to_string()),
+                    fit_canvas_to_parent: true,
+                    resolution: WindowResolution::new(1280, 720),
                     ..default()
                 }),
-        )
+                ..default()
+            }),
+    )
         .insert_resource(EngineHandle(Box::new(engine)))
+        .insert_resource(source)
         .insert_resource(net)
         .insert_resource(lobby)
-        .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin))
-        .add_systems(Startup, spawn_camera)
-        .add_systems(Update, (apply_page_actions, apply_pause, apply_script, publish_status).chain())
-        .run();
+        .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin, models::ModelPlugin, scene::ScenePlugin))
+        .add_systems(Update, (apply_page_actions, apply_pause, apply_script, publish_status, answer_page_request).chain());
+    if let Some(kits) = kits {
+        app.insert_resource(kits).add_plugins(page_state::PageStatePlugin);
+    }
+    app.run();
     Ok(())
 }

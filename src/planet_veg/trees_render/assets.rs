@@ -145,7 +145,7 @@ fn materials_and_files(species: &[SpeciesGeometry]) -> (Vec<SpeciesMaterial>, Ve
     (materials, bark_files, leaf_files)
 }
 
-const BAKED_LAYERS: &[u8] = include_bytes!("tree_layers.bin");
+const BAKED_LAYERS: &str = "tree_layers.bin";
 const BAKED_MAGIC: &[u8; 4] = b"TLY1";
 
 fn layer_key(files: &[PathBuf], max_px: u32) -> String {
@@ -187,7 +187,7 @@ fn read_slice<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(head)
 }
 
-fn decode_baked(mut bytes: &[u8]) -> Option<Vec<(String, LayerStack)>> {
+fn decode_baked(mut bytes: &[u8], wanted: impl Fn(&str) -> bool) -> Option<Vec<(String, LayerStack)>> {
     if bytes.get(..4)? != BAKED_MAGIC {
         return None;
     }
@@ -197,15 +197,17 @@ fn decode_baked(mut bytes: &[u8]) -> Option<Vec<(String, LayerStack)>> {
     for _ in 0..count {
         let key = String::from_utf8(read_slice(&mut bytes)?.to_vec()).ok()?;
         let (size_px, layers, mips) = (read_u32(&mut bytes)?, read_u32(&mut bytes)?, read_u32(&mut bytes)?);
-        let data = read_slice(&mut bytes)?.to_vec();
-        entries.push((key, LayerStack { size_px, layers, mips, data }));
+        let data = read_slice(&mut bytes)?;
+        if wanted(&key) {
+            entries.push((key, LayerStack { size_px, layers, mips, data: data.to_vec() }));
+        }
     }
     Some(entries)
 }
 
-fn baked_stack(files: &[PathBuf], max_px: u32) -> Option<LayerStack> {
+fn baked_stack(baked: &[u8], files: &[PathBuf], max_px: u32) -> Option<LayerStack> {
     let key = layer_key(files, max_px);
-    decode_baked(BAKED_LAYERS)?.into_iter().find(|(known, _)| *known == key).map(|(_, stack)| stack)
+    decode_baked(baked, |known| known == key)?.pop().map(|(_, stack)| stack)
 }
 
 #[cfg(test)]
@@ -216,16 +218,17 @@ pub fn build_tree_assets(dir: &Path, budget: TextureBudget, look: TreeLook) -> R
 pub async fn build_tree_assets_sliced(dir: &Path, budget: TextureBudget, look: TreeLook) -> Result<TreeAssets, Refusal> {
     planet_assets::load(planet_assets::TREE_PACK).await;
     let species = load_species(dir);
+    let baked = planet_assets::read(&dir.join(BAKED_LAYERS)).unwrap_or_default();
     planet_assets::unload(planet_assets::TREE_PACK);
     let species = species?;
     let (materials, bark_files, leaf_files) = materials_and_files(&species);
     let tiers = species.iter().map(|geometry| geometry.tiers.each_ref().map(merge_tier)).collect();
     let spheres = species.iter().map(|geometry| [geometry.sphere_centre[0], geometry.sphere_centre[1], geometry.sphere_centre[2], geometry.sphere_radius]).collect();
-    let bark = match baked_stack(&bark_files, budget.bark_max_px) {
+    let bark = match baked_stack(&baked, &bark_files, budget.bark_max_px) {
         Some(stack) => stack,
         None => layer_stack(dir, &bark_files, budget.bark_max_px).await?,
     };
-    let leaf = match baked_stack(&leaf_files, budget.leaf_max_px) {
+    let leaf = match baked_stack(&baked, &leaf_files, budget.leaf_max_px) {
         Some(stack) => stack,
         None => layer_stack(dir, &leaf_files, budget.leaf_max_px).await?,
     };
@@ -351,10 +354,10 @@ mod baked_layers {
     fn the_shipped_tree_layers_are_the_decoded_layers() {
         let decoded = decoded_entries();
         if std::env::var("BAKE_TREE_LAYERS").as_deref() == Ok("1") {
-            std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/planet_veg/trees_render/tree_layers.bin"), encode_baked(&decoded)).unwrap();
+            std::fs::write(species_directory().join(BAKED_LAYERS), encode_baked(&decoded)).unwrap();
             return;
         }
-        let shipped = decode_baked(BAKED_LAYERS).expect("the shipped tree layers parse");
+        let shipped = decode_baked(&std::fs::read(species_directory().join(BAKED_LAYERS)).unwrap(), |_| true).expect("the shipped tree layers parse");
         assert!(shipped == decoded, "tree_layers.bin is stale: rerun with BAKE_TREE_LAYERS=1");
     }
 
@@ -363,8 +366,9 @@ mod baked_layers {
         let species = load_species(&species_directory()).unwrap();
         let (_, bark_files, _) = materials_and_files(&species);
         let budget = TextureBudget::default();
-        assert!(baked_stack(&bark_files, budget.bark_max_px).is_some());
-        assert!(baked_stack(&bark_files, budget.bark_max_px * 2).is_none());
-        assert!(baked_stack(&bark_files[1..], budget.bark_max_px).is_none());
+        let baked = std::fs::read(species_directory().join(BAKED_LAYERS)).unwrap();
+        assert!(baked_stack(&baked, &bark_files, budget.bark_max_px).is_some());
+        assert!(baked_stack(&baked, &bark_files, budget.bark_max_px * 2).is_none());
+        assert!(baked_stack(&baked, &bark_files[1..], budget.bark_max_px).is_none());
     }
 }

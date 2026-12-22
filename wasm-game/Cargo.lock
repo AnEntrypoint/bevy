@@ -564,7 +564,10 @@ dependencies = [
  "bevy",
  "bevy-jayzee",
  "getrandom 0.3.4",
+ "gltf",
  "jayzee-engine",
+ "js-sys",
+ "serde_json",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -577,6 +580,7 @@ dependencies = [
  "avian3d",
  "bcdec_rs",
  "bevy",
+ "bytemuck",
  "cc",
  "jayzee-engine",
  "meshopt",

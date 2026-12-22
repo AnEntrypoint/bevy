@@ -937,6 +937,7 @@ fn plan_leaves(
         let at = cut.partition_point(|(order, _)| *order <= leaf_orders[index]);
         at.checked_sub(1).is_some_and(|at| cut[at].1.level < key.level && overlaps(cut[at].1, *key))
     };
+    let pending_keys: KeySet = pending.iter().map(|(key, _)| *key).collect();
     let mut fills: KeyMap<(u8, f64)> = KeyMap::default();
     if !staging {
         let mut hidden_leaves: Vec<(u8, f64, usize)> = Vec::new();
@@ -951,7 +952,7 @@ fn plan_leaves(
         }
         hidden_leaves.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         let mut walked = KeySet::default();
-        let absent = |key: &NodeKey| !live.patches.contains_key(key) && !pending.iter().any(|(pending, _)| pending == key);
+        let absent = |key: &NodeKey| !live.patches.contains_key(key) && !pending_keys.contains(key);
         for (out_of_view, distance_squared, index) in hidden_leaves {
             let key = leaves[index];
             let at = cut.partition_point(|(order, _)| *order <= leaf_orders[index]);
@@ -976,7 +977,7 @@ fn plan_leaves(
         }
     }
     let cover_on = !staging && !live.patches.is_empty();
-    let is_pending = |key: &NodeKey| pending.iter().any(|(pending, _)| pending == key);
+    let is_pending = |key: &NodeKey| pending_keys.contains(key);
     visible.clear();
     covers.clear();
     let mut missing = nearest_last.take();
@@ -1307,8 +1308,8 @@ fn apply_draw_cut(streamer: &mut Streamer, mut instances: Option<&mut InstanceTa
                 if let Some(instances) = instances.as_deref_mut() {
                     instances.set_drawn(item.key, wanted);
                     let refines = wanted && drawn_before.is_some_and(|before| before != item.order && order_contains(before, item.order));
-                    if let Some(now) = morph_at.filter(|_| refines) {
-                        instances.begin_morph(item.key, now);
+                    if morph_at.is_some() && refines {
+                        instances.begin_morph(item.key);
                     }
                 }
             }
@@ -1391,7 +1392,7 @@ fn publish_stats(mut streamer: ResMut<Streamer>, mut stats: ResMut<PlanetLodStat
 
 const HOLE_CHECK_FRAMES: u32 = 30;
 
-fn count_holes(source: Res<Source>, origin: Res<FloatingOrigin>, camera: Query<(&Transform, Option<&Projection>), With<Camera3d>>, uploaded: Res<UploadedMeshes>, streamer: Res<Streamer>, instances: Option<Res<InstanceTable>>, patches: Query<(&PatchKey, &Visibility, &Mesh3d)>, mut stats: ResMut<PlanetLodStats>, mut frames: Local<u32>) {
+fn count_holes(source: Res<Source>, origin: Res<FloatingOrigin>, camera: Query<(&Transform, Option<&Projection>), With<Camera3d>>, uploaded: Res<UploadedMeshes>, streamer: Res<Streamer>, selected: Res<SelectedLeaves>, instances: Option<Res<InstanceTable>>, patches: Query<(&PatchKey, &Visibility, &Mesh3d)>, mut stats: ResMut<PlanetLodStats>, mut frames: Local<u32>) {
     *frames = frames.wrapping_add(1);
     if *frames % HOLE_CHECK_FRAMES != 0 {
         return;
@@ -1423,11 +1424,10 @@ fn count_holes(source: Res<Source>, origin: Res<FloatingOrigin>, camera: Query<(
     stats.holes = holes;
     stats.overlaps = overlaps;
     stats.drawn_patches = drawn.len();
-    let selected: KeySet = streamer.leaves.iter().copied().collect();
     let radius = source.config.radius;
     let ground_radius = radius + source.planet.height(position.normalize_or_zero().to_array(), radius);
     let view = NearView { position, forward: transform.forward().as_vec3().as_dvec3(), up: transform.up().as_vec3().as_dvec3(), half_fov, ground_radius };
-    let near = near_ground(&view, radius, &selected, &drawn_set);
+    let near = near_ground(&view, radius, &selected.keys, &drawn_set);
     stats.near_deficit = near.deficit;
     stats.near_expected = near.expected;
     stats.near_drawn = near.drawn;

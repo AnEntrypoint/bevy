@@ -8,11 +8,12 @@ pub enum Kind {
     Snapshot = 4,
     Delta = 5,
     Lobby = 6,
+    Chat = 7,
 }
 
 impl Kind {
     fn from_byte(b: u8) -> Option<Kind> {
-        Some(match b { 1 => Kind::Hello, 2 => Kind::Orders, 3 => Kind::Hash, 4 => Kind::Snapshot, 5 => Kind::Delta, 6 => Kind::Lobby, _ => return None })
+        Some(match b { 1 => Kind::Hello, 2 => Kind::Orders, 3 => Kind::Hash, 4 => Kind::Snapshot, 5 => Kind::Delta, 6 => Kind::Lobby, 7 => Kind::Chat, _ => return None })
     }
 }
 
@@ -24,6 +25,7 @@ pub enum Frame {
     Snapshot { tick: u64, body: Vec<u8> },
     Delta { tick: u64, body: Vec<u8> },
     Lobby { body: Vec<u8> },
+    Chat { body: Vec<u8> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +73,7 @@ pub fn encode(frame: &Frame) -> Vec<u8> {
         Frame::Snapshot { tick, body } => header(Kind::Snapshot, *tick, body),
         Frame::Delta { tick, body } => header(Kind::Delta, *tick, body),
         Frame::Lobby { body } => header(Kind::Lobby, 0, body),
+        Frame::Chat { body } => header(Kind::Chat, 0, body),
     }
 }
 
@@ -120,6 +123,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, String> {
         Kind::Snapshot => Frame::Snapshot { tick, body: body.to_vec() },
         Kind::Delta => Frame::Delta { tick, body: body.to_vec() },
         Kind::Lobby => Frame::Lobby { body: body.to_vec() },
+        Kind::Chat => Frame::Chat { body: body.to_vec() },
     })
 }
 
@@ -136,6 +140,7 @@ mod tests {
             Frame::Snapshot { tick: 100, body: vec![1, 2, 3] },
             Frame::Delta { tick: 101, body: vec![] },
             Frame::Lobby { body: vec![10, 0, 0, 0, 0, 0] },
+            Frame::Chat { body: vec![3, 1, 103, 103] },
         ];
         for f in frames {
             assert_eq!(decode(&encode(&f)).unwrap(), f);

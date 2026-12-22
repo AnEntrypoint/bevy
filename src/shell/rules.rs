@@ -1,7 +1,10 @@
+use super::chat_view::{Channel, ChatLine};
 use super::lobby::{Action, Lobby};
-use super::seam::{Engine, Order};
-use jayzee_engine::bots::Bots;
+use super::plugin::LOCAL_PEER;
+use super::seam::{Engine, Order, PlayerId, SeatKind};
+use crate::games::moba::action::{self, RuleAction};
 use crate::net::frames::WireOrder;
+use jayzee_engine::bots::Bots;
 
 pub struct Refused {
     pub peer: u32,
@@ -18,10 +21,46 @@ pub fn host_accept(incoming: &[(u32, WireOrder)], lobby: &Lobby, engine: &dyn En
             None => refused.push(Refused { peer, unit: w.unit, reason: "sender has no seat" }),
             Some(seat) if seat != w.player => refused.push(Refused { peer, unit: w.unit, reason: "order names another seat" }),
             Some(_) if engine.owner_of(w.unit) != Some(w.player) => refused.push(Refused { peer, unit: w.unit, reason: "unit is not owned by the sender" }),
+            Some(_) if only_the_host_may_send(&order) => refused.push(Refused { peer, unit: w.unit, reason: "only the host reports a player leaving" }),
             Some(_) => accepted.push(order),
         }
     }
     (accepted, refused)
+}
+
+fn only_the_host_may_send(order: &Order) -> bool {
+    matches!(action::decode(order), Some(RuleAction::PeerLeft { .. } | RuleAction::PeerBack { .. }))
+}
+
+pub fn presence_order(peer: u32, gone: bool, lobby: &Lobby, engine: &dyn Engine) -> Option<Order> {
+    let player = lobby.human_seat_of(peer)?;
+    let hero = engine.hud(player).hero?.unit;
+    let change = if gone { RuleAction::PeerLeft { player } } else { RuleAction::PeerBack { player } };
+    Some(action::encode(player, hero, &change))
+}
+
+pub fn host_chat(peer: u32, body: &[u8], lobby: &Lobby) -> Result<ChatLine, &'static str> {
+    let seat = lobby.human_seat_of(peer).ok_or("sender has no seat")?;
+    let line = ChatLine::decode(body)?;
+    if line.seat != seat {
+        return Err("chat names another seat");
+    }
+    Ok(line)
+}
+
+pub fn hears(line: &ChatLine, listener: PlayerId, engine: &dyn Engine) -> bool {
+    line.channel == Channel::All || engine.team_of(line.seat) == engine.team_of(listener)
+}
+
+pub fn remote_listeners(line: &ChatLine, lobby: &Lobby, engine: &dyn Engine) -> Vec<u32> {
+    lobby
+        .seats
+        .iter()
+        .enumerate()
+        .filter(|(_, seat)| seat.kind == SeatKind::Human && seat.peer != LOCAL_PEER)
+        .filter(|&(player, _)| hears(line, player as PlayerId, engine))
+        .map(|(_, seat)| seat.peer)
+        .collect()
 }
 
 pub fn host_bot_orders(lobby: &Lobby, engine: &mut dyn Engine, bots: &mut Bots, ticks: u32) -> Vec<Order> {
@@ -37,7 +76,6 @@ pub fn host_bot_orders(lobby: &Lobby, engine: &mut dyn Engine, bots: &mut Bots, 
 mod tests {
     use super::*;
     use crate::shell::seam::{UnitView, ORDER_MOVE};
-    use crate::shell::seam::PlayerId;
 
     struct Fake {
         owners: Vec<(u32, PlayerId)>,
@@ -47,6 +85,7 @@ mod tests {
         fn tick(&mut self, _: &[Order]) -> Result<(), String> { Ok(()) }
         fn tick_number(&self) -> u32 { 0 }
         fn hash(&self) -> u64 { 0 }
+        fn team_of(&self, player: PlayerId) -> u8 { player / 5 }
         fn owner_of(&self, unit: u32) -> Option<PlayerId> { self.owners.iter().find(|(u, _)| *u == unit).map(|(_, o)| *o) }
         fn view(&self, _: PlayerId) -> Vec<UnitView> { Vec::new() }
         fn units_of(&self, _: PlayerId) -> Vec<u32> { Vec::new() }
@@ -59,10 +98,17 @@ mod tests {
         WireOrder { player, cmd: 0, unit, x: 0, y: 0, aux: 0 }
     }
 
+    fn seated(seats: &[(u32, u8)]) -> Lobby {
+        let mut lobby = Lobby::server();
+        for &(peer, seat) in seats {
+            lobby.act(peer, Action::Claim(seat)).unwrap();
+        }
+        lobby
+    }
+
     #[test]
     fn the_host_refuses_units_the_sender_does_not_own() {
-        let mut lobby = Lobby::server();
-        lobby.act(7, Action::Claim(0)).unwrap();
+        let lobby = seated(&[(7, 0)]);
         let engine = Fake { owners: vec![(1, 0), (2, 1)] };
         let (accepted, refused) = host_accept(&[(7, order(1, 0)), (7, order(2, 0))], &lobby, &engine);
         assert_eq!(accepted.len(), 1);
@@ -81,9 +127,31 @@ mod tests {
     }
 
     #[test]
+    fn a_player_cannot_report_another_player_as_gone() {
+        let lobby = seated(&[(7, 0)]);
+        let engine = Fake { owners: vec![(1, 0)] };
+        let forged = action::encode(0, 1, &RuleAction::PeerLeft { player: 3 });
+        let wire = WireOrder { player: forged.player, cmd: forged.kind, unit: forged.unit, x: forged.x, y: forged.y, aux: forged.aux };
+        let (accepted, refused) = host_accept(&[(7, wire)], &lobby, &engine);
+        assert!(accepted.is_empty());
+        assert_eq!(refused[0].reason, "only the host reports a player leaving");
+    }
+
+    #[test]
+    fn chat_carries_the_senders_own_seat_and_team_chat_stays_in_the_team() {
+        let lobby = seated(&[(7, 0), (8, 1), (9, 5)]);
+        let engine = Fake { owners: Vec::new() };
+        let line = ChatLine { seat: 0, channel: Channel::Allies, text: "go mid".to_owned() };
+        assert!(host_chat(8, &line.encode(), &lobby).is_err());
+        let heard = host_chat(7, &line.encode(), &lobby).unwrap();
+        assert_eq!(remote_listeners(&heard, &lobby, &engine), vec![7, 8]);
+        let shout = ChatLine { channel: Channel::All, ..line };
+        assert_eq!(remote_listeners(&shout, &lobby, &engine), vec![7, 8, 9]);
+    }
+
+    #[test]
     fn bot_orders_pass_only_for_bot_seats_and_owned_units() {
-        let mut lobby = Lobby::server();
-        lobby.act(7, Action::Claim(0)).unwrap();
+        let mut lobby = seated(&[(7, 0)]);
         lobby.act(7, Action::FillBots).unwrap();
         let mut engine = Fake { owners: vec![(5, 2), (1, 0)] };
         let mut bots = Bots::default();

@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
 use bevy::math::{DVec3, Vec3, Vec4};
+use bevy::platform::hash::FixedHasher;
 use bevy::prelude::Resource;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bytemuck::{Pod, Zeroable};
@@ -19,6 +20,8 @@ pub const ROW_TEXELS: usize = CORNER_COUNT * TEXELS_PER_CORNER;
 pub const NO_LAYER: f32 = -1.0;
 pub const MORPH_SECONDS: f32 = 0.5;
 const NEVER_MORPHED: f32 = -1.0e9;
+const MORPH_CLOCK_START: f32 = 1.0;
+pub const MORPH_STEP_MAX_SECONDS: f32 = 1.0 / 30.0;
 pub static LOD_MORPH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 pub const INSTANCE_BYTES: usize = 32;
 pub const EPOCHS: usize = 64;
@@ -145,7 +148,7 @@ pub struct InstanceTable {
     records: Vec<InstanceRecord>,
     keys: Vec<Option<NodeKey>>,
     hidden: Vec<bool>,
-    slot_of: HashMap<NodeKey, u32>,
+    slot_of: HashMap<NodeKey, u32, FixedHasher>,
     levels: Vec<Vec<u32>>,
     epoch_origins: [DVec3; EPOCHS],
     epoch_live: [u32; EPOCHS],
@@ -157,6 +160,7 @@ pub struct InstanceTable {
     generation: u64,
     morphs_end: f32,
     morph_clock: f32,
+    morphs_seen_at: f32,
 }
 
 impl Default for InstanceTable {
@@ -165,7 +169,7 @@ impl Default for InstanceTable {
             records: vec![InstanceRecord::default(); ATLAS_LAYERS],
             keys: vec![None; ATLAS_LAYERS],
             hidden: vec![false; ATLAS_LAYERS],
-            slot_of: HashMap::new(),
+            slot_of: HashMap::default(),
             levels: Vec::new(),
             epoch_origins: [DVec3::ZERO; EPOCHS],
             epoch_live: [0; EPOCHS],
@@ -175,8 +179,9 @@ impl Default for InstanceTable {
             order_changed: true,
             shifts_changed: true,
             generation: 0,
-            morphs_end: 0.0,
-            morph_clock: 0.0,
+            morphs_end: MORPH_CLOCK_START,
+            morph_clock: MORPH_CLOCK_START,
+            morphs_seen_at: 0.0,
         }
     }
 }
@@ -188,15 +193,17 @@ pub struct PlacedLevel {
     spheres: std::ops::Range<usize>,
 }
 
+#[derive(Default)]
 pub struct PlacedRecords {
     spheres: Vec<(Vec3, u32)>,
     levels: Vec<PlacedLevel>,
 }
 
 impl PlacedRecords {
-    pub fn new(records: &[InstanceRecord], order: &[(u8, Vec<u32>)], shifts: &EpochShifts) -> Self {
-        let mut spheres = Vec::with_capacity(order.iter().map(|(_, slots)| slots.len()).sum());
-        let mut levels = Vec::with_capacity(order.len());
+    pub fn place(&mut self, records: &[InstanceRecord], order: &[(u8, Vec<u32>)], shifts: &EpochShifts) {
+        let Self { spheres, levels } = self;
+        spheres.clear();
+        levels.clear();
         for (level, slots) in order {
             let start = spheres.len();
             spheres.extend(slots.iter().map(|&slot| (records[slot as usize].centre(shifts), slot)));
@@ -205,7 +212,6 @@ impl PlacedRecords {
         if !COARSE_LEVELS_FIRST.load(std::sync::atomic::Ordering::Relaxed) {
             levels.reverse();
         }
-        Self { spheres, levels }
     }
 
     pub fn select_visible(&self, planes: &[Vec4; 6], out: &mut Vec<u32>) -> u32 {
@@ -277,15 +283,17 @@ impl InstanceTable {
         true
     }
 
-    pub fn begin_morph(&mut self, key: NodeKey, now: f32) {
+    pub fn begin_morph(&mut self, key: NodeKey) {
         let Some(&slot) = self.slot_of.get(&key) else { return };
-        self.records[slot as usize].morph_start = now;
-        self.morphs_end = now + MORPH_SECONDS;
+        self.records[slot as usize].morph_start = self.morph_clock;
+        self.morphs_end = self.morph_clock + MORPH_SECONDS;
         self.mark(slot);
     }
 
     pub fn advance_morphs(&mut self, now: f32) {
-        self.morph_clock = now.min(self.morphs_end);
+        let step = (now - self.morphs_seen_at).clamp(0.0, MORPH_STEP_MAX_SECONDS);
+        self.morphs_seen_at = now;
+        self.morph_clock = (self.morph_clock + step).min(self.morphs_end);
     }
 
     pub fn morph_clock(&self) -> f32 {
@@ -516,7 +524,9 @@ mod tests {
 
     fn culled(table: &mut InstanceTable, planes: &[Vec4; 6]) -> (Vec<u32>, u32) {
         let mut out = Vec::new();
-        let levels = PlacedRecords::new(table.records(), &table.order(), &table.shifts()).select_visible(planes, &mut out);
+        let mut placed = PlacedRecords::default();
+        placed.place(table.records(), &table.order(), &table.shifts());
+        let levels = placed.select_visible(planes, &mut out);
         (out, levels)
     }
 
@@ -581,23 +591,27 @@ mod tests {
     }
 
     #[test]
-    fn the_morph_clock_runs_only_while_a_patch_morphs() {
+    fn the_morph_clock_runs_only_while_a_patch_morphs_and_a_slow_frame_moves_it_one_short_step() {
         let mut table = InstanceTable::default();
         let key = NodeKey { face: 3, level: 13, x: 1, y: 1 };
         table.insert(key, [1.0; 3], 5);
         table.shift(Vec3::X);
         table.advance_morphs(4.0);
-        assert_eq!(table.morph_clock(), 0.0, "nothing has morphed yet");
+        assert_eq!(table.morph_clock(), MORPH_CLOCK_START, "nothing has morphed yet");
         table.take_changes();
-        table.begin_morph(key, 10.0);
+        table.begin_morph(key);
         let changes = table.take_changes();
         assert_eq!(changes.records.len(), 1);
         let record = changes.records[0].1;
-        assert_eq!((record.morph_start, record.face(), record.level(), record.epoch()), (10.0, 3, 13, 0));
-        for (now, clock) in [(10.0, 10.0), (10.25, 10.25), (11.0, 10.0 + MORPH_SECONDS), (99.0, 10.0 + MORPH_SECONDS)] {
-            table.advance_morphs(now);
-            assert_eq!(table.morph_clock(), clock);
+        assert_eq!((record.morph_start, record.face(), record.level(), record.epoch()), (MORPH_CLOCK_START, 3, 13, 0));
+        table.advance_morphs(4.015625);
+        assert_eq!(table.morph_clock(), MORPH_CLOCK_START + 0.015625, "a 60 Hz frame advances by its own length");
+        table.advance_morphs(5.0);
+        assert_eq!(table.morph_clock(), MORPH_CLOCK_START + 0.015625 + MORPH_STEP_MAX_SECONDS, "a one second frame moves the ground no further than a 30 Hz frame");
+        for frame in 1..=30 {
+            table.advance_morphs(5.0 + frame as f32 / 30.0);
         }
+        assert_eq!(table.morph_clock(), MORPH_CLOCK_START + MORPH_SECONDS, "the clock stops when the last morph ends");
     }
 
     #[test]

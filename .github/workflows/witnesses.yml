@@ -43,6 +43,12 @@ jobs:
         env:
           RTS_OUT: ${{ runner.temp }}/game-witness
         run: bash scripts/game-wasm-build.sh
+      - name: Fetch and pack the models the game draws
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/rts-fetch-assets.sh
+          node scripts/pack-game-models.mjs
       - name: Relay peer-open witness (run 7)
         run: node scripts/relay-peer-open-witness.cjs
       - name: Live buy witness

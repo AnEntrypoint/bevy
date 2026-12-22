@@ -1,13 +1,50 @@
-use super::draft::{Mode, Session, DRAFT_SEED};
-use super::seam::{PlayerId, Seat, SeatKind, MAX_SEATS};
+use std::collections::{BTreeMap, BTreeSet};
+
+use jayzee_engine::combat::credit::rand_below;
 use jayzee_engine::draft_data::HEROES;
+
+use super::draft::{flow_seat, hero_title, place_in_team, put_seat, reaches, team_seats, Mode, Script, Session, Step, TEAM_SEATS};
+use super::seam::{PlayerId, Seat, SeatKind, MAX_SEATS};
+use crate::games::moba::action::ChatCommand;
+use crate::games::moba::draft_flow::{Audience, Event};
+use crate::games::moba::rules::Pack;
+use crate::games::moba::{chat, hero_sides, modes, seat_colours, ui_fill};
 
 pub const OFFERS: usize = 3;
 pub const CHAT_PHRASES: [&str; 4] = ["gg", "hi", "wait", "nice"];
-pub const FRAME_LEN: usize = 1 + MAX_SEATS * 5 + 3 + MAX_SEATS + MAX_SEATS * OFFERS + 1 + 3;
-const NO_TURN: u8 = u8::MAX;
+pub const RANDOM_PICK: u8 = u8::MAX;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+const TICKS: u32 = 16;
+const TO_EVERYONE: u8 = u8::MAX;
+const TEXT_TAG: u8 = 0;
+const SOUND_TAG: u8 = 1;
+const NOTICE_TICKS: u32 = 4 * TICKS;
+const MAX_NOTICES: usize = 64;
+const FIRST_SEED: i64 = 12_345;
+const SEED_STEP: i64 = 7_919;
+const DRAFT_SEED: u64 = 0x5EED_D12A_F700_0001;
+const ROLL_SEED: u64 = 0x5EED_2011_4E20_0001;
+
+const RANDOM_COST: u32 = 50;
+const RANDOM_ATTRIBUTE_COST: u32 = 100;
+const REPICK_COST: u32 = 150;
+const SWAP_NOTICE_SECONDS: u16 = 30;
+const SWAP_LIST_SECONDS: u16 = 45;
+const SWITCH_VOTE_TICKS: u32 = 60 * TICKS;
+const SWITCH_SECONDS: u16 = 20;
+const ROLL_GAP_TICKS: u32 = TICKS;
+
+const PICK: &str = "|c006699CC";
+const WARN: &str = "|c00ff0303";
+const NOTICE: &str = "|cffffcc00";
+const ASK: &str = "|cff99ccff";
+const ERROR_SOUND: &str = "ui_error";
+const FRAME_SHAPE: &str = "lobby frame has the wrong shape";
+const DRAFT_RUNNING: &str = "the draft is running";
+const PICKED_FOR_THE_PLAYER: [&str; 7] = ["ar", "sh", "cm", "cd", "rd", "sd", "rv"];
+const MELEE: &[u8; HEROES.len()] = b"0000011110010110110011000000011111011010000011000101011011010111110010010100110011111000101110000110000001010011";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Claim(PlayerId),
     Mode(u8),
@@ -16,6 +53,8 @@ pub enum Action {
     Start,
     Pick(u8),
     Chat(u8),
+    Toggle(u8),
+    Command(ChatCommand),
 }
 
 impl Action {
@@ -28,6 +67,13 @@ impl Action {
             Action::Start => vec![4],
             Action::Pick(h) => vec![5, h],
             Action::Chat(p) => vec![6, p],
+            Action::Toggle(b) => vec![7, b],
+            Action::Command(command) => {
+                let (code, n) = command.code();
+                let mut out = vec![8, code];
+                out.extend_from_slice(&n.to_le_bytes());
+                out
+            }
         }
     }
 
@@ -40,14 +86,175 @@ impl Action {
             [4] => Ok(Action::Start),
             [5, h] => Ok(Action::Pick(*h)),
             [6, p] => Ok(Action::Chat(*p)),
+            [7, b] => Ok(Action::Toggle(*b)),
+            [8, code, a, b, c, d] => ChatCommand::from_code(*code, i32::from_le_bytes([*a, *b, *c, *d])).map(Action::Command).ok_or("unknown chat command"),
             [] => Err("empty lobby action"),
             _ => Err("unknown lobby action"),
         }
     }
 }
 
+pub(super) struct Reader<'a> {
+    left: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    pub(super) fn new(left: &'a [u8]) -> Reader<'a> {
+        Reader { left }
+    }
+
+    fn take(&mut self, count: usize) -> Result<&'a [u8], &'static str> {
+        if self.left.len() < count {
+            return Err(FRAME_SHAPE);
+        }
+        let (head, rest) = self.left.split_at(count);
+        self.left = rest;
+        Ok(head)
+    }
+
+    pub(super) fn array<const N: usize>(&mut self) -> Result<[u8; N], &'static str> {
+        <[u8; N]>::try_from(self.take(N)?).map_err(|_| FRAME_SHAPE)
+    }
+
+    pub(super) fn u8(&mut self) -> Result<u8, &'static str> {
+        self.array::<1>().map(|[byte]| byte)
+    }
+
+    pub(super) fn u16(&mut self) -> Result<u16, &'static str> {
+        self.array().map(u16::from_le_bytes)
+    }
+
+    pub(super) fn u32(&mut self) -> Result<u32, &'static str> {
+        self.array().map(u32::from_le_bytes)
+    }
+
+    pub(super) fn seat(&mut self) -> Result<Seat, &'static str> {
+        let kind = match self.u8()? {
+            0 => SeatKind::Empty,
+            1 => SeatKind::Human,
+            2 => SeatKind::Bot,
+            _ => return Err("unknown seat kind"),
+        };
+        Ok(Seat { kind, peer: self.u32()? })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Said {
+    Text { text: String, seconds: u16 },
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Notice {
+    seq: u32,
+    born: u32,
+    to: Option<PlayerId>,
+    said: Said,
+}
+
+impl Notice {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.seq.to_le_bytes());
+        out.push(self.to.unwrap_or(TO_EVERYONE));
+        match &self.said {
+            Said::Text { text, seconds } => {
+                out.push(TEXT_TAG);
+                out.extend_from_slice(&seconds.to_le_bytes());
+                out.extend_from_slice(&(text.len() as u16).to_le_bytes());
+                out.extend_from_slice(text.as_bytes());
+            }
+            Said::Error => out.push(SOUND_TAG),
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Notice, &'static str> {
+        let seq = reader.u32()?;
+        let to = Some(reader.u8()?).filter(|&to| to != TO_EVERYONE);
+        let said = match reader.u8()? {
+            TEXT_TAG => {
+                let seconds = reader.u16()?;
+                let len = usize::from(reader.u16()?);
+                let text = std::str::from_utf8(reader.take(len)?).map_err(|_| "lobby text is not utf-8")?;
+                Said::Text { text: text.to_owned(), seconds }
+            }
+            SOUND_TAG => Said::Error,
+            _ => return Err("unknown lobby notice"),
+        };
+        Ok(Notice { seq, born: 0, to, said })
+    }
+
+    fn event(&self) -> Event {
+        let seat = self.to.map(flow_seat);
+        match &self.said {
+            Said::Text { text, seconds } => Event::Message { to: seat.map_or(Audience::Everyone, Audience::Seat), text: text.clone(), seconds: i64::from(*seconds) },
+            Said::Error => Event::Sound { name: ERROR_SOUND, seat: seat.unwrap_or(0) },
+        }
+    }
+}
+
+struct Switch {
+    from: PlayerId,
+    to: PlayerId,
+    accepted: BTreeSet<PlayerId>,
+    until: u32,
+}
+
 pub fn hero_index(name: &str) -> Option<u8> {
     HEROES.iter().position(|&hero| hero == name).map(|i| i as u8)
+}
+
+fn code_title(code: u8) -> String {
+    code.checked_sub(1).and_then(|index| HEROES.get(usize::from(index))).map_or_else(String::new, |kind| hero_title(kind))
+}
+
+fn tint(seat: PlayerId) -> String {
+    format!("|cff{:06x}", seat_colours::colour_of(seat))
+}
+
+fn coloured(seat: PlayerId) -> String {
+    format!("{}{}|r", tint(seat), seat_colours::name_of(seat))
+}
+
+fn place_of(seat: PlayerId) -> usize {
+    place_in_team(seat).map_or(0, |(_, place)| place)
+}
+
+fn member_at(team: u8, index: i32) -> Option<PlayerId> {
+    team_seats(team).get(usize::try_from(index).ok()?.checked_sub(1)?).copied()
+}
+
+fn rival_at(seat: PlayerId, index: i32) -> Option<PlayerId> {
+    member_at(1 - modes::side_of_player(seat)?, index)
+}
+
+fn pair_key(a: u8, b: u8) -> (u8, u8) {
+    (a.min(b), a.max(b))
+}
+
+fn draft_seed(calls: u32, clock: u32) -> u64 {
+    let mut z = DRAFT_SEED.wrapping_add(u64::from(calls) << 32 | u64::from(clock)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+fn permits(codes: &[&str], hero: usize, side: Option<u8>) -> bool {
+    let name = HEROES[hero];
+    if codes.iter().all(|&code| code == "ap") && hero_sides::side_of(name).is_some_and(|wanted| side != Some(wanted)) {
+        return false;
+    }
+    let group = ui_fill::hero_group(Pack::Moba, name, None);
+    let melee = MELEE[hero] == b'1';
+    let forbids = |code: &str, fits: bool| codes.contains(&code) && !fits;
+    !(forbids("aa", group == 2) || forbids("ai", group == 3) || forbids("as", group == 1) || forbids("ro", !melee) || forbids("mo", melee))
+}
+
+fn conflict_text(why: &str) -> &'static str {
+    match why {
+        "captains" => "captains mode does not go with another chosen mode",
+        _ => "the chosen modes do not go together",
+    }
 }
 
 #[derive(bevy::prelude::Resource)]
@@ -58,6 +265,9 @@ pub struct Lobby {
     pub started: bool,
     pub world_ready: bool,
     pub mode: u8,
+    pub codes: Vec<&'static str>,
+    pub calls: u32,
+    pub debts: [u32; MAX_SEATS],
     pub outbox: Vec<Action>,
     pub drafting: bool,
     pub draft_clock: i64,
@@ -70,6 +280,18 @@ pub struct Lobby {
     pub pending_claim: Option<PlayerId>,
     pub host_seen: bool,
     session: Option<Session>,
+    clock: u32,
+    pick_seed: i64,
+    roll_rng: u64,
+    first_claimer: Option<u32>,
+    own_peer: Option<u32>,
+    costs: BTreeMap<u32, u32>,
+    swaps: BTreeMap<u32, BTreeSet<(u8, u8)>>,
+    switch: Option<Switch>,
+    roll_ready: BTreeMap<PlayerId, u32>,
+    notices: Vec<Notice>,
+    notice_seq: u32,
+    pending: Vec<Event>,
 }
 
 impl Lobby {
@@ -89,6 +311,9 @@ impl Lobby {
             started: false,
             world_ready: false,
             mode: 0,
+            codes: Vec::new(),
+            calls: 0,
+            debts: [0; MAX_SEATS],
             outbox: Vec::new(),
             drafting: false,
             draft_clock: 0,
@@ -101,6 +326,18 @@ impl Lobby {
             pending_claim: None,
             host_seen: false,
             session: None,
+            clock: 0,
+            pick_seed: FIRST_SEED,
+            roll_rng: ROLL_SEED,
+            first_claimer: None,
+            own_peer: None,
+            costs: BTreeMap::new(),
+            swaps: BTreeMap::new(),
+            switch: None,
+            roll_ready: BTreeMap::new(),
+            notices: Vec::new(),
+            notice_seq: 0,
+            pending: Vec::new(),
         }
     }
 
@@ -127,6 +364,11 @@ impl Lobby {
         Ok(())
     }
 
+    pub fn typed(&mut self, from: u32, text: &str) -> Result<(), &'static str> {
+        let command = chat::parse(text).ok_or("unknown chat command")?;
+        self.act(from, Action::Command(command))
+    }
+
     pub fn resend_claim(&mut self) {
         if self.server || !self.host_seen {
             return;
@@ -149,123 +391,563 @@ impl Lobby {
     }
 
     fn apply(&mut self, from: u32, action: Action) -> Result<(), &'static str> {
-        match action {
-            Action::Claim(seat) => {
-                if let Some(held) = self.human_seat_of(from) {
-                    return if held == seat { Ok(()) } else { Err("this player already has a seat") };
-                }
-                let slot = self.seats.get_mut(usize::from(seat)).ok_or("no such seat")?;
-                if slot.kind != SeatKind::Empty {
-                    return Err("seat is taken");
-                }
-                *slot = Seat { kind: SeatKind::Human, peer: from };
-                Ok(())
-            }
-            Action::Mode(mode) => {
-                self.require_seated(from)?;
-                if self.drafting {
-                    return Err("the draft is running");
-                }
-                self.mode = mode;
-                Ok(())
-            }
-            Action::FillBots => {
-                self.require_seated(from)?;
-                for slot in self.seats.iter_mut().filter(|s| s.kind == SeatKind::Empty) {
-                    *slot = Seat { kind: SeatKind::Bot, peer: 0 };
-                }
-                Ok(())
-            }
-            Action::Remove(seat) => {
-                self.require_seated(from)?;
-                let slot = self.seats.get_mut(usize::from(seat)).ok_or("no such seat")?;
-                if slot.kind == SeatKind::Empty {
-                    return Err("seat is already empty");
-                }
-                *slot = Seat::EMPTY;
-                Ok(())
-            }
-            Action::Start => {
-                self.require_seated(from)?;
-                if !self.world_ready {
-                    return Err("the world is not ready");
-                }
-                if self.drafting {
-                    return Err("the draft is running");
-                }
-                if self.mode == 0 {
-                    self.started = true;
-                    Ok(())
-                } else {
-                    self.begin_draft()
-                }
-            }
-            Action::Chat(phrase) => {
-                self.require_seated(from)?;
-                let seat = self.human_seat_of(from).ok_or("claim a seat first")?;
+        let held = self.human_seat_of(from);
+        if let (Action::Claim(seat), Some(held)) = (action, held) {
+            return if held == seat { Ok(()) } else { Err("this player already has a seat") };
+        }
+        if self.started {
+            return Err("the match has started");
+        }
+        if !matches!(action, Action::Chat(_) | Action::Command(_)) {
+            self.calls = self.calls.wrapping_add(1);
+        }
+        match (action, held) {
+            (Action::Claim(seat), _) => self.claim(from, seat),
+            (_, None) => Err("claim a seat first"),
+            (Action::Mode(mode), Some(_)) => self.choose_draft(mode),
+            (Action::Toggle(button), Some(_)) => self.toggle(button),
+            (Action::FillBots, Some(_)) => self.fill_bots(),
+            (Action::Remove(seat), Some(_)) => self.remove(seat),
+            (Action::Start, Some(_)) => self.start(),
+            (Action::Pick(hero), Some(own)) => self.pick(own, hero),
+            (Action::Command(command), Some(own)) => self.command(from, own, command),
+            (Action::Chat(phrase), Some(own)) => {
                 if usize::from(phrase) >= CHAT_PHRASES.len() {
                     return Err("no such phrase");
                 }
                 self.chat_seq = self.chat_seq.wrapping_add(1);
-                self.chat_from = seat;
+                self.chat_from = own;
                 self.chat_phrase = phrase + 1;
-                Ok(())
-            }
-            Action::Pick(hero) => {
-                self.require_seated(from)?;
-                let seat = self.human_seat_of(from).ok_or("claim a seat first")?;
-                let name = *HEROES.get(usize::from(hero)).ok_or("no such hero")?;
-                let seats = self.seated_list();
-                let session = self.session.as_mut().ok_or("no draft is running")?;
-                session.press(seat, name, &seats)?;
-                self.refresh_draft();
                 Ok(())
             }
         }
     }
 
+    fn claim(&mut self, from: u32, seat: PlayerId) -> Result<(), &'static str> {
+        let slot = self.seats.get_mut(usize::from(seat)).ok_or("no such seat")?;
+        if slot.kind != SeatKind::Empty {
+            return Err("seat is taken");
+        }
+        if self.drafting {
+            return Err(DRAFT_RUNNING);
+        }
+        *slot = Seat { kind: SeatKind::Human, peer: from };
+        self.assigned[usize::from(seat)] = 0;
+        self.first_claimer.get_or_insert(from);
+        self.refresh_debts();
+        Ok(())
+    }
+
+    fn choose_draft(&mut self, mode: u8) -> Result<(), &'static str> {
+        let mode = Mode::from_code(mode);
+        let others = self.codes.iter().copied().filter(|&code| Mode::of_codes(&[code]) == Mode::Default);
+        let codes = match mode.game_mode() {
+            Some(draft) => others.filter(|&code| modes::compatible(&[code, draft]).is_none()).chain([draft]).collect(),
+            None => others.filter(|&code| code != "x").collect(),
+        };
+        self.set_modes(codes)
+    }
+
+    fn toggle(&mut self, button: u8) -> Result<(), &'static str> {
+        let code = *modes::BUTTONS.get(usize::from(button)).ok_or("no such mode")?;
+        let mut codes: Vec<&'static str> = self.codes.iter().copied().filter(|&held| held != code).collect();
+        if codes.len() == self.codes.len() {
+            codes.push(code);
+        }
+        self.set_modes(codes)
+    }
+
+    fn set_modes(&mut self, codes: Vec<&'static str>) -> Result<(), &'static str> {
+        if self.drafting {
+            return Err(DRAFT_RUNNING);
+        }
+        if let Some(why) = modes::compatible(&codes) {
+            return Err(conflict_text(why));
+        }
+        self.codes = codes;
+        self.mode = Mode::of_codes(&self.codes).code();
+        self.drop_draft();
+        for seat in 0..MAX_SEATS {
+            let allowed = self.assigned[seat].checked_sub(1).is_some_and(|hero| permits(&self.codes, usize::from(hero), modes::side_of_player(seat as PlayerId)));
+            if !allowed {
+                self.assigned[seat] = 0;
+            }
+        }
+        Ok(())
+    }
+
+    fn fill_bots(&mut self) -> Result<(), &'static str> {
+        if self.drafting {
+            return Err(DRAFT_RUNNING);
+        }
+        for seat in 0..MAX_SEATS as PlayerId {
+            let at = usize::from(seat);
+            if self.seats[at].kind == SeatKind::Empty {
+                let hero = self.free_heroes(seat, None).first().copied().unwrap_or(0);
+                self.seats[at] = Seat { kind: SeatKind::Bot, peer: 0 };
+                self.assigned[at] = hero + 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, seat: PlayerId) -> Result<(), &'static str> {
+        let slot = self.seats.get_mut(usize::from(seat)).ok_or("no such seat")?;
+        if slot.kind == SeatKind::Empty {
+            return Err("seat is already empty");
+        }
+        let gone = std::mem::replace(slot, Seat::EMPTY);
+        if gone.kind == SeatKind::Human && self.first_claimer == Some(gone.peer) {
+            self.first_claimer = self.seats.iter().find(|held| held.kind == SeatKind::Human).map(|held| held.peer);
+        }
+        self.assigned[usize::from(seat)] = 0;
+        self.refresh_debts();
+        if self.drafting {
+            if let Some(session) = self.session.as_mut() {
+                session.enter(seat, Step::Held(Seat::EMPTY))?;
+            }
+            self.refresh_draft();
+        }
+        Ok(())
+    }
+
+    fn start(&mut self) -> Result<(), &'static str> {
+        if !self.world_ready {
+            return Err("the world is not ready");
+        }
+        if self.drafting {
+            return Err(DRAFT_RUNNING);
+        }
+        if Mode::of_codes(&self.codes) != Mode::Default && self.session.is_none() {
+            return self.begin_draft();
+        }
+        self.settle_heroes();
+        self.drop_draft();
+        self.switch = None;
+        self.started = true;
+        Ok(())
+    }
+
+    fn pick(&mut self, seat: PlayerId, hero: u8) -> Result<(), &'static str> {
+        if self.drafting {
+            let session = self.session.as_mut().ok_or("no draft is running")?;
+            if let Err(why) = session.enter(seat, Step::Press(hero)) {
+                if self.local_seat != Some(seat) {
+                    self.notice(Some(seat), Said::Error);
+                }
+                return Err(why);
+            }
+            self.refresh_draft();
+            return Ok(());
+        }
+        let at = usize::from(seat);
+        let hero = if hero == RANDOM_PICK { self.random_free(seat).ok_or("no hero is free")? } else { hero };
+        if usize::from(hero) >= HEROES.len() {
+            return Err("no such hero");
+        }
+        if !permits(&self.codes, usize::from(hero), modes::side_of_player(seat)) {
+            return Err("the chosen modes do not allow this hero");
+        }
+        let taken = self.assigned.iter().enumerate().any(|(other, &code)| other != at && code == hero + 1);
+        if taken && !self.duplicates() {
+            return Err("another seat holds this hero");
+        }
+        self.assigned[at] = hero + 1;
+        Ok(())
+    }
+
     fn begin_draft(&mut self) -> Result<(), &'static str> {
-        let seats = self.seated_list();
-        let session = Session::start(Mode::from_code(self.mode), &seats, DRAFT_SEED).ok_or("no draft for this mode")?;
+        let session = Session::begin(&self.codes, &self.seats, draft_seed(self.calls, self.clock)).ok_or("no draft for this mode")?;
         self.session = Some(session);
         self.drafting = true;
-        self.draft_clock = 0;
         self.refresh_draft();
         Ok(())
     }
 
     fn refresh_draft(&mut self) {
-        let seats = self.seated_list();
         let Some(session) = self.session.as_ref() else { return };
-        self.assigned = [0; MAX_SEATS];
-        for (seat, hero) in session.assignments(&seats) {
-            if let Some(index) = hero_index(hero) {
-                self.assigned[usize::from(seat)] = index + 1;
-            }
-        }
-        self.offers = [[0; OFFERS]; MAX_SEATS];
-        for &seat in &seats {
-            for (slot, hero) in session.offers(seat).iter().take(OFFERS).enumerate() {
-                if let Some(index) = hero_index(hero) {
-                    self.offers[usize::from(seat)][slot] = index + 1;
-                }
-            }
-        }
-        self.turn = session.turn();
+        self.drafting = !session.finished();
+        self.assigned = session.assigned();
+        self.derive_turns();
     }
 
-    pub fn advance_draft(&mut self, clock: i64) {
-        if !self.drafting {
+    fn derive_turns(&mut self) {
+        self.turn = None;
+        self.offers = [[0; OFFERS]; MAX_SEATS];
+        self.draft_clock = 0;
+        let Some(session) = self.session.as_ref().filter(|_| self.drafting) else { return };
+        self.turn = session.turn();
+        self.draft_clock = i64::from(session.script().clock);
+        for (seat, slots) in self.offers.iter_mut().enumerate() {
+            for (slot, hero) in slots.iter_mut().zip(session.offers(seat as PlayerId)) {
+                *slot = hero + 1;
+            }
+        }
+    }
+
+    fn drop_draft(&mut self) {
+        if let Some(session) = self.session.take() {
+            self.pending.extend(session.close());
+        }
+        self.drafting = false;
+        self.derive_turns();
+    }
+
+    pub fn tick(&mut self) {
+        if !self.server || self.started {
             return;
         }
-        let seats = self.seated_list();
-        let Some(session) = self.session.as_mut() else { return };
-        session.step(clock, &seats);
-        let done = session.finished();
-        self.refresh_draft();
-        if done {
-            self.drafting = false;
-            self.started = true;
+        self.clock += 1;
+        let clock = self.clock;
+        self.notices.retain(|notice| clock - notice.born < NOTICE_TICKS);
+        if self.switch.as_ref().is_some_and(|switch| clock >= switch.until) {
+            self.switch = None;
+            self.tell_all(format!("{WARN}Switch time has expired without enough votes|r"), SWITCH_SECONDS);
+        }
+        if let Some(session) = self.session.as_mut() {
+            session.tick();
+        }
+        if self.drafting {
+            self.refresh_draft();
+        }
+    }
+
+    pub fn take_events(&mut self) -> Vec<Event> {
+        let mut events = std::mem::take(&mut self.pending);
+        if let Some(session) = self.session.as_mut() {
+            events.extend(session.take_events());
+        }
+        events.retain(|event| reaches(event, self.local_seat));
+        events
+    }
+
+    pub fn pickable(&self, seat: PlayerId) -> Vec<u8> {
+        match self.session.as_ref().filter(|_| self.drafting) {
+            Some(session) => session.offers(seat),
+            None => self.free_heroes(seat, None),
+        }
+    }
+
+    pub fn debt_list(&self) -> Vec<(PlayerId, i64)> {
+        self.debts.iter().enumerate().filter(|(_, gold)| **gold > 0).map(|(seat, &gold)| (seat as PlayerId, i64::from(gold))).collect()
+    }
+
+    fn on(&self, code: &str) -> bool {
+        self.codes.contains(&code)
+    }
+
+    fn duplicates(&self) -> bool {
+        self.on("du") || self.on("sh")
+    }
+
+    fn free_heroes(&self, seat: PlayerId, group: Option<u8>) -> Vec<u8> {
+        let side = modes::side_of_player(seat);
+        (0..HEROES.len())
+            .filter(|&hero| self.duplicates() || !self.assigned.contains(&(hero as u8 + 1)))
+            .filter(|&hero| group.is_none_or(|wanted| ui_fill::hero_group(Pack::Moba, HEROES[hero], None) == wanted))
+            .filter(|&hero| permits(&self.codes, hero, side))
+            .map(|hero| hero as u8)
+            .collect()
+    }
+
+    fn draw(&mut self, from: &[u8]) -> Option<u8> {
+        if from.is_empty() {
+            return None;
+        }
+        self.pick_seed = self.pick_seed.wrapping_mul(1_103_515_245).wrapping_add(12_345).rem_euclid(1 << 31);
+        from.get((self.pick_seed >> 16).rem_euclid(from.len() as i64) as usize).copied()
+    }
+
+    fn random_free(&mut self, seat: PlayerId) -> Option<u8> {
+        let free = self.free_heroes(seat, None);
+        self.draw(&free)
+    }
+
+    fn settle_heroes(&mut self) {
+        self.pick_seed = FIRST_SEED + i64::from(self.calls) * SEED_STEP;
+        let seated = self.seated_list();
+        let pool: Vec<u8> = (0..HEROES.len()).filter(|&hero| permits(&self.codes, hero, None)).map(|hero| hero as u8).collect();
+        if self.on("sh") {
+            let host_choice = seated
+                .iter()
+                .map(|&seat| usize::from(seat))
+                .rfind(|&at| self.seats[at].kind == SeatKind::Human && Some(self.seats[at].peer) == self.first_claimer && self.assigned[at] != 0)
+                .map(|at| self.assigned[at]);
+            if let Some(code) = host_choice.or_else(|| self.draw(&pool).map(|hero| hero + 1)) {
+                for &seat in &seated {
+                    self.assigned[usize::from(seat)] = code;
+                }
+            }
+        } else if self.on("ar") {
+            self.assigned = [0; MAX_SEATS];
+            for &seat in &seated {
+                let free: Vec<u8> = pool.iter().copied().filter(|&hero| !self.assigned.contains(&(hero + 1))).collect();
+                let hero = self.draw(if free.is_empty() { &pool } else { &free });
+                self.assigned[usize::from(seat)] = hero.map_or(0, |hero| hero + 1);
+            }
+        }
+        for seat in seated {
+            if self.assigned[usize::from(seat)] == 0 {
+                let hero = self.random_free(seat).or_else(|| self.draw(&pool));
+                self.assigned[usize::from(seat)] = hero.map_or(0, |hero| hero + 1);
+            }
+        }
+    }
+
+    fn refresh_debts(&mut self) {
+        for (debt, seat) in self.debts.iter_mut().zip(&self.seats) {
+            *debt = if seat.kind == SeatKind::Human { self.costs.get(&seat.peer).copied().unwrap_or(0) } else { 0 };
+        }
+    }
+
+    fn charge(&mut self, peer: u32, gold: u32) {
+        let owed = self.costs.entry(peer).or_insert(0);
+        *owed = owed.saturating_add(gold);
+        self.refresh_debts();
+    }
+
+    fn notice(&mut self, to: Option<PlayerId>, said: Said) {
+        self.notice_seq = self.notice_seq.wrapping_add(1);
+        let notice = Notice { seq: self.notice_seq, born: self.clock, to, said };
+        self.pending.push(notice.event());
+        self.notices.push(notice);
+        if self.notices.len() > MAX_NOTICES {
+            self.notices.remove(0);
+        }
+    }
+
+    fn tell(&mut self, seat: PlayerId, text: impl Into<String>, seconds: u16) {
+        self.notice(Some(seat), Said::Text { text: text.into(), seconds });
+    }
+
+    fn tell_all(&mut self, text: impl Into<String>, seconds: u16) {
+        self.notice(None, Said::Text { text: text.into(), seconds });
+    }
+
+    fn command(&mut self, from: u32, seat: PlayerId, command: ChatCommand) -> Result<(), &'static str> {
+        match command {
+            ChatCommand::Random(kind) => self.random_command(from, seat, kind),
+            ChatCommand::Repick => self.repick(from, seat),
+            ChatCommand::RollHero => self.roll_hero(seat),
+            ChatCommand::SwapList | ChatCommand::Swap(_) | ChatCommand::SwapAll | ChatCommand::SwapCancel => self.swap(from, seat, command),
+            ChatCommand::SwitchList | ChatCommand::Switch(_) | ChatCommand::SwitchAccept | ChatCommand::SwitchReject => self.switch_command(seat, command),
+            _ => return Err("this command works once the match has started"),
+        }
+        Ok(())
+    }
+
+    fn random_command(&mut self, from: u32, seat: PlayerId, kind: i32) {
+        let group = u8::try_from(kind).ok().filter(|group| (1..=3).contains(group));
+        let picked_for_them = PICKED_FOR_THE_PLAYER.iter().any(|code| self.on(code));
+        let refused = self.assigned[usize::from(seat)] != 0 || picked_for_them || self.costs.contains_key(&from);
+        let pool = if refused { Vec::new() } else { self.free_heroes(seat, group) };
+        let Some(hero) = self.draw(&pool) else {
+            return self.tell(seat, "You cannot be assigned a random hero.", 10);
+        };
+        self.tell(seat, "You will be given a random hero soon.", 10);
+        self.assigned[usize::from(seat)] = hero + 1;
+        self.charge(from, if group.is_none() { RANDOM_COST } else { RANDOM_ATTRIBUTE_COST });
+    }
+
+    fn repick(&mut self, from: u32, seat: PlayerId) {
+        if self.drafting {
+            return self.tell(seat, "Repicking has been disabled by the host", 10);
+        }
+        if self.assigned[usize::from(seat)] == 0 {
+            return;
+        }
+        if self.session.as_ref().is_some_and(Session::repick_closed) {
+            return self.tell(seat, "Too late to repick", 10);
+        }
+        self.assigned[usize::from(seat)] = 0;
+        self.charge(from, REPICK_COST);
+        self.tell(seat, "You can now pick a new hero", 60);
+    }
+
+    fn roll_hero(&mut self, seat: PlayerId) {
+        if self.roll_ready.get(&seat).is_some_and(|&ready| ready > self.clock) {
+            return self.tell(seat, "Do not spam.", 10);
+        }
+        self.roll_ready.insert(seat, self.clock + ROLL_GAP_TICKS);
+        let hero = HEROES[rand_below(&mut self.roll_rng, HEROES.len() as u32) as usize];
+        self.tell(seat, format!("You randomly rolled {}", hero_title(hero)), 10);
+    }
+
+    fn hero_of(&self, seat: PlayerId) -> u8 {
+        self.assigned.get(usize::from(seat)).copied().unwrap_or(0)
+    }
+
+    fn swap_partners(&self, seat: PlayerId) -> Vec<PlayerId> {
+        let team = modes::side_of_player(seat).map_or_else(Vec::new, team_seats);
+        team.into_iter().filter(|&ally| ally != seat && self.seats[usize::from(ally)].kind != SeatKind::Empty && self.hero_of(ally) != 0).collect()
+    }
+
+    fn has_requested(&self, seat: PlayerId, pair: (u8, u8)) -> bool {
+        let held = self.seats[usize::from(seat)];
+        held.kind == SeatKind::Human && self.swaps.get(&held.peer).is_some_and(|pairs| pairs.contains(&pair))
+    }
+
+    fn swap(&mut self, from: u32, seat: PlayerId, command: ChatCommand) {
+        if self.drafting {
+            return self.tell(seat, "-swaphero has been disabled.", 10);
+        }
+        if self.hero_of(seat) == 0 {
+            return self.tell(seat, "You must have a living hero in order to swap with someone.", 10);
+        }
+        let partners = self.swap_partners(seat);
+        if partners.is_empty() {
+            return self.tell(seat, "No hero available to swap with.", 10);
+        }
+        match command {
+            ChatCommand::SwapCancel => {
+                self.swaps.remove(&from);
+            }
+            ChatCommand::SwapAll => {
+                for ally in partners {
+                    if self.request_swap(from, seat, ally, false) {
+                        return;
+                    }
+                }
+            }
+            ChatCommand::Swap(index) => {
+                let ally = modes::side_of_player(seat).and_then(|team| member_at(team, index));
+                match ally.filter(|ally| partners.contains(ally)) {
+                    Some(ally) => {
+                        self.request_swap(from, seat, ally, true);
+                    }
+                    None => self.tell(seat, format!("{NOTICE}Invalid swap selection|r"), 2),
+                }
+            }
+            _ => self.list_swaps(seat, &partners),
+        }
+    }
+
+    fn list_swaps(&mut self, seat: PlayerId, partners: &[PlayerId]) {
+        let own = self.hero_of(seat);
+        let mut lines = vec![format!("{ASK}Swap Hero Options:|r"), " ".to_owned()];
+        for &ally in partners {
+            let hero = self.hero_of(ally);
+            let tail = if self.has_requested(ally, pair_key(own, hero)) { format!(" {WARN}(Requested Swap With You)|r") } else { " ".to_owned() };
+            lines.push(format!("{}{}|r - {ASK}{}|r{tail}", tint(ally), place_of(ally), code_title(hero)));
+        }
+        lines.push(" ".to_owned());
+        lines.push(format!("{ASK}Type|r {WARN}-swap #|r {ASK}to make a choice or -swapcancel to cancel swap requests|r"));
+        lines.push(" ".to_owned());
+        for line in lines {
+            self.tell(seat, line, SWAP_LIST_SECONDS);
+        }
+    }
+
+    fn request_swap(&mut self, from: u32, seat: PlayerId, ally: PlayerId, announce: bool) -> bool {
+        let (own, other) = (self.hero_of(seat), self.hero_of(ally));
+        let pair = pair_key(own, other);
+        self.swaps.entry(from).or_default().insert(pair);
+        if self.has_requested(ally, pair) {
+            self.assigned.swap(usize::from(seat), usize::from(ally));
+            self.swaps.remove(&from);
+            self.swaps.remove(&self.seats[usize::from(ally)].peer);
+            return true;
+        }
+        let ask = format!(
+            "{}{}{}|r {ASK}wants to swap with you. Type|r {WARN}-swap {}|r {ASK}to accept|r",
+            "\t".repeat(12),
+            tint(seat),
+            code_title(own),
+            place_of(seat)
+        );
+        for line in [" ".to_owned(), ask, " ".to_owned()] {
+            self.tell(ally, line, SWAP_NOTICE_SECONDS);
+        }
+        if announce {
+            let asked = format!("{ASK}You have requested to swap with |r{}{}|r", tint(ally), code_title(other));
+            for line in [" ".to_owned(), asked, " ".to_owned()] {
+                self.tell(seat, line, SWAP_NOTICE_SECONDS);
+            }
+        }
+        false
+    }
+
+    fn human_seats(&self) -> Vec<PlayerId> {
+        (0..MAX_SEATS as PlayerId).filter(|&seat| self.seats[usize::from(seat)].kind == SeatKind::Human).collect()
+    }
+
+    fn switch_command(&mut self, seat: PlayerId, command: ChatCommand) {
+        if !self.on("so") {
+            return self.tell(seat, "-switch has been disabled for this game.", 10);
+        }
+        let running = self.switch.is_some();
+        match command {
+            ChatCommand::SwitchAccept if running => self.accept_switch(seat),
+            ChatCommand::SwitchReject if running => {
+                self.switch = None;
+                self.tell_all(format!("{} {WARN}has rejected the switch offer.", coloured(seat)), SWITCH_SECONDS);
+            }
+            ChatCommand::SwitchList if !running => self.list_switches(seat),
+            ChatCommand::Switch(index) if !running => {
+                if let Some(rival) = rival_at(seat, index) {
+                    self.request_switch(seat, rival);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn list_switches(&mut self, seat: PlayerId) {
+        for index in 1..=TEAM_SEATS as i32 {
+            let Some(rival) = rival_at(seat, index) else { continue };
+            let hero = self.hero_of(rival);
+            let held = if hero == 0 { String::new() } else { format!(" ({})", code_title(hero)) };
+            self.tell(seat, format!("Type{PICK} -switch {index}|r to switch with {}{held}|r ", coloured(rival)), 15);
+        }
+    }
+
+    fn request_switch(&mut self, seat: PlayerId, rival: PlayerId) {
+        self.switch = Some(Switch { from: seat, to: rival, accepted: BTreeSet::from([seat]), until: self.clock + SWITCH_VOTE_TICKS });
+        let (own, other) = (coloured(seat), coloured(rival));
+        let ask = format!("{PICK}Type|r {WARN}-switch accept|r {PICK}or|r {WARN}-ok|r {PICK}to allow|r {own} {PICK}to switch with|r {other}");
+        let veto = format!("{PICK}If you want veto this, type |r{WARN}-no|r");
+        for voter in self.human_seats() {
+            if voter != seat {
+                self.tell(voter, ask.clone(), SWITCH_SECONDS);
+                self.tell(voter, veto.clone(), SWITCH_SECONDS);
+            }
+        }
+        self.tell(seat, format!("{PICK}You have requested to switch places with|r {other}"), SWITCH_SECONDS);
+    }
+
+    fn accept_switch(&mut self, seat: PlayerId) {
+        let humans = self.human_seats();
+        let Some(switch) = self.switch.as_mut() else { return };
+        if !switch.accepted.insert(seat) {
+            return;
+        }
+        let total = humans.len();
+        let accepted = humans.iter().filter(|voter| switch.accepted.contains(voter)).count();
+        let (from, to) = (switch.from, switch.to);
+        self.tell_all(format!("{}{PICK} has accepted the switch offer|r ({accepted}/{total})", coloured(seat)), SWITCH_SECONDS);
+        if total - accepted < 2 && accepted >= total / 2 && (total != 2 || accepted > 1) {
+            self.switch = None;
+            self.exchange_seats(from, to);
+            self.tell_all(" ", SWITCH_SECONDS);
+            self.tell_all(format!("{PICK}The switch process between|r {} {PICK}and|r {} {PICK}has been completed successfully|r", coloured(from), coloured(to)), SWITCH_SECONDS);
+            self.tell_all(" ", SWITCH_SECONDS);
+        }
+    }
+
+    fn exchange_seats(&mut self, a: PlayerId, b: PlayerId) {
+        self.seats.swap(usize::from(a), usize::from(b));
+        self.assigned.swap(usize::from(a), usize::from(b));
+        self.local_seat = self.local_seat.map(|seat| match seat {
+            seat if seat == a => b,
+            seat if seat == b => a,
+            seat => seat,
+        });
+        self.refresh_debts();
+        if self.drafting {
+            if let Some(session) = self.session.as_mut() {
+                let _ = session.enter(a, Step::Exchange(b));
+            }
+            self.refresh_draft();
         }
     }
 
@@ -282,70 +964,166 @@ impl Lobby {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(FRAME_LEN);
-        out.push(MAX_SEATS as u8);
-        for s in &self.seats {
-            out.push(match s.kind { SeatKind::Empty => 0, SeatKind::Human => 1, SeatKind::Bot => 2 });
-            out.extend_from_slice(&s.peer.to_le_bytes());
+        let mut out = vec![MAX_SEATS as u8];
+        for &seat in &self.seats {
+            put_seat(&mut out, seat);
         }
-        out.push(self.mode);
-        out.push(u8::from(self.started));
-        out.push(u8::from(self.drafting));
+        out.extend_from_slice(&[u8::from(self.started), u8::from(self.drafting)]);
         out.extend_from_slice(&self.assigned);
-        for seat in &self.offers {
-            out.extend_from_slice(seat);
+        out.extend_from_slice(&[self.chat_from, self.chat_phrase, self.chat_seq]);
+        out.push(self.codes.len() as u8);
+        out.extend(self.codes.iter().filter_map(|&code| modes::BUTTONS.iter().position(|&button| button == code)).map(|button| button as u8));
+        out.extend_from_slice(&self.calls.to_le_bytes());
+        for debt in &self.debts {
+            out.extend_from_slice(&debt.to_le_bytes());
         }
-        out.push(self.turn.unwrap_or(NO_TURN));
-        out.push(self.chat_from);
-        out.push(self.chat_phrase);
-        out.push(self.chat_seq);
+        out.extend_from_slice(&self.notice_seq.to_le_bytes());
+        out.push(self.notices.len() as u8);
+        for notice in &self.notices {
+            notice.encode(&mut out);
+        }
+        out.push(u8::from(self.session.is_some()));
+        if let Some(session) = &self.session {
+            session.script().encode(&mut out);
+        }
         out
     }
 
     pub fn adopt(&mut self, body: &[u8]) -> Result<(), &'static str> {
-        if body.len() != FRAME_LEN || usize::from(body[0]) != MAX_SEATS {
-            return Err("lobby frame has the wrong shape");
+        let mut reader = Reader::new(body);
+        if usize::from(reader.u8()?) != MAX_SEATS {
+            return Err(FRAME_SHAPE);
         }
-        for (i, slot) in self.seats.iter_mut().enumerate() {
-            let at = 1 + i * 5;
-            let kind = match body[at] { 0 => SeatKind::Empty, 1 => SeatKind::Human, 2 => SeatKind::Bot, _ => return Err("unknown seat kind") };
-            let peer = u32::from_le_bytes([body[at + 1], body[at + 2], body[at + 3], body[at + 4]]);
-            *slot = Seat { kind, peer };
+        let mut seats = [Seat::EMPTY; MAX_SEATS];
+        for slot in &mut seats {
+            *slot = reader.seat()?;
         }
+        let (started, drafting) = (reader.u8()? != 0, reader.u8()? != 0);
+        let assigned: [u8; MAX_SEATS] = reader.array()?;
+        let [chat_from, chat_phrase, chat_seq] = reader.array()?;
+        let mut codes = Vec::new();
+        for _ in 0..reader.u8()? {
+            codes.push(*modes::BUTTONS.get(usize::from(reader.u8()?)).ok_or("unknown game mode")?);
+        }
+        let calls = reader.u32()?;
+        let mut debts = [0; MAX_SEATS];
+        for debt in &mut debts {
+            *debt = reader.u32()?;
+        }
+        let notice_seq = reader.u32()?;
+        let mut notices = Vec::new();
+        for _ in 0..reader.u8()? {
+            notices.push(Notice::decode(&mut reader)?);
+        }
+        let script = if reader.u8()? != 0 { Some(Script::decode(&mut reader, &codes)?) } else { None };
+        if !reader.left.is_empty() {
+            return Err(FRAME_SHAPE);
+        }
+
+        self.seats = seats;
+        self.started = started;
+        self.drafting = drafting;
+        self.assigned = assigned;
+        (self.chat_from, self.chat_phrase, self.chat_seq) = (chat_from, chat_phrase, chat_seq);
+        self.mode = Mode::of_codes(&codes).code();
+        self.codes = codes;
+        self.calls = calls;
+        self.debts = debts;
+        self.hear(notices, notice_seq);
         self.host_seen = true;
-        if let Some(seat) = self.pending_claim {
-            if self.seats[usize::from(seat)].kind == SeatKind::Human {
-                self.pending_claim = None;
-            } else {
-                self.outbox.push(Action::Claim(seat));
-            }
-        }
-        let mut at = 1 + MAX_SEATS * 5;
-        self.mode = body[at];
-        self.started = body[at + 1] != 0;
-        self.drafting = body[at + 2] != 0;
-        at += 3;
-        self.assigned.copy_from_slice(&body[at..at + MAX_SEATS]);
-        at += MAX_SEATS;
-        for seat in self.offers.iter_mut() {
-            seat.copy_from_slice(&body[at..at + OFFERS]);
-            at += OFFERS;
-        }
-        self.turn = match body[at] { NO_TURN => None, seat => Some(seat) };
-        self.chat_from = body[at + 1];
-        self.chat_phrase = body[at + 2];
-        self.chat_seq = body[at + 3];
-        Ok(())
+        self.settle_claim();
+        self.follow_draft(script)
     }
 
-    fn require_seated(&self, from: u32) -> Result<(), &'static str> {
-        if self.human_seat_of(from).is_some() { Ok(()) } else { Err("claim a seat first") }
+    fn hear(&mut self, notices: Vec<Notice>, latest: u32) {
+        if self.host_seen {
+            let heard = self.notice_seq;
+            self.pending.extend(notices.iter().filter(|notice| notice.seq > heard).map(Notice::event));
+        }
+        self.notice_seq = latest;
+    }
+
+    fn settle_claim(&mut self) {
+        if let Some(seat) = self.pending_claim {
+            match self.seats.get(usize::from(seat)) {
+                Some(held) if held.kind == SeatKind::Human => {
+                    self.pending_claim = None;
+                    self.own_peer = Some(held.peer);
+                }
+                _ => self.outbox.push(Action::Claim(seat)),
+            }
+        }
+        if let Some(seat) = self.own_peer.and_then(|peer| self.human_seat_of(peer)) {
+            self.local_seat = Some(seat);
+        }
+    }
+
+    fn follow_draft(&mut self, script: Option<Script>) -> Result<(), &'static str> {
+        let Some(script) = script else {
+            if let Some(session) = self.session.take() {
+                self.pending.extend(session.close());
+            }
+            self.derive_turns();
+            return Ok(());
+        };
+        let session = Session::follow(self.session.take(), &script)?;
+        let same = session.finished() != self.drafting && (!self.drafting || session.assigned() == self.assigned);
+        self.session = Some(session);
+        self.derive_turns();
+        if same { Ok(()) } else { Err("the draft replay differs from the host") }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::games::moba::units::fixture;
+    use jayzee_engine::bots::BotWorld;
+
+    const HOST: u32 = 42;
+    const FRIEND: u32 = 7;
+    const RIVAL: u32 = 9;
+    const LONGEST_DRAFT_TICKS: usize = 40 * 60 * 16;
+
+    fn server_with_seat(peer: u32, seat: PlayerId) -> Lobby {
+        let mut server = Lobby::server();
+        server.act(peer, Action::Claim(seat)).unwrap();
+        server
+    }
+
+    fn ready_host(seats: &[(u32, PlayerId)]) -> Lobby {
+        let mut host = Lobby::server();
+        for &(peer, seat) in seats {
+            host.act(peer, Action::Claim(seat)).unwrap();
+        }
+        host.mark_world_ready();
+        host
+    }
+
+    fn joined(host: &Lobby) -> Lobby {
+        let mut client = Lobby::joiner();
+        client.adopt(&host.encode()).unwrap();
+        client
+    }
+
+    fn button(code: &str) -> Action {
+        Action::Toggle(modes::BUTTONS.iter().position(|&held| held == code).expect("a mode button") as u8)
+    }
+
+    fn texts(lobby: &mut Lobby) -> Vec<String> {
+        lobby
+            .take_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Message { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn named(kind: &str) -> u8 {
+        hero_index(kind).expect("a hero of the list")
+    }
 
     #[test]
     fn a_joiner_claim_waits_for_the_host_and_clears_only_on_the_ack() {
@@ -356,7 +1134,7 @@ mod tests {
         assert_eq!(joiner.take_outbox(), vec![Action::Claim(1)], "the first host state sends the claim");
         joiner.resend_claim();
         assert_eq!(joiner.take_outbox(), vec![Action::Claim(1)], "an unacked claim is sent again");
-        joiner.adopt(&server_with_seat(7, 1).encode()).unwrap();
+        joiner.adopt(&server_with_seat(FRIEND, 1).encode()).unwrap();
         assert_eq!(joiner.pending_claim, None, "the host showing the seat human is the ack");
         joiner.resend_claim();
         assert!(joiner.take_outbox().is_empty(), "an acked claim is not sent again");
@@ -364,65 +1142,58 @@ mod tests {
 
     #[test]
     fn a_repeated_claim_for_the_same_seat_from_the_same_peer_is_accepted() {
-        let mut server = server_with_seat(7, 1);
-        assert!(server.act(7, Action::Claim(1)).is_ok());
+        let mut server = server_with_seat(FRIEND, 1);
+        assert!(server.act(FRIEND, Action::Claim(1)).is_ok());
         assert_eq!(server.seats[1].kind, SeatKind::Human);
-        assert!(server.act(7, Action::Claim(2)).is_err(), "a second seat for the same player is refused");
-    }
-
-    fn server_with_seat(peer: u32, seat: PlayerId) -> Lobby {
-        let mut server = Lobby::server();
-        server.act(peer, Action::Claim(seat)).unwrap();
-        server
+        assert!(server.act(FRIEND, Action::Claim(2)).is_err(), "a second seat for the same player is refused");
     }
 
     #[test]
     fn a_joiner_relays_its_actions_and_does_not_apply_them() {
-        let mut joiner = Lobby::joiner();
-        joiner.adopt(&Lobby::server().encode()).unwrap();
-        joiner.act(9, Action::Claim(2)).unwrap();
-        joiner.act(9, Action::Start).unwrap();
+        let mut joiner = joined(&Lobby::server());
+        joiner.act(RIVAL, Action::Claim(2)).unwrap();
+        joiner.act(RIVAL, Action::Start).unwrap();
+        joiner.typed(RIVAL, "-swap 2").unwrap();
+        assert!(joiner.typed(RIVAL, "-nonsense").is_err());
         assert!(!joiner.started);
         assert_eq!(joiner.seats[2].kind, SeatKind::Empty);
-        let relayed = joiner.take_outbox();
-        assert_eq!(relayed, vec![Action::Claim(2), Action::Start]);
-        assert!(joiner.receive(9, &[4]).is_err(), "only the server page applies actions");
+        assert_eq!(joiner.take_outbox(), vec![Action::Claim(2), Action::Start, Action::Command(ChatCommand::Swap(2))]);
+        assert!(joiner.receive(RIVAL, &[4]).is_err(), "only the server page applies actions");
     }
 
     #[test]
     fn the_server_applies_a_relayed_claim_from_the_sender_identity() {
         let mut server = Lobby::server();
-        let mut joiner = Lobby::joiner();
-        joiner.adopt(&Lobby::server().encode()).unwrap();
-        joiner.act(9, Action::Claim(2)).unwrap();
+        let mut joiner = joined(&server);
+        joiner.act(RIVAL, Action::Claim(2)).unwrap();
         for action in joiner.take_outbox() {
-            server.receive(9, &action.encode()).unwrap();
+            server.receive(RIVAL, &action.encode()).unwrap();
         }
-        assert_eq!(server.human_seat_of(9), Some(2));
-        assert!(server.is_server());
-        assert!(!joiner.is_server());
+        assert_eq!(server.human_seat_of(RIVAL), Some(2));
+        assert!(server.is_server() && !joiner.is_server());
     }
 
     #[test]
     fn any_seated_joiner_can_fill_set_mode_remove_and_start_once_the_world_is_ready() {
-        let mut server = server_with_seat(9, 2);
-        server.act(9, Action::FillBots).unwrap();
-        server.act(9, Action::Mode(0)).unwrap();
+        let mut server = server_with_seat(RIVAL, 2);
+        server.act(RIVAL, Action::FillBots).unwrap();
+        server.act(RIVAL, Action::Mode(0)).unwrap();
         assert_eq!(server.mode, 0);
-        server.act(9, Action::Remove(4)).unwrap();
+        server.act(RIVAL, Action::Remove(4)).unwrap();
         assert_eq!(server.seats[4].kind, SeatKind::Empty);
-        assert!(server.act(9, Action::Start).is_err(), "the world is not ready");
+        assert!(server.act(RIVAL, Action::Start).is_err(), "the world is not ready");
         server.mark_world_ready();
-        server.act(9, Action::Start).unwrap();
+        server.act(RIVAL, Action::Start).unwrap();
         assert!(server.started);
+        assert!(server.act(RIVAL, Action::FillBots).is_err(), "a started match changes no seat");
     }
 
     #[test]
     fn an_unseated_joiner_is_refused_and_one_seat_per_joiner() {
-        let mut server = server_with_seat(9, 0);
+        let mut server = server_with_seat(RIVAL, 0);
         assert!(server.act(4, Action::FillBots).is_err());
         assert!(server.act(4, Action::Mode(1)).is_err());
-        assert!(server.act(9, Action::Claim(1)).is_err(), "a second seat for one joiner is refused");
+        assert!(server.act(RIVAL, Action::Claim(1)).is_err(), "a second seat for one joiner is refused");
         assert!(server.act(4, Action::Claim(0)).is_err(), "a taken seat is refused");
         let refusal = server.act(4, Action::FillBots).unwrap_err();
         assert!(!refusal.contains("host"));
@@ -430,78 +1201,357 @@ mod tests {
 
     #[test]
     fn actions_encode_and_decode_and_unknown_bytes_are_refused() {
-        for action in [Action::Claim(3), Action::Mode(2), Action::FillBots, Action::Remove(5), Action::Start, Action::Pick(7), Action::Chat(1)] {
+        let commands = [ChatCommand::Random(2), ChatCommand::Repick, ChatCommand::Swap(-3), ChatCommand::SwitchAccept].map(Action::Command);
+        let plain = [Action::Claim(3), Action::Mode(2), Action::FillBots, Action::Remove(5), Action::Start, Action::Pick(7), Action::Chat(1), Action::Toggle(9)];
+        for action in plain.into_iter().chain(commands) {
             assert_eq!(Action::decode(&action.encode()), Ok(action));
         }
-        assert!(Action::decode(&[9]).is_err());
+        assert!(Action::decode(&[99]).is_err());
+        assert!(Action::decode(&[8, u8::MAX, 0, 0, 0, 0]).is_err());
         assert!(Action::decode(&[]).is_err());
     }
 
     #[test]
-    fn the_lobby_frame_round_trips_with_the_draft_state() {
-        let mut host = server_with_seat(42, 3);
-        host.act(42, Action::FillBots).unwrap();
+    fn a_frame_cut_short_or_padded_is_refused_and_changes_nothing() {
+        let mut host = ready_host(&[(HOST, 0)]);
+        host.act(HOST, Action::Mode(3)).unwrap();
+        host.act(HOST, Action::Start).unwrap();
+        let whole = host.encode();
         let mut client = Lobby::joiner();
-        client.adopt(&host.encode()).unwrap();
-        assert_eq!(client.seats, host.seats);
-        host.act(42, Action::Mode(2)).unwrap();
-        host.mark_world_ready();
-        host.act(42, Action::Start).unwrap();
-        assert!(host.drafting && !host.started, "a single draft runs before the match");
-        client.adopt(&host.encode()).unwrap();
-        assert_eq!(client.mode, 2);
+        for len in 0..whole.len() {
+            assert!(client.adopt(&whole[..len]).is_err(), "{len} bytes");
+        }
+        let mut padded = whole.clone();
+        padded.push(0);
+        assert!(client.adopt(&padded).is_err());
+        assert!(!client.host_seen && client.seats == Lobby::joiner().seats);
+        client.adopt(&whole).unwrap();
         assert!(client.drafting);
-        assert!(!client.started);
-        assert_eq!(client.turn, host.turn);
-        assert_eq!(client.offers, host.offers);
     }
 
     #[test]
     fn a_chat_phrase_reaches_every_page_in_the_lobby_frame() {
-        let mut host = server_with_seat(42, 2);
-        host.act(42, Action::Chat(1)).unwrap();
-        let mut client = Lobby::joiner();
-        client.adopt(&host.encode()).unwrap();
+        let mut host = server_with_seat(HOST, 2);
+        host.act(HOST, Action::Chat(1)).unwrap();
+        let client = joined(&host);
         assert_eq!(CHAT_PHRASES[usize::from(client.chat_phrase - 1)], "hi");
-        assert_eq!(client.chat_from, 2);
-        assert_eq!(client.chat_seq, 1);
-        assert!(host.act(42, Action::Chat(9)).is_err(), "an unknown phrase is refused");
-        assert!(host.act(7, Action::Chat(0)).is_err(), "an unseated page cannot speak");
+        assert_eq!((client.chat_from, client.chat_seq), (2, 1));
+        assert!(host.act(HOST, Action::Chat(9)).is_err(), "an unknown phrase is refused");
+        assert!(host.act(FRIEND, Action::Chat(0)).is_err(), "an unseated page cannot speak");
     }
 
     #[test]
-    fn a_single_draft_settles_on_its_window_and_each_seat_gets_a_hero() {
-        let mut host = server_with_seat(42, 0);
-        host.act(42, Action::FillBots).unwrap();
-        host.act(42, Action::Mode(2)).unwrap();
-        host.mark_world_ready();
-        host.act(42, Action::Start).unwrap();
-        let first_offer = host.offers[0][0];
-        assert_ne!(first_offer, 0, "seat 0 is offered heroes");
-        host.act(42, Action::Pick(first_offer - 1)).unwrap();
-        host.advance_draft(crate::games::moba::draft_single::SD_WINDOW_TICKS);
-        assert!(host.started && !host.drafting);
-        let assigned: Vec<u8> = host.assigned.iter().copied().filter(|&a| a != 0).collect();
-        assert_eq!(assigned.len(), host.seated_list().len());
-        let mut client = Lobby::joiner();
+    fn every_peer_reaches_the_hosts_draft_and_the_match_waits_for_a_second_start() {
+        for mode in 1..=5 {
+            let mut host = ready_host(&[(HOST, 0), (RIVAL, 1)]);
+            host.act(HOST, Action::FillBots).unwrap();
+            host.act(HOST, Action::Mode(mode)).unwrap();
+            host.act(HOST, Action::Start).unwrap();
+            assert!(host.drafting && !host.started);
+            assert!(host.act(HOST, Action::Mode(0)).is_err(), "modes are fixed while the draft runs");
+            let mut client = joined(&host);
+            for tick in 0..LONGEST_DRAFT_TICKS {
+                if !host.drafting {
+                    break;
+                }
+                host.tick();
+                for (peer, seat) in [(HOST, 0), (RIVAL, 1)] {
+                    if tick % 9 == 0 {
+                        if let Some(&hero) = host.pickable(seat).first() {
+                            let _ = host.act(peer, Action::Pick(hero));
+                        }
+                    }
+                }
+                if tick % 10 == 0 {
+                    client.adopt(&host.encode()).unwrap();
+                    assert_eq!((client.turn, client.offers, client.assigned), (host.turn, host.offers, host.assigned), "mode {mode} at tick {tick}");
+                    assert_eq!(client.pickable(1), host.pickable(1));
+                }
+            }
+            assert!(!host.drafting && !host.started, "mode {mode} settles and leaves the lobby open");
+            host.act(HOST, Action::Start).unwrap();
+            client.adopt(&host.encode()).unwrap();
+            assert!(client.started && !client.drafting);
+            assert_eq!(client.assigned, host.assigned);
+            let mut heroes = client.assigned.to_vec();
+            heroes.sort_unstable();
+            heroes.dedup();
+            assert!(heroes.len() == MAX_SEATS && heroes[0] != 0, "mode {mode} gives ten heroes");
+        }
+    }
+
+    #[test]
+    fn a_refused_draft_pick_sounds_only_on_the_page_that_pressed() {
+        let mut host = ready_host(&[(HOST, 0), (RIVAL, 5)]);
+        host.local_seat = Some(0);
+        host.act(HOST, Action::Mode(3)).unwrap();
+        host.act(HOST, Action::Start).unwrap();
+        let mut client = joined(&host);
+        client.local_seat = Some(5);
+        client.take_events();
+        host.take_events();
+        assert_eq!(host.act(RIVAL, Action::Pick(0)), Err("draft-wait"));
         client.adopt(&host.encode()).unwrap();
-        assert_eq!(client.assigned, host.assigned);
-        assert!(client.started);
+        assert_eq!(client.take_events(), vec![Event::Sound { name: ERROR_SOUND, seat: flow_seat(5) }]);
+        assert!(host.take_events().is_empty());
     }
 
     #[test]
-    fn a_pick_from_a_seat_that_is_not_on_turn_is_refused_in_the_captains_draft() {
-        let mut host = server_with_seat(42, 1);
-        host.act(42, Action::FillBots).unwrap();
-        host.act(42, Action::Mode(3)).unwrap();
-        host.mark_world_ready();
-        host.act(42, Action::Start).unwrap();
-        assert!(host.drafting);
-        let turn = host.turn.expect("the captains draft has a turn");
-        let mut other = Lobby::server();
-        assert!(other.act(7, Action::Pick(0)).is_err(), "an unseated page cannot pick");
-        if turn != host.human_seat_of(42).unwrap() {
-            assert!(host.act(42, Action::Pick(host.offers[usize::from(host.human_seat_of(42).unwrap())][0] - 1)).is_err());
+    fn the_chosen_modes_and_debts_reach_every_peer_in_the_same_order() {
+        let mut host = ready_host(&[(HOST, 0), (RIVAL, 5)]);
+        for code in ["em", "so", "fr"] {
+            host.act(RIVAL, button(code)).unwrap();
+        }
+        host.act(HOST, button("so")).unwrap();
+        host.act(RIVAL, Action::Command(ChatCommand::Random(1))).unwrap();
+        host.act(HOST, Action::Start).unwrap();
+        let client = joined(&host);
+        assert_eq!(client.codes, ["em", "fr"]);
+        assert_eq!((client.calls, client.debt_list()), (host.calls, vec![(5, 100)]));
+        assert!(client.started && client.assigned == host.assigned);
+    }
+
+    #[test]
+    fn modes_that_do_not_go_together_are_refused_and_a_draft_mode_replaces_what_it_excludes() {
+        let mut host = ready_host(&[(HOST, 0)]);
+        host.act(HOST, button("aa")).unwrap();
+        assert!(host.act(HOST, button("as")).is_err());
+        assert!(host.act(HOST, button("x")).is_err());
+        assert_eq!(host.codes, ["aa"]);
+        host.act(HOST, button("so")).unwrap();
+        host.act(HOST, Action::Mode(5)).unwrap();
+        assert_eq!((host.codes.clone(), host.mode), (vec!["so", "cd"], 5));
+        host.act(HOST, button("x")).unwrap();
+        host.act(HOST, Action::Mode(1)).unwrap();
+        assert_eq!((host.codes.clone(), host.mode), (vec!["so", "rd"], 1));
+        host.act(HOST, Action::Mode(0)).unwrap();
+        assert_eq!((host.codes.clone(), host.mode), (vec!["so"], 0));
+    }
+
+    #[test]
+    fn a_pick_must_fit_the_modes_and_be_free() {
+        let mut host = ready_host(&[(HOST, 0), (FRIEND, 1)]);
+        host.act(HOST, Action::Pick(named("axe"))).unwrap();
+        assert!(host.act(FRIEND, Action::Pick(named("axe"))).is_err(), "a hero is held once");
+        host.act(HOST, button("ro")).unwrap();
+        assert_eq!(host.assigned[0], 0, "a mode that forbids the hero takes it back");
+        assert!(host.act(HOST, Action::Pick(named("axe"))).is_err());
+        host.act(HOST, button("du")).unwrap();
+        host.act(HOST, Action::Pick(named("sniper"))).unwrap();
+        host.act(FRIEND, Action::Pick(named("sniper"))).unwrap();
+        assert!(host.act(HOST, Action::Pick(HEROES.len() as u8)).is_err());
+        host.act(HOST, Action::Pick(RANDOM_PICK)).unwrap();
+        assert_ne!(host.assigned[0], 0);
+    }
+
+    #[test]
+    fn all_random_gives_different_heroes_and_same_hero_gives_the_first_players_choice() {
+        let mut host = ready_host(&[(HOST, 3)]);
+        host.act(HOST, Action::FillBots).unwrap();
+        host.act(HOST, button("ar")).unwrap();
+        host.act(HOST, button("du")).unwrap();
+        host.act(HOST, Action::Start).unwrap();
+        assert_eq!(host.assigned.iter().collect::<BTreeSet<_>>().len(), MAX_SEATS);
+        let mut same = ready_host(&[(HOST, 3)]);
+        same.act(HOST, Action::FillBots).unwrap();
+        same.act(HOST, button("sh")).unwrap();
+        same.act(HOST, Action::Pick(named("lina"))).unwrap();
+        same.act(HOST, Action::Start).unwrap();
+        assert_eq!(same.assigned, [named("lina") + 1; MAX_SEATS]);
+    }
+
+    #[test]
+    fn a_random_hero_costs_fifty_or_a_hundred_with_an_attribute_and_is_given_once() {
+        let mut host = ready_host(&[(HOST, 0), (FRIEND, 1)]);
+        host.local_seat = Some(0);
+        host.typed(HOST, "-random").unwrap();
+        host.typed(FRIEND, "-random agi").unwrap();
+        assert_eq!(host.debts[..2], [50, 100]);
+        assert_eq!(ui_fill::hero_group(Pack::Moba, HEROES[usize::from(host.assigned[1] - 1)], None), 2);
+        let given = host.assigned[0];
+        host.typed(HOST, "-random").unwrap();
+        assert_eq!((host.assigned[0], host.debts[0]), (given, 50));
+        assert_eq!(texts(&mut host), ["You will be given a random hero soon.", "You cannot be assigned a random hero."]);
+    }
+
+    #[test]
+    fn a_repick_costs_a_hundred_and_fifty_and_closes_twenty_seconds_after_a_draft() {
+        let mut host = ready_host(&[(HOST, 0)]);
+        host.local_seat = Some(0);
+        host.typed(HOST, "-repick").unwrap();
+        assert_eq!(host.debts[0], 0, "nothing to give back");
+        host.typed(HOST, "-random").unwrap();
+        host.typed(HOST, "-repick").unwrap();
+        assert_eq!((host.assigned[0], host.debts[0]), (0, 200));
+        host.act(HOST, Action::Mode(2)).unwrap();
+        host.act(HOST, Action::Start).unwrap();
+        texts(&mut host);
+        host.typed(HOST, "-repick").unwrap();
+        assert!(texts(&mut host).contains(&"Repicking has been disabled by the host".to_owned()));
+        let offered = host.offers[0][0] - 1;
+        host.act(HOST, Action::Pick(offered)).unwrap();
+        assert!(!host.drafting, "the only seat has picked");
+        host.typed(HOST, "-repick").unwrap();
+        assert_eq!((host.assigned[0], host.debts[0]), (0, 350));
+        host.act(HOST, Action::Pick(offered)).unwrap();
+        for _ in 0..20 * TICKS {
+            host.tick();
+        }
+        texts(&mut host);
+        host.typed(HOST, "-repick").unwrap();
+        assert_eq!(texts(&mut host), ["Too late to repick"]);
+        assert_eq!((host.assigned[0], host.debts[0]), (offered + 1, 350));
+    }
+
+    #[test]
+    fn two_teammates_swap_heroes_when_both_ask() {
+        let mut host = ready_host(&[(HOST, 0), (FRIEND, 2), (RIVAL, 5)]);
+        host.local_seat = Some(2);
+        host.typed(HOST, "-swap 2").unwrap();
+        assert!(texts(&mut host).is_empty(), "the refusal goes to the asker");
+        for (peer, kind) in [(HOST, "axe"), (FRIEND, "lina"), (RIVAL, "sniper")] {
+            host.act(peer, Action::Pick(named(kind))).unwrap();
+        }
+        host.typed(HOST, "-swap 2").unwrap();
+        assert_eq!(host.assigned[0], named("axe") + 1, "one side alone changes nothing");
+        assert!(texts(&mut host)[1].contains("-swap 1|r"));
+        host.typed(FRIEND, "-swap").unwrap();
+        assert!(texts(&mut host).iter().any(|line| line.contains("(Requested Swap With You)")));
+        host.typed(HOST, "-swapcancel").unwrap();
+        host.typed(FRIEND, "-swap 1").unwrap();
+        assert_eq!(host.assigned[0], named("axe") + 1, "a cancelled request does not count");
+        host.typed(HOST, "-swapall").unwrap();
+        assert_eq!((host.assigned[0], host.assigned[2]), (named("lina") + 1, named("axe") + 1));
+        texts(&mut host);
+        host.typed(FRIEND, "-swap 6").unwrap();
+        assert_eq!(texts(&mut host), ["|cffffcc00Invalid swap selection|r"]);
+        host.typed(RIVAL, "-swapall").unwrap();
+        assert_eq!(host.assigned[5], named("sniper") + 1);
+    }
+
+    #[test]
+    fn a_switch_needs_its_mode_and_the_votes_and_then_moves_the_players() {
+        let mut host = ready_host(&[(HOST, 0), (RIVAL, 1)]);
+        host.local_seat = Some(0);
+        host.typed(HOST, "-switch 1").unwrap();
+        assert_eq!(texts(&mut host), ["-switch has been disabled for this game."]);
+        host.act(HOST, button("so")).unwrap();
+        host.typed(HOST, "-random").unwrap();
+        let hero = host.assigned[0];
+        let mut client = joined(&host);
+        client.act(RIVAL, Action::Claim(1)).unwrap();
+        client.adopt(&host.encode()).unwrap();
+        host.typed(HOST, "-switch 1").unwrap();
+        assert_eq!(host.human_seat_of(HOST), Some(0));
+        host.typed(RIVAL, "-ok").unwrap();
+        assert_eq!((host.human_seat_of(HOST), host.human_seat_of(RIVAL)), (Some(1), Some(0)));
+        assert_eq!((host.assigned[1], host.debts[1], host.local_seat), (hero, 50, Some(1)));
+        client.adopt(&host.encode()).unwrap();
+        assert_eq!(client.local_seat, Some(0), "a joiner follows its own seat");
+    }
+
+    #[test]
+    fn a_switch_vote_ends_on_a_refusal_and_after_a_minute() {
+        let mut host = ready_host(&[(HOST, 0), (RIVAL, 1)]);
+        host.act(HOST, button("so")).unwrap();
+        host.typed(HOST, "-switch 1").unwrap();
+        host.typed(RIVAL, "-no").unwrap();
+        host.typed(RIVAL, "-ok").unwrap();
+        assert_eq!(host.human_seat_of(HOST), Some(0));
+        host.typed(HOST, "-switch 1").unwrap();
+        for _ in 0..SWITCH_VOTE_TICKS {
+            host.tick();
+        }
+        assert!(texts(&mut host).last().is_some_and(|line| line.contains("Switch time has expired")));
+        host.typed(RIVAL, "-ok").unwrap();
+        assert_eq!(host.human_seat_of(HOST), Some(0));
+    }
+
+    #[test]
+    fn a_hero_roll_waits_a_second_and_match_commands_wait_for_the_match() {
+        let mut host = ready_host(&[(HOST, 0)]);
+        host.local_seat = Some(0);
+        host.typed(HOST, "-rollhero").unwrap();
+        host.typed(HOST, "-rh").unwrap();
+        let said = texts(&mut host);
+        assert!(said[0].starts_with("You randomly rolled ") && said[1] == "Do not spam.");
+        for _ in 0..ROLL_GAP_TICKS {
+            host.tick();
+        }
+        host.typed(HOST, "-rh").unwrap();
+        assert!(texts(&mut host)[0].starts_with("You randomly rolled "));
+        assert!(host.typed(HOST, "-ma").is_err());
+    }
+
+    #[test]
+    fn a_notice_is_heard_once_and_an_old_one_is_not_heard_by_a_new_page() {
+        let mut host = ready_host(&[(HOST, 0), (RIVAL, 5)]);
+        let mut client = joined(&host);
+        client.local_seat = Some(5);
+        host.typed(RIVAL, "-repick").unwrap();
+        host.typed(RIVAL, "-random").unwrap();
+        for _ in 0..3 {
+            client.adopt(&host.encode()).unwrap();
+        }
+        assert_eq!(texts(&mut client), ["You will be given a random hero soon."]);
+        let mut late = joined(&host);
+        late.local_seat = Some(5);
+        assert!(texts(&mut late).is_empty());
+        for _ in 0..NOTICE_TICKS {
+            host.tick();
+        }
+        assert!(host.notices.is_empty());
+    }
+
+    #[test]
+    fn the_melee_flags_match_the_catalogue() {
+        let world = fixture::loaded();
+        let mut known = 0;
+        for (unit, ext) in world.cat.units.iter().zip(&world.cat.unit_ext) {
+            if let Some(hero) = hero_index(world.cat.name(unit.name)) {
+                assert_eq!(MELEE[usize::from(hero)] == b'1', ext.melee, "{}", HEROES[usize::from(hero)]);
+                known += 1;
+            }
+        }
+        assert_eq!(known, HEROES.len());
+    }
+
+    #[test]
+    fn a_swap_pairs_only_teammates_of_the_match() {
+        let world = fixture::loaded();
+        let everyone: Vec<(u32, PlayerId)> = (0..MAX_SEATS as PlayerId).map(|seat| (100 + u32::from(seat), seat)).collect();
+        let mut host = ready_host(&everyone);
+        for &(peer, seat) in &everyone {
+            host.act(peer, Action::Pick(seat)).unwrap();
+        }
+        let mut swaps = 0;
+        for &(asker, seat) in &everyone {
+            assert_eq!(host.swap_partners(seat).len(), TEAM_SEATS - 1);
+            for index in 1..=TEAM_SEATS as i32 {
+                let before = host.assigned;
+                host.act(asker, Action::Command(ChatCommand::Swap(index))).unwrap();
+                for &(peer, _) in everyone.iter().filter(|(peer, _)| *peer != asker) {
+                    host.act(peer, Action::Command(ChatCommand::Swap(place_of(seat) as i32))).unwrap();
+                }
+                swaps += usize::from(host.assigned != before);
+                for (at, hero) in host.assigned.iter().enumerate() {
+                    let from = before.iter().position(|held| held == hero).expect("a swap keeps every hero") as PlayerId;
+                    assert_eq!(world.team(at as PlayerId), world.team(from), "seat {at} took a hero from seat {from}");
+                }
+            }
+        }
+        assert!(swaps > 0, "teammates who both ask do swap");
+    }
+
+    #[test]
+    fn a_rival_is_a_seat_of_the_other_team_on_the_map() {
+        let world = fixture::loaded();
+        for seat in 0..MAX_SEATS as PlayerId {
+            for index in 1..=TEAM_SEATS as i32 {
+                let rival = rival_at(seat, index).expect("five rivals");
+                assert_ne!(world.team(seat), world.team(rival));
+            }
+            assert!(rival_at(seat, 0).is_none() && rival_at(seat, 6).is_none());
         }
     }
 }

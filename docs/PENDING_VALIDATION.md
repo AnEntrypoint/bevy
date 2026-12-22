@@ -6957,3 +6957,12 @@ Each witness compares bevy with spoint at the same commit (spoint is read-only; 
 | Planet viewer without sprite, text, UI and gizmo plugins | wasm-viewer/src/lib.rs | wasm32 `cargo check`; CI planet-wasm; same flight and draws-compare windows | wasm32 check: Finished, no new warnings; browser windows open |
 | Device features and limits read once; mip downsampling bind-group decision made once | vendor/bevy_render/src/renderer/render_device.rs, vendor/bevy_core_pipeline/src/mip_generation/mod.rs | `cargo test --lib renderer::render_device` in vendor/bevy_render (`features_and_limits_are_the_wgpu_devices_read_once`); wasm32 `cargo check`; same flight and draws-compare windows | native: 2 passed; wasm32 check Finished; browser windows open |
 | GPU pass timers (RenderDiagnosticsPlugin) only with ?inspector at boot | wasm-viewer/src/lib.rs | wasm32 `cargo check`; flight witness without inspector; inspector witnesses (they pass inspector=1, so the GPU bar keeps its pass times) | wasm32 check Finished; browser windows open |
+
+## The live game: oscraft's rules, draft, HUD and 3D scene (2026-12-22, written in one batch)
+
+| Change | File | Witness and red check | Result |
+|---|---|---|---|
+| Rule host and about 80 rule modules | src/games/moba, crates/engine/src | `cargo test --workspace --lib`: the module tests and both recordings, hash and command for command, tick 0 included; red: any reordered hook changes the command list | open |
+| Whole matches and every ability on two peers | src/games/moba/full_match.rs | CI job `full-match`; red: state read outside the lockstep makes the hashes differ | open |
+| 3D scene, models, HUD, chat, lobby and draft | wasm-game/src, src/shell | CI jobs `game-web` and `game-witness`; `scripts/kaggle/game.mjs` on a T4; red: the witness fails when `Engine::hud` returns its default | open |
+| Morph clock step, reused cull buffers, pending key set, tree layers in the pack | src/planet_lod, src/planet_veg, scripts/pack-planet-assets.cjs | CI `planet-tests`; the per-commit Kaggle check (holes, overlaps, images); size budget | open |

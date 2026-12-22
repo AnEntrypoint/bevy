@@ -51,6 +51,14 @@ fn dump_trace(world: &EngineWorld, tick: u32) {
     let _ = std::fs::write(format!("{dir}/moba-trace-{tick}.txt"), out);
 }
 
+fn differences(issued: &[String], recorded: &[String]) -> Vec<(usize, Option<String>, Option<String>)> {
+    (0..issued.len().max(recorded.len()))
+        .filter(|&i| issued.get(i) != recorded.get(i))
+        .take(20)
+        .map(|i| (i, issued.get(i).cloned(), recorded.get(i).cloned()))
+        .collect()
+}
+
 pub fn run(pack: &Pack) -> Result<Report, String> {
     let recording = Recording::parse(pack.replay).map_err(|e| format!("parse: {e:?}"))?;
     let oracle: BTreeMap<u32, u64> = recording.checks.iter().copied().collect();
@@ -72,6 +80,11 @@ pub fn run(pack: &Pack) -> Result<Report, String> {
         return Ok(report);
     }
     let mut rules = MobaRules::default();
+    let setup: Vec<String> = inputs.remove(&0).unwrap_or_default().iter().map(|tokens| tokens.join(" ")).collect();
+    let issued = rules.load(&mut world);
+    if issued != setup {
+        report.command_mismatch = Some((0, differences(&issued, &setup)));
+    }
     for t in 0..last {
         for tokens in inputs.get(&t).into_iter().flatten() {
             apply_replay_command(&mut world, tokens).map_err(|e| format!("tick {t}: {e}"))?;
@@ -88,11 +101,7 @@ pub fn run(pack: &Pack) -> Result<Report, String> {
         rules.on_tick(&mut world);
         let want = recorded.get(&(t + 1)).cloned().unwrap_or_default();
         if rules.issued != want && report.command_mismatch.is_none() {
-            let diffs: Vec<(usize, Option<String>, Option<String>)> = (0..rules.issued.len().max(want.len()))
-                .filter(|&i| rules.issued.get(i) != want.get(i))
-                .take(20)
-                .map(|i| (i, rules.issued.get(i).cloned(), want.get(i).cloned()))
-                .collect();
+            let diffs = differences(&rules.issued, &want);
             for (_, issued, _) in &diffs {
                 if let Some(text) = issued.as_deref().filter(|s| s.starts_with("sq ")) {
                     let unit: usize = text.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(usize::MAX);

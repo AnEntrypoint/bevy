@@ -82,6 +82,8 @@ struct AtlasGpu {
     bind_group: Option<BindGroup>,
     visible: Vec<u32>,
     uploaded_visible: Vec<u32>,
+    placed: PlacedRecords,
+    joined_rows: Vec<[f32; 4]>,
     ranges: HashMap<RetainedViewEntity, Range<u32>>,
 }
 
@@ -103,9 +105,9 @@ pub struct ViewCull {
     pub levels: u32,
 }
 
-pub fn cull_views(records: &[InstanceRecord], order: &[(u8, Vec<u32>)], shifts: &EpochShifts, views: &[[Vec4; 6]], visible: &mut Vec<u32>) -> Vec<ViewCull> {
+pub fn cull_views(placed: &mut PlacedRecords, records: &[InstanceRecord], order: &[(u8, Vec<u32>)], shifts: &EpochShifts, views: &[[Vec4; 6]], visible: &mut Vec<u32>) -> Vec<ViewCull> {
     visible.clear();
-    let placed = PlacedRecords::new(records, order, shifts);
+    placed.place(records, order, shifts);
     views
         .iter()
         .map(|planes| {
@@ -303,7 +305,7 @@ fn extract_main(mut frame: ResMut<AtlasFrame>, mut main_world: ResMut<MainWorld>
     }
 }
 
-fn upload_rows(queue: &RenderQueue, texture: &Texture, rows: &mut Vec<(u32, Row)>) {
+fn upload_rows(queue: &RenderQueue, texture: &Texture, rows: &mut Vec<(u32, Row)>, joined: &mut Vec<[f32; 4]>) {
     rows.retain(|(layer, row)| (*layer as usize) < ATLAS_LAYERS && row.len() == ROW_TEXELS);
     rows.sort_by_key(|(layer, _)| *layer);
     let mut start = 0;
@@ -312,12 +314,14 @@ fn upload_rows(queue: &RenderQueue, texture: &Texture, rows: &mut Vec<(u32, Row)
         while end < rows.len() && rows[end].0 == rows[end - 1].0 + 1 {
             end += 1;
         }
-        let joined: Vec<[f32; 4]>;
         let texels: &[[f32; 4]] = if end - start == 1 {
             &rows[start].1
         } else {
-            joined = rows[start..end].iter().flat_map(|(_, row)| row.iter().copied()).collect();
-            &joined
+            joined.clear();
+            for (_, row) in &rows[start..end] {
+                joined.extend_from_slice(row);
+            }
+            &joined[..]
         };
         queue.write_texture(
             TexelCopyTextureInfo { texture, mip_level: 0, origin: Origin3d { x: 0, y: rows[start].0, z: 0 }, aspect: TextureAspect::All },
@@ -370,7 +374,7 @@ fn prepare_atlas(
         *gpu = AtlasGpu { rows: Some((texture, view)), mesh: Some(mesh), indices: Some(indices), terms: Some(terms), ..default() };
     }
     if let Some((texture, _)) = gpu.rows.as_ref() {
-        upload_rows(&queue, texture, &mut frame.rows);
+        upload_rows(&queue, texture, &mut frame.rows, &mut gpu.joined_rows);
     }
     if let (Some(buffer), Some(terms)) = (gpu.terms.as_ref(), frame.terms) {
         if gpu.uploaded_terms != Some((terms, frame.morph_clock)) {
@@ -389,7 +393,7 @@ fn prepare_atlas(
     let camera_count = cameras.iter().count();
     let keys: Vec<RetainedViewEntity> = cameras.iter().chain(lights.iter()).map(|view| view.retained_view_entity).collect();
     let planes: Vec<[Vec4; 6]> = cameras.iter().map(view_planes).chain(lights.iter().map(|view| caster_planes(view_planes(view)))).collect();
-    let culls = cull_views(&frame.records, &frame.order, &frame.shifts, &planes, &mut gpu.visible);
+    let culls = cull_views(&mut gpu.placed, &frame.records, &frame.order, &frame.shifts, &planes, &mut gpu.visible);
     if let Some(stats) = cull_stats.as_deref() {
         let main = culls.first().filter(|_| camera_count > 0);
         stats.visible.store(main.map_or(total, |cull| cull.range.len() as u32), std::sync::atomic::Ordering::SeqCst);
@@ -435,9 +439,10 @@ fn prepare_atlas(
         if !gpu.visible.is_empty() {
             queue.write_buffer(words, VISIBLE_BASE_WORDS as u64 * WORD_BYTES, bytemuck::cast_slice(&gpu.visible));
         }
-        gpu.uploaded_visible.clone_from(&gpu.visible);
+        std::mem::swap(&mut gpu.visible, &mut gpu.uploaded_visible);
     }
-    gpu.ranges = keys.into_iter().zip(culls.into_iter().map(|cull| cull.range)).collect();
+    gpu.ranges.clear();
+    gpu.ranges.extend(keys.into_iter().zip(culls.into_iter().map(|cull| cull.range)));
 }
 
 fn reset_on_material_change(frame: &AtlasFrame, pipelines: &mut AtlasPipelines) {
@@ -696,7 +701,7 @@ mod tests {
         let order = vec![(12, vec![0, 1, 2]), (13, vec![3, 4])];
         let planes = frustum_planes(cascade_clip_from_world(100_000.0, 100_000.0));
         let mut visible = Vec::new();
-        let culls = cull_views(&records, &order, &EpochShifts::default(), &[planes, caster_planes(planes)], &mut visible);
+        let culls = cull_views(&mut PlacedRecords::default(), &records, &order, &EpochShifts::default(), &[planes, caster_planes(planes)], &mut visible);
         assert_eq!(culls.iter().map(|cull| cull.range.clone()).collect::<Vec<_>>(), vec![0..2, 2..5], "one range per view, back to back");
         assert_eq!(culls.iter().map(|cull| cull.levels).collect::<Vec<_>>(), vec![2, 2]);
         assert_eq!(visible, vec![3, 0, 3, 0, 1], "a camera drops records past its near plane; a shadow caster toward the light is kept; records beside or beyond the far plane are dropped; the finest level comes first");
@@ -707,7 +712,7 @@ mod tests {
         let records = records(&[[0.0, 0.0, 500_000.0]]);
         let planes = frustum_planes(cascade_clip_from_world(10_000.0, 10_000.0));
         let mut visible = vec![7];
-        let culls = cull_views(&records, &[(12, vec![0])], &EpochShifts::default(), &[planes], &mut visible);
+        let culls = cull_views(&mut PlacedRecords::default(), &records, &[(12, vec![0])], &EpochShifts::default(), &[planes], &mut visible);
         assert!(visible.is_empty());
         assert_eq!(culls[0].range, 0..0);
         assert_eq!(culls[0].levels, 0);
@@ -721,7 +726,7 @@ mod tests {
         shifts.0[3] = [0.0, 0.0, -620_000.0, 0.0];
         let planes = frustum_planes(cascade_clip_from_world(100_000.0, 100_000.0));
         let mut visible = Vec::new();
-        cull_views(&records, &[(12, vec![0])], &shifts, &[planes], &mut visible);
+        cull_views(&mut PlacedRecords::default(), &records, &[(12, vec![0])], &shifts, &[planes], &mut visible);
         assert_eq!(visible, vec![0]);
     }
 

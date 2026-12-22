@@ -1,0 +1,153 @@
+use super::game::Game;
+
+pub fn of(name: &str) -> Option<char> {
+    ROWS.binary_search_by(|r| r.0.cmp(name)).ok().map(|i| ROWS[i].1)
+}
+
+pub fn explicit_slot(g: &Game, hero: usize, key: char) -> Option<usize> {
+    g.unit_abilities(hero).into_iter().find(|a| of(&a.name) == Some(key)).map(|a| a.slot)
+}
+
+pub fn claimed(g: &Game, hero: usize, slot: usize) -> bool {
+    g.unit_abilities(hero).iter().any(|a| a.slot == slot && of(&a.name).is_some())
+}
+
+pub static ROWS: [(&str, char); 124] = [
+    ("abaddon_aphotic_shield", 't'),
+    ("abaddon_borrowed_time", 'b'),
+    ("abaddon_death_coil", 'd'),
+    ("abaddon_frostmourne", 'f'),
+    ("abyssal_underlord_dark_rift", 'd'),
+    ("abyssal_underlord_pit_of_malice", 't'),
+    ("arc_warden_magnetic_field", 'f'),
+    ("arc_warden_spark_wraith", 'r'),
+    ("arc_warden_tempest_double", 'd'),
+    ("brewmaster_primal_split", 'r'),
+    ("broodmother_insatiable_hunger", 't'),
+    ("broodmother_spawn_spiderlings", 'w'),
+    ("broodmother_spin_web", 'b'),
+    ("centaur_double_edge", 'd'),
+    ("centaur_hoof_stomp", 'f'),
+    ("centaur_stampede", 't'),
+    ("doom_bringer_doom_basic", 'd'),
+    ("doom_bringer_lvl_death", 'v'),
+    ("doom_bringer_scorched_earth", 't'),
+    ("drow_ranger_gust", 'e'),
+    ("drow_ranger_trueshot_aura", 't'),
+    ("earth_spirit_boulder_smash", 'd'),
+    ("earth_spirit_geomagnetic_grip", 'r'),
+    ("earth_spirit_magnetize", 't'),
+    ("earth_spirit_rolling_boulder", 'f'),
+    ("ember_spirit_flame_guard", 'e'),
+    ("ember_spirit_searing_chains", 'c'),
+    ("ember_spirit_sleight_of_fist", 't'),
+    ("furion_sprout", 't'),
+    ("furion_teleportation", 'r'),
+    ("furion_wrath_of_nature", 'w'),
+    ("gyrocopter_call_down", 'c'),
+    ("gyrocopter_homing_missile", 'e'),
+    ("gyrocopter_rocket_barrage", 'r'),
+    ("huskar_burning_spear", 'r'),
+    ("huskar_inner_vitality", 'v'),
+    ("huskar_life_break", 'f'),
+    ("invoker_exort", 'e'),
+    ("invoker_invoke", 'r'),
+    ("invoker_quas", 'q'),
+    ("invoker_wex", 'w'),
+    ("leshrac_diabolic_edict", 'c'),
+    ("leshrac_lightning_storm", 'g'),
+    ("leshrac_pulse_nova", 'v'),
+    ("leshrac_split_earth", 't'),
+    ("lone_druid_rabid", 'r'),
+    ("lone_druid_summon_spirit_bear", 'b'),
+    ("lone_druid_synergy", 'y'),
+    ("lycan_howl", 'w'),
+    ("lycan_shapeshift", 'f'),
+    ("lycan_summon_wolves", 'v'),
+    ("magnataur_empower", 'e'),
+    ("magnataur_reverse_polarity", 'v'),
+    ("magnataur_skewer", 'd'),
+    ("medusa_mana_shield", 'e'),
+    ("medusa_splitshot", 't'),
+    ("medusa_stone_gaze", 'g'),
+    ("morphling_adaptive_strike", 'e'),
+    ("morphling_morph", 'd'),
+    ("morphling_replicate", 'r'),
+    ("morphling_waveform", 'w'),
+    ("naga_siren_ensnare", 'e'),
+    ("naga_siren_rip_tide", 'd'),
+    ("naga_siren_song_of_the_siren", 'g'),
+    ("nevermore_requiem_of_souls", 'r'),
+    ("nevermore_shadowraze", 'z'),
+    ("night_stalker_darkness", 'r'),
+    ("night_stalker_void", 'v'),
+    ("ogre_magi_ignite", 'g'),
+    ("ogre_magi_multi_cast", 'c'),
+    ("phoenix_icarus_dive", 'd'),
+    ("phoenix_sun_ray", 'r'),
+    ("phoenix_supernova", 'v'),
+    ("puck_dream_coil", 'c'),
+    ("puck_illusory_orb", 'r'),
+    ("puck_phase_shift", 'f'),
+    ("puck_waning_rift", 'w'),
+    ("pudge_dismember", 'd'),
+    ("pudge_meat_hook", 't'),
+    ("pudge_rot", 'r'),
+    ("pugna_life_drain", 'd'),
+    ("pugna_nether_ward", 'w'),
+    ("queenofpain_blink", 'b'),
+    ("queenofpain_sonic_wave", 'w'),
+    ("riki_blink_strike", 'b'),
+    ("riki_smoke_screen", 'c'),
+    ("shadow_demon_demonic_purge", 'g'),
+    ("shadow_demon_disruption", 'd'),
+    ("shadow_demon_shadow_poison", 'w'),
+    ("shadow_demon_soul_catcher", 'c'),
+    ("shredder_timber_chain", 't'),
+    ("shredder_whirling_death", 'd'),
+    ("skeleton_king_hellfire_blast", 't'),
+    ("skywrath_mage_ancient_seal", 'r'),
+    ("skywrath_mage_concussive_shot", 't'),
+    ("skywrath_mage_mystic_flare", 'e'),
+    ("spectre_haunt", 't'),
+    ("spectre_spectral_dagger", 'd'),
+    ("templar_assassin_meld", 'd'),
+    ("templar_assassin_psi_blades", 'b'),
+    ("templar_assassin_refraction", 'r'),
+    ("tinker_heat_seeking_missile", 't'),
+    ("tinker_laser", 'e'),
+    ("tinker_rearm", 'r'),
+    ("tiny_avalanche", 'v'),
+    ("tiny_toss", 't'),
+    ("treant_leech_seed", 'e'),
+    ("treant_living_armor", 'v'),
+    ("treant_nature_s_guise", 't'),
+    ("treant_overgrowth", 'r'),
+    ("troll_warlord_battle_trance", 'r'),
+    ("troll_warlord_berserker_rage", 'g'),
+    ("ursa_enrage", 'r'),
+    ("ursa_overpower", 'v'),
+    ("weaver_shukuchi", 'c'),
+    ("weaver_the_swarm", 'r'),
+    ("weaver_time_lapse", 't'),
+    ("winter_wyvern_arctic_siege", 'r'),
+    ("winter_wyvern_cold_embrace", 'e'),
+    ("winter_wyvern_splinter_blast", 't'),
+    ("winter_wyvern_winter_s_curse", 'w'),
+    ("wisp_overcharge", 'v'),
+    ("wisp_relocate", 'r'),
+    ("wisp_spirits", 'w'),
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ability_with_its_own_letter_is_found_by_name() {
+        assert!(ROWS.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(ROWS.iter().all(|r| of(r.0) == Some(r.1)));
+        assert_eq!(of("pudge_meat_hook"), Some('t'));
+        assert_eq!(of("lina_dragon_slave"), None);
+    }
+}

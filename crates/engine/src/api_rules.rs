@@ -86,7 +86,7 @@ impl EngineWorld {
                 } else {
                     eff.p0
                 };
-                timed_spawn_group(
+                let summoned = timed_spawn_group(
                     self,
                     |w, player, unit_kind, x, y| w.spawn_for(player, unit_kind, x, y),
                     caster,
@@ -97,12 +97,11 @@ impl EngineWorld {
                     tx,
                     ty,
                 );
+                self.stats.summoned += summoned;
             }
             EFFECT_CARRY => self.friendly_request_effect(caster, target),
             EFFECT_STUN..=EFFECT_INVISIBILITY => self.status_effect_from(caster, eff, target),
-            k if k >= FIRST_SPELL_KIND => {
-                self.spell_effect(caster, eff, tx, ty, target);
-            }
+            k if k >= FIRST_SPELL_KIND => self.spell_effect(caster, eff, tx, ty, target),
             EFFECT_ISSUE_ORDER => self.issue_order(caster, eff.p0, eff.p1, tx, ty, target),
             EFFECT_REMOVE_BEHAVIOUR => {
                 let _ = self.remove_behaviour(caster, eff.p0, fixed::from_milli(eff.p1), tx, ty, 0);
