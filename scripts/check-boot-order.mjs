@@ -12,6 +12,7 @@ fs.writeFileSync(path.join(dir, 'bevy-jayzee-wasm.js'), [
   'export function start() { globalThis.__stubStarted = true; }',
 ].join('\n'));
 fs.writeFileSync(path.join(dir, 'wasm-boot.js'), bootSource);
+fs.copyFileSync(path.join(root, 'web', 'planet-host.mjs'), path.join(dir, 'planet-host.mjs'));
 process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }));
 
 const elements = new Map();

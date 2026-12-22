@@ -1,9 +1,40 @@
 {
   "gzippedBytes": {
-    "bevy-jayzee-wasm_bg.wasm": 14100000,
+    "bevy-jayzee-wasm_bg.wasm": 15000000,
     "planet-trees.bin": 6600000,
     "planet-terrain.bin": 1700000,
     "bevy-jayzee-wasm.js": 60000,
-    "wasm-boot.js": 20000
+    "wasm-boot.js": 20000,
+    "planet-host.mjs": 4000,
+    "pump-worker.js": 1500
+  },
+  "gameGzippedBytes": {
+    "webgpu": {
+      "bevy-game-wasm_bg.wasm": 20000000,
+      "bevy-game-wasm.js": 45000,
+      "planet-host.mjs": 4000,
+      "pump-worker.js": 1500,
+      "planet-terrain.gz.bin": 1700000,
+      "renderer.mjs": 4000,
+      "invite.mjs": 1500,
+      "net.js": 20000
+    },
+    "webgl2": {
+      "bevy-game-gl_bg.wasm": 17000000,
+      "bevy-game-gl.js": 40000,
+      "renderer.mjs": 4000,
+      "invite.mjs": 1500,
+      "net.js": 20000
+    }
+  },
+  "gamePackGzippedBytes": {
+    "moba": {
+      "packs/moba/moba.osdt": 130000,
+      "packs/moba/attr_rules.txt": 6000
+    },
+    "bota": {
+      "packs/bota/bota.osdt": 130000,
+      "packs/bota/attr_rules.txt": 6000
+    }
   }
 }

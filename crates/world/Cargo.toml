@@ -1,0 +1,15 @@
+[package]
+name = "jayzee-world"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+libm = "0.2"
+
+[dev-dependencies]
+naga = { version = "=30.0.2", features = ["wgsl-in"] }

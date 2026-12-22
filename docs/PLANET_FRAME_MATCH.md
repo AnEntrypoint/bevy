@@ -13,7 +13,7 @@ Bevy planet (wasm-viewer, `?pose=<name>&still=1`) against spoint's tps-game at t
 | amd | low | 80.700 | 84.244 | FAIL | 83.181 |
 | amd | shoreline | 95.257 | 105.418 | FAIL | 102.370 |
 
-Every pose fails the ground gate on both GPUs. The bevy and spoint scenes are not the same view at these bookmarks: the bevy poses are built from CENSUS_ANCHOR (wasm-viewer/src/planet_poses.rs), and spoint's bookmarks are chart points from src/shared/bookmarks.js. No camera mapping between them is recorded yet, so the numbers measure a mismatch, not a renderer difference. The forest pose has no bevy handler yet.
+Every pose fails the ground gate on both GPUs. The bevy and spoint scenes are not the same view at these bookmarks: the bevy poses are built from CENSUS_ANCHOR (crates/planet/src/planet_poses.rs), and spoint's bookmarks are chart points from src/shared/bookmarks.js. No camera mapping between them is recorded yet, so the numbers measure a mismatch, not a renderer difference. The forest pose has no bevy handler yet.
 
 ## Bookmark-matched poses (NVIDIA RTX 3060)
 

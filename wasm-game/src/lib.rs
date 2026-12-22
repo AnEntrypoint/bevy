@@ -1,46 +1,113 @@
+#![recursion_limit = "512"]
+
 use bevy::asset::{AssetMetaCheck, AssetPlugin};
 use bevy::prelude::*;
 use bevy::window::{Window, WindowPlugin, WindowResolution};
 use jayzee_engine::adapter::load_native;
+use jayzee_engine::world::EngineWorld;
 use bevy_jayzee::games::moba::live::MobaEngine;
+use bevy_jayzee::games::moba::rules::Pack;
 use bevy_jayzee::net::frames::WireOrder;
 use bevy_jayzee::shell::seam::{ACT_ATTACK, ACT_BUY};
 use bevy_jayzee::shell::controls;
 use bevy_jayzee::shell::plugin::Outbox;
-use bevy_jayzee::net::transport::{Loopback, Net, Transport};
-use std::sync::Mutex;
+use bevy_jayzee::net::transport::{Loopback, Net, PeerChange, Transport};
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use bevy_jayzee::shell::hud::{FILL_RECT, HudPlugin, HudText, START_RECT, remove_rect};
 use bevy_jayzee::shell::lobby::Lobby;
 use bevy_jayzee::shell::controls::Selection;
-use bevy_jayzee::shell::match_view::{LOCAL_PLAYER, LocalSeat, MatchViewPlugin, MAP, Outcome, map_bounds, visible_units};
+use bevy_jayzee::shell::match_view::{BoardArea, LOCAL_PLAYER, LocalSeat, MatchViewPlugin, Outcome, map_bounds, visible_units};
+use bevy_jayzee::shell::chat_view::Notices;
+use bevy_jayzee::shell::panels::{GOOD, InviteLink, PageRequest, Span, query_with_game};
 use bevy_jayzee::shell::lobby::Action;
-use bevy_jayzee::shell::plugin::{AppState, HashCheck, LOCAL_PEER, LobbyNet, ShellPlugin, SimPaused};
-use bevy_jayzee::shell::seam::{EngineHandle, MAX_SEATS};
+use bevy_jayzee::shell::plugin::{AppState, EngineMaker, HashCheck, Incarnation, KnownHost, LOCAL_PEER, LobbyNet, Replay, ShellPlugin, SimPaused};
+use bevy_jayzee::shell::seam::{Engine, EngineHandle, MAX_SEATS};
 use wasm_bindgen::prelude::*;
 
-const IMAGE: &[u8] = include_bytes!("../../testdata/moba/moba.osdt");
-const RULES: &str = include_str!("../../testdata/moba/attr_rules.txt");
+#[cfg(feature = "gpu")]
+mod environment;
+mod frame_split;
+mod models;
+mod pack_sum;
+mod page_state;
+#[cfg(feature = "gpu")]
+mod planet_worker;
+mod scene;
+#[allow(dead_code)]
+#[path = "../../wasm-rts/src/terrain.rs"]
+mod terrain;
+
 const MAX_UNITS: usize = 1024;
 const BROADCAST: u32 = u32::MAX;
+const UNRELIABLE: u32 = 0x8000_0000;
+const REPLAY_FILE: &str = "match.replay";
+const COPIED: &str = "Invite link copied";
+const COPIED_SECONDS: f32 = 3.0;
 
-static OUTGOING: Mutex<Vec<(u32, Vec<u8>)>> = Mutex::new(Vec::new());
+struct PackFiles {
+    image: Vec<u8>,
+    rules: String,
+}
+
+static PACK_FILES: OnceLock<PackFiles> = OnceLock::new();
+static OUTGOING: Mutex<Vec<(u32, u32, Vec<u8>)>> = Mutex::new(Vec::new());
 static INCOMING: Mutex<Vec<(u32, Vec<u8>)>> = Mutex::new(Vec::new());
-static PAGE_ACTIONS: Mutex<Vec<Action>> = Mutex::new(Vec::new());
+static KNOWN_HOST: AtomicU32 = AtomicU32::new(0);
+static INVITE_OFFERED: AtomicBool = AtomicBool::new(false);
+static INVITE_POINTED: AtomicBool = AtomicBool::new(false);
+static PEER_CHANGES: Mutex<Vec<PeerChange>> = Mutex::new(Vec::new());
+static PAGE_ACTIONS: Mutex<Vec<PageAction>> = Mutex::new(Vec::new());
+
+enum PageAction {
+    Act(Action),
+    Typed(String),
+    InviteCopied,
+}
 
 struct PageTransport;
 
 impl Transport for PageTransport {
     fn send_all(&mut self, bytes: &[u8]) {
-        OUTGOING.lock().expect("outgoing queue").push((BROADCAST, bytes.to_vec()));
+        OUTGOING.lock().expect("outgoing queue").push((BROADCAST, 0, bytes.to_vec()));
     }
 
     fn send_to(&mut self, peer: u32, bytes: &[u8]) {
-        OUTGOING.lock().expect("outgoing queue").push((peer, bytes.to_vec()));
+        OUTGOING.lock().expect("outgoing queue").push((peer, 0, bytes.to_vec()));
+    }
+
+    fn send_unreliable(&mut self, peer: u32, bytes: &[u8]) {
+        OUTGOING.lock().expect("outgoing queue").push((peer, UNRELIABLE, bytes.to_vec()));
+    }
+
+    fn changes(&mut self) -> Vec<PeerChange> {
+        std::mem::take(&mut *PEER_CHANGES.lock().expect("peer changes"))
     }
 
     fn drain(&mut self) -> Vec<(u32, Vec<u8>)> {
         std::mem::take(&mut *INCOMING.lock().expect("incoming queue"))
     }
+}
+
+fn sum_built_with(pack: Pack) -> &'static str {
+    match pack {
+        Pack::Moba => env!("MOBA_PACK_SUM"),
+        Pack::Bota => env!("BOTA_PACK_SUM"),
+    }
+}
+
+#[wasm_bindgen]
+pub fn load_pack(game: &str, image: Vec<u8>, rules: String) -> Result<(), JsValue> {
+    let pack = Pack::named(game).ok_or_else(|| JsValue::from_str(&format!("there is no game called {game}")))?;
+    if pack_sum::of(&image, rules.as_bytes()) != sum_built_with(pack) {
+        return Err(JsValue::from_str(&format!("the {} files do not belong to this version of the page", pack.title())));
+    }
+    PACK_FILES.set(PackFiles { image, rules }).map_err(|_| JsValue::from_str("this page has already loaded its game"))
+}
+
+fn load_world() -> Result<EngineWorld, String> {
+    let files = PACK_FILES.get().ok_or("the page started before its game was loaded")?;
+    load_native(&files.image, &files.rules, MAX_UNITS)
 }
 
 #[wasm_bindgen]
@@ -51,9 +118,9 @@ pub fn set_render_hidden(hidden: bool) {
 #[wasm_bindgen]
 pub fn net_take() -> Vec<u8> {
     let mut packed = Vec::new();
-    for (peer, bytes) in std::mem::take(&mut *OUTGOING.lock().expect("outgoing queue")) {
+    for (peer, delivery, bytes) in std::mem::take(&mut *OUTGOING.lock().expect("outgoing queue")) {
         packed.extend_from_slice(&peer.to_le_bytes());
-        packed.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        packed.extend_from_slice(&(bytes.len() as u32 | delivery).to_le_bytes());
         packed.extend_from_slice(&bytes);
     }
     packed
@@ -65,15 +132,77 @@ pub fn net_put(peer: u32, bytes: &[u8]) {
 }
 
 #[wasm_bindgen]
+pub fn net_remember_host(peer: u32) {
+    KNOWN_HOST.store(peer, Ordering::Relaxed);
+}
+
+#[wasm_bindgen]
+pub fn net_host() -> u32 {
+    KNOWN_HOST.load(Ordering::Relaxed)
+}
+
+fn publish_known_host(known: Res<KnownHost>) {
+    if known.is_changed() {
+        KNOWN_HOST.store(known.0.unwrap_or(0), Ordering::Relaxed);
+    }
+}
+
+#[wasm_bindgen]
+pub fn net_peer(peer: u32, open: bool) {
+    PEER_CHANGES.lock().expect("peer changes").push(if open { PeerChange::Open(peer) } else { PeerChange::Closed(peer) });
+}
+
+#[wasm_bindgen]
 pub fn lobby_action(kind: u8, arg: u8) -> Result<(), JsValue> {
     let bytes = if matches!(kind, 2 | 4) { vec![kind] } else { vec![kind, arg] };
     let action = Action::decode(&bytes).map_err(JsValue::from_str)?;
-    PAGE_ACTIONS.lock().expect("page actions").push(action);
+    PAGE_ACTIONS.lock().expect("page actions").push(PageAction::Act(action));
     Ok(())
 }
 
-fn apply_page_actions(mut lobby: ResMut<Lobby>) {
-    for action in std::mem::take(&mut *PAGE_ACTIONS.lock().expect("page actions")) {
+#[wasm_bindgen]
+pub fn lobby_typed(text: String) {
+    PAGE_ACTIONS.lock().expect("page actions").push(PageAction::Typed(text));
+}
+
+#[wasm_bindgen]
+pub fn offer_invite() {
+    INVITE_OFFERED.store(true, Ordering::Relaxed);
+}
+
+#[wasm_bindgen]
+pub fn invite_pointed() -> bool {
+    INVITE_POINTED.load(Ordering::Relaxed)
+}
+
+#[wasm_bindgen]
+pub fn invite_copied() {
+    PAGE_ACTIONS.lock().expect("page actions").push(PageAction::InviteCopied);
+}
+
+fn publish_invite_pointed(invite: Res<InviteLink>) {
+    if invite.is_changed() {
+        INVITE_POINTED.store(invite.pointed, Ordering::Relaxed);
+    }
+}
+
+fn apply_page_actions(mut lobby: ResMut<Lobby>, mut notices: ResMut<Notices>) {
+    for asked in std::mem::take(&mut *PAGE_ACTIONS.lock().expect("page actions")) {
+        let action = match asked {
+            PageAction::Act(action) => action,
+            PageAction::InviteCopied => {
+                notices.lines.retain(|line| line.spans.first().is_none_or(|span| span.text != COPIED));
+                notices.say(vec![Span { text: COPIED.to_owned(), colour: GOOD }], COPIED_SECONDS);
+                continue;
+            }
+            PageAction::Typed(text) => {
+                let refused = lobby.typed(LOCAL_PEER, &text).err().unwrap_or("");
+                if let Some(body) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) {
+                    let _ = body.dataset().set("lobbyTypedError", refused);
+                }
+                continue;
+            }
+        };
         if let Action::Claim(seat) = action {
             if !lobby.is_server() {
                 lobby.local_seat = Some(seat);
@@ -93,10 +222,6 @@ fn seat_kinds(lobby: &Lobby) -> String {
             bevy_jayzee::shell::seam::SeatKind::Bot => 'B',
         })
         .collect()
-}
-
-fn spawn_camera(mut commands: Commands) {
-    commands.spawn(Camera2d);
 }
 
 fn apply_script(mut engine: ResMut<EngineHandle>, mut outbox: ResMut<Outbox>, seat: Res<LocalSeat>) {
@@ -149,6 +274,46 @@ fn apply_pause(mut paused: ResMut<SimPaused>) {
     paused.0 = body.dataset().get("pause").as_deref() == Some("1");
 }
 
+fn answer_page_request(mut request: ResMut<PageRequest>, replay: Res<Replay>) {
+    if *request == PageRequest::default() {
+        return;
+    }
+    let asked = std::mem::take(&mut *request);
+    if asked.save_replay {
+        if let Err(error) = download(REPLAY_FILE, &replay.0) {
+            warn!("the replay was not saved: {error:?}");
+        }
+    }
+    if let Some(pack) = asked.other_game {
+        if let Err(error) = open_game(pack) {
+            warn!("the page did not open {}: {error:?}", pack.title());
+        }
+        return;
+    }
+    if asked.play_again || asked.new_game {
+        if let Some(Err(error)) = web_sys::window().map(|window| window.location().reload()) {
+            warn!("the page did not reload: {error:?}");
+        }
+    }
+}
+
+fn open_game(pack: Pack) -> Result<(), JsValue> {
+    let location = web_sys::window().ok_or("no window")?.location();
+    location.set_search(&query_with_game(&location.search()?, pack))
+}
+
+fn download(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
+    let document = web_sys::window().and_then(|window| window.document()).ok_or("no document")?;
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
+    let blob = web_sys::Blob::new_with_u8_array_sequence(&parts)?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob)?;
+    let link: web_sys::HtmlAnchorElement = document.create_element("a")?.unchecked_into();
+    link.set_href(&url);
+    link.set_download(name);
+    link.click();
+    web_sys::Url::revoke_object_url(&url)
+}
+
 fn status_value<'a>(status: &'a str, key: &str) -> Option<&'a str> {
     status.split(';').find_map(|part| part.strip_prefix(key).and_then(|rest| rest.strip_prefix('=')))
 }
@@ -172,7 +337,7 @@ fn publish_status(
     selection: Option<Res<Selection>>,
     outcome: Option<Res<Outcome>>,
     network: (Option<Res<HashCheck>>, Option<Res<Lobby>>, Option<Res<LobbyNet>>),
-    seat: Res<LocalSeat>,
+    (seat, area): (Res<LocalSeat>, Res<BoardArea>),
 ) {
     let Some(body) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) else { return };
     let dataset = body.dataset();
@@ -182,7 +347,7 @@ fn publish_status(
     let _ = dataset.set("hudText", &hud.join("|"));
     let all: Vec<String> = labels.iter().map(|t| t.0.clone()).collect();
     let _ = dataset.set("labels", &all.join("|"));
-    let rects = [rect_json("fill", FILL_RECT), rect_json("start", START_RECT), rect_json("map", MAP)];
+    let rects = [rect_json("fill", FILL_RECT), rect_json("start", START_RECT), rect_json("map", area.rect)];
     let remove: Vec<String> = (0..MAX_SEATS).map(|s| rect_json(&format!("remove{s}"), remove_rect(s))).collect();
     let _ = dataset.set("rects", &format!("{{{},{},{},{}}}", rects[0], rects[1], rects[2], remove.join(",")));
     if let Some(sel) = selection {
@@ -228,7 +393,7 @@ fn publish_status(
         let vis = visible_units(engine.0.as_ref());
         let local: Vec<String> = vis.iter().filter(|u| u.owner == seat.0).map(|u| { let o = engine.0.order_of(u.id); format!("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u8::from(!engine.0.is_mobile(u.id)), u.kind, o.map_or(255, |o| o.kind), o.map_or(0, |o| o.tx), o.map_or(0, |o| o.ty), o.map_or(0, |o| u8::from(o.routed)), o.map_or(0, |o| u8::from(o.attacking)), o.map_or(0, |o| u8::from(o.blocked))) }).collect();
         let _ = dataset.set("localUnits", &local.join(";"));
-        let all: Vec<String> = vis.iter().map(|u| format!("{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u.owner, u8::from(engine.0.is_structure(u.id)))).collect();
+        let all: Vec<String> = vis.iter().map(|u| format!("{}:{}:{}:{}:{}:{}:{}", u.id, u.x, u.y, u.hp, u.owner, u8::from(engine.0.is_structure(u.id)), u8::from(engine.0.is_visible(seat.0, u.id)))).collect();
         let _ = dataset.set("allUnits", &all.join(";"));
     }
 }
@@ -252,29 +417,49 @@ pub fn start_networked(role: &str) -> Result<(), JsValue> {
     run(lobby, Net(Box::new(PageTransport)))
 }
 
+fn second_engine() -> Option<Box<dyn Engine>> {
+    Some(Box::new(MobaEngine::new(load_world().ok()?)))
+}
+
 fn run(lobby: Lobby, net: Net) -> Result<(), JsValue> {
-    let engine = MobaEngine::new(load_native(IMAGE, RULES, MAX_UNITS).map_err(|e| JsValue::from_str(&e))?);
-    App::new()
-        .add_plugins(
-            DefaultPlugins
-                .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() })
-                .set(WindowPlugin {
-                    primary_window: Some(Window {
-                        title: "bevy-jayzee".to_string(),
-                        canvas: Some("#bevy-canvas".to_string()),
-                        fit_canvas_to_parent: true,
-                        resolution: WindowResolution::new(1280, 720),
-                        ..default()
-                    }),
+    let world = load_world().map_err(|e| JsValue::from_str(&e))?;
+    let source = scene::SceneSource::of(&world);
+    let kits = page_state::requested().then(|| page_state::Kits::of(&world));
+    #[cfg(feature = "gpu")]
+    let cells = (world.grid.w, world.grid.h);
+    let engine = MobaEngine::new(world);
+    let mut app = App::new();
+    app.add_plugins(
+        DefaultPlugins
+            .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() })
+            .set(WindowPlugin {
+                primary_window: Some(Window {
+                    title: "bevy-jayzee".to_string(),
+                    canvas: Some("#bevy-canvas".to_string()),
+                    fit_canvas_to_parent: true,
+                    resolution: WindowResolution::new(1280, 720),
                     ..default()
                 }),
-        )
+                ..default()
+            }),
+    )
         .insert_resource(EngineHandle(Box::new(engine)))
+        .insert_resource(EngineMaker(Box::new(second_engine)))
+        .insert_resource(Incarnation(js_sys::Date::now() as u64))
+        .insert_resource(KnownHost(Some(net_host()).filter(|&peer| peer != 0)))
+        .insert_resource(InviteLink { offered: INVITE_OFFERED.load(Ordering::Relaxed), pointed: false })
+        .insert_resource(source)
         .insert_resource(net)
         .insert_resource(lobby)
-        .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin))
-        .add_systems(Startup, spawn_camera)
-        .add_systems(Update, (apply_page_actions, apply_pause, apply_script, publish_status).chain())
-        .run();
+        .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin, models::ModelPlugin, scene::ScenePlugin, frame_split::FrameSplitPlugin))
+        .add_systems(Update, (apply_page_actions, apply_pause, apply_script, publish_status, publish_known_host, publish_invite_pointed, answer_page_request).chain());
+    #[cfg(feature = "gpu")]
+    if let Some(environment) = environment::EnvironmentPlugin::around(cells) {
+        app.add_plugins(environment);
+    }
+    if let Some(kits) = kits {
+        app.insert_resource(kits).add_plugins(page_state::PageStatePlugin);
+    }
+    app.run();
     Ok(())
 }

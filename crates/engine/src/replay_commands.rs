@@ -423,6 +423,13 @@ commands! {
     RestoreTree { id: u32 } = "rt";
     Teleport { unit: usize, x: i32, y: i32 } = "tp";
     JoinSpawnGroup { unit: usize } = "jg";
+    AddXp { unit: usize, amount: u32 } = "xa";
+    AddStat { unit: usize, code: usize, delta: i32 } = "xs";
+    MoveItem { unit: usize, from: usize, to: usize } = "mv";
+    StashItem { unit: usize, slot: usize } = "zi";
+    Follow { unit: usize, target: usize } = "fw";
+    SetXpRate { player: usize, percent: u16 } = "xr";
+    SetUnitScale { unit: usize, percent: u16 } = "us";
 }
 
 impl Command {
@@ -555,6 +562,13 @@ impl Command {
             Command::RestoreTree { id } => w.restore_tree(*id).is_ok(),
             Command::Teleport { unit, x, y } => w.teleport(*unit, *x, *y),
             Command::JoinSpawnGroup { unit } => w.join_spawn_group(*unit).is_ok(),
+            Command::AddXp { unit, amount } => { w.add_xp(*unit, *amount); true }
+            Command::AddStat { unit, code, delta } => { w.add_stat_bonus(*unit, *code, *delta); true }
+            Command::MoveItem { unit, from, to } => w.move_item(*unit, *from, *to),
+            Command::StashItem { unit, slot } => w.stash_item(*unit, *slot),
+            Command::Follow { unit, target } => w.issue_follow(*unit, *target).is_ok(),
+            Command::SetXpRate { player, percent } => w.set_xp_rate(*player, *percent),
+            Command::SetUnitScale { unit, percent } => w.set_unit_scale(*unit, *percent),
         }
     }
 }

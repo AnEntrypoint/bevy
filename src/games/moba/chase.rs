@@ -170,6 +170,10 @@ fn hero_step(rules: &mut MobaRules, w: &mut EngineWorld, u: usize, range: i32, n
         }
         return;
     }
+    let casting = w.channel_left[u] > 0;
+    if casting {
+        return;
+    }
     let (kind, dx, dy) = order(w, u);
     let (target, _, last_x, last_y) = chase_get(w, u);
     if target >= 0 {

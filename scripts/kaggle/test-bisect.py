@@ -56,12 +56,13 @@ def failure_text(text, name):
 def verdict(commit):
     sh("git -C %s/repo checkout -q -f %s" % (WORK, commit))
     full = sh("git -C %s/repo rev-parse HEAD" % WORK)
+    targets = "-p bevy-jayzee -p jayzee-planet --lib --bin bevy-jayzee" if os.path.isdir(WORK + "/repo/crates/planet") else "-p bevy-jayzee --bin bevy-jayzee"
     began = time.time()
-    done = subprocess.run("cargo test -p bevy-jayzee --bin bevy-jayzee %s" % FILTER, shell=True, cwd=WORK + "/repo", env=ENV, capture_output=True, text=True, timeout=3 * 3600)
+    done = subprocess.run("cargo test --no-fail-fast %s %s" % (targets, FILTER), shell=True, cwd=WORK + "/repo", env=ENV, capture_output=True, text=True, timeout=3 * 3600)
     text = done.stdout + done.stderr
     status = {name: ("ok" if re.search(r"^test %s \.\.\. ok$" % re.escape(name), text, re.M) else "FAILED" if re.search(r"^test %s \.\.\. FAILED$" % re.escape(name), text, re.M) else "missing") for name in TESTS}
     summary = [line for line in text.splitlines() if line.startswith("test result:")]
-    entry = {"commit": full, "seconds": round(time.time() - began, 1), "exit": done.returncode, "result": summary[-1] if summary else None, "status": status,
+    entry = {"commit": full, "seconds": round(time.time() - began, 1), "exit": done.returncode, "result": " | ".join(summary) if summary else None, "status": status,
              "failures": {name: failure_text(text, name) for name, state in status.items() if state == "FAILED"}}
     if not summary:
         entry["tail"] = text[-TAIL:]

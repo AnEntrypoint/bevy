@@ -1,0 +1,903 @@
+use super::bed::{BedFill, BedJob, BedOutcome, Disturbed, ShoreObstacles, ShoreSand, Texel, build_bed, disturbed_cells};
+use super::chart::{CellRect, HALF_M, Seat, exposed};
+use super::gpu::{BedWrite, ShoreAssets, ShoreFrame, ShoreParams, ShoreReport, ShoreTier, ShoreUploads};
+use super::material::{CutSea, CutSeaProbe, ShoreDrawn, cut_the_sea};
+use super::touch::{ShoreInbox, TOUCHES_PER_FRAME, Touch, chosen};
+use super::view::{LowestBed, Placed, Planes, Sight, planes_of};
+use crate::height::Planet;
+use crate::planet_lod::origin::FloatingOrigin;
+use crate::planet_lod::yield_slice::sliced;
+use crate::planet_veg::gpu::draw::FrozenAnimation;
+use crate::planet_water::leaves::LandCache;
+use crate::planet_water::surface::WaterMaterial;
+use crate::planet_water::world_clock::WorldClockNow;
+use bevy::math::{DVec2, DVec3, IVec2};
+use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
+use jayzee_world::{tide, wind};
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+pub const PATTERN_M: f64 = 1024.0;
+pub const CLOCK_WRAP_S: f64 = 3600.0;
+pub const FROZEN_STEPS: u32 = 360;
+const SEAT_ALTITUDE_M: f64 = 45.0;
+const LEAVE_ALTITUDE_M: f64 = 60.0;
+const SEAT_SPEED_MPS: f64 = 20.0;
+const LEAVE_OFFSET_M: f64 = 18.0;
+const RETRY_MOVE_M: f64 = 4.0;
+const RETRY_TIDE_M: f64 = 0.1;
+const RISE_S: f64 = 1.6;
+const FALL_S: f64 = 0.5;
+const SETTLE_BEFORE_SHOWN_S: f64 = 1.0;
+const FRAMES_BEFORE_CUT: u32 = 3;
+const CATCH_UP_SHARE: f64 = 0.1;
+const STEADY_STEPS: f64 = 0.75;
+const SPEED_SETTLE_S: f64 = 0.3;
+const WATCHED_FOR_S: f64 = 1.0;
+const STALE_TIDE_M: f64 = 0.1;
+pub const KEEP_FIELDS_S: f64 = 10.0;
+pub const UPLOAD_BYTES_PER_FRAME: usize = 1 << 20;
+const UPLOAD_ROWS: i32 = 32;
+
+#[derive(Resource, Clone)]
+pub struct ShoreGround {
+    pub planet: Arc<Planet>,
+    pub centre: DVec3,
+    pub radius: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Purpose {
+    Seat(Seat),
+    Shift(IVec2),
+    Refill,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seated {
+    seat: Seat,
+    previous_origin: IVec2,
+    inward: DVec2,
+    strength: f64,
+    steps: u32,
+    frames: u32,
+    due: bool,
+    leaving: bool,
+}
+
+struct Arriving {
+    seat: Seat,
+    inward: DVec2,
+    writes: VecDeque<BedWrite>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eye {
+    pub dir: DVec3,
+    pub altitude_m: f64,
+}
+
+#[derive(Resource)]
+pub struct ShoreWindow {
+    tier: ShoreTier,
+    seated: Option<Seated>,
+    arriving: Option<Arriving>,
+    idle_s: f64,
+    owed_s: f64,
+    late_s: f64,
+    last_steps: u32,
+    time_s: f64,
+    serial: u64,
+    speed: f64,
+    last_eye: Option<DVec3>,
+    inland: Option<(DVec3, f64)>,
+    task: Option<(Purpose, Task<(BedOutcome, LandCache)>)>,
+    tiles: LandCache,
+    disturbed: Vec<Disturbed>,
+    lowest: LowestBed,
+    sight: Sight,
+    unseen_s: f64,
+    watched: bool,
+    paused_tide_m: Option<f64>,
+}
+
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShoreState {
+    pub stage: &'static str,
+    pub strength: f64,
+    pub drawn: bool,
+    pub watched: bool,
+}
+
+pub fn eased(strength: f64) -> f64 {
+    let s = strength.clamp(0.0, 1.0);
+    s * s * (3.0 - 2.0 * s)
+}
+
+pub fn nowhere(origin: IVec2, size: i32) -> IVec2 {
+    origin + IVec2::splat(size * 4)
+}
+
+pub fn bed_writes(fill: &BedFill, size: i32) -> Vec<BedWrite> {
+    let split = |low: i32, high: i32, longest: i32| {
+        let mut runs = Vec::new();
+        let mut from = low;
+        while from < high {
+            let until = ((from.div_euclid(size) + 1) * size).min(high).min(from + longest);
+            runs.push((from, until));
+            from = until;
+        }
+        runs
+    };
+    let rect = &fill.rect;
+    let width = rect.width();
+    let mut writes = Vec::new();
+    for (bottom, top) in split(rect.low.y, rect.high.y, UPLOAD_ROWS) {
+        for &(left, right) in &split(rect.low.x, rect.high.x, size) {
+            let texels: Vec<Texel> = (bottom..top)
+                .flat_map(|y| {
+                    let start = ((y - rect.low.y) * width + left - rect.low.x) as usize;
+                    fill.texels[start..start + (right - left) as usize].iter().copied()
+                })
+                .collect();
+            writes.push(BedWrite {
+                at: UVec2::new(left.rem_euclid(size) as u32, bottom.rem_euclid(size) as u32),
+                size: UVec2::new((right - left) as u32, (top - bottom) as u32),
+                texels,
+            });
+        }
+    }
+    writes
+}
+
+impl Seated {
+    fn new(seat: Seat, inward: DVec2) -> Seated {
+        Seated { seat, previous_origin: nowhere(seat.origin, seat.size), inward, strength: 0.0, steps: 0, frames: 0, due: true, leaving: false }
+    }
+
+    fn start_over(&mut self) {
+        let Seated { seat, inward, frames, leaving, .. } = *self;
+        *self = Seated { frames, leaving, ..Seated::new(seat, inward) };
+    }
+
+    fn covers(&self) -> bool {
+        self.frames >= FRAMES_BEFORE_CUT && self.steps > 0
+    }
+}
+
+impl ShoreWindow {
+    pub fn new(tier: ShoreTier) -> ShoreWindow {
+        ShoreWindow {
+            tier,
+            seated: None,
+            arriving: None,
+            idle_s: f64::INFINITY,
+            owed_s: 0.0,
+            late_s: 0.0,
+            last_steps: 0,
+            time_s: 0.0,
+            serial: 0,
+            speed: 0.0,
+            last_eye: None,
+            inland: None,
+            task: None,
+            tiles: LandCache::default(),
+            disturbed: Vec::new(),
+            lowest: LowestBed::new(tier.cells() as i32),
+            sight: Sight::default(),
+            unseen_s: 0.0,
+            watched: true,
+            paused_tide_m: None,
+        }
+    }
+
+    pub fn state(&self, warm: bool) -> ShoreState {
+        let stage = match &self.seated {
+            _ if !warm => "compiling",
+            Some(seated) if seated.leaving => "leaving",
+            Some(_) if !self.watched => "out of view",
+            Some(seated) if seated.strength >= 1.0 => "shown",
+            Some(seated) if seated.strength > 0.0 => "rising",
+            Some(_) => "settling",
+            None if self.arriving.is_some() => "arriving",
+            None if self.task.is_some() => "surveying",
+            None if self.inland.is_some() => "no coast",
+            None => "waiting",
+        };
+        ShoreState { stage, strength: self.strength(), drawn: self.is_drawn(), watched: self.seated.is_some() && self.watched }
+    }
+
+    pub fn is_drawn(&self) -> bool {
+        self.sight.drawn && self.seated.is_some_and(|seated| seated.covers())
+    }
+
+    pub fn seat(&self) -> Option<Seat> {
+        self.seated.map(|seated| seated.seat)
+    }
+
+    pub fn strength(&self) -> f64 {
+        self.seated.map_or(0.0, |seated| seated.strength)
+    }
+
+    pub fn wants_fields(&self) -> bool {
+        self.idle_s < KEEP_FIELDS_S
+    }
+
+    fn track(&mut self, eye: Eye, delta_s: f64, radius: f64) {
+        if let Some(last) = self.last_eye.filter(|_| delta_s > 0.0) {
+            let speed = (eye.dir - last).length() * radius / delta_s;
+            self.speed += (speed - self.speed) * (1.0 - (-delta_s / SPEED_SETTLE_S).exp());
+        }
+        self.last_eye = Some(eye.dir);
+        self.idle_s = if self.seated.is_some() || self.arriving.is_some() { 0.0 } else { self.idle_s + delta_s };
+    }
+
+    fn finish(&mut self, eye: Eye, tide_m: f64) -> Vec<BedWrite> {
+        let Some((_, task)) = self.task.as_mut() else { return Vec::new() };
+        let Some((outcome, tiles)) = check_ready(task) else { return Vec::new() };
+        self.tiles = tiles;
+        let Some((purpose, _)) = self.task.take() else { return Vec::new() };
+        self.settle(purpose, outcome, eye, tide_m)
+    }
+
+    fn settle(&mut self, purpose: Purpose, outcome: BedOutcome, eye: Eye, tide_m: f64) -> Vec<BedWrite> {
+        let (fills, inward) = match outcome {
+            BedOutcome::Inland => {
+                self.inland = Some((eye.dir, tide_m));
+                if let Some(seated) = self.seated.as_mut() {
+                    seated.leaving = true;
+                }
+                return Vec::new();
+            }
+            BedOutcome::Filled { fills, inward } => (fills, inward),
+        };
+        let size = self.tier.cells() as i32;
+        for fill in &fills {
+            self.lowest.note(fill);
+        }
+        let writes = fills.iter().flat_map(|fill| bed_writes(fill, size));
+        match (purpose, self.seated.as_mut()) {
+            (Purpose::Seat(seat), _) => {
+                self.idle_s = 0.0;
+                self.arriving = Some(Arriving { seat, inward, writes: writes.collect() });
+                return Vec::new();
+            }
+            (Purpose::Shift(origin), Some(seated)) => {
+                seated.seat.origin = origin;
+                seated.inward = inward;
+                seated.due = true;
+            }
+            (Purpose::Refill, Some(_)) => {}
+            (_, None) => return Vec::new(),
+        }
+        writes.collect()
+    }
+
+    fn land(&mut self, ready: bool, eye: Eye, radius: f64) -> Vec<BedWrite> {
+        let Some(arriving) = self.arriving.as_mut() else { return Vec::new() };
+        let astray = arriving.seat.offset_m(eye.dir, radius).is_none_or(|offset| offset.length() > LEAVE_OFFSET_M);
+        if astray || eye.altitude_m > LEAVE_ALTITUDE_M {
+            self.arriving = None;
+            return Vec::new();
+        }
+        if !ready {
+            return Vec::new();
+        }
+        let mut sent = Vec::new();
+        let mut bytes = 0;
+        while let Some(write) = arriving.writes.pop_front() {
+            let more = size_of_val(write.texels.as_slice());
+            if bytes > 0 && bytes + more > UPLOAD_BYTES_PER_FRAME {
+                arriving.writes.push_front(write);
+                return sent;
+            }
+            bytes += more;
+            sent.push(write);
+        }
+        self.seated = Some(Seated::new(arriving.seat, arriving.inward));
+        self.forget_time();
+        self.arriving = None;
+        self.unseen_s = f64::INFINITY;
+        self.paused_tide_m = None;
+        sent
+    }
+
+    fn watch(&mut self, planes: Option<&Planes>, centre: DVec3, origin: &FloatingOrigin, tide_m: f64, delta_s: f64, radius: f64) {
+        let Some(seated) = self.seated.as_mut() else {
+            self.sight = Sight::default();
+            return;
+        };
+        let frame = seated.seat.anchor.moved(seated.seat.centre_m(), radius);
+        let placed = Placed { frame, centre: centre + frame.up * radius };
+        self.sight = planes.map_or(Sight { drawn: true, near: true }, |planes| self.lowest.sight(planes, seated.seat.origin, &placed, origin.position, tide_m));
+        self.unseen_s = if self.sight.near { 0.0 } else { self.unseen_s + delta_s };
+        self.watched = self.unseen_s < WATCHED_FOR_S;
+        if !self.watched {
+            self.paused_tide_m.get_or_insert(tide_m);
+        } else if self.paused_tide_m.take().is_some_and(|paused| (paused - tide_m).abs() > STALE_TIDE_M) {
+            seated.start_over();
+        }
+    }
+
+    fn judge(&mut self, eye: Eye, delta_s: f64, radius: f64) {
+        let step_s = self.tier.step_s();
+        let idle = self.task.is_none();
+        let Some(seated) = self.seated.as_mut() else { return };
+        let astray = seated.seat.offset_m(eye.dir, radius).is_none_or(|offset| offset.length() > LEAVE_OFFSET_M);
+        seated.leaving |= astray || eye.altitude_m > LEAVE_ALTITUDE_M;
+        if seated.leaving {
+            seated.strength -= delta_s / FALL_S;
+            if seated.strength <= 0.0 && idle {
+                self.seated = None;
+                self.forget_time();
+                self.disturbed.clear();
+                return;
+            }
+        } else if seated.covers() && f64::from(seated.steps) * step_s >= SETTLE_BEFORE_SHOWN_S {
+            seated.strength += delta_s / RISE_S;
+        }
+        seated.strength = seated.strength.clamp(0.0, 1.0);
+        if idle && !(seated.due && self.watched)
+            && let Some((seat, shift)) = seated.seat.reanchored(radius)
+        {
+            seated.seat = seat;
+            seated.previous_origin -= shift;
+        }
+    }
+
+    fn plan(&mut self, eye: Eye, tide_m: f64, radius: f64) -> Option<(Purpose, Seat, Vec<CellRect>)> {
+        if self.task.is_some() {
+            return None;
+        }
+        let Some(seated) = self.seated else {
+            if self.arriving.is_some() {
+                return None;
+            }
+            self.disturbed.clear();
+            let settled = self.inland.is_some_and(|(dir, tide)| (eye.dir - dir).length() * radius < RETRY_MOVE_M && (tide - tide_m).abs() < RETRY_TIDE_M);
+            if settled || eye.altitude_m > SEAT_ALTITUDE_M || self.speed > SEAT_SPEED_MPS {
+                return None;
+            }
+            let seat = Seat::at(eye.dir, self.tier.cells() as i32);
+            return Some((Purpose::Seat(seat), seat, vec![CellRect::window(seat.origin, seat.size)]));
+        };
+        if seated.leaving || (seated.due && self.watched) {
+            return None;
+        }
+        let torn = std::mem::take(&mut self.disturbed);
+        if let Some(rect) = torn.iter().filter_map(|disturbed| disturbed_cells(disturbed, &seated.seat, radius)).reduce(|a, b| a.joined(&b)) {
+            return Some((Purpose::Refill, seated.seat, vec![rect]));
+        }
+        let origin = seated.seat.aimed(seated.seat.offset_m(eye.dir, radius)?);
+        (origin != seated.seat.origin).then(|| (Purpose::Shift(origin), Seat { origin, ..seated.seat }, exposed(seated.seat.origin, origin, seated.seat.size)))
+    }
+
+    fn forget_time(&mut self) {
+        (self.owed_s, self.late_s, self.last_steps) = (0.0, 0.0, 0);
+    }
+
+    fn behind_s(&self) -> f64 {
+        self.owed_s + self.late_s
+    }
+
+    fn paced(&mut self, delta_s: f64, due: bool) -> u32 {
+        let (step_s, most) = (self.tier.step_s(), self.tier.most_steps());
+        let caught_up = self.late_s.min(delta_s * CATCH_UP_SHARE);
+        self.late_s -= caught_up;
+        self.owed_s += delta_s + caught_up;
+        let owed = self.owed_s / step_s;
+        let steady = (owed - f64::from(self.last_steps)).abs() <= STEADY_STEPS;
+        let wanted = if steady { self.last_steps } else { owed.round().max(0.0) as u32 };
+        let steps = wanted.min(most).max(u32::from(due));
+        self.last_steps = steps;
+        self.owed_s -= f64::from(steps) * step_s;
+        if self.owed_s > STEADY_STEPS * step_s {
+            let over_s = (self.owed_s / step_s).round() * step_s;
+            self.owed_s -= over_s;
+            self.late_s += over_s;
+        }
+        steps
+    }
+
+    fn step(&mut self, delta_s: f64, frozen: bool) -> u32 {
+        let step_s = self.tier.step_s();
+        if frozen || !self.watched {
+            self.forget_time();
+        }
+        let watched = self.watched;
+        let Some(seated) = self.seated.filter(|_| watched) else { return 0 };
+        let steps = if !frozen {
+            self.paced(delta_s, seated.due)
+        } else if seated.steps < FROZEN_STEPS {
+            self.tier.most_steps()
+        } else {
+            u32::from(seated.due)
+        };
+        let Some(seated) = self.seated.as_mut() else { return 0 };
+        seated.steps = seated.steps.saturating_add(steps);
+        self.time_s = (self.time_s + f64::from(steps) * step_s) % CLOCK_WRAP_S;
+        steps
+    }
+
+    fn params(&self, steps: u32, ground: &ShoreGround, origin: &FloatingOrigin, now: &WorldClockNow, tide_m: f64, touches: usize) -> ShoreParams {
+        let Some(seated) = &self.seated else { return ShoreParams { size: self.tier.cells() as i32, half_m: HALF_M as f32, cell_m: self.tier.cell_m() as f32, ..default() } };
+        let seat = &seated.seat;
+        let frame = seat.anchor.moved(seat.centre_m(), ground.radius);
+        let blown = wind_over(frame.up, now);
+        ShoreParams {
+            centre_in_render: origin.to_local(ground.centre + frame.up * ground.radius),
+            half_m: HALF_M as f32,
+            east: frame.east.as_vec3(),
+            cell_m: self.tier.cell_m() as f32,
+            north: frame.north.as_vec3(),
+            strength: eased(seated.strength) as f32,
+            up: frame.up.as_vec3(),
+            radius: ground.radius as f32,
+            origin: seat.origin,
+            previous_origin: seated.previous_origin,
+            pattern: seat.pattern(PATTERN_M).as_vec2(),
+            inward: seated.inward.as_vec2(),
+            wind: Vec2::new(blown.dot(frame.east) as f32, blown.dot(frame.north) as f32),
+            size: seat.size,
+            covers: f32::from(seated.covers()),
+            step_s: self.tier.step_s() as f32,
+            frame_s: (f64::from(steps) * self.tier.step_s()) as f32,
+            time: self.time_s as f32,
+            tide: tide_m as f32,
+            spray_gain: self.tier.spray_gain(),
+            seed: self.serial as u32,
+            touches: touches as u32,
+        }
+    }
+
+    fn touched(&self, inbox: &mut ShoreInbox, steps: u32, radius: f64) -> Vec<Touch> {
+        let Some(seated) = self.seated.as_ref().filter(|_| self.watched) else {
+            inbox.touches.clear();
+            return Vec::new();
+        };
+        if steps == 0 || inbox.touches.is_empty() {
+            return Vec::new();
+        }
+        let frame = seated.seat.anchor.moved(seated.seat.centre_m(), radius);
+        let touches = chosen(&inbox.touches, &seated.seat, &frame, radius);
+        inbox.touches.clear();
+        touches
+    }
+
+    fn stepped(&mut self, steps: u32) {
+        let Some(seated) = self.seated.as_mut() else { return };
+        seated.frames = seated.frames.saturating_add(1);
+        if steps > 0 {
+            seated.previous_origin = seated.seat.origin;
+            seated.due = false;
+        }
+    }
+}
+
+pub fn wind_over(up: DVec3, now: &WorldClockNow) -> DVec3 {
+    let blown = DVec3::from_array(wind::over(now.clock, now.fraction, now.front, up.to_array()));
+    blown - up * blown.dot(up)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn drive_window(
+    mut window: ResMut<ShoreWindow>,
+    ground: Res<ShoreGround>,
+    origin: Res<FloatingOrigin>,
+    now: Res<WorldClockNow>,
+    time: Res<Time>,
+    frozen: Option<Res<FrozenAnimation>>,
+    report: Res<ShoreReport>,
+    cameras: Query<(&Transform, Option<&Projection>), With<Camera3d>>,
+    mut sand: ResMut<ShoreSand>,
+    mut obstacles: ResMut<ShoreObstacles>,
+    mut uploads: ResMut<ShoreUploads>,
+    mut frame: ResMut<ShoreFrame>,
+    assets: Res<ShoreAssets>,
+    mut inbox: ResMut<ShoreInbox>,
+) {
+    if !sand.disturbed.is_empty() {
+        window.disturbed.append(&mut sand.disturbed);
+    }
+    if !obstacles.disturbed.is_empty() {
+        window.disturbed.append(&mut obstacles.disturbed);
+    }
+    let Some((camera, projection)) = cameras.iter().next() else { return };
+    let from_centre = origin.to_world(camera.translation) - ground.centre;
+    let Some(dir) = from_centre.try_normalize() else { return };
+    let (delta_s, radius) = (time.delta_secs_f64(), ground.radius);
+    let tide_m = tide::level_m(now.clock, now.fraction);
+    let eye = Eye { dir, altitude_m: from_centre.length() - radius - tide_m };
+    window.track(eye, delta_s, radius);
+    if !report.0.warm.load(Ordering::Relaxed) {
+        return;
+    }
+    let written = window.finish(eye, tide_m);
+    uploads.0.extend(written);
+    let ready = assets.is_whole() && report.0.fitted.load(Ordering::Relaxed) == assets.cells;
+    let landed = window.land(ready, eye, radius);
+    uploads.0.extend(landed);
+    let planes = projection.map(|projection| planes_of(camera, projection));
+    window.watch(planes.as_ref(), ground.centre, &origin, tide_m, delta_s, radius);
+    window.judge(eye, delta_s, radius);
+    if let Some((purpose, seat, rects)) = window.plan(eye, tide_m, radius) {
+        let job = BedJob { seat, rects, radius, tide_m, sand: sand.chunks(), obstacles: obstacles.standing() };
+        let (planet, tiles) = (ground.planet.clone(), std::mem::take(&mut window.tiles));
+        window.task = Some((purpose, AsyncComputeTaskPool::get().spawn(sliced(build_bed(planet, job, tiles)))));
+    }
+    let steps = window.step(delta_s, frozen.is_some());
+    if steps > 0 {
+        window.serial += 1;
+    }
+    let given = window.touched(&mut inbox, steps, radius);
+    let mut touches = [Touch::default(); TOUCHES_PER_FRAME];
+    touches[..given.len()].copy_from_slice(&given);
+    let next = ShoreFrame { params: window.params(steps, &ground, &origin, &now, tide_m, given.len()), steps, serial: window.serial, behind_s: window.behind_s(), touches };
+    window.stepped(steps);
+    frame.set_if_neq(next);
+}
+
+pub fn show_window(
+    mut commands: Commands,
+    window: Res<ShoreWindow>,
+    report: Res<ShoreReport>,
+    cut: Option<Res<CutSea>>,
+    seas: Query<Entity, With<MeshMaterial3d<WaterMaterial>>>,
+    probes: Query<Entity, With<CutSeaProbe>>,
+    mut drawn: Query<&mut Visibility, With<ShoreDrawn>>,
+    mut state: ResMut<ShoreState>,
+) {
+    let warm = report.0.warm.load(Ordering::Relaxed);
+    if warm && let Some(cut) = cut {
+        cut_the_sea(&mut commands, &cut, &seas, &probes);
+    }
+    state.set_if_neq(window.state(warm));
+    let wanted = if !warm || window.is_drawn() { Visibility::Inherited } else { Visibility::Hidden };
+    for mut visibility in &mut drawn {
+        visibility.set_if_neq(wanted);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::planet_shore::bed::BedFill;
+    use crate::planet_shore::chart::Anchor;
+
+    const RADIUS: f64 = 63_600.0;
+    const TIER: ShoreTier = ShoreTier::Low;
+    const SIZE: i32 = 256;
+
+    fn eye(dir: DVec3) -> Eye {
+        Eye { dir: dir.normalize(), altitude_m: 2.0 }
+    }
+
+    fn filled(rects: &[CellRect]) -> BedOutcome {
+        let fills = rects.iter().map(|rect| BedFill { rect: *rect, texels: rect.cells().map(|cell| [cell.x as f32, cell.y as f32, 0.0, 0.0]).collect() }).collect();
+        BedOutcome::Filled { fills, inward: DVec2::X }
+    }
+
+    fn stamp(texture: &mut [[f32; 4]], writes: &[BedWrite]) {
+        for write in writes {
+            for (index, texel) in write.texels.iter().enumerate() {
+                let (x, y) = (write.at.x as usize + index % write.size.x as usize, write.at.y as usize + index / write.size.x as usize);
+                texture[y * SIZE as usize + x] = *texel;
+            }
+        }
+    }
+
+    fn walk(window: &mut ShoreWindow, texture: &mut [[f32; 4]], eye: Eye) -> u32 {
+        window.track(eye, 1.0 / 60.0, RADIUS);
+        window.judge(eye, 1.0 / 60.0, RADIUS);
+        if let Some((purpose, _, rects)) = window.plan(eye, 0.0, RADIUS) {
+            let writes = window.settle(purpose, filled(&rects), eye, 0.0);
+            stamp(texture, &writes);
+        }
+        let landed = window.land(true, eye, RADIUS);
+        stamp(texture, &landed);
+        let steps = window.step(1.0 / 60.0, false);
+        window.stepped(steps);
+        steps
+    }
+
+    #[test]
+    fn every_cell_of_a_moving_window_finds_its_own_bed_in_the_wrapped_texture() {
+        let mut window = ShoreWindow::new(TIER);
+        let mut texture = vec![[f32::NAN; 4]; (SIZE * SIZE) as usize];
+        let path = Anchor::at(DVec3::new(0.3, 0.5, 0.8));
+        let mut moves = 0;
+        let mut last = None;
+        for n in 0..900 {
+            let at = DVec2::new(f64::from(n) * 0.03, f64::from(n) * -0.017);
+            walk(&mut window, &mut texture, eye(path.dir(at, RADIUS)));
+            let seat = window.seat().expect("a slow low walker keeps its window");
+            moves += i32::from(last.is_some_and(|origin| origin != seat.origin));
+            last = Some(seat.origin);
+            if n % 90 == 0 {
+                for cell in CellRect::window(seat.origin, SIZE).cells() {
+                    let slot = (cell.y.rem_euclid(SIZE) * SIZE + cell.x.rem_euclid(SIZE)) as usize;
+                    assert_eq!([texture[slot][0], texture[slot][1]], [cell.x as f32, cell.y as f32], "frame {n}");
+                }
+            }
+        }
+        assert!(moves > 5, "the window moved {moves} times");
+    }
+
+    #[test]
+    fn a_new_anchor_keeps_every_cell_in_its_texel_and_in_its_place() {
+        let mut seat = Seat::at(DVec3::new(0.3, 0.5, 0.8), SIZE);
+        seat.origin += IVec2::new(SIZE * 3 + 40, -SIZE * 3 - 72);
+        let (moved, shift) = seat.reanchored(RADIUS).expect("three spans out is far enough");
+        assert_eq!(shift % IVec2::splat(SIZE), IVec2::ZERO);
+        for corner in [IVec2::ZERO, IVec2::new(SIZE, 0), IVec2::new(0, SIZE), IVec2::splat(SIZE)] {
+            let before = seat.anchor.dir(seat.cell_centre_m(seat.origin + corner), RADIUS) * RADIUS;
+            let after = moved.anchor.dir(moved.cell_centre_m(moved.origin + corner), RADIUS) * RADIUS;
+            assert!((before - after).length() < 0.01, "a cell moved {} m", (before - after).length());
+        }
+        assert!((seat.pattern(PATTERN_M) - moved.pattern(PATTERN_M)).length() < 1e-6);
+        assert!(moved.reanchored(RADIUS).is_none());
+    }
+
+    #[test]
+    fn a_window_that_moved_always_steps_and_tells_the_shader_where_it_was() {
+        let mut window = ShoreWindow::new(TIER);
+        let mut texture = vec![[0.0; 4]; (SIZE * SIZE) as usize];
+        let path = Anchor::at(DVec3::Z);
+        assert_eq!(walk(&mut window, &mut texture, eye(DVec3::Z)).max(1), 1);
+        let first = window.seated.unwrap();
+        assert_eq!(first.previous_origin, first.seat.origin);
+        window.owed_s = 0.0;
+        let away = eye(path.dir(DVec2::new(4.0, 0.0), RADIUS));
+        let (purpose, _, rects) = window.plan(away, 0.0, RADIUS).expect("four metres is more than eight cells");
+        window.settle(purpose, filled(&rects), away, 0.0);
+        let held = window.seated.unwrap();
+        assert_ne!(held.previous_origin, held.seat.origin);
+        assert_eq!(window.step(0.0, false), 1, "a moved window has to fill its new cells even in a frame with no time");
+    }
+
+    #[test]
+    fn the_window_leaves_before_the_camera_reaches_its_faded_edge_and_never_flies() {
+        let mut window = ShoreWindow::new(TIER);
+        let mut texture = vec![[0.0; 4]; (SIZE * SIZE) as usize];
+        for _ in 0..600 {
+            walk(&mut window, &mut texture, eye(DVec3::Z));
+        }
+        assert_eq!(window.strength(), 1.0);
+        let jump = eye(Anchor::at(DVec3::Z).dir(DVec2::new(30.0, 0.0), RADIUS));
+        let mut before = 1.0;
+        while window.seated.is_some_and(|seated| seated.strength > 0.0) {
+            window.judge(jump, 1.0 / 60.0, RADIUS);
+            assert!(before - window.strength() < 0.05, "the window vanished in one frame");
+            before = window.strength();
+        }
+        window.judge(jump, 1.0 / 60.0, RADIUS);
+        assert!(window.seat().is_none());
+        assert!(window.plan(Eye { altitude_m: 80.0, ..jump }, 0.0, RADIUS).is_none());
+    }
+
+    #[test]
+    fn no_coast_means_no_steps_and_no_second_look_from_the_same_spot() {
+        let mut window = ShoreWindow::new(TIER);
+        let here = eye(DVec3::Z);
+        let (purpose, ..) = window.plan(here, 0.0, RADIUS).unwrap();
+        window.settle(purpose, BedOutcome::Inland, here, 0.0);
+        assert!(window.seat().is_none() && window.plan(here, 0.0, RADIUS).is_none());
+        assert_eq!(window.step(0.1, false), 0);
+        assert!(window.plan(eye(Anchor::at(DVec3::Z).dir(DVec2::new(9.0, 0.0), RADIUS)), 0.0, RADIUS).is_some());
+    }
+
+    #[test]
+    fn the_first_bed_waits_for_its_textures_and_then_arrives_in_small_pieces() {
+        let mut window = ShoreWindow::new(ShoreTier::High);
+        let here = eye(DVec3::Z);
+        window.track(here, 1.0 / 60.0, RADIUS);
+        assert!(!window.wants_fields(), "no coast was found, so nothing may be allocated");
+        let (purpose, _, rects) = window.plan(here, 0.0, RADIUS).unwrap();
+        assert!(window.settle(purpose, filled(&rects), here, 0.0).is_empty());
+        assert!(window.wants_fields());
+        assert!(window.land(false, here, RADIUS).is_empty() && window.seat().is_none());
+        assert!(window.plan(here, 0.0, RADIUS).is_none(), "a second survey ran while the first bed was arriving");
+        let (mut frames, mut texels) = (0, 0);
+        while window.seat().is_none() {
+            let sent: usize = window.land(true, here, RADIUS).iter().map(|write| write.texels.len()).sum();
+            assert!(sent > 0 && sent * size_of::<Texel>() <= UPLOAD_BYTES_PER_FRAME);
+            texels += sent;
+            frames += 1;
+        }
+        assert_eq!(texels, 512 * 512);
+        assert!((4..=6).contains(&frames), "the bed took {frames} frames");
+        window.seated = None;
+        for _ in 0..(KEEP_FIELDS_S as i32 + 1) {
+            window.track(here, 1.0, RADIUS);
+        }
+        assert!(!window.wants_fields(), "the textures stay after the coast is gone");
+    }
+
+    #[test]
+    fn a_camera_that_turned_away_never_seats_the_bed_it_asked_for() {
+        let mut window = ShoreWindow::new(TIER);
+        let here = eye(DVec3::Z);
+        let (purpose, _, rects) = window.plan(here, 0.0, RADIUS).unwrap();
+        window.settle(purpose, filled(&rects), here, 0.0);
+        let gone = eye(Anchor::at(DVec3::Z).dir(DVec2::new(30.0, 0.0), RADIUS));
+        assert!(window.land(true, gone, RADIUS).is_empty() && window.seat().is_none() && window.arriving.is_none());
+    }
+
+    #[test]
+    fn a_frozen_page_settles_after_a_fixed_number_of_steps() {
+        let mut window = ShoreWindow::new(TIER);
+        let here = eye(DVec3::Z);
+        let (purpose, _, rects) = window.plan(here, 0.0, RADIUS).unwrap();
+        window.settle(purpose, filled(&rects), here, 0.0);
+        window.land(true, here, RADIUS);
+        let mut steps = 0;
+        for _ in 0..1000 {
+            steps += window.step(0.0, true);
+            window.stepped(1);
+        }
+        assert_eq!(steps, FROZEN_STEPS);
+    }
+
+    const COAST_EAST_M: f64 = 20.0;
+    const FRAME_S: f64 = 1.0 / 60.0;
+
+    fn coast(rects: &[CellRect]) -> BedOutcome {
+        let bed = |cell: IVec2| if (f64::from(cell.x) + 0.5) * TIER.cell_m() > COAST_EAST_M { -3.0 } else { 8.0 };
+        let fills = rects.iter().map(|rect| BedFill { rect: *rect, texels: rect.cells().map(|cell| [bed(cell), bed(cell), bed(cell), 0.0]).collect() }).collect();
+        BedOutcome::Filled { fills, inward: DVec2::NEG_X }
+    }
+
+    fn glance(window: &mut ShoreWindow, north_m: f64, eastward: f64, tide_m: f64) -> u32 {
+        let path = Anchor::at(DVec3::Z);
+        let eye = eye(path.dir(DVec2::new(0.0, north_m), RADIUS));
+        let origin = FloatingOrigin { position: eye.dir * (RADIUS + 3.0) };
+        let camera = Transform::IDENTITY.looking_to((path.east * eastward - path.up * 0.2).as_vec3(), path.up.as_vec3());
+        let projection = Projection::Perspective(PerspectiveProjection { aspect_ratio: 16.0 / 9.0, ..default() });
+        window.track(eye, FRAME_S, RADIUS);
+        window.land(true, eye, RADIUS);
+        window.watch(Some(&planes_of(&camera, &projection)), DVec3::ZERO, &origin, tide_m, FRAME_S, RADIUS);
+        window.judge(eye, FRAME_S, RADIUS);
+        if let Some((purpose, _, rects)) = window.plan(eye, tide_m, RADIUS) {
+            window.settle(purpose, coast(&rects), eye, tide_m);
+        }
+        let steps = window.step(FRAME_S, false);
+        window.stepped(steps);
+        steps
+    }
+
+    fn shown_coast() -> ShoreWindow {
+        let mut window = ShoreWindow::new(TIER);
+        for _ in 0..400 {
+            glance(&mut window, 0.0, 1.0, 0.0);
+        }
+        assert_eq!(window.state(true), ShoreState { stage: "shown", strength: 1.0, drawn: true, watched: true });
+        window
+    }
+
+    #[test]
+    fn a_coast_behind_the_camera_costs_no_step_and_no_draw_until_the_camera_turns() {
+        let mut window = ShoreWindow::new(TIER);
+        let steps: u32 = (0..300).map(|_| glance(&mut window, 0.0, -1.0, 0.0)).sum();
+        assert_eq!(steps, 0);
+        assert_eq!(window.state(true), ShoreState { stage: "out of view", strength: 0.0, drawn: false, watched: false });
+        assert!(glance(&mut window, 0.0, 1.0, 0.0) > 0, "the coast came into view and stood still");
+        for _ in 0..300 {
+            glance(&mut window, 0.0, 1.0, 0.0);
+        }
+        assert!(window.is_drawn() && window.strength() == 1.0);
+    }
+
+    #[test]
+    fn a_coast_that_comes_back_into_view_goes_on_from_where_it_paused() {
+        let mut window = shown_coast();
+        let turned: Vec<u32> = (0..90).map(|_| glance(&mut window, 0.0, -1.0, 0.0)).collect();
+        assert!(turned[..30].iter().sum::<u32>() > 0, "a short glance away stopped the water");
+        assert_eq!(turned[70..].iter().sum::<u32>(), 0);
+        let paused = window.seated.unwrap();
+        for n in 0..400 {
+            assert_eq!(glance(&mut window, f64::from(n) * 0.03, -1.0, 0.0), 0);
+            assert!(!window.is_drawn());
+        }
+        let waiting = window.seated.unwrap();
+        assert_ne!(waiting.seat.origin, paused.seat.origin, "the window has to follow the camera while it waits");
+        assert_eq!(waiting.previous_origin, paused.seat.origin, "the water still lies where the last step left it");
+        let steps = glance(&mut window, 12.0, 1.0, 0.0);
+        assert!((1..=TIER.most_steps()).contains(&steps), "{steps} steps on the first frame back");
+        assert!(window.is_drawn() && window.strength() == 1.0, "the shore has to be there on the first frame back");
+        assert_eq!(window.seated.unwrap().previous_origin, window.seated.unwrap().seat.origin);
+    }
+
+    #[test]
+    fn a_shore_paused_at_another_tide_rises_again_from_the_far_sea() {
+        let mut window = shown_coast();
+        for _ in 0..120 {
+            glance(&mut window, 0.0, -1.0, 0.0);
+        }
+        let mut before = window.strength();
+        assert_eq!(before, 1.0);
+        glance(&mut window, 0.0, 1.0, STALE_TIDE_M * 3.0);
+        assert_eq!(window.strength(), 0.0, "water of the old tide was shown");
+        before = before.min(window.strength());
+        for _ in 0..300 {
+            glance(&mut window, 0.0, 1.0, STALE_TIDE_M * 3.0);
+            assert!(window.strength() - before < 0.05);
+            before = window.strength();
+        }
+        assert_eq!(before, 1.0);
+    }
+
+    fn seated(tier: ShoreTier) -> ShoreWindow {
+        let mut window = ShoreWindow::new(tier);
+        window.seated = Some(Seated::new(Seat::at(DVec3::Z, tier.cells() as i32), DVec2::X));
+        window.stepped(1);
+        window
+    }
+
+    #[test]
+    fn every_tier_keeps_real_time_down_to_thirty_frames_a_second() {
+        for tier in ShoreTier::ALL {
+            for rate in [144.0, 90.0, 60.0, 45.0, 30.0] {
+                let mut window = seated(tier);
+                let (frames, uneven) = ((rate * 20.0) as u32, 0.0005);
+                let mut simulated = 0.0;
+                for n in 0..frames {
+                    let delta_s = 1.0 / rate + if n % 2 == 0 { uneven } else { -uneven };
+                    simulated += f64::from(window.step(delta_s, false)) * tier.step_s();
+                    assert!(window.late_s <= 2.0 * tier.step_s(), "{tier:?} at {rate} frames a second is {} s late", window.late_s);
+                }
+                let passed = f64::from(frames) / rate;
+                assert!((simulated - passed).abs() < 3.0 * tier.step_s(), "{tier:?} at {rate} frames a second simulated {simulated} of {passed} s");
+            }
+        }
+    }
+
+    #[test]
+    fn frames_of_one_step_with_a_little_jitter_take_one_step_each() {
+        let mut window = seated(ShoreTier::Medium);
+        for (n, uneven) in [0.002, -0.003, 0.001, 0.0, -0.001, 0.003, -0.002].into_iter().cycle().take(700).enumerate() {
+            assert_eq!(window.step(1.0 / 60.0 + uneven, false), 1, "frame {n}");
+        }
+    }
+
+    #[test]
+    fn slow_frames_slow_the_swell_with_the_water_and_the_delay_drifts_away() {
+        for tier in ShoreTier::ALL {
+            let mut window = seated(tier);
+            let (mut real, mut simulated) = (0.0, 0.0);
+            let mut swell = 0.0;
+            for delta_s in [0.05, 0.066, 0.1, 0.4, 0.07].into_iter().cycle().take(100) {
+                let steps = window.step(delta_s, false);
+                assert!(steps <= tier.most_steps(), "{tier:?} took {steps} steps in one frame");
+                real += delta_s;
+                simulated += f64::from(steps) * tier.step_s();
+                let now = real - window.behind_s();
+                assert!((now - simulated).abs() < 1e-6, "{tier:?}: the swell is at {now} s and the water at {simulated} s");
+                assert!(now - swell <= f64::from(tier.most_steps()) * tier.step_s() + 1e-6, "{tier:?}: the swell bunched up");
+                swell = now;
+            }
+            let late = window.behind_s();
+            assert!(late > 5.0, "{tier:?} is only {late} s late after a hundred slow frames");
+            let mut before = late;
+            for _ in 0..(late * 11.0 * 60.0) as u32 {
+                window.step(1.0 / 60.0, false);
+                let behind = window.behind_s();
+                assert!(before - behind < 1.6 * tier.step_s(), "{tier:?} jumped from {before} to {behind} s late");
+                before = behind;
+            }
+            assert!(before.abs() <= tier.step_s(), "{tier:?} is still {before} s late");
+        }
+    }
+
+    #[test]
+    fn a_frozen_window_holds_no_delay() {
+        let mut window = seated(ShoreTier::High);
+        for _ in 0..20 {
+            window.step(0.2, false);
+        }
+        assert!(window.behind_s() > 1.0);
+        assert_eq!(window.step(0.2, true), ShoreTier::High.most_steps());
+        assert_eq!(window.behind_s(), 0.0);
+    }
+}

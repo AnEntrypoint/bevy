@@ -17,7 +17,7 @@ rm -rf "$art"; mkdir -p "$art/base" "$art/skip"
 download() {
   for attempt in 1 2 3; do
     rm -rf "$2"; mkdir -p "$2"
-    gh run download "$1" --repo AnEntrypoint/bevy -n game-web -D "$2" && [ -f "$2/bevy-game-wasm.js" ] && return 0
+    gh run download "$1" --repo AnEntrypoint/bevy -n game-web -D "$2" && { [ -f "$2/bevy-game-wasm.js" ] || [ -f "$2/bevy-game-gl.js" ]; } && return 0
     sleep 20
   done
   echo "DOWNLOAD_FAILED $3 run $1" >> "$out/summary.txt"

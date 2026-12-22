@@ -1,5 +1,6 @@
 use super::super::aggro::TICKS_PER_SECOND;
 use super::super::fixed::ONE;
+use super::super::seam::Swinging;
 use super::super::movement::isqrt;
 use super::super::spell::S_ATTACK_SPEED;
 use super::super::status::{self, BLIND};
@@ -9,6 +10,7 @@ use super::strike::{dist2, stamp_land, stamp_launch, strike_ready};
 use super::super::status::{disarmed, stunned};
 
 pub const ORDERED: i32 = 1 << 24;
+const INSTANT_SHOWN_TICKS: i32 = 2;
 
 pub trait StrikeHook {
     fn strike(&mut self, w: &mut EngineWorld, attacker: usize, victim: usize);
@@ -19,6 +21,8 @@ pub trait StrikeHook {
 pub struct Swing {
     pub point: Vec<i32>,
     pub recover: Vec<i32>,
+    pub windup: Vec<i32>,
+    pub backswing: Vec<i32>,
     pub mx: Vec<i32>,
     pub my: Vec<i32>,
     pub tx: Vec<i32>,
@@ -27,7 +31,7 @@ pub struct Swing {
 
 impl Swing {
     pub fn new(cap: usize) -> Swing {
-        Swing { point: vec![0; cap], recover: vec![0; cap], mx: vec![0; cap], my: vec![0; cap], tx: vec![0; cap], ty: vec![0; cap] }
+        Swing { point: vec![0; cap], recover: vec![0; cap], windup: vec![0; cap], backswing: vec![0; cap], mx: vec![0; cap], my: vec![0; cap], tx: vec![0; cap], ty: vec![0; cap] }
     }
 
     pub fn busy(&self, i: usize) -> bool {
@@ -44,6 +48,31 @@ fn attack_ticks(w: &EngineWorld, i: usize, ms: u16) -> i32 {
     let total = (100 + status::bounded_stat(w, i, S_ATTACK_SPEED)).max(1) as i64;
     let ticks = (i64::from(ms) * TICKS_PER_SECOND as i64 * 100 + 500 * total) / (1000 * total);
     ticks.clamp(0, i32::MAX as i64) as i32
+}
+
+pub fn under_way(w: &EngineWorld, i: usize) -> Option<Swinging> {
+    let (point, recover) = (w.swing.point[i], w.swing.recover[i]);
+    let resting = point <= 0 && recover <= 0;
+    if resting && (w.cooldown[i] <= 0 || w.damage[i] <= 0 || stunned(w, i) || disarmed(w, i)) {
+        return None;
+    }
+    let ext = w.cat.unit_ext.get(w.type_of[i] as usize)?;
+    let period = status::attack_period(w, i);
+    let windup = if resting { attack_ticks(w, i, ext.attack_point) } else { w.swing.windup[i] };
+    let backswing = if recover > 0 && point <= 0 { w.swing.backswing[i] } else { attack_ticks(w, i, ext.attack_backswing).min((period - windup).max(0)) };
+    let passed = if point > 0 {
+        windup - point
+    } else if recover > 0 {
+        windup + backswing - recover
+    } else {
+        let since_release = period - w.cooldown[i];
+        let instant = windup == 0 && backswing == 0 && (0..INSTANT_SHOWN_TICKS).contains(&since_release);
+        if !instant {
+            return None;
+        }
+        since_release
+    };
+    Some(Swinging { started: w.ticks.saturating_sub(1 + passed as u32), windup: windup as u32, backswing: backswing as u32 })
 }
 
 fn swing_victim(w: &EngineWorld, i: usize) -> Option<usize> {
@@ -75,6 +104,7 @@ pub fn launch_strike(w: &mut EngineWorld, hook: &mut impl StrikeHook, i: usize, 
     let point = w.cat.unit_ext.get(w.type_of[i] as usize).map_or(0, |e| attack_ticks(w, i, e.attack_point));
     stamp_launch(w, i, b, point);
     w.swing_target[i] = b as i32 | if ordered { ORDERED } else { 0 };
+    w.swing.windup[i] = point.max(0);
     if point <= 0 {
         release_swing(w, hook, i);
         return;
@@ -91,6 +121,7 @@ fn release_swing(w: &mut EngineWorld, hook: &mut impl StrikeHook, i: usize) {
     w.swing.point[i] = 0;
     let ext = w.cat.unit_ext.get(w.type_of[i] as usize).copied().unwrap_or_default();
     w.swing.recover[i] = attack_ticks(w, i, ext.attack_backswing).min((w.cooldown[i] - 1).max(0));
+    w.swing.backswing[i] = w.swing.recover[i];
     if missed(w, i) {
         w.swing_left[i] = 0;
         w.swing_target[i] = -1;

@@ -1,24 +1,19 @@
-use super::combat::damage::{armour_scaled, bonus_magic_scaled, damage_factor, magic_scaled, scale_hit, InflictRules};
-use super::combat::death::record_death;
+use super::combat::damage::{armour_scaled, bonus_magic_scaled, damage_factor, magic_scaled, scale_hit};
 use super::combat::strike::dist2;
 use super::data::types::Effect;
+use super::combat::strike_damage::strike_pct_stealing;
 use super::fixed;
-use super::groups::group_died;
-use super::spell::{K_AOE, K_ATTACK, K_DAMAGE_BY, K_DISPLACE, K_DOT, K_EXECUTE, K_ITEM_FORM, K_POINT_MOVE, K_REFRESH, K_RESOURCE, K_STATUS, K_TIMED_STAT, K_WALL, K_ZONE, SPELL_KIND_MASK, STATUS_ENDS_CHANNEL, STATUS_NO_RESIST, STATUS_PIERCES_IMMUNITY, STATUS_RECORDS_SOURCE, STATUS_SETS_SPEED, S_ARMOR, S_DAMAGE, S_LIFESTEAL, S_MAGIC_RESIST, S_SPELL_AMP, S_SPELL_LIFESTEAL, S_STATUS_RESIST, STAT_COUNT, TMOD_SLOTS, DOT_SLOTS};
-use super::status::{self, BLIND, DEATH_PREVENTION, PHYSICAL_IMMUNE};
+use super::native_hooks::NativeHooks;
+use super::refusal::Refusal;
+use super::spell::{K_ATTACK, K_CHAIN, K_DAMAGE_BY, K_DISPLACE, K_DOT, K_EXECUTE, K_ITEM_FORM, K_POINT_MOVE, K_REFRESH, K_RESOURCE, K_STATUS, K_TIMED_STAT, K_WALL, K_ZONE, SPELL_KIND_MASK, STATUS_ENDS_CHANNEL, STATUS_NO_RESIST, STATUS_PIERCES_IMMUNITY, STATUS_RECORDS_SOURCE, STATUS_SETS_SPEED, S_ARMOR, S_DAMAGE, S_LIFESTEAL, S_MAGIC_RESIST, S_SPELL_AMP, S_SPELL_LIFESTEAL, S_STATUS_RESIST, TMOD_SLOTS, DOT_SLOTS};
+use super::status::{self, BLIND, PHYSICAL_IMMUNE};
 use super::world::STATUS_KINDS;
-use super::spell_runtime::{SpellHooks, SLOW_NONE};
-use super::world::EngineWorld;
+use super::spell_runtime::SLOW_NONE;
+use super::world::{EngineWorld, TALLY_HEALING};
 
 pub const SPELL_ATTACK_SHIFT: i32 = 2;
 pub const AOE_CAP: usize = 2048;
 const SLOW: usize = 1;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unhandled {
-    Strike { caster: usize, target: usize, pct: i32, steal: i32 },
-    OtherModule(u16),
-}
 
 impl EngineWorld {
     fn effect_key(&self) -> i32 {
@@ -111,23 +106,7 @@ impl EngineWorld {
             dmg = scale_hit(dmg, factor);
         }
         let before = self.hp[j];
-        let rules = InflictRules {
-            invulnerable: status::invulnerable(self, j),
-            illusion_in_pct: status::is_illusion(self, j).then_some(self.spell.ill_in[j]),
-            channel_interrupts: self.spell.damage_interrupts,
-            death_prevention: status::status_left(self, j, DEATH_PREVENTION) > 0,
-            heavy_hit_min: self.spell.heavy_hit_min,
-            mechanic_keep_pct: 100,
-        };
-        let out = self.inflict(j, dmg, caster, rules);
-        if out.interrupt {
-            self.interrupt_channel(j);
-        }
-        if out.died && !status::is_illusion(self, j) {
-            record_death(self, j, caster);
-            self.hold_dead(j);
-            group_died(self, j);
-        }
+        self.hurt_typed(j, dmg, caster);
         let dealt = before - self.hp[j];
         if dealt > 0 {
             if let Some(c) = self.valid_unit(caster) {
@@ -143,7 +122,9 @@ impl EngineWorld {
 
     pub fn heal_unit(&mut self, i: usize, amount: i32) {
         if amount > 0 && self.alive[i] != 0 {
+            let before = self.hp[i];
             self.hp[i] = self.hp[i].wrapping_add(amount).min(self.hp_max[i]);
+            self.tally(i, TALLY_HEALING, self.hp[i] - before);
             crate::inventory::touch(self, i);
         }
     }
@@ -258,6 +239,7 @@ impl EngineWorld {
                 let gain = (fixed::to_int(self.hp[j]) as i64 * eff.p0 as i64 / 100) as i32;
                 let cap = cap_of(self, caster);
                 self.energy[caster] = self.energy[caster].saturating_add(gain).min(cap);
+                crate::inventory::touch(self, caster);
                 self.spell_damage(caster as i32, j, 32767, 3);
             }
             _ => {
@@ -270,23 +252,21 @@ impl EngineWorld {
                 if eff.p1 == 2 {
                     let cap = cap_of(self, caster);
                     self.energy[caster] = self.energy[caster].saturating_add(taken).min(cap);
+                    crate::inventory::touch(self, caster);
                 }
             }
         }
+        crate::inventory::touch(self, j);
     }
 
-    pub fn spell_effect(&mut self, caster: usize, eff: Effect, tx: i32, ty: i32, target: i32) -> Option<Unhandled> {
+    pub fn spell_effect(&mut self, caster: usize, eff: Effect, tx: i32, ty: i32, target: i32) {
         let recv = self.valid_unit(target).filter(|&j| self.alive[j] != 0);
         match eff.kind {
-            K_ZONE => {
-                self.zone_start(caster, tx, ty, eff, target);
-                None
-            }
+            K_ZONE => self.zone_start(caster, tx, ty, eff, target),
             K_DOT => {
                 if let Some(j) = recv.filter(|&j| !self.turned_away(caster, j)) {
                     self.dot_effect(caster, j, eff);
                 }
-                None
             }
             K_STATUS => {
                 let code = eff.p0 as usize;
@@ -302,165 +282,36 @@ impl EngineWorld {
                     }
                     self.status_with_source(caster, j, code, eff.p1, SLOW_NONE);
                 }
-                None
             }
-            K_ATTACK => recv
-                .filter(|&j| j != caster && self.hostile_players(self.player[caster], self.player[j]))
-                .map(|j| Unhandled::Strike { caster, target: j, pct: eff.p0, steal: eff.p1 }),
+            K_ATTACK => {
+                if let Some(j) = recv.filter(|&j| j != caster && self.hostile_players(self.player[caster], self.player[j])) {
+                    strike_pct_stealing(self, &mut NativeHooks, caster, j, eff.p0, eff.p1);
+                }
+            }
             K_TIMED_STAT => {
                 if let Some(j) = recv.filter(|&j| !self.turned_away(caster, j)) {
                     let key = self.effect_key();
                     self.timed_stat_keyed(j, eff, key);
                 }
-                None
+            }
+            K_CHAIN => {
+                if let Some(j) = recv.filter(|&j| !self.turned_away(caster, j)) {
+                    self.chain_start(caster, j, eff);
+                }
             }
             K_RESOURCE => {
                 if let Some(j) = recv {
                     self.resource_effect(caster, j, eff);
                 }
-                None
             }
-            K_DISPLACE => {
-                self.displace_effect(caster, eff, tx, ty, target);
-                None
-            }
-            K_WALL => {
-                self.wall_effect(caster, eff, tx, ty);
-                None
-            }
-            K_POINT_MOVE => {
-                self.point_move_effect(caster, tx, ty);
-                None
-            }
-            K_REFRESH => {
-                self.refresh_effect(caster, eff);
-                None
-            }
-            K_DAMAGE_BY => {
-                self.damage_by_effect(caster, eff, target);
-                None
-            }
-            K_ITEM_FORM => {
-                self.item_form_effect(caster, eff);
-                None
-            }
-            K_EXECUTE => {
-                self.execute_effect(caster, eff, target);
-                None
-            }
-            K_AOE => self.aoe_effect(caster, eff, tx, ty),
-            other => Some(Unhandled::OtherModule(other)),
+            K_DISPLACE => self.displace_effect(caster, eff, tx, ty, target),
+            K_WALL => self.wall_effect(caster, eff, tx, ty),
+            K_POINT_MOVE => self.point_move_effect(caster, tx, ty),
+            K_REFRESH => self.refresh_effect(caster, eff),
+            K_DAMAGE_BY => self.damage_by_effect(caster, eff, target),
+            K_ITEM_FORM => self.item_form_effect(caster, eff),
+            K_EXECUTE => self.execute_effect(caster, eff, target),
+            _ => self.refuse(Refusal::EffectUnsupported),
         }
-    }
-
-    pub fn apply_effects(&mut self, caster: usize, ability: usize, tx: i32, ty: i32, target: i32) -> Vec<Unhandled> {
-        let Some(ab) = self.cat.abilities.get(ability).copied() else { return Vec::new() };
-        let mut unhandled = Vec::new();
-        for k in 0..usize::from(ab.effect_count) {
-            let Some(eff) = self.cat.effects.get(ab.effect_first as usize + k).copied() else { break };
-            self.spell.cur_ai = ability as i32;
-            self.spell.cur_eff = k as i32;
-            if let Some(u) = self.spell_effect(caster, eff, tx, ty, target) {
-                unhandled.push(u);
-            }
-        }
-        unhandled
-    }
-}
-
-pub struct EffectRuntime {
-    pub unhandled: Vec<Unhandled>,
-}
-
-impl SpellHooks for EffectRuntime {
-    fn dot_damage(&mut self, w: &mut EngineWorld, source: i32, target: usize, amount: i32, dtype: i32) {
-        w.spell_damage(source, target, amount, dtype);
-    }
-
-    fn channel_pulse(&mut self, w: &mut EngineWorld, unit: usize, ability: usize) {
-        let (x, y, t) = (w.channel_x[unit], w.channel_y[unit], w.channel_target[unit]);
-        self.unhandled.extend(w.apply_effects(unit, ability, x, y, t));
-    }
-
-    fn finish_cast(&mut self, w: &mut EngineWorld, unit: usize, ability: usize, x: i32, y: i32, target: i32) {
-        self.unhandled.extend(w.apply_effects(unit, ability, x, y, target));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_attack_bit_shifts_past_the_kind_bits() {
-        use super::super::world::MAX_PLAYERS;
-        assert_eq!(SPELL_ATTACK_SHIFT, 2);
-        assert_eq!(MAX_PLAYERS, 16);
-    }
-}
-
-impl EngineWorld {
-    pub fn aoe_effect(&mut self, caster: usize, eff: Effect, tx: i32, ty: i32) -> Option<Unhandled> {
-        let ai = self.spell.cur_ai.max(0) as usize;
-        let first = self.spell.cur_eff.max(0) as usize;
-        let Some(ab) = self.cat.abilities.get(ai).copied() else { return None };
-        let n = eff.p2.max(0) as usize;
-        let inners: Vec<(usize, Effect)> = (1..=n).filter_map(|e| self.cat.effects.get(ab.effect_first as usize + first + e).copied().map(|eff| (first + e, eff))).collect();
-        if eff.p1 & 16 != 0 {
-            let (x, y) = (self.pos_x[caster], self.pos_y[caster]);
-            for (index, inner) in inners {
-                self.spell.cur_eff = index as i32;
-                if let Some(u) = self.spell_effect(caster, inner, x, y, caster as i32) {
-                    return Some(u);
-                }
-            }
-            return None;
-        }
-        if eff.p1 & 8 != 0 || (eff.p3 as u32) & !0xFFF != 0 {
-            return Some(Unhandled::OtherModule(eff.kind));
-        }
-        let (cx, cy) = if eff.p1 & 4 != 0 { (self.pos_x[caster], self.pos_y[caster]) } else { (tx, ty) };
-        let radius = fixed::from_milli(eff.p0) as i64;
-        let land_only = eff.p1 & 1 != 0;
-        let p = self.player[caster];
-        let wanted = (eff.p3 as u32) & 0xFFF;
-        let structure: u32 = 1 << 6;
-        let mut picked: Vec<usize> = Vec::new();
-        for j in 0..self.n {
-            if picked.len() >= AOE_CAP {
-                break;
-            }
-            if self.alive[j] == 0 {
-                continue;
-            }
-            let (dx, dy) = ((self.pos_x[j] - cx) as i64, (self.pos_y[j] - cy) as i64);
-            if dx * dx + dy * dy > radius * radius {
-                continue;
-            }
-            let friend = !self.hostile_players(p, self.player[j]);
-            let team_ok = match eff.p1 & 3 {
-                0 => !friend,
-                1 => friend,
-                2 => friend && j != caster,
-                _ => true,
-            };
-            let kind_ok = if wanted == 0 { self.filter[j] & structure == 0 } else { self.filter[j] & wanted == wanted };
-            let airborne = self.flying[j] != 0;
-            if !team_ok || !kind_ok || (land_only && airborne) || self.turned_away(caster, j) {
-                continue;
-            }
-            picked.push(j);
-        }
-        let mut first_unhandled = None;
-        for j in picked {
-            let (x, y) = (self.pos_x[j], self.pos_y[j]);
-            for &(index, inner) in &inners {
-                self.spell.cur_eff = index as i32;
-                if let Some(u) = self.spell_effect(caster, inner, x, y, j as i32) {
-                    first_unhandled.get_or_insert(u);
-                }
-            }
-        }
-        first_unhandled
     }
 }

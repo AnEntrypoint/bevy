@@ -5,7 +5,7 @@ use super::refusal::Refusal;
 use super::tick;
 use super::waypoints;
 use super::world::EngineWorld;
-use crate::seam::{Order, ACT_ATTACK, ACT_BUY, ACT_CAST, ACT_ITEM, ACT_ITEM_POINT, ACT_SKILL, ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_MOVE, ORDER_STOP};
+use crate::seam::{Order, ACT_ATTACK, ACT_BUY, ACT_CAST, ACT_CAST_POINT, ACT_ITEM, ACT_ITEM_POINT, ACT_RULE, ACT_SKILL, ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_MOVE, ORDER_STOP};
 
 fn index_of(value: i32, what: &str) -> Result<usize, String> {
     usize::try_from(value).map_err(|_| format!("{what} {value} is negative"))
@@ -24,7 +24,7 @@ impl EngineWorld {
         Ok(())
     }
 
-    fn apply_shell_order(&mut self, order: &Order) -> Result<(), String> {
+    pub fn unit_of_order(&self, order: &Order) -> Result<usize, String> {
         let unit = order.unit as usize;
         if unit >= self.n {
             return Err(format!("order unit {unit} is outside the {} live slots", self.n));
@@ -32,6 +32,11 @@ impl EngineWorld {
         if self.player[unit] != order.player {
             return Err(format!("unit {unit} is not owned by seat {}", order.player));
         }
+        Ok(unit)
+    }
+
+    pub fn apply_shell_order(&mut self, order: &Order) -> Result<(), String> {
+        let unit = self.unit_of_order(order)?;
         match order.kind {
             ORDER_MOVE => self.order_unit(unit, order.x, order.y),
             ORDER_STOP | ORDER_ATTACK_MOVE | ORDER_HOLD => {
@@ -47,6 +52,11 @@ impl EngineWorld {
                 self.cast_ability(unit, index_of(order.x, "slot")?, order.aux, 0, 0);
                 Ok(())
             }
+            ACT_CAST_POINT => {
+                self.cast_ability(unit, index_of(order.aux, "slot")?, -1, order.x, order.y);
+                Ok(())
+            }
+            ACT_RULE => Ok(()),
             ACT_ITEM => {
                 self.use_item(unit, index_of(order.x, "slot")?, order.aux, 0, 0);
                 Ok(())

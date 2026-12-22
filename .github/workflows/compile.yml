@@ -1,0 +1,72 @@
+name: compile
+
+on:
+  push:
+    branches: ['compile/**']
+
+concurrency:
+  group: compile-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: world
+            args: -p jayzee-world --all-targets
+          - name: planet
+            args: -p jayzee-planet --lib --tests --features physics,living
+          - name: planet-bare
+            args: -p jayzee-planet --lib
+          - name: engine
+            args: -p jayzee-engine --all-targets
+          - name: app
+            args: -p bevy-jayzee --lib --bins --tests
+          - name: viewer
+            args: --manifest-path wasm-viewer/Cargo.toml --target wasm32-unknown-unknown
+          - name: game-webgpu
+            args: --manifest-path wasm-game/Cargo.toml --lib --target wasm32-unknown-unknown
+          - name: game-webgl2
+            args: --manifest-path wasm-game/Cargo.toml --lib --target wasm32-unknown-unknown --no-default-features --features gl
+          - name: game-tests
+            args: --manifest-path wasm-game/Cargo.toml --lib --tests --no-default-features --features gl
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: compile-${{ matrix.name }}
+          cache-on-failure: true
+          workspaces: |
+            .
+            wasm-viewer
+            wasm-game
+      - name: System libraries for Bevy
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Check
+        env:
+          RUSTFLAGS: ""
+          CARGO_INCREMENTAL: "0"
+          CARGO_TERM_COLOR: never
+        run: |
+          set +e
+          cargo check --keep-going ${{ matrix.args }} > full.log 2>&1
+          code=$?
+          grep -A6 -E '^error' full.log | head -400
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: errors-${{ matrix.name }}
+          path: full.log
+          retention-days: 3

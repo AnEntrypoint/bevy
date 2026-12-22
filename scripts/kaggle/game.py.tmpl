@@ -1,0 +1,65 @@
+__SESSION__
+
+BUILT = "__BUILT__"
+RELEASED = "__RELEASED__" == "yes"
+MINUTES = float("__MINUTES__")
+RENDERER = "__RENDERER__"
+GAME = "__GAME__"
+PLANET = "__PLANET__"
+WORK = "/tmp/bevy-game"
+MATCH = "/tmp/full-match"
+SPARE_MINUTES = 30
+results = {"built": BUILT, "renderer": RENDERER, "game": GAME, "planet": PLANET, "minutes": MINUTES, "lines": []}
+
+
+def save():
+    with open(os.path.join(OUT, "game.json"), "w") as handle:
+        json.dump(results, handle, indent=1)
+
+
+def setup():
+    prepare_browser(results)
+    if RELEASED:
+        sh("rm -rf %s && git clone --quiet https://github.com/AnEntrypoint/bevy %s && cd %s && git checkout --quiet %s && mkdir build" % (WORK, WORK, WORK, BUILT))
+        sh("curl -fsSL --retry 5 -o /tmp/game.tar.gz https://github.com/AnEntrypoint/bevy/releases/download/game-builds/game-%s.tar.gz && tar -xzf /tmp/game.tar.gz -C %s/build" % (BUILT, WORK))
+    else:
+        source = next(iter(glob.glob("/kaggle/input/**/tools.bundle", recursive=True)), None)
+        if source is None:
+            raise RuntimeError("the dataset holds no tools.bundle")
+        for path, bundle in ((WORK, source), (WORK + "/build", os.path.join(os.path.dirname(source), "game.bundle"))):
+            shutil.rmtree(path, ignore_errors=True)
+            os.makedirs(path)
+            sh("tar -xzf %s -C %s" % (bundle, path))
+    sh("cd %s && npm ci --silent --ignore-scripts" % WORK)
+
+
+def play():
+    began = time.time()
+    witness = subprocess.Popen(["node", WORK + "/scripts/game-full-match-witness.cjs", WORK + "/build", MATCH], cwd=WORK, env=dict(ENV, FULL_MATCH_MINUTES=str(MINUTES), GAME_RENDERER=RENDERER, GAME_PACK=GAME, GAME_PLANET=PLANET), stdout=open("/tmp/witness.log", "w"), stderr=subprocess.STDOUT)
+    try:
+        results["exit"] = witness.wait(timeout=(MINUTES + SPARE_MINUTES) * 60)
+    except subprocess.TimeoutExpired:
+        witness.kill()
+        witness.wait()
+        results["lines"].append("FULL_MATCH FAIL the witness passed %d minutes and was stopped" % (MINUTES + SPARE_MINUTES))
+    results["seconds"] = round(time.time() - began)
+    with open("/tmp/witness.log") as handle:
+        text = handle.read()
+    log(text)
+    results["lines"] = [line for line in text.splitlines() if line.startswith("FULL_MATCH ")] + results["lines"]
+    if not any(line.startswith(("FULL_MATCH PASS", "FULL_MATCH FAIL")) for line in results["lines"]):
+        raise RuntimeError("the witness gave no verdict: " + text[-1500:])
+    results["finished"] = True
+
+
+try:
+    setup()
+    log(json.dumps({key: results.get(key) for key in ("chrome", "cpu", "vulkan")}))
+    save()
+    play()
+except Exception as failure:
+    results["failure"] = repr(failure)
+    log("FAILED " + repr(failure))
+if os.path.isdir(MATCH):
+    sh("tar -czf %s/full-match.tar.gz -C %s ." % (OUT, MATCH), check=False)
+save()

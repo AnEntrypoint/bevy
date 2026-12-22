@@ -52,7 +52,11 @@ fn fs_capture(in: CaptureVarying, @builtin(front_facing) front_facing: bool) -> 
         discard;
     }
     let normal = normalize(in.view_normal) * select(-1.0, 1.0, front_facing);
+#ifdef VEG_LIVING
+    return CaptureOutput(vec4<f32>(surface.texel.rgb, 1.0), vec4<f32>(normal * 0.5 + 0.5, 1.0 - in.depth01));
+#else
     return CaptureOutput(surface.texel, vec4<f32>(normal * 0.5 + 0.5, 1.0 - in.depth01));
+#endif
 }
 
 @vertex
@@ -66,8 +70,27 @@ fn mean_of_four(source: texture_2d<f32>, texel: vec2<i32>) -> vec4<f32> {
     return (textureLoad(source, base, 0) + textureLoad(source, base + vec2<i32>(1, 0), 0) + textureLoad(source, base + vec2<i32>(0, 1), 0) + textureLoad(source, base + vec2<i32>(1, 1), 0)) * 0.25;
 }
 
+#ifdef VEG_LIVING
+const MIP_ALPHA_GAIN: f32 = 1.1;
+
+@fragment
+fn fs_mip(@builtin(position) position: vec4<f32>) -> CaptureOutput {
+    let base = vec2<i32>(position.xy) * 2;
+    var colour = vec4<f32>(0.0);
+    var normal = vec4<f32>(0.0);
+    for (var at = 0; at < 4; at++) {
+        let texel = base + vec2<i32>(at & 1, at >> 1u);
+        let taken = textureLoad(mip_albedo, texel, 0);
+        colour += taken * 0.25;
+        normal += textureLoad(mip_normal_depth, texel, 0) * (taken.a * 0.25);
+    }
+    let covered = max(colour.a, 1e-4);
+    return CaptureOutput(colour * min(MIP_ALPHA_GAIN, 1.0 / covered), normal / covered);
+}
+#else
 @fragment
 fn fs_mip(@builtin(position) position: vec4<f32>) -> CaptureOutput {
     let texel = vec2<i32>(position.xy);
     return CaptureOutput(mean_of_four(mip_albedo, texel), mean_of_four(mip_normal_depth, texel));
 }
+#endif

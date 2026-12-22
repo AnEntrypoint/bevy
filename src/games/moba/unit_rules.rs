@@ -1,10 +1,12 @@
 use jayzee_engine::fixed::ONE;
-use jayzee_engine::replay_commands::Command;
 use jayzee_engine::status::stat;
 use jayzee_engine::world::EngineWorld;
 
-use super::externals;
-use super::rules::{rule, MobaRules, Record};
+use super::externals::blind_miss;
+use super::game::{Death, Game};
+use super::rules::Record;
+use super::turn_rates::turn_rate;
+use super::{modes, runes, speed_lock};
 
 const MAGIC_RESIST: usize = 11;
 const DAMAGE_REDUCTION: usize = 30;
@@ -13,6 +15,27 @@ const IMMUNE_RESPONSE: i32 = 2;
 const MAX: i64 = 2_147_483_647;
 const MAX_POINTS: i64 = 120;
 const EASY_TOWER_TAKES_PCT: i64 = 150;
+const BLINDED_MISS: &str = "miss_q16";
+
+struct Bounds {
+    armour_per_point: i64,
+    speed_min: i64,
+    speed_max: i64,
+    speed_point: i64,
+    melee_range: i64,
+    reduced_pct: i64,
+    easy: bool,
+}
+
+struct Terms {
+    armour: i64,
+    magic: i64,
+    damage: i64,
+    response: i64,
+    floor: i64,
+    cap: i64,
+    miss: i64,
+}
 
 fn tdiv(a: i64, b: i64) -> i64 {
     a / b
@@ -50,13 +73,14 @@ fn magic_keep(w: &EngineWorld, u: usize) -> i64 {
     tdiv((100 - magic_base(w, u)) * (100 - i64::from(stat(w, u, MAGIC_RESIST))), 100)
 }
 
-fn damage_keep(w: &EngineWorld, u: usize) -> i64 {
-    let reduction = i64::from(stat(w, u, DAMAGE_REDUCTION)).clamp(-100, 100);
-    let mut keep = 100 - reduction;
-    if externals::easy_mode_tower(w, u) {
-        keep = keep * EASY_TOWER_TAKES_PCT / 100;
-    }
-    keep
+fn is_tower(kind: &str) -> bool {
+    matches!(kind, "tower" | "tower_t2" | "tower_t3" | "tower_t4")
+}
+
+fn damage_keep(g: &Game, u: usize, easy: bool) -> i64 {
+    let reduction = i64::from(stat(g.w, u, DAMAGE_REDUCTION)).clamp(-100, 100);
+    let keep = 100 - reduction;
+    if easy && is_tower(&g.unit_kind(u)) { keep * EASY_TOWER_TAKES_PCT / 100 } else { keep }
 }
 
 fn response_keep(w: &EngineWorld, u: usize, reduced_pct: i64) -> i64 {
@@ -75,81 +99,146 @@ fn type_speed_milli(w: &EngineWorld, u: usize) -> i64 {
     usize::try_from(w.type_of[u]).ok().and_then(|k| w.cat.units.get(k)).map_or(0, |def| i64::from(def.speed))
 }
 
-fn speed_bounds(w: &EngineWorld, u: usize, speed_min: i64, speed_max: i64, point: i64) -> (i64, i64) {
-    let own = i64::from(w.speed[u]);
+fn speed_bounds(g: &Game, u: usize, b: &Bounds) -> (i64, i64) {
+    let own = i64::from(g.w.speed[u]);
     if own <= 0 {
         return (0, MAX);
     }
-    if let Some(hasted) = externals::haste_speed(w, u) {
-        return (hasted, hasted);
+    if let Some(held) = runes::haste_speed(g, u).or_else(|| speed_lock::speed(g, u)) {
+        return (held, held);
     }
-    if let Some(locked) = externals::speed_lock(w, u) {
-        return (locked, locked);
-    }
-    let type_base = tdiv(type_speed_milli(w, u) * i64::from(ONE), 1000);
-    let floor_value = speed_min * point;
-    let ceil_value = speed_max * point;
-    (floor_value.min(own), ceil_value.max(type_base))
+    let type_base = tdiv(type_speed_milli(g.w, u) * i64::from(ONE), 1000);
+    ((b.speed_min * b.speed_point).min(own), (b.speed_max * b.speed_point).max(type_base))
 }
 
-pub fn apply_turn_rate(rules: &mut MobaRules, w: &mut EngineWorld, unit: usize, rec: &mut Record) {
-    let rate = externals::turn_rate(w, unit);
+fn miss_of(g: &Game, u: usize, melee_range: i64) -> i64 {
+    let own = if i64::from(g.w.range_q[u]) <= melee_range { 0 } else { data_miss(g.w, u) };
+    own.max(blind_miss(g.w, u)).max(g.counter(u, BLINDED_MISS))
+}
+
+fn terms_of(g: &Game, u: usize, b: &Bounds) -> Terms {
+    let (floor, cap) = speed_bounds(g, u, b);
+    Terms {
+        armour: armour_scale(eff_armour(g.w, u), b.armour_per_point),
+        magic: magic_keep(g.w, u),
+        damage: damage_keep(g, u, b.easy),
+        response: response_keep(g.w, u, b.reduced_pct),
+        floor,
+        cap,
+        miss: miss_of(g, u, b.melee_range),
+    }
+}
+
+fn apply_turn_rate(g: &mut Game, unit: usize, rec: &mut Record) {
+    let rate = turn_rate(g.r.pack, &g.unit_kind(unit));
     if rate > 0 {
-        rules.emit(w, Command::SetTurnRate { unit, deg: rate as i32 });
+        g.set_turn_rate(unit, rate);
     }
     rec.turn = true;
 }
 
-pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
-    let k = rule(w, "armour_per_point_q16");
-    let speed_min = rule(w, "move_speed_min");
-    let speed_max = rule(w, "move_speed_max");
-    let point = rule(w, "speed_point_q16");
-    let melee = rule(w, "melee_range_q16");
-    let reduced_pct = rule(w, "reduced_response_pct");
-    let units: Vec<usize> = (0..w.n).filter(|&u| w.alive[u] != 0).collect();
-    for u in units {
-        let mut rec = rules.applied.remove(&u).unwrap_or_default();
+pub fn on_spawned(g: &mut Game, unit: usize) {
+    let mut rec = Record::default();
+    apply_turn_rate(g, unit, &mut rec);
+    g.r.applied.insert(unit, rec);
+}
+
+pub fn on_died(g: &mut Game, d: &Death) {
+    g.r.applied.remove(&d.victim);
+}
+
+fn apply_changes(g: &mut Game, unit: usize, rec: &mut Record, now: &Terms) {
+    if rec.armour != Some(now.armour) {
+        rec.armour = Some(now.armour);
+        g.set_armour_scale(unit, now.armour);
+    }
+    if rec.magic != Some(now.magic) {
+        rec.magic = Some(now.magic);
+        g.set_magic_keep(unit, now.magic);
+    }
+    if rec.damage != Some(now.damage) {
+        rec.damage = Some(now.damage);
+        g.set_damage_keep(unit, now.damage);
+    }
+    if rec.response != Some(now.response) {
+        rec.response = Some(now.response);
+        g.set_response_keep(unit, now.response);
+    }
+    if rec.floor != Some(now.floor) || rec.cap != Some(now.cap) {
+        rec.floor = Some(now.floor);
+        rec.cap = Some(now.cap);
+        g.set_speed_bounds(unit, now.floor, now.cap);
+    }
+    if rec.miss != Some(now.miss) {
+        rec.miss = Some(now.miss);
+        g.set_miss_chance(unit, now.miss);
+    }
+}
+
+pub fn on_tick(g: &mut Game) {
+    let bounds = Bounds {
+        armour_per_point: g.rule("armour_per_point_q16"),
+        speed_min: g.rule("move_speed_min"),
+        speed_max: g.rule("move_speed_max"),
+        speed_point: g.rule("speed_point_q16"),
+        melee_range: g.rule("melee_range_q16"),
+        reduced_pct: g.rule("reduced_response_pct"),
+        easy: modes::has(g, "em"),
+    };
+    let mut applied = std::mem::take(&mut g.r.applied);
+    for unit in 0..g.unit_count() {
+        if !g.alive(unit) {
+            continue;
+        }
+        let rec = applied.entry(unit).or_default();
         if !rec.turn {
-            apply_turn_rate(rules, w, u, &mut rec);
+            apply_turn_rate(g, unit, rec);
         }
-        let armour = armour_scale(eff_armour(w, u), k);
-        if rec.armour != Some(armour) {
-            rec.armour = Some(armour);
-            rules.emit(w, Command::SetArmourScale { unit: u, scale: armour as i32 });
-        }
-        let magic = magic_keep(w, u);
-        if rec.magic != Some(magic) {
-            rec.magic = Some(magic);
-            rules.emit(w, Command::SetMagicKeep { unit: u, pct: magic as i32 });
-        }
-        let damage = damage_keep(w, u);
-        if rec.damage != Some(damage) {
-            rec.damage = Some(damage);
-            rules.emit(w, Command::SetDamageKeep { unit: u, pct: damage as i32 });
-        }
-        let response = response_keep(w, u, reduced_pct);
-        if rec.response != Some(response) {
-            rec.response = Some(response);
-            rules.emit(w, Command::SetResponseKeep { unit: u, pct: response as i32 });
-        }
-        let (floor, cap) = speed_bounds(w, u, speed_min, speed_max, point);
-        if rec.floor != Some(floor) || rec.cap != Some(cap) {
-            rec.floor = Some(floor);
-            rec.cap = Some(cap);
-            rules.emit(w, Command::SetSpeedBounds { unit: u, floor: floor as i32, cap: cap as i32 });
-        }
-        let range = w.range_q[u];
-        let mut miss = if i64::from(range) <= melee { 0 } else { data_miss(w, u) };
-        miss = miss.max(externals::blind_miss(w, u));
-        let blinded = externals::blinded_miss(w, u);
-        if blinded > miss {
-            miss = blinded;
-        }
-        if rec.miss != Some(miss) {
-            rec.miss = Some(miss);
-            rules.emit(w, Command::SetMissChance { unit: u, chance: miss as i32 });
-        }
-        rules.applied.insert(u, rec);
+        let now = terms_of(g, unit, &bounds);
+        apply_changes(g, unit, rec, &now);
+    }
+    g.r.applied = applied;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::game::Game;
+    use super::super::rules::MobaRules;
+    use super::super::units::fixture;
+    use super::super::{modes, speed_lock};
+    use super::{on_tick, BLINDED_MISS};
+
+    #[test]
+    fn easy_mode_towers_take_half_again_the_damage_and_other_units_do_not() {
+        let mut w = fixture::drafted(&[0]);
+        let mut r = MobaRules::default();
+        let (tower, hero) = (fixture::of_kind(&w, "tower", 0)[0], fixture::hero(&w, 0));
+        let mut g = Game { w: &mut w, r: &mut r };
+        on_tick(&mut g);
+        let (tower_keep, hero_keep) = (g.r.applied[&tower].damage, g.r.applied[&hero].damage);
+        modes::set_codes(&mut g, &["em"]).expect("easy mode is supported");
+        on_tick(&mut g);
+        assert_eq!(g.r.applied[&tower].damage, tower_keep.map(|keep| keep * 3 / 2));
+        assert_eq!(g.r.applied[&hero].damage, hero_keep);
+    }
+
+    #[test]
+    fn a_speed_lock_pins_both_bounds_and_a_blinded_unit_misses() {
+        let mut w = fixture::drafted(&[0]);
+        let mut r = MobaRules::default();
+        let hero = fixture::hero(&w, 0);
+        let mut g = Game { w: &mut w, r: &mut r };
+        on_tick(&mut g);
+        let free = (g.r.applied[&hero].floor, g.r.applied[&hero].cap);
+        assert_ne!(free.0, free.1);
+        let until = g.ticks() + 1;
+        speed_lock::hold(&mut g, hero, 550, until);
+        g.set_counter(hero, BLINDED_MISS, 30_000);
+        on_tick(&mut g);
+        let rec = &g.r.applied[&hero];
+        assert_eq!((rec.floor, rec.cap, rec.miss), (Some(35_200), Some(35_200), Some(30_000)));
+        g.w.ticks = until as u32;
+        on_tick(&mut g);
+        assert_eq!((g.r.applied[&hero].floor, g.r.applied[&hero].cap), free);
     }
 }

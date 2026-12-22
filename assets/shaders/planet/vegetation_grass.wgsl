@@ -12,7 +12,7 @@ struct GrassInstance {
 
 struct GrassParams {
     wind_axis_x: vec3<f32>,
-    wind_time: f32,
+    gust_wave_phase: f32,
     wind_axis_z: vec3<f32>,
     wind_amplitude: f32,
     wind_origin: vec2<f32>,
@@ -23,8 +23,10 @@ struct GrassParams {
     width_min: f32,
     width_span: f32,
     height_scale: f32,
-    reserved0: f32,
-    reserved1: f32,
+    cross_wave_phase: f32,
+    flutter_phase: f32,
+    gust_part: vec2<f32>,
+    gust_cell: vec2<i32>,
 }
 
 struct GrassVertex {
@@ -79,19 +81,15 @@ const PROBE_SAMPLE: f32 = 0.5;
 const PROBE_BACKLIT: f32 = 0.5;
 
 const GUST_NOISE_SCALE: f32 = 0.06;
-const GUST_ADVECT: f32 = 0.35;
 const GUST_PHASE_GAIN: f32 = 5.5;
 const WAVE1_K: f32 = 0.075;
-const WAVE1_SPEED: f32 = 1.4;
 const WAVE2_KX: f32 = -0.11;
 const WAVE2_KZ: f32 = 0.09;
-const WAVE2_SPEED: f32 = 2.3;
 const WAVE2_GAIN: f32 = 0.5;
 const SWAY_BASE: f32 = 0.2;
 const SWAY_FLOW: f32 = 0.25;
 const FLUTTER_X: f32 = 0.25;
 const FLUTTER_Z: f32 = 0.25;
-const FLUTTER_SPEED: f32 = 2.2;
 const FLUTTER_K: f32 = 0.22;
 const FLUTTER_Z_RATE: f32 = 0.7;
 
@@ -129,9 +127,9 @@ fn wind_hash(ix: i32, iz: i32) -> f32 {
     return f32(h) / 4294967296.0;
 }
 
-fn wind_value_noise(x: f32, z: f32) -> f32 {
-    let ix = i32(floor(x));
-    let iz = i32(floor(z));
+fn wind_value_noise(x: f32, z: f32, cell: vec2<i32>) -> f32 {
+    let ix = i32(floor(x)) + cell.x;
+    let iz = i32(floor(z)) + cell.y;
     let fx = x - floor(x);
     let fz = z - floor(z);
     let ux = fx * fx * (3.0 - 2.0 * fx);
@@ -145,21 +143,22 @@ fn wind_value_noise(x: f32, z: f32) -> f32 {
     return low + (high - low) * uz;
 }
 
-fn grass_wind_gust(position: vec2<f32>, time: f32, direction: vec2<f32>) -> vec3<f32> {
+fn grass_wind_gust(position: vec2<f32>, direction: vec2<f32>) -> vec3<f32> {
     let gust = wind_value_noise(
-        position.x * GUST_NOISE_SCALE + direction.x * time * GUST_ADVECT,
-        position.y * GUST_NOISE_SCALE + direction.y * time * GUST_ADVECT,
+        position.x * GUST_NOISE_SCALE + grass.gust_part.x,
+        position.y * GUST_NOISE_SCALE + grass.gust_part.y,
+        grass.gust_cell,
     );
     let along = position.x * direction.x + position.y * direction.y;
-    let wave = sin(along * WAVE1_K + gust * GUST_PHASE_GAIN + time * WAVE1_SPEED);
-    let cross_wave = sin(position.x * WAVE2_KX + position.y * WAVE2_KZ + time * WAVE2_SPEED);
-    let flutter = along * FLUTTER_K + time * FLUTTER_SPEED;
+    let wave = sin(along * WAVE1_K + gust * GUST_PHASE_GAIN + grass.gust_wave_phase);
+    let cross_wave = sin(position.x * WAVE2_KX + position.y * WAVE2_KZ + grass.cross_wave_phase);
+    let flutter = along * FLUTTER_K + grass.flutter_phase;
     return vec3<f32>(wave + cross_wave * WAVE2_GAIN, sin(flutter), cos(flutter * FLUTTER_Z_RATE));
 }
 
 fn gust_displacement(position: vec2<f32>) -> vec2<f32> {
     let direction = safe_normalize(grass.wind_direction, vec2<f32>(1.0, 0.0));
-    let gust = grass_wind_gust(position, grass.wind_time, direction);
+    let gust = grass_wind_gust(position, direction);
     let sway = (SWAY_BASE + SWAY_FLOW * gust.x) * grass.wind_amplitude;
     return vec2<f32>(
         direction.x * sway + gust.y * FLUTTER_X * grass.wind_amplitude,
@@ -172,6 +171,35 @@ fn displace_local(position: vec3<f32>, blade_wind: vec2<f32>) -> vec3<f32> {
     let gust = gust_displacement(blade_wind) * height * height * SWAY_HEIGHT_GAIN;
     return position + vec3<f32>(gust.x, 0.0, gust.y);
 }
+
+#ifdef VEG_LIVING
+const SANDY_GREEN_PER_RED: vec2<f32> = vec2<f32>(1.0, 1.35);
+const SNOWY_BLUE_PER_RED: vec2<f32> = vec2<f32>(0.8, 0.95);
+
+fn blade_ground(ground: vec3<f32>) -> vec3<f32> {
+    let red = max(ground.r, 1e-3);
+    let sandy = 1.0 - smoothstep(SANDY_GREEN_PER_RED.x, SANDY_GREEN_PER_RED.y, ground.g / red);
+    let snowy = smoothstep(SNOWY_BLUE_PER_RED.x, SNOWY_BLUE_PER_RED.y, ground.b / red);
+    return mix(ground, BASE_COLOUR, sandy * (1.0 - snowy) * air.amount);
+}
+
+const GRASS_LEAN_PER_MPS: f32 = 0.045;
+const GRASS_FLUTTER: f32 = 0.05;
+
+fn grass_blown(base: vec3<f32>, position: vec2<f32>, height: f32, tall_m: f32) -> vec3<f32> {
+    if (height <= 0.0 || air.amount == 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let direction = safe_normalize(grass.wind_direction, vec2<f32>(1.0, 0.0));
+    let along = position.x * direction.x + position.y * direction.y;
+    let phase = along * FLUTTER_K * 6.0 + grass.flutter_phase;
+    let quiver = (grass.wind_axis_x * sin(phase) + grass.wind_axis_z * cos(phase * FLUTTER_Z_RATE)) * (GRASS_FLUTTER * grass.wind_amplitude);
+    let share = clamp(height, 0.0, 1.0);
+    let lean = air_wind(base) * GRASS_LEAN_PER_MPS + quiver;
+    let bent = lean / (1.0 + length(lean));
+    return (bent - air_direction(base) * (0.5 * dot(bent, bent))) * (share * share * tall_m);
+}
+#endif
 
 fn blade_wind_position(to_base: vec3<f32>) -> vec2<f32> {
     return grass.wind_origin + vec2<f32>(dot(to_base, grass.wind_axis_x), dot(to_base, grass.wind_axis_z));
@@ -220,7 +248,11 @@ fn vs_grass(vertex: GrassVertex) -> GrassVarying {
     let distance_h = horizontal_distance(to_base, world_up);
     let blade_wind = blade_wind_position(to_base);
 
+#ifdef VEG_LIVING
+    var local = select(vertex.position, displace_local(vertex.position, blade_wind), air.amount == 0.0);
+#else
     var local = displace_local(vertex.position, blade_wind);
+#endif
     let to_camera_local = quat_inverse_rotate(rotation, -to_base);
     let face_amount = smoothstep(FACE_START_M, FACE_END_M, distance_h);
     let to_camera_2d = safe_normalize(to_camera_local.xz, vec2<f32>(0.0, 1.0));
@@ -228,16 +260,29 @@ fn vs_grass(vertex: GrassVertex) -> GrassVarying {
     let side = select(-1.0, 1.0, perpendicular.x >= 0.0);
     let axis_dir = safe_normalize(mix(vec2<f32>(1.0, 0.0), perpendicular * side, face_amount), vec2<f32>(1.0, 0.0));
     local = vec3<f32>(local.x * axis_dir.x - local.z * axis_dir.y, local.y, local.x * axis_dir.y + local.z * axis_dir.x);
+#ifdef VEG_LIVING
+    let size = blade_size(blade, distance_h);
+    let world_position = base + quat_rotate(rotation, local * size) + grass_blown(base, blade_wind, vertex.position.y, size.y);
+#else
     let world_position = base + quat_rotate(rotation, local * blade_size(blade, distance_h));
+#endif
 
     var out: GrassVarying;
     out.clip_position = view.clip_from_world * vec4<f32>(world_position, 1.0);
     out.uv = vertex.uv;
     out.world_position = world_position;
     out.world_up = world_up;
+#ifdef VEG_LIVING
+    out.ground = blade_ground(blade.ground_rgb);
+#else
     out.ground = blade.ground_rgb;
+#endif
     out.tint = blade.tint;
+#ifdef VEG_LIVING
+    out.shadow = blade.shadow * air_shade(base);
+#else
     out.shadow = blade.shadow;
+#endif
     out.local_noise = grass_noise(blade_wind);
     return out;
 }
@@ -283,9 +328,17 @@ fn fs_grass(in: GrassVarying) -> @location(0) vec4<f32> {
     if (!clump_alpha_passes(blade_sample)) {
         discard;
     }
+#ifdef VEG_LIVING
+    let colour = grass_colour(in.uv.y, in.ground, in.tint, in.local_noise, blade_sample) * (1.0 - AIR_WET_DARKENING * air.wetness);
+#else
     let colour = grass_colour(in.uv.y, in.ground, in.tint, in.local_noise, blade_sample);
+#endif
     let sun = light.sun_direction;
     let wrap = max(dot(normalize(in.world_up), sun), 0.0);
     let backlit_cos = clamp(dot(normalize(view.eye - in.world_position), -sun), 0.0, 1.0);
+#ifdef VEG_LIVING
+    return vec4<f32>(plant_veiled(grass_shade(colour, wrap, backlit_cos * backlit_cos * backlit_cos * in.uv.y, in.shadow), in.clip_position), 1.0);
+#else
     return vec4<f32>(grass_shade(colour, wrap, backlit_cos * backlit_cos * backlit_cos * in.uv.y, in.shadow), 1.0);
+#endif
 }

@@ -1,0 +1,187 @@
+const BUILDS = {
+  webgpu: () => import('./bevy-game-wasm.js'),
+  webgl2: () => import('./bevy-game-gl.js'),
+};
+const compileGame = async (get = (address) => globalThis.fetch(address)) => WebAssembly.compileStreaming(get(new URL('./bevy-game-wasm_bg.wasm', import.meta.url).href));
+const ANSWER_MS = 10000;
+const GAMES = { moba: 'MOBA', bota: 'BOTA' };
+const PACK_TRIES = 4;
+const PACK_RETRY_MS = 1000;
+
+const words = (error) => String((error && error.message) || error);
+
+const isSoftware = (adapter) => Boolean(adapter.isFallbackAdapter || (adapter.info && adapter.info.isFallbackAdapter));
+
+async function openDevice(gpu, softwareAllowed) {
+  const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (!adapter) return 'the browser offers no WebGPU adapter';
+  if (!softwareAllowed && isSoftware(adapter)) return 'the only WebGPU adapter is a software one';
+  const device = await adapter.requestDevice();
+  device.destroy();
+  return null;
+}
+
+export async function whyNoWebGpu(gpu, softwareAllowed = false, answerMs = ANSWER_MS) {
+  if (!gpu) return 'the browser has no WebGPU';
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve('WebGPU gave no device within ' + answerMs / 1000 + ' s'), answerMs);
+  });
+  const answer = openDevice(gpu, softwareAllowed).catch((error) => 'WebGPU gave no device: ' + words(error));
+  const reason = await Promise.race([answer, late]);
+  clearTimeout(timer);
+  return reason;
+}
+
+export function watchDevices(Adapter, onLost) {
+  const requestDevice = Adapter.prototype.requestDevice;
+  Adapter.prototype.requestDevice = async function (...args) {
+    let device;
+    try {
+      device = await requestDevice.apply(this, args);
+    } catch (error) {
+      onLost(words(error));
+      throw error;
+    }
+    device.lost.then(({ reason, message }) => {
+      if (reason !== 'destroyed') onLost(message || 'the GPU device was lost');
+    });
+    return device;
+  };
+}
+
+export function webgl2Address(href) {
+  const address = new URL(href);
+  address.searchParams.set('renderer', 'webgl2');
+  return address.href;
+}
+
+export function gameOf(search) {
+  const asked = new URLSearchParams(search).get('game') || 'moba';
+  return Object.hasOwn(GAMES, asked) ? asked : null;
+}
+
+export function gameAddress(href, game) {
+  const address = new URL(href);
+  address.searchParams.set('game', game);
+  return address.href;
+}
+
+export function inviteAddress(href, game) {
+  const address = new URL(href);
+  const [relay, room] = ['relay', 'room'].map((name) => address.searchParams.get(name));
+  if (!relay || !room) return null;
+  address.search = new URLSearchParams({ role: 'joiner', relay, room, game }).toString();
+  address.hash = '';
+  return address.href;
+}
+
+export function showNotice(id, message, links = []) {
+  const note = document.createElement('div');
+  note.id = id;
+  note.setAttribute('role', 'alert');
+  note.style.cssText = 'position:fixed;inset:auto 0 0 0;padding:16px;background:#1b0f12;color:#ffd9d0;font:16px system-ui,sans-serif;text-align:center;z-index:10';
+  note.textContent = message;
+  for (const [text, href] of links) {
+    const link = document.createElement('a');
+    link.href = href;
+    link.textContent = text;
+    link.style.cssText = 'margin-left:16px;color:#fff;font-weight:600';
+    note.append(link);
+  }
+  document.getElementById(id)?.remove();
+  document.body.append(note);
+  return note;
+}
+
+const showGameNotice = (message, links) => showNotice('game-notice', message, links);
+
+async function fetchFile(name, get, retryMs) {
+  for (let left = PACK_TRIES - 1; ; left -= 1) {
+    try {
+      const answer = await get(new URL(name, import.meta.url).href, { cache: 'no-cache' });
+      if (!answer.ok) throw new Error(name + ' answered ' + answer.status);
+      return new Uint8Array(await answer.arrayBuffer());
+    } catch (error) {
+      if (left === 0) throw error;
+      await new Promise((resolve) => setTimeout(resolve, retryMs));
+    }
+  }
+}
+
+const fetchPack = (game, get, retryMs) => Promise.all([game + '.osdt', 'attr_rules.txt'].map((name) => fetchFile('./packs/' + game + '/' + name, get, retryMs)));
+
+async function open(build, compile = async () => null) {
+  const [game, module] = await Promise.all([build(), compile().catch(() => null)]);
+  await (module ? game.default({ module_or_path: module }) : game.default());
+  return { game, module };
+}
+
+export async function hostPlanet({ game, module, renderer, href = globalThis.location.href, busy = null, load = () => import('./planet-host.mjs'), told = globalThis.document.body.dataset }) {
+  const { searchParams: query } = new URL(href);
+  if (renderer !== 'webgpu' || query.get('planet') === '0' || !game.planet_playable) return () => {};
+  try {
+    const { hostGamePlanet } = await load();
+    const open = hostGamePlanet({ app: game, module, glue: new URL('./bevy-game-wasm.js', import.meta.url), worker: new URL('./pump-worker.js', import.meta.url), base: import.meta.url, query, busy });
+    return () => open().catch((error) => { told.planetError = words(error); });
+  } catch (error) {
+    told.planetError = words(error);
+    return () => {};
+  }
+}
+
+export async function loadGame({
+  href = globalThis.location.href,
+  gpu = globalThis.navigator.gpu,
+  Adapter = globalThis.GPUAdapter,
+  report = globalThis.document.body.dataset,
+  builds = BUILDS,
+  compile = compileGame,
+  get = (address, options) => globalThis.fetch(address, options),
+  retryMs = PACK_RETRY_MS,
+  tell = showGameNotice,
+  onLost = () => {},
+} = {}) {
+  const { search, searchParams: query } = new URL(href);
+  const asked = query.get('renderer');
+  const pack = gameOf(search);
+  const fail = (message, links) => {
+    report.gameError = message;
+    tell(message, links);
+    return new Error(message);
+  };
+  if (!pack) {
+    throw fail('There is no game called "' + query.get('game') + '". Choose a game:', Object.entries(GAMES).map(([name, title]) => [title, gameAddress(href, name)]));
+  }
+  const files = fetchPack(pack, get, retryMs);
+  files.catch(() => {});
+  if (query.get('labels') === '1') globalThis.__keepGpuLabels = true;
+  let reason = asked === 'webgl2' ? 'the address asks for WebGL2' : await whyNoWebGpu(gpu, asked === 'webgpu');
+  let game = null;
+  let module = null;
+  if (reason === null) {
+    try {
+      ({ game, module } = await open(builds.webgpu, compile));
+    } catch (error) {
+      reason = 'the WebGPU build did not load: ' + words(error);
+    }
+  }
+  const renderer = game ? 'webgpu' : 'webgl2';
+  if (game && Adapter) {
+    watchDevices(Adapter, (message) => {
+      report.rendererLost = message;
+      onLost(message);
+    });
+  }
+  if (!game) ({ game } = await open(builds.webgl2));
+  try {
+    const [image, rules] = await files;
+    game.load_pack(pack, image, new TextDecoder().decode(rules));
+  } catch (error) {
+    throw fail(GAMES[pack] + ' did not load: ' + words(error) + '.', [['Try again', gameAddress(href, pack)]]);
+  }
+  report.game = pack;
+  report.renderer = renderer;
+  report.rendererReason = reason ?? '';
+  return { game, module, renderer, reason, pack };
+}

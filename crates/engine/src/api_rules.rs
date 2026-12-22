@@ -86,7 +86,7 @@ impl EngineWorld {
                 } else {
                     eff.p0
                 };
-                timed_spawn_group(
+                let summoned = timed_spawn_group(
                     self,
                     |w, player, unit_kind, x, y| w.spawn_for(player, unit_kind, x, y),
                     caster,
@@ -97,12 +97,11 @@ impl EngineWorld {
                     tx,
                     ty,
                 );
+                self.stats.summoned += summoned;
             }
             EFFECT_CARRY => self.friendly_request_effect(caster, target),
             EFFECT_STUN..=EFFECT_INVISIBILITY => self.status_effect_from(caster, eff, target),
-            k if k >= FIRST_SPELL_KIND => {
-                self.spell_effect(caster, eff, tx, ty, target);
-            }
+            k if k >= FIRST_SPELL_KIND => self.spell_effect(caster, eff, tx, ty, target),
             EFFECT_ISSUE_ORDER => self.issue_order(caster, eff.p0, eff.p1, tx, ty, target),
             EFFECT_REMOVE_BEHAVIOUR => {
                 let _ = self.remove_behaviour(caster, eff.p0, fixed::from_milli(eff.p1), tx, ty, 0);
@@ -182,6 +181,14 @@ impl EngineWorld {
         touch(self, i);
     }
 
+    pub fn settle_death(&mut self, j: usize, attacker: i32) {
+        if !status::is_illusion(self, j) {
+            record_death(self, j, attacker);
+            self.hold_dead(j);
+            group_died(self, j);
+        }
+    }
+
     pub fn hurt_typed(&mut self, j: usize, dmg: i32, attacker: i32) {
         if j >= self.n {
             return;
@@ -192,10 +199,8 @@ impl EngineWorld {
         if out.interrupt {
             self.interrupt_channel(j);
         }
-        if out.died && !status::is_illusion(self, j) {
-            record_death(self, j, attacker);
-            self.hold_dead(j);
-            group_died(self, j);
+        if out.died {
+            self.settle_death(j, attacker);
         }
         self.stats.ability_damage = self.stats.ability_damage.wrapping_add(before - self.hp[j]);
     }

@@ -10,11 +10,12 @@ const queueFile = process.env.TERRAIN_HOLES_QUEUE || '/data/workspace/hyperagent
 const postStatus = process.env.TERRAIN_HOLES_STATUS !== '0';
 const pollMs = Number(process.env.TERRAIN_HOLES_POLL_MS || 120000);
 const repo = process.env.TERRAIN_HOLES_REPO || 'AnEntrypoint/bevy';
+const ERROR_TRIES = 3;
 const pidFile = path.join(stateDir, 'watch.pid');
 const logFile = path.join(stateDir, 'watch.log');
 const lastFile = path.join(stateDir, 'last.json');
 const FAILURE_MARK = '0. dispatcher: BROWSER CHECK FAIL at ';
-const CHECK_FILES = ['scripts/check-terrain-holes.sh', 'scripts/check-robustness.sh', 'scripts/check-present-floor.sh', 'scripts/check-horizon.py', 'scripts/check-images.sh', 'scripts/check-images.py', 'scripts/image-baseline.txt', 'scripts/run-probe.cjs', 'scripts/serve-wasm.py', 'scripts/lib/holes-probe.js', 'scripts/lib/robustness-probe.js', 'scripts/lib/pop-probe.js', 'scripts/lib/image-probe.js', 'scripts/kaggle/check.py.tmpl', 'scripts/kaggle/session.py'];
+const CHECK_FILES = ['scripts/check-terrain-holes.sh', 'scripts/check-robustness.sh', 'scripts/check-present-floor.sh', 'scripts/check-horizon.py', 'scripts/check-images.sh', 'scripts/check-images.py', 'scripts/image-baseline.txt', 'scripts/run-probe.cjs', 'scripts/serve-wasm.py', 'scripts/lib/holes-probe.js', 'scripts/lib/robustness-probe.js', 'scripts/lib/pop-probe.js', 'scripts/lib/image-probe.js', 'scripts/check-play.sh', 'scripts/lib/play-probe.js', 'scripts/nostr-relay.cjs', 'scripts/kaggle/check.py.tmpl', 'scripts/kaggle/session.py', 'scripts/kaggle/browser.cjs'];
 const buildFiles = fs.readFileSync(path.join(root, 'scripts/wasm-inputs.txt'), 'utf8').trim().split('\n');
 fs.mkdirSync(stateDir, { recursive: true });
 
@@ -47,7 +48,9 @@ const reportFailure = (sha, reasons, out) => editQueue((lines) => [lines[0], FAI
 
 const same = (a, b, files) => run('git', ['diff', '--quiet', a, b, '--', ...files]).status === 0;
 const lastChecked = () => { try { return JSON.parse(fs.readFileSync(lastFile, 'utf8')); } catch { return null; } };
-const record = (result) => {
+const record = (ended) => {
+  const last = lastChecked();
+  const result = { ...ended, tries: last && last.sha === ended.sha ? (last.tries || 1) + 1 : 1 };
   fs.writeFileSync(path.join(stateDir, result.sha + '.json'), JSON.stringify(result) + '\n');
   fs.writeFileSync(lastFile, JSON.stringify(result) + '\n');
   fs.appendFileSync(path.join(stateDir, 'history.log'), [result.at, result.sha.slice(0, 12), result.result, ...result.lines].join(' | ') + '\n');
@@ -88,7 +91,7 @@ const visit = () => {
   run('git', ['fetch', '-q', 'origin']);
   const tip = run('git', ['rev-parse', 'origin/main']).out.trim();
   const last = lastChecked();
-  if (!/^[0-9a-f]{40}$/.test(tip) || (last && (last.sha === tip || last.skippedTo === tip))) return;
+  if (!/^[0-9a-f]{40}$/.test(tip) || (last && ((last.sha === tip && (last.result !== 'error' || (last.tries || 1) >= ERROR_TRIES)) || last.skippedTo === tip))) return;
   if (last && last.result !== 'error' && same(last.sha, tip, [...buildFiles, ...CHECK_FILES])) {
     fs.writeFileSync(lastFile, JSON.stringify({ ...last, skippedTo: tip }) + '\n');
     setStatus(tip, last.result === 'pass' ? 'success' : 'failure', 'draws the same as ' + last.sha.slice(0, 8) + ', which ended ' + last.result);

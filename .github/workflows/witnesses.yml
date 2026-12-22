@@ -15,11 +15,12 @@ permissions:
 jobs:
   browser-witnesses:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     env:
       WASM_BINDGEN_VERSION: 0.2.129
       GAME_PROFILE: release
       CHROMIUM: /usr/bin/google-chrome
+      WITNESS_GPU: software
       RELAY_PORT: "9990"
     steps:
       - uses: actions/checkout@v4
@@ -39,13 +40,41 @@ jobs:
           target/tools-wasm/bin/wasm-bindgen --version
       - name: Install witness dependencies
         run: npm ci
-      - name: Build the game
+      - name: Renderer choice of the game page
+        run: node --test scripts/check-game-renderer.mjs
+      - name: Build the game for WebGPU and WebGL2
         env:
           RTS_OUT: ${{ runner.temp }}/game-witness
         run: bash scripts/game-wasm-build.sh
-      - name: Relay peer-open witness (run 7)
-        run: node scripts/relay-peer-open-witness.cjs
-      - name: Live buy witness
+      - name: Fetch and pack the models the game draws
         env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/rts-fetch-assets.sh
+          node scripts/pack-game-models.mjs
+      - name: Relay peer-open witness, WebGPU pages
+        env:
+          GAME_RENDERER: webgpu
+        run: node scripts/relay-peer-open-witness.cjs
+      - name: Relay peer-open witness, WebGL2 pages
+        if: ${{ !cancelled() }}
+        env:
+          GAME_RENDERER: webgl2
+        run: node scripts/relay-peer-open-witness.cjs
+      - name: Live buy witness, WebGPU host and WebGL2 joiner
+        if: ${{ !cancelled() }}
+        env:
+          GAME_RENDERER: webgpu
+          GAME_JOINER_RENDERER: webgl2
           HEARTBEAT_LIMIT_S: "1500"
         run: node scripts/live-buy-witness.cjs
+      - name: Live buy witness, WebGL2 host and WebGPU joiner
+        if: ${{ !cancelled() }}
+        env:
+          GAME_RENDERER: webgl2
+          GAME_JOINER_RENDERER: webgpu
+          HEARTBEAT_LIMIT_S: "1500"
+        run: node scripts/live-buy-witness.cjs
+      - name: Check the transfer size of both builds
+        if: ${{ !cancelled() }}
+        run: node scripts/check-wasm-size.cjs web/game game

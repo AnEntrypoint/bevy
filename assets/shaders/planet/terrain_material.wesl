@@ -405,7 +405,11 @@ fn surface_splat(s: SplatInputs) -> SplatResult {
         let tinted = mix(albedo0, s.biome_c, BIOME_TINT * (clamp(w4.z, 0.0, 1.0) * -0.85 + 1.0));
         albedo = mix(s.biome_c, tinted * TEX_BRIGHT, tex_far_fade);
         let safe_nrm = select(vec3<f32>(0.0), tex_nrm / max(length(tex_nrm), 1e-6), dot(tex_nrm, tex_nrm) > 1e-12);
+#ifdef VEG_LIVING
+        tex_dn = safe_nrm * (k * terrain.tex_nrm_k * air_relief_share(s.px_world)) * tex_fade;
+#else
         tex_dn = safe_nrm * (k * terrain.tex_nrm_k) * tex_fade;
+#endif
     }
     return SplatResult(l_a, albedo, tex_dn, pool);
 }
@@ -421,6 +425,32 @@ const TERM_WIDTH_LEGACY: f32 = 0.45;
 const AMBIENT_FLOOR_ALBEDO_LEGACY: f32 = 0.14;
 const AMBIENT_FLOOR_ADD_LEGACY: vec3<f32> = vec3<f32>(0.020, 0.026, 0.038);
 
+#ifdef VEG_LIVING
+const FILM_SHINE: f32 = 0.18;
+const POOL_SHINE: f32 = 0.9;
+const FILM_LEVEL: f32 = 0.4;
+
+var<private> ground_sun: f32 = 1.0;
+
+fn ground_shade(in: VertexOutput) -> f32 {
+    return select(in.uv_b.y, 1.0, in.uv_b.y < 0.0);
+}
+
+fn ground_air(colour: vec3<f32>, place: vec3<f32>, rel: vec3<f32>, up: vec3<f32>, n: vec3<f32>, wet: f32, pool: f32) -> vec3<f32> {
+    let distance_m = length(rel);
+    let ray = rel / max(distance_m, 1e-4);
+    var shown = colour;
+    if (wet > 0.0 && air_damp() > 0.0) {
+        let still = clamp(pool, 0.0, 1.0);
+        let level = normalize(mix(n, up, mix(FILM_LEVEL, 1.0, still)));
+        let film = normalize(level - air_ripple_tilt(place, up, distance_m) * still);
+        let fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(film, -ray), 0.0, 1.0), 5.0);
+        shown = mix(shown, air_veil_drawn(reflect(ray, film)), fresnel * wet * mix(FILM_SHINE, POOL_SHINE, still));
+    }
+    return air_veiled(shown, ray, distance_m);
+}
+
+#endif
 fn legacy_lit(albedo: vec3<f32>, n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
     let sun = frame_terms().sun_dir;
     let mu_s = dot(up, sun);
@@ -429,7 +459,11 @@ fn legacy_lit(albedo: vec3<f32>, n: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
     let night = 1.0 - smoothstep(-TERM_WIDTH_LEGACY, 0.0, mu_s);
     let day_floor = albedo * AMBIENT_FLOOR_ALBEDO_LEGACY + AMBIENT_FLOOR_ADD_LEGACY;
     let night_floor = albedo * AMBIENT_FLOOR_ALBEDO_LEGACY;
+#ifdef VEG_LIVING
+    return direct * (ground_sun * air_sun_share()) + mix(day_floor, night_floor, night) * air_ambient_share();
+#else
     return direct + mix(day_floor, night_floor, night);
+#endif
 }
 
 struct AerialPerspective {
@@ -482,7 +516,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let n = select(normalize(mix(n_geo, dir0, NORMAL_TOWARD_UP)), dir0, terrain.flat_normal > 0.5);
     let slope = 1.0 - max(0.0, dot(n, dir0));
     let rock_slope = clamp(slope, 0.0, 1.0);
+#ifdef VEG_LIVING
+    let wet = select(0.0, max(terrain.wetness, air_damp()), h > 0.0);
+    ground_sun = ground_shade(in);
+#else
     let wet = select(0.0, terrain.wetness, h > 0.0);
+#endif
 
     let warp_base = dir0 * TEX_WARP_FREQ;
     let warp = vec3<f32>(snoise3(warp_base), snoise3(warp_base + vec3<f32>(7.3)), snoise3(warp_base + vec3<f32>(23.9))) * TEX_WARP_AMP;
@@ -515,6 +554,9 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     var out: FragmentOutput;
     let lit = vec4<f32>(legacy_lit(pbr_input.material.base_color.rgb, pbr_input.N, dir0), 1.0);
     out.color = vec4<f32>(grade_output(lit.rgb, dir0, rel), 1.0);
+#ifdef VEG_LIVING
+    out.color = vec4<f32>(ground_air(out.color.rgb, in.world_position.xyz, rel, dir0, n_lit, wet, pool_p), 1.0);
+#endif
     if (frame_terms().skip & 4u) == 0u {
         out.color = main_pass_post_lighting_processing(pbr_input, out.color);
     }

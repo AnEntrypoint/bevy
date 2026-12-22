@@ -1,11 +1,23 @@
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use bevy::platform::time::Instant;
 use bevy::prelude::*;
 
+use super::chat_view::{ChatInbox, ChatLine, ChatOutbox};
 use super::controls::Selection;
-use super::lobby::Lobby;
+use super::lobby::{Action, Lobby, OTHER_PACK};
+use super::panels::PageRequest;
 use super::rules;
-use super::seam::{EngineHandle, Order, PlayerId};
+use super::seam::{Engine, EngineHandle, Order, OutEvent, PlayerId, SeatKind, Terrain};
+use crate::net::client::{ClientHeard, ClientLink};
+use crate::net::follow::{advance, wire_of, BULK_TICKS};
+use crate::net::foretold::Foretold;
 use crate::net::frames::{Frame, WireOrder};
-use crate::net::transport::Net;
+use crate::net::host::{HostHeard, HostLink};
+use crate::net::past::record;
+use crate::games::moba::rules::Pack;
+use crate::net::transport::{Net, PeerChange};
 
 pub const LOCAL_PEER: u32 = u32::MAX;
 
@@ -25,11 +37,45 @@ pub struct SimPaused(pub bool);
 
 pub const LOBBY_ACTION_TAG: u8 = 0xA0;
 pub const LOBBY_STATE_TAG: u8 = 0xF0;
+pub const TICKS_PER_SECOND: f64 = 16.0;
 const LOBBY_STATE_EVERY: u32 = 10;
+const NET_NOTICE_SECONDS: f64 = 8.0;
+const LOBBY_REPEAT_EVERY: u32 = 120;
 const CLAIM_RESEND_EVERY: u32 = 30;
+const FOLLOW_BUDGET: Duration = Duration::from_millis(8);
+const CATCH_UP_BUDGET: Duration = Duration::from_millis(40);
+
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct Incarnation(pub u64);
+
+impl Default for Incarnation {
+    fn default() -> Self {
+        Incarnation(1000)
+    }
+}
+
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KnownHost(pub Option<u32>);
+
+#[derive(Resource)]
+pub struct EngineMaker(pub Box<dyn Fn() -> Option<Box<dyn Engine>> + Send + Sync>);
 
 #[derive(Resource, Default)]
-pub struct HeldFrames(pub Vec<(u32, Result<Frame, String>)>);
+pub struct Links {
+    host: Option<HostLink>,
+    client: Option<ClientLink>,
+    chats: Vec<(u32, Vec<u8>)>,
+    told_away: BTreeSet<u32>,
+    lobby_due: Vec<u32>,
+    lobby_told: Vec<u8>,
+    frames: u32,
+}
+
+impl Links {
+    pub fn ticks_behind(&mut self) -> u64 {
+        self.client.as_mut().and_then(ClientLink::follow).map_or(0, |follow| follow.behind())
+    }
+}
 
 #[derive(Resource, Default, Debug)]
 pub struct LobbyNet {
@@ -44,18 +90,62 @@ pub struct BotRoutes {
     pub targets: std::collections::BTreeMap<u32, (i32, i32)>,
 }
 
-pub fn route_bot_orders(engine: &dyn super::seam::Engine, bots: &[PlayerId], orders: &mut Vec<Order>, routes: &mut BotRoutes) {
-    use super::match_view::{cell_centre_fixed, open_path};
-    use super::seam::{Order as SeamOrder, ORDER_MOVE, MAX_SEATS};
-    let terrain = engine.terrain();
-    let mut at: std::collections::BTreeMap<u32, (i32, i32, PlayerId)> = std::collections::BTreeMap::new();
-    for p in 0..MAX_SEATS as u8 {
-        for u in engine.view(p) {
-            at.insert(u.id, (u.x, u.y, u.owner));
-        }
+#[derive(Message)]
+pub struct GameOut(pub OutEvent);
+
+#[derive(Resource, Default)]
+pub struct MatchTerrain(pub Terrain);
+
+#[derive(Resource, Default)]
+pub struct Replay(pub Vec<u8>);
+
+pub fn playing(state: Res<State<AppState>>) -> bool {
+    *state.get() != AppState::Lobby
+}
+
+fn keys_are_free(panels: Option<Res<super::panels::PanelState>>) -> bool {
+    panels.is_none_or(|panels| !panels.typing())
+}
+
+pub fn keep_match_terrain(engine: Res<EngineHandle>, mut terrain: ResMut<MatchTerrain>, mut replay: ResMut<Replay>) {
+    terrain.0 = engine.0.terrain();
+    replay.0.clear();
+}
+
+fn ends_a_walk(kind: u8) -> bool {
+    use super::seam::{ACT_ATTACK, ACT_CAST, ACT_CAST_POINT, ACT_ITEM, ACT_ITEM_POINT, ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_STOP};
+    matches!(kind, ORDER_STOP | ORDER_ATTACK_MOVE | ORDER_HOLD | ACT_ATTACK | ACT_CAST | ACT_CAST_POINT | ACT_ITEM | ACT_ITEM_POINT)
+}
+
+fn path_between(terrain: &Terrain, from: (i32, i32), target: (i32, i32)) -> Option<Vec<(i32, i32)>> {
+    use super::match_view::{nearest_reachable, open_path, walkable_near};
+    let start = walkable_near(terrain, from.0, from.1)?;
+    let goal = walkable_near(terrain, target.0, target.1).or_else(|| nearest_reachable(terrain, start, target))?;
+    let mut path = open_path(terrain, start, goal)?;
+    if start != from {
+        path.insert(0, start);
     }
+    Some(path)
+}
+
+pub fn route_bot_orders(engine: &dyn super::seam::Engine, terrain: &Terrain, bots: &[PlayerId], orders: &mut Vec<Order>, routes: &mut BotRoutes) {
+    use super::match_view::{around_structures, cell_centre_fixed};
+    use super::seam::{Order as SeamOrder, ORDER_MOVE};
+    if routes.paths.is_empty() && routes.targets.is_empty() && !orders.iter().any(|o| o.kind == ORDER_MOVE && bots.contains(&o.player)) {
+        return;
+    }
+    let at: std::collections::BTreeMap<u32, (i32, i32, PlayerId)> = engine.scene_units().iter().map(|u| (u.id, (u.x.floor() as i32, u.y.floor() as i32, u.owner))).collect();
+    routes.targets.retain(|unit, _| at.contains_key(unit));
+    let mut ground: Option<Terrain> = None;
     for order in orders.iter_mut() {
-        if order.kind != ORDER_MOVE || !bots.contains(&order.player) {
+        if !bots.contains(&order.player) {
+            continue;
+        }
+        if ends_a_walk(order.kind) {
+            routes.paths.remove(&order.unit);
+            routes.targets.remove(&order.unit);
+        }
+        if order.kind != ORDER_MOVE {
             continue;
         }
         let Some(&(x, y, _)) = at.get(&order.unit) else { continue };
@@ -69,8 +159,8 @@ pub fn route_bot_orders(engine: &dyn super::seam::Engine, bots: &[PlayerId], ord
             continue;
         }
         routes.targets.insert(order.unit, target);
-        let goal = super::match_view::walkable_near(&terrain, target.0, target.1).or_else(|| super::match_view::nearest_reachable(&terrain, (x, y), target));
-        match goal.and_then(|g| open_path(&terrain, (x, y), g)) {
+        let ground = ground.get_or_insert_with(|| around_structures(engine, terrain));
+        match path_between(ground, (x, y), target).or_else(|| path_between(terrain, (x, y), target)) {
             Some(path) if path.len() > 1 => {
                 let (fx, fy) = cell_centre_fixed(path[0]);
                 order.x = fx;
@@ -82,7 +172,7 @@ pub fn route_bot_orders(engine: &dyn super::seam::Engine, bots: &[PlayerId], ord
             }
         }
     }
-    let ordered: std::collections::BTreeSet<u32> = orders.iter().map(|o| o.unit).collect();
+    let ordered: std::collections::BTreeSet<u32> = orders.iter().filter(|o| o.kind == ORDER_MOVE || ends_a_walk(o.kind)).map(|o| o.unit).collect();
     let mut steps: Vec<SeamOrder> = Vec::new();
     routes.paths.retain(|unit, path| {
         let Some(&(x, y, owner)) = at.get(unit) else { return false };
@@ -112,11 +202,20 @@ pub struct HashCheck {
     pub last_error: Option<String>,
 }
 
+const LONGEST_CATCH_UP: Duration = Duration::from_secs(5);
+
+fn keep_real_time_between_slow_frames(time: Option<ResMut<Time<Virtual>>>) {
+    if let Some(mut time) = time {
+        time.set_max_delta(LONGEST_CATCH_UP);
+    }
+}
+
 pub struct ShellPlugin;
 
 impl Plugin for ShellPlugin {
     fn build(&self, app: &mut App) {
         app.init_state::<AppState>()
+            .insert_resource(Time::<Fixed>::from_hz(TICKS_PER_SECOND))
             .init_resource::<Outbox>()
             .init_resource::<super::editor_view::Editor>()
             .init_resource::<HashCheck>()
@@ -124,64 +223,245 @@ impl Plugin for ShellPlugin {
             .init_resource::<SimPaused>()
             .init_resource::<BotRoutes>()
             .init_resource::<jayzee_engine::bots::Bots>()
-            .init_resource::<HeldFrames>()
+            .init_resource::<Incarnation>()
+            .init_resource::<KnownHost>()
+            .init_resource::<Links>()
+            .init_resource::<Foretold>()
             .init_resource::<LobbyNet>()
+            .init_resource::<MatchTerrain>()
+            .init_resource::<super::match_view::LocalSeat>()
+            .init_resource::<Replay>()
+            .init_resource::<ChatInbox>()
+            .init_resource::<ChatOutbox>()
+            .add_message::<GameOut>()
+            .add_systems(Startup, (bind_pack, keep_real_time_between_slow_frames))
+            .add_systems(OnEnter(AppState::Match), keep_match_terrain)
+            .add_systems(PreUpdate, net_in)
+            .add_systems(PostUpdate, net_out)
             .add_systems(Update, lobby_net.run_if(in_state(AppState::Lobby)))
-            .add_systems(Update, super::draft::drive_draft.run_if(in_state(AppState::Lobby)))
-            .add_systems(Update, (super::editor_view::editor_toggle, super::editor_view::editor_input).run_if(in_state(AppState::Lobby)))
+            .add_systems(Update, super::draft::drive_draft.after(lobby_net))
+            .add_systems(Update, (super::editor_view::editor_toggle, super::editor_view::editor_input).run_if(in_state(AppState::Lobby)).run_if(keys_are_free))
             .add_systems(Update, super::bots_link::sync_bots)
-            .add_systems(FixedUpdate, match_tick.run_if(in_state(AppState::Match)));
+            .add_systems(FixedUpdate, match_tick.run_if(playing));
     }
 }
 
-fn lobby_net(mut lobby: ResMut<Lobby>, mut net: ResMut<Net>, mut held: ResMut<HeldFrames>, mut stats: ResMut<LobbyNet>, mut next: ResMut<NextState<AppState>>) {
-    for (peer, frame) in net.drain_frames() {
-        match frame {
-            Ok(Frame::Lobby { body }) if body.first() == Some(&LOBBY_ACTION_TAG) && lobby.is_server() => {
-                if let Err(e) = lobby.receive(peer, &body[1..]) {
-                    stats.refused += 1;
-                    stats.last_error = Some(e.to_owned());
-                }
-            }
-            Ok(Frame::Lobby { body }) if body.first() == Some(&LOBBY_STATE_TAG) && !lobby.is_server() => {
-                if let Err(e) = lobby.adopt(&body[1..]) {
-                    stats.last_error = Some(e.to_owned());
-                }
-            }
-            other => held.0.push((peer, other)),
-        }
+pub(crate) fn bind_pack(engine: Option<Res<EngineHandle>>, mut lobby: ResMut<Lobby>) {
+    let Some(engine) = engine else { return };
+    let pack = Pack::of_roster(engine.0.roster());
+    if lobby.pack() != pack {
+        lobby.play_pack(pack);
     }
-    stats.frames += 1;
-    if stats.frames % CLAIM_RESEND_EVERY == 0 {
-        lobby.resend_claim();
-    }
-    for action in lobby.take_outbox() {
-        let mut body = vec![LOBBY_ACTION_TAG];
-        body.extend(action.encode());
-        net.send_frame_all(&Frame::Lobby { body });
-    }
+}
+
+pub(crate) fn net_in(
+    mut lobby: ResMut<Lobby>,
+    mut links: ResMut<Links>,
+    mut net: ResMut<Net>,
+    mut stats: ResMut<LobbyNet>,
+    mut check: ResMut<HashCheck>,
+    mut inbox: ResMut<ChatInbox>,
+    replay: Res<Replay>,
+    incarnation: Res<Incarnation>,
+    page: Option<ResMut<PageRequest>>,
+    time: Res<Time<Real>>,
+    mut known: ResMut<KnownHost>,
+    mut out: MessageWriter<GameOut>,
+) {
+    let now_ms = time.elapsed_secs_f64() * 1000.0;
+    let changes = net.0.changes();
+    let frames = net.drain_frames();
     if lobby.is_server() {
-        if lobby.started || stats.frames % LOBBY_STATE_EVERY == 0 {
-            let mut body = vec![LOBBY_STATE_TAG];
-            body.extend(lobby.encode());
-            net.send_frame_all(&Frame::Lobby { body });
+        host_in(&mut lobby, &mut links, &mut net, &mut stats, &mut check, &replay.0, incarnation.0, now_ms, changes, frames);
+        return;
+    }
+    let link = links.client.get_or_insert_with(|| ClientLink::new(incarnation.0).remember(known.0));
+    let mut heard = ClientHeard::default();
+    for change in changes {
+        link.change(change, now_ms);
+    }
+    for (peer, frame) in frames {
+        link.receive(peer, frame, now_ms, &mut heard);
+    }
+    if link.host().is_some() && link.host() != known.0 {
+        known.0 = link.host();
+    }
+    out.write_batch(heard.notices.into_iter().map(|text| GameOut(OutEvent::Message { to: None, text, seconds: NET_NOTICE_SECONDS })));
+    check.refused += heard.refused;
+    if heard.error.is_some() {
+        check.last_error = heard.error;
+    }
+    if let Some(peer) = heard.welcomed {
+        lobby.set_own_peer(peer);
+    }
+    if heard.host_restarted {
+        if link.follow().is_some() {
+            if let Some(mut page) = page {
+                page.play_again = true;
+            }
+        } else if let (Some(seat), None) = (lobby.local_seat, lobby.pending_claim) {
+            stats.last_error = lobby.act(LOCAL_PEER, Action::Claim(seat)).err().map(str::to_owned);
         }
+    }
+    for body in heard.lobby {
+        let adopted = match body.split_first() {
+            Some((&LOBBY_STATE_TAG, state)) => lobby.adopt(state),
+            _ => Err("a lobby frame that is not the lobby state"),
+        };
+        if let Err(why) = adopted {
+            stats.last_error = Some(why.to_owned());
+        }
+    }
+    for body in heard.chats {
+        match ChatLine::decode(&body) {
+            Ok(line) => inbox.0.push(line),
+            Err(why) => check.last_error = Some(why.to_owned()),
+        }
+    }
+}
+
+fn host_in(
+    lobby: &mut ResMut<Lobby>,
+    links: &mut Links,
+    net: &mut Net,
+    stats: &mut LobbyNet,
+    check: &mut HashCheck,
+    replay: &[u8],
+    session: u64,
+    now_ms: f64,
+    changes: Vec<PeerChange>,
+    frames: Vec<(u32, Result<Frame, String>)>,
+) {
+    let link = links.host.get_or_insert_with(|| HostLink::new(session));
+    let mut heard = HostHeard::default();
+    for change in changes {
+        link.change(change);
+    }
+    for (peer, frame) in frames {
+        link.receive(peer, frame, replay, now_ms, net, &mut heard);
+    }
+    stats.refused += heard.refused;
+    if heard.error.is_some() {
+        stats.last_error = heard.error;
+    }
+    links.lobby_due.extend(heard.greeted);
+    if link.is_live() {
+        check.refused += link.hold(heard.orders);
+        links.chats.extend(heard.chats);
+    }
+    for (peer, body) in heard.actions {
+        let done = match body.split_first() {
+            Some((&LOBBY_ACTION_TAG, [pack, action @ ..])) if *pack == lobby.pack().code() => lobby.receive(peer, action),
+            Some((&LOBBY_ACTION_TAG, [_, ..])) => Err(OTHER_PACK),
+            _ => Err("a lobby frame that is not a player's action"),
+        };
+        if let Err(why) = done {
+            stats.refused += 1;
+            stats.last_error = Some(why.to_owned());
+        }
+    }
+}
+
+pub(crate) fn lobby_net(mut lobby: ResMut<Lobby>, mut stats: ResMut<LobbyNet>, mut next: ResMut<NextState<AppState>>) {
+    stats.frames += 1;
+    if stats.frames.is_multiple_of(CLAIM_RESEND_EVERY) {
+        lobby.resend_claim();
     }
     if lobby.started {
         next.set(AppState::Match);
     }
 }
 
-fn to_wire(o: &Order) -> WireOrder {
-    WireOrder { player: o.player, cmd: o.kind, unit: o.unit, x: o.x, y: o.y, aux: o.aux }
+fn share_lobby(lobby: &Lobby, links: &mut Links, net: &mut Net) {
+    let Some(link) = &links.host else { return };
+    links.frames = links.frames.wrapping_add(1);
+    let starts = lobby.started && !link.is_live();
+    let looks = starts || links.frames.is_multiple_of(LOBBY_STATE_EVERY);
+    if !looks && links.lobby_due.is_empty() {
+        return;
+    }
+    let mut body = vec![LOBBY_STATE_TAG];
+    body.extend(lobby.encode());
+    let repeats = !lobby.started && links.frames.is_multiple_of(LOBBY_REPEAT_EVERY);
+    let to_all = looks && (repeats || body != links.lobby_told);
+    let due = std::mem::take(&mut links.lobby_due);
+    let peers: Vec<u32> = link.here().filter(|peer| to_all || due.contains(peer)).collect();
+    if to_all {
+        links.lobby_told.clone_from(&body);
+    }
+    let frame = Frame::Lobby { body };
+    for peer in peers {
+        net.send_frame_to(peer, &frame);
+    }
 }
 
-fn from_wire(w: &WireOrder) -> Order {
-    Order { player: w.player, unit: w.unit, kind: w.cmd, x: w.x, y: w.y, aux: w.aux }
-}
-
-fn match_tick(
+pub(crate) fn net_out(
+    time: Res<Time<Real>>,
     mut lobby: ResMut<Lobby>,
+    mut links: ResMut<Links>,
+    mut net: ResMut<Net>,
+    mut outbox: ResMut<Outbox>,
+    mut said: ResMut<ChatOutbox>,
+    mut check: ResMut<HashCheck>,
+    mut foretold: ResMut<Foretold>,
+) {
+    let now_ms = time.elapsed_secs_f64() * 1000.0;
+    if lobby.is_server() {
+        share_lobby(&lobby, &mut links, &mut net);
+        if let Some(link) = &mut links.host {
+            link.turn(now_ms, &mut net);
+        }
+        return;
+    }
+    let Some(link) = &mut links.client else { return };
+    if let Some(host) = link.host() {
+        if !lobby.outbox.is_empty() {
+            let pack = lobby.pack().code();
+            for action in lobby.take_outbox() {
+                let mut body = vec![LOBBY_ACTION_TAG, pack];
+                body.extend(action.encode());
+                net.send_frame_to(host, &Frame::Lobby { body });
+            }
+        }
+        if !said.0.is_empty() {
+            for line in said.0.drain(..) {
+                net.send_frame_to(host, &Frame::Chat { body: line.encode() });
+            }
+        }
+    }
+    if !foretold.is_empty() {
+        foretold.expire(now_ms);
+    }
+    if link.follow().is_some() && !outbox.0.is_empty() {
+        let orders = std::mem::take(&mut outbox.0);
+        foretold.asked(&orders, now_ms);
+        if !link.ask(&orders, now_ms) {
+            check.last_error = Some("too many orders wait for the host and the oldest were dropped".to_owned());
+        }
+    }
+    link.turn(now_ms, &mut net);
+}
+
+fn presence_orders(lobby: &Lobby, link: &HostLink, engine: &dyn Engine, told_away: &mut BTreeSet<u32>) -> Vec<Order> {
+    let mut orders = Vec::new();
+    for seat in lobby.seats.iter().filter(|seat| seat.kind == SeatKind::Human && seat.peer != LOCAL_PEER) {
+        let away = !link.is_here(seat.peer);
+        if told_away.contains(&seat.peer) == away {
+            continue;
+        }
+        let Some(order) = rules::presence_order(seat.peer, away, lobby, engine) else { continue };
+        orders.push(order);
+        if away {
+            told_away.insert(seat.peer);
+        } else {
+            told_away.remove(&seat.peer);
+        }
+    }
+    orders
+}
+
+pub(crate) fn match_tick(
+    lobby: Res<Lobby>,
     mut engine: ResMut<EngineHandle>,
     mut net: ResMut<Net>,
     mut outbox: ResMut<Outbox>,
@@ -189,75 +469,219 @@ fn match_tick(
     mut bots: ResMut<jayzee_engine::bots::Bots>,
     mut bot_routes: ResMut<BotRoutes>,
     paused: Res<SimPaused>,
-    mut held: ResMut<HeldFrames>,
+    mut links: ResMut<Links>,
+    terrain: Res<MatchTerrain>,
+    mut replay: ResMut<Replay>,
+    mut said: ResMut<ChatOutbox>,
+    mut heard: ResMut<ChatInbox>,
+    mut out: MessageWriter<GameOut>,
+    seat: Res<super::match_view::LocalSeat>,
+    (maker, mut foretold, incarnation, known, time): (Option<Res<EngineMaker>>, ResMut<Foretold>, Res<Incarnation>, Res<KnownHost>, Res<Time<Real>>),
 ) {
     if paused.0 {
         return;
     }
-    let mut inbox = std::mem::take(&mut held.0);
-    inbox.extend(net.drain_frames());
-    if lobby.is_server() {
-        let mut incoming: Vec<(u32, WireOrder)> = outbox.0.drain(..).map(|w| (LOCAL_PEER, w)).collect();
-        for (peer, frame) in inbox {
-            match frame {
-                Ok(Frame::Orders { orders, .. }) => incoming.extend(orders.into_iter().map(|w| (peer, w))),
-                Ok(_) => {}
-                Err(e) => check.last_error = Some(e),
+    if !lobby.is_server() {
+        let link = links.client.get_or_insert_with(|| ClientLink::new(incarnation.0).remember(known.0));
+        link.begin(u64::from(engine.0.tick_number()));
+        let Some(follow) = link.follow() else { return };
+        let began = Instant::now();
+        let budget = if follow.behind() > BULK_TICKS { CATCH_UP_BUDGET } else { FOLLOW_BUDGET };
+        let mut remake = || {
+            let mut fresh = (maker.as_ref()?.0)()?;
+            lobby.open_engine(fresh.as_mut()).ok();
+            Some(fresh)
+        };
+        let ran = follow.step(&mut engine.0, &mut remake, &mut || began.elapsed() < budget);
+        check.checked += ran.ticks.len() as u32;
+        check.mismatches += ran.mismatches;
+        if ran.error.is_some() {
+            check.last_error = ran.error;
+        }
+        for (tick, orders) in ran.ticks {
+            if !orders.is_empty() {
+                foretold.answered(&orders);
+                record(&mut replay.0, tick, orders);
             }
         }
-        let (mut accepted, refused) = rules::host_accept(&incoming, &lobby, engine.0.as_ref());
-        check.refused += refused.len() as u32;
-        let tick = engine.0.tick_number();
-        accepted.extend(rules::host_bot_orders(&lobby, engine.0.as_mut(), &mut bots, tick));
-        let bot_seats = lobby.bot_seats();
-        route_bot_orders(engine.0.as_ref(), &bot_seats, &mut accepted, &mut bot_routes);
-        if let Err(e) = engine.0.tick(&accepted) {
-            check.last_error = Some(e);
-            return;
-        }
-        net.send_frame_all(&Frame::Orders { tick: u64::from(tick), orders: accepted.iter().map(to_wire).collect() });
-        let hash = engine.0.hash();
-        check.last_hash = hash;
-        net.send_frame_all(&Frame::Hash { tick: u64::from(engine.0.tick_number()), hash });
+        out.write_batch(ran.out.into_iter().map(GameOut));
         return;
     }
 
-    for (_, frame) in inbox {
-        match frame {
-            Ok(Frame::Orders { tick, orders }) => {
-                let tick = tick as u32;
-                while engine.0.tick_number() < tick {
-                    if let Err(e) = engine.0.tick(&[]) {
-                        check.last_error = Some(e);
-                        return;
+    let Links { host, chats: asked, told_away, .. } = &mut *links;
+    let link = host.get_or_insert_with(|| HostLink::new(incarnation.0));
+    let tick = engine.0.tick_number();
+    if !link.is_live() {
+        link.go_live(u64::from(tick), engine.0.hash());
+    }
+    let mut incoming: Vec<(u32, WireOrder)> = outbox.0.drain(..).map(|w| (LOCAL_PEER, w)).collect();
+    incoming.extend(link.take_orders(time.elapsed_secs_f64() * 1000.0, &mut net));
+    let mut chats: Vec<(u32, Vec<u8>)> = said.0.drain(..).map(|line| (LOCAL_PEER, line.encode())).collect();
+    chats.append(asked);
+    for (peer, body) in chats {
+        match rules::host_chat(peer, &body, &lobby) {
+            Ok(line) => {
+                let frame = Frame::Chat { body: line.encode() };
+                for listener in rules::remote_listeners(&line, &lobby, engine.0.as_ref()) {
+                    if link.is_here(listener) {
+                        net.send_frame_to(listener, &frame);
                     }
                 }
-                let accepted: Vec<Order> = orders.iter().map(from_wire).collect();
-                if let Err(e) = engine.0.tick(&accepted) {
-                    check.last_error = Some(e);
-                    return;
-                }
-                check.checked += 1;
-            }
-            Ok(Frame::Hash { tick, hash }) => {
-                if engine.0.tick_number() as u64 == tick {
-                    if engine.0.hash() != hash {
-                        check.mismatches += 1;
-                    }
+                if rules::hears(&line, seat.0, engine.0.as_ref()) {
+                    heard.0.push(line);
                 }
             }
-            Ok(Frame::Lobby { body }) => {
-                if let Err(e) = lobby.adopt(&body) {
-                    check.last_error = Some(e.to_owned());
-                }
+            Err(e) => {
+                check.refused += 1;
+                check.last_error = Some(e.to_owned());
             }
-            Ok(_) => {}
-            Err(e) => check.last_error = Some(e),
         }
     }
-    if !outbox.0.is_empty() {
-        let tick = u64::from(engine.0.tick_number());
-        let orders = std::mem::take(&mut outbox.0);
-        net.send_frame_all(&Frame::Orders { tick, orders });
+    let (mut accepted, refused) = rules::host_accept(&incoming, &lobby, engine.0.as_ref());
+    check.refused += refused.len() as u32;
+    accepted.extend(presence_orders(&lobby, link, engine.0.as_ref(), told_away));
+    accepted.extend(rules::host_bot_orders(&lobby, engine.0.as_mut(), &mut bots, tick));
+    let bot_seats = lobby.bot_seats();
+    route_bot_orders(engine.0.as_ref(), &terrain.0, &bot_seats, &mut accepted, &mut bot_routes);
+    if let Some(why) = advance(engine.0.as_mut(), &accepted) {
+        check.last_error = Some(why);
+    }
+    if engine.0.tick_number() == tick {
+        return;
+    }
+    let hash = engine.0.hash();
+    check.last_hash = hash;
+    if !link.push(u64::from(tick), accepted.iter().map(wire_of).collect(), hash, &mut replay.0) {
+        check.last_error = Some(format!("tick {tick} was not sent"));
+    }
+    out.write_batch(engine.0.take_out().into_iter().map(GameOut));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::games::moba::live::MobaEngine;
+    use crate::shell::seam::ORDER_MOVE;
+
+    fn world() -> MobaEngine {
+        let image = include_bytes!("../../testdata/moba/moba.osdt");
+        let rules = include_str!("../../testdata/moba/attr_rules.txt");
+        MobaEngine::new(jayzee_engine::adapter::load_native(image, rules, 1024).expect("moba loads"))
+    }
+
+    #[test]
+    fn a_page_that_draws_every_three_seconds_still_runs_every_tick() {
+        #[derive(Resource, Default)]
+        struct Ticks(u32);
+        let mut app = App::new();
+        app.add_plugins(bevy::time::TimePlugin)
+            .insert_resource(Time::<Fixed>::from_hz(TICKS_PER_SECOND))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs(3)))
+            .init_resource::<Ticks>()
+            .add_systems(Startup, keep_real_time_between_slow_frames)
+            .add_systems(FixedUpdate, |mut ticks: ResMut<Ticks>| ticks.0 += 1);
+        for _ in 0..5 {
+            app.update();
+        }
+        let ran = app.world().resource::<Ticks>().0;
+        assert!(ran >= 3 * 3 * TICKS_PER_SECOND as u32, "{ran} ticks in five frames");
+    }
+
+    #[test]
+    fn a_bot_move_is_led_along_open_cells_and_other_orders_pass_unchanged() {
+        let mut engine = world();
+        engine.draft_heroes(&[0, 5]);
+        let terrain = engine.terrain();
+        let hero = engine.scene_units().iter().find(|u| u.owner == 5 && engine.is_mobile(u.id)).map(|u| (u.id, u.x.floor() as i32, u.y.floor() as i32)).expect("the bot has a unit");
+        let far = super::super::match_view::nearest_reachable(&terrain, (hero.1, hero.2), (terrain.w as i32 / 2, terrain.h as i32 / 2)).expect("a reachable cell");
+        let (x, y) = super::super::match_view::cell_centre_fixed(far);
+        let mut orders = vec![Order::new(5, hero.0, ORDER_MOVE, x, y), Order::new(0, 0, ORDER_MOVE, x, y)];
+        let mut routes = BotRoutes::default();
+        route_bot_orders(&engine, &terrain, &[5], &mut orders, &mut routes);
+        let step = (orders[0].x >> 16, orders[0].y >> 16);
+        assert_eq!((step.0 - hero.1).abs() + (step.1 - hero.2).abs(), 1, "the first step is a neighbouring cell");
+        assert_eq!((orders[1].x, orders[1].y), (x, y), "a player's order is not rerouted");
+    }
+
+    #[test]
+    fn a_bot_walks_past_the_tower_that_stands_on_its_lane() {
+        const TILE: i32 = 65_536;
+        const WALK_TICKS: u32 = 480;
+        let mut engine = world();
+        engine.draft_heroes(&[0]);
+        let terrain = engine.terrain();
+        let hero = engine.scene_units().iter().find(|u| u.owner == 0 && engine.world.is_attributed(u.id as usize)).map(|u| u.id).expect("the bot has a hero");
+        let tower = engine
+            .scene_units()
+            .iter()
+            .filter(|u| u.owner == 0 && engine.is_structure(u.id) && (u.x - 67.5).abs() < 1.0 && (u.y - 181.5).abs() < 1.0)
+            .map(|u| (u.x.floor() as i32, u.y.floor() as i32))
+            .next()
+            .expect("the second tower of the top lane");
+        assert!(engine.world.set_position(hero as usize, tower.0 * TILE + TILE / 2, (tower.1 + 10) * TILE));
+        let goal = (tower.0 * TILE + TILE / 2, (tower.1 - 10) * TILE);
+        let mut routes = BotRoutes::default();
+        let passed = (0..WALK_TICKS).any(|_| {
+            let mut orders = vec![Order::new(0, hero, ORDER_MOVE, goal.0, goal.1)];
+            route_bot_orders(&engine, &terrain, &[0], &mut orders, &mut routes);
+            engine.tick(&orders).expect("tick");
+            engine.world.pos_y[hero as usize] < (tower.1 - 5) * TILE
+        });
+        assert!(passed, "the hero stands at {:?}, the tower at {tower:?}", (engine.world.pos_x[hero as usize], engine.world.pos_y[hero as usize]));
+    }
+
+    #[test]
+    fn a_bots_attack_cast_stop_or_hold_ends_its_walk_and_a_skill_or_a_purchase_does_not() {
+        use crate::shell::seam::{ACT_ATTACK, ACT_BUY, ACT_CAST, ACT_CAST_POINT, ACT_ITEM, ACT_ITEM_POINT, ACT_SKILL, ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_STOP};
+        let mut engine = world();
+        engine.draft_heroes(&[0, 5]);
+        let terrain = engine.terrain();
+        let hero = engine.scene_units().iter().find(|u| u.owner == 5 && engine.is_mobile(u.id)).map(|u| (u.id, u.x.floor() as i32, u.y.floor() as i32)).expect("the bot has a unit");
+        let far = super::super::match_view::nearest_reachable(&terrain, (hero.1, hero.2), (terrain.w as i32 / 2, terrain.h as i32 / 2)).expect("a reachable cell");
+        let (x, y) = super::super::match_view::cell_centre_fixed(far);
+        let route = |orders: &mut Vec<Order>, routes: &mut BotRoutes| route_bot_orders(&engine, &terrain, &[5], orders, routes);
+        let walking = || {
+            let mut routes = BotRoutes::default();
+            route(&mut vec![Order::new(5, hero.0, ORDER_MOVE, x, y)], &mut routes);
+            assert!(routes.paths.contains_key(&hero.0) && routes.targets.contains_key(&hero.0));
+            routes
+        };
+        for kind in [ORDER_STOP, ORDER_ATTACK_MOVE, ORDER_HOLD, ACT_ATTACK, ACT_CAST, ACT_CAST_POINT, ACT_ITEM, ACT_ITEM_POINT] {
+            let mut routes = walking();
+            let given = vec![Order::new(5, hero.0, kind, 0, 0)];
+            let mut orders = given.clone();
+            route(&mut orders, &mut routes);
+            assert_eq!(orders, given, "kind {kind} goes out alone");
+            assert!(routes.paths.is_empty() && routes.targets.is_empty(), "kind {kind} leaves a path behind");
+            let mut quiet = Vec::new();
+            route(&mut quiet, &mut routes);
+            assert!(quiet.is_empty(), "a step after kind {kind} would cancel it: {quiet:?}");
+            let mut again = vec![Order::new(5, hero.0, ORDER_MOVE, x, y)];
+            route(&mut again, &mut routes);
+            assert!(routes.paths.contains_key(&hero.0), "the same target is routed afresh after kind {kind}");
+        }
+        for kind in [ACT_SKILL, ACT_BUY] {
+            let mut routes = walking();
+            let mut orders = vec![Order::new(5, hero.0, kind, 0, 0)];
+            route(&mut orders, &mut routes);
+            assert_eq!(orders.iter().map(|o| o.kind).collect::<Vec<_>>(), vec![kind, ORDER_MOVE], "the walk goes on beside kind {kind}");
+        }
+        let mut routes = walking();
+        let mut both = vec![Order::new(5, hero.0, ACT_ATTACK, 0, 0), Order::new(5, hero.0, ORDER_MOVE, x, y)];
+        route(&mut both, &mut routes);
+        assert_eq!(both.len(), 2);
+        assert!(routes.paths.contains_key(&hero.0), "a move after an attack in the same tick is the last word");
+    }
+
+    #[test]
+    fn the_replay_keeps_each_ticks_orders_as_length_prefixed_frames() {
+        let mut replay = Replay::default();
+        let orders = vec![WireOrder { player: 0, cmd: 0, unit: 1, x: 2, y: 3, aux: 4 }];
+        let frame = Frame::Orders { tick: 9, orders: orders.clone() };
+        record(&mut replay.0, 9, orders.clone());
+        record(&mut replay.0, 9, orders);
+        let len = u32::from_le_bytes([replay.0[0], replay.0[1], replay.0[2], replay.0[3]]) as usize;
+        assert_eq!(replay.0.len(), 2 * (4 + len));
+        assert_eq!(crate::net::frames::decode(&replay.0[4..4 + len]).unwrap(), frame);
     }
 }

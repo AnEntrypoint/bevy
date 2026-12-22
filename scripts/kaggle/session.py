@@ -43,3 +43,5 @@ def prepare_browser(results):
     if os.path.exists(NVIDIA_ICD):
         ENV["VK_ICD_FILENAMES"] = NVIDIA_ICD
     results["vulkan"] = sh("vulkaninfo --summary 2>&1 | grep -E 'deviceName|driverInfo'", check=False)
+    if "deviceName" not in results["vulkan"]:
+        raise RuntimeError("no Vulkan device after the driver install: " + sh("nvidia-smi -L 2>&1; vulkaninfo --summary 2>&1 | tail -4", check=False)[-400:])

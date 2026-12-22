@@ -134,6 +134,14 @@ pub fn approach_to(w: &mut EngineWorld, i: usize, x: i32, y: i32) {
     }
 }
 
+pub fn attack_is_legal(w: &EngineWorld, i: usize, target: usize, visible: impl FnOnce(&EngineWorld) -> bool) -> bool {
+    i != target
+        && w.damage[i] > 0
+        && (hostile(w, w.player[i], w.player[target]) || denies(w, i, target))
+        && (w.targets[i] & layer_of(w, target)) != 0
+        && visible(w)
+}
+
 pub fn order_attack_or_approach(w: &mut EngineWorld, fx: &mut impl OrderEffects, i: usize, target: usize) -> Result<bool, Refusal> {
     if i >= w.n || w.alive[i] == 0 || target >= w.n || w.alive[target] == 0 {
         return Err(Refusal::NoTarget);
@@ -141,12 +149,7 @@ pub fn order_attack_or_approach(w: &mut EngineWorld, fx: &mut impl OrderEffects,
     if stunned(w, i) {
         return Err(Refusal::Stunned);
     }
-    let legal = i != target
-        && w.damage[i] > 0
-        && (hostile(w, w.player[i], w.player[target]) || denies(w, i, target))
-        && (w.targets[i] & layer_of(w, target)) != 0
-        && fx.visible(w, w.player[i], target);
-    if !legal {
+    if !attack_is_legal(w, i, target, |w| fx.visible(w, w.player[i], target)) {
         return Err(Refusal::InvalidOrderTarget);
     }
     let reach = (w.range_sq[i] as i64) << SHIFT;

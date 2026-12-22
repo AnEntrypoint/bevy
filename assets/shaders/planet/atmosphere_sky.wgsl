@@ -40,6 +40,152 @@ fn sky_vertex(@builtin(vertex_index) vid: u32) -> SkyVertexOut {
   return out;
 }
 
+#ifdef VEG_LIVING
+const AIR_MARCH_STEPS: i32 = 7;
+const AIR_FINE_STRIDE_M: vec2<f32> = vec2<f32>(90.0, 260.0);
+const AIR_MIDDLE_STRIDE_M: vec2<f32> = vec2<f32>(200.0, 700.0);
+const AIR_EDGE_STRIDE_M: vec2<f32> = vec2<f32>(80.0, 420.0);
+const AIR_EDGE_SPREAD: f32 = 0.1;
+const AIR_EXTINCTION: f32 = 0.013;
+const AIR_SUN_REACH_M: f32 = 150.0;
+const AIR_CLOUD_FADE_NEAR_M: f32 = 5200.0;
+const AIR_CLOUD_FADE_FAR_M: f32 = 10400.0;
+const AIR_STAR_CELLS: f32 = 96.0;
+const AIR_MOON_RADIUS: f32 = 0.0105;
+
+struct CloudLight {
+  light: vec3<f32>,
+  through: f32,
+}
+
+fn air_shell(height: f32, mu: f32, shell: f32) -> f32 {
+  let along = height * mu;
+  return sqrt(max(along * along + (shell - height) * (shell + height), 0.0)) - along;
+}
+
+struct CloudDetail {
+  fine: f32,
+  middle: f32,
+  spread: f32,
+}
+
+fn cloud_detail(stride_m: f32) -> CloudDetail {
+  return CloudDetail(
+    1.0 - smoothstep(AIR_FINE_STRIDE_M.x, AIR_FINE_STRIDE_M.y, stride_m),
+    1.0 - 0.8 * smoothstep(AIR_MIDDLE_STRIDE_M.x, AIR_MIDDLE_STRIDE_M.y, stride_m),
+    AIR_EDGE_SPREAD * smoothstep(AIR_EDGE_STRIDE_M.x, AIR_EDGE_STRIDE_M.y, stride_m)
+  );
+}
+
+struct CloudSample {
+  offset: vec3<f32>,
+  level: f32,
+  density: f32,
+}
+
+fn cloud_at(above: vec3<f32>, up: vec3<f32>, ray: vec3<f32>, along: f32, cloud: f32, detail: CloudDetail) -> CloudSample {
+  let level = clamp((length(above + ray * along) - air.radius_m - AIR_CLOUD_LOW_M) / (AIR_CLOUD_HIGH_M - AIR_CLOUD_LOW_M), 0.0, 1.0);
+  let offset = air_offset(air.anchor + ray * along) + up * (level * (AIR_CLOUD_HIGH_M - AIR_CLOUD_LOW_M));
+  let needed = mix(AIR_COVER_CLEAR, AIR_COVER_FULL, cloud) - detail.spread;
+  return CloudSample(offset, level, air_density_spread(air_puff_blurred(offset, detail.fine, detail.middle, needed), cloud, level, detail.spread));
+}
+
+fn air_clouds(ray: vec3<f32>, sun_colour: vec3<f32>, sky_colour: vec3<f32>) -> CloudLight {
+  let above = air.anchor - air.centre;
+  let height = length(above);
+  let up = above / height;
+  let mu = dot(ray, up);
+  let near = air_shell(height, mu, air.radius_m + AIR_CLOUD_LOW_M);
+  let far = min(air_shell(height, mu, air.radius_m + AIR_CLOUD_HIGH_M), near + 2600.0);
+  let seen = (1.0 - smoothstep(AIR_CLOUD_FADE_NEAR_M, AIR_CLOUD_FADE_FAR_M, near)) * (1.0 - smoothstep(350.0, 760.0, height - air.radius_m));
+  if (seen <= 0.0) {
+    return CloudLight(vec3<f32>(0.0), 1.0);
+  }
+  let middle = air_offset(air.anchor + ray * mix(near, far, 0.35));
+  let cloud = weather_sky(air.weather, middle, air.salt, air.front).cloud;
+  let facing = max(dot(ray, air.sun), 0.0);
+  let silver = 0.72 + 0.5 * pow(facing, 6.0) + 1.3 * pow(facing, 48.0);
+  let stride = (far - near) / f32(AIR_MARCH_STEPS);
+  let detail = cloud_detail(stride * sqrt(max(1.0 - mu * mu, 0.0)));
+  var before = cloud_at(above, up, ray, near, cloud, detail).density;
+  var light = vec3<f32>(0.0);
+  var through = 1.0;
+  for (var step_index = 1; step_index <= AIR_MARCH_STEPS; step_index++) {
+    let reached = cloud_at(above, up, ray, near + stride * f32(step_index), cloud, detail);
+    let density = 0.5 * (before + reached.density);
+    before = reached.density;
+    if (density <= 0.0) {
+      continue;
+    }
+    let level = reached.level;
+    let toward = air_density(air_puff_broad(reached.offset + air.sun * AIR_SUN_REACH_M), cloud, min(level + 0.25, 1.0));
+    let sunlit = exp(-2.4 * toward) * mix(0.62, 1.0, level);
+    let taken = 1.0 - exp(-density * min(stride, 420.0) * AIR_EXTINCTION);
+    light += through * taken * (sun_colour * (sunlit * silver) + sky_colour * mix(0.55, 1.0, level));
+    through *= 1.0 - taken;
+    if (through < 0.02) {
+      break;
+    }
+  }
+  return CloudLight(light * seen, mix(1.0, through, seen));
+}
+
+fn air_stars(ray: vec3<f32>, spread: f32) -> vec3<f32> {
+  let turned = air.star_turn * ray;
+  let cell = vec3<i32>(floor(turned * AIR_STAR_CELLS));
+  let chance = field_hash(cell, 611);
+  if (chance < 0.984) {
+    return vec3<f32>(0.0);
+  }
+  let seat = vec3<f32>(field_hash(cell, 613), field_hash(cell, 617), field_hash(cell, 619)) * 0.5 + 0.25;
+  let away = length(normalize(vec3<f32>(cell) + seat) - turned);
+  let size = max(0.0011, spread * 0.8);
+  let size_share = 0.0011 / size;
+  let bright = pow((chance - 0.984) / 0.016, 5.0) * 2.4 + 0.16;
+  let hue = mix(vec3<f32>(1.0, 0.8, 0.62), vec3<f32>(0.7, 0.82, 1.0), field_hash(cell, 631));
+  return hue * (bright * size_share * (1.0 - smoothstep(0.2 * size, size, away)));
+}
+
+fn air_moon(ray: vec3<f32>, spread: f32) -> vec3<f32> {
+  let facing = dot(ray, air.moon);
+  if (facing < 0.9) {
+    return vec3<f32>(0.0);
+  }
+  let across = ray - air.moon * facing;
+  let reach = length(across);
+  let disc = 1.0 - smoothstep(AIR_MOON_RADIUS - spread, AIR_MOON_RADIUS + spread, reach);
+  let bulge = sqrt(max(1.0 - reach * reach / (AIR_MOON_RADIUS * AIR_MOON_RADIUS), 0.0));
+  let normal = across / AIR_MOON_RADIUS - air.moon * bulge;
+  let maria = field_noise(FieldPhase(vec3<f32>(0.0), vec3<i32>(64)), (air.star_turn * normal) * 2.6, 641);
+  let face = smoothstep(-0.06, 0.3, dot(normal, air.sun)) * mix(0.62, 1.05, smoothstep(0.3, 0.62, maria));
+  let glow = 0.05 * exp(-reach * 26.0) + 0.02 * exp(-reach * 7.0);
+  return vec3<f32>(0.93, 0.95, 1.0) * (disc * face * 1.5 + glow * air.night) * mix(0.22, 1.0, air.night);
+}
+
+fn air_sky(clear: vec3<f32>, ray: vec3<f32>, spread: f32) -> vec3<f32> {
+  let up = normalize(air.anchor - air.centre);
+  let mu = dot(ray, up);
+  let elevation = dot(air.sun, up);
+  let camera_r = length(sky.cam_atm);
+  let sun_through = atm_transmittance(clamp(camera_r, ATM_BOTTOM, ATM_TOP), elevation) * smoothstep(-0.06, 0.02, elevation);
+  let day = smoothstep(-0.16, 0.22, elevation);
+  let sun_colour = sun_through * vec3<f32>(2.5, 2.4, 2.25) * mix(3.2, 1.0, smoothstep(0.0, 0.45, elevation)) * (1.0 - 0.72 * air.overcast);
+  let moon_colour = vec3<f32>(0.02, 0.025, 0.036) * air.night * max(dot(air.moon, up), 0.0);
+  let sky_colour = mix(vec3<f32>(0.0045, 0.006, 0.0105), vec3<f32>(0.4, 0.49, 0.64), day) * (1.0 - 0.3 * air.overcast) + moon_colour;
+  let sunward = max(dot(ray, air.sun), 0.0);
+  let aureole = vec3<f32>(1.0, 0.74, 0.46) * (0.09 * pow(sunward, 23.0) + 0.3 * pow(sunward, 355.0) + 0.8 * pow(sunward, 4500.0));
+  var c = clear + sun_through * aureole * (1.0 - air.overcast);
+  c += air_stars(ray, spread) * air.night * smoothstep(-0.02, 0.12, mu);
+  c += air_moon(ray, spread) * smoothstep(-0.05, 0.02, mu);
+  let clouds = air_clouds(ray, sun_colour, sky_colour);
+  c = c * clouds.through + clouds.light;
+  let murk = clamp(air.haze_here * 1.25 * exp(-max(mu, 0.0) * mix(9.0, 1.3, air.haze_here)), 0.0, 0.97);
+  c = mix(c, air_veil_colour(ray), murk * (1.0 - smoothstep(350.0, 900.0, length(air.anchor - air.centre) - air.radius_m)));
+  c *= 1.0 - 0.3 * air.rain_here;
+  return mix(c, air_water_colour(ray), air_under_water());
+}
+#endif
+
 fn sky_radiance(ndc: vec2<f32>) -> vec3<f32> {
   let view_dir = normalize(vec3<f32>(ndc.x / sky.proj_diag.x, ndc.y / sky.proj_diag.y, -1.0));
   let ray = normalize(sky.view_to_planet * view_dir);
@@ -93,7 +239,16 @@ fn sky_radiance(ndc: vec2<f32>) -> vec3<f32> {
 fn sky_fragment(in: SkyVertexOut) -> @location(0) vec4<f32> {
   let radiance = sky_radiance(in.ndc);
   let sun_elev_dot = clamp(dot(sky.sun_dir, normalize(sky.cam_atm)), 0.0, 1.0);
+#ifdef VEG_LIVING
+  var c = radiance * SKY_TINT * mix(SKY_EXPOSURE_LOW_SUN, SKY_EXPOSURE_HIGH_SUN, sun_elev_dot);
+  let ray = normalize(sky.view_to_planet * vec3<f32>(in.ndc.x / sky.proj_diag.x, in.ndc.y / sky.proj_diag.y, -1.0));
+  let spread = max(length(dpdx(ray)), length(dpdy(ray)));
+  if (air.amount > 0.0) {
+    c = air_sky(c, ray, spread);
+  }
+#else
   let c = radiance * SKY_TINT * mix(SKY_EXPOSURE_LOW_SUN, SKY_EXPOSURE_HIGH_SUN, sun_elev_dot);
+#endif
   let aces = aces_display_curve(c);
   let mapped = clamp(mix(vec3<f32>(dot(aces, LUMA)), aces, SKY_SATURATION), vec3<f32>(0.0), vec3<f32>(1.0));
   let display = pow(mapped, vec3<f32>(DISPLAY_GAMMA_INV)) * sky.fade;

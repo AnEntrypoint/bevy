@@ -5,7 +5,7 @@ const [root, out] = process.argv.slice(2);
 if (!root || !out) { console.error('usage: pack-planet-assets.cjs <assets/planet> <out dir>'); process.exit(2); }
 
 const packs = {
-  'planet-trees.bin': (key) => key.startsWith('vegetation/') && key.endsWith('.veg'),
+  'planet-trees.bin': (key) => key === 'vegetation/tree_layers.bin' || (key.startsWith('vegetation/') && key.endsWith('.veg')),
   'planet-terrain.bin': (key) => key.startsWith('textures/'),
 };
 

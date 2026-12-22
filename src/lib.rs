@@ -9,4 +9,3 @@ pub mod s1;
 pub mod platform;
 pub mod worldfolder;
 pub mod shell;
-pub mod startup_warmup;

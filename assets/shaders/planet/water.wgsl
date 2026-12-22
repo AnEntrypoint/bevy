@@ -6,16 +6,23 @@ struct View {
 @group(0) @binding(24) var view_transmission_texture: texture_2d<f32>;
 @group(0) @binding(25) var view_transmission_sampler: sampler;
 
+struct SeaFace {
+  phases: array<SeaPhase, 13>,
+  axis_u: vec3<f32>,
+  axis_v: vec3<f32>,
+  axis_n: vec3<f32>,
+  camera: vec3<f32>,
+}
+
 struct Water {
   origin_in_render: vec3<f32>,
-  time: f32,
+  tide: f32,
   camera_in_render: vec3<f32>,
   sea_mean: f32,
   sun_dir: vec3<f32>,
   planet_radius: f32,
-  cam_mod: vec3<f32>,
-  amp: f32,
   cam_dir: vec3<f32>,
+  amp: f32,
   choppy: f32,
   cam_alt: f32,
   foam: f32,
@@ -25,6 +32,10 @@ struct Water {
   exposure: f32,
   aces: f32,
   census_mode: f32,
+  faces: array<SeaFace, 6>,
+#ifdef VEG_LIVING
+  air: PlanetAir,
+#endif
 }
 
 @group(3) @binding(0) var<storage, read> water: Water;
@@ -35,12 +46,6 @@ const MARCH_NEAR_M: f32 = 140.0;
 const MARCH_STEPS: i32 = 5;
 const BISECT_MAX: i32 = 5;
 const LAND_ABOVE_SEA_DISCARD_M: f32 = 1.0;
-const SEA_OCTAVES: i32 = 8;
-const SEA_FREQ: f32 = 0.2;
-const SEA_SPEED: f32 = 2.4;
-const SEA_AMP_M: f32 = 0.6;
-const SEA_OCTAVE_ANGLE: f32 = 1.57079633;
-const SEA_FREQ_LF: f32 = 0.16;
 const SKY_ZENITH: vec3<f32> = vec3<f32>(0.15, 0.45, 0.95);
 const SKY_HORIZON: vec3<f32> = vec3<f32>(0.55, 0.75, 1.00);
 const DEEP_COLOR: vec3<f32> = vec3<f32>(0.04, 0.34, 0.52);
@@ -62,7 +67,7 @@ struct WaterVertexOut {
 
 @vertex
 fn water_vertex(in: WaterVertexIn) -> WaterVertexOut {
-  let render_position = in.position + water.origin_in_render;
+  let render_position = in.position + water.origin_in_render + in.dir * water.tide;
   var out: WaterVertexOut;
   out.clip = view.clip_from_world * vec4<f32>(render_position, 1.0);
   out.land_height = in.land.x;
@@ -71,72 +76,77 @@ fn water_vertex(in: WaterVertexIn) -> WaterVertexOut {
   return out;
 }
 
-fn sea_hash(p: vec2<f32>) -> f32 {
-  let q = vec2<u32>(vec2<i32>(p)) * vec2<u32>(1597334673u, 3812015801u);
-  let n = (q.x ^ q.y) * 1597334673u;
-  return f32(n) * (1.0 / 4294967296.0);
+fn sea_phase(face: u32, index: u32) -> SeaPhase {
+  return water.faces[face].phases[index];
 }
 
-fn sea_noise(p: vec2<f32>) -> f32 {
-  let i = floor(p);
-  let f0 = p - i;
-  let f = f0 * f0 * (f0 * -2.0 + 3.0);
-  return mix(
-    mix(sea_hash(i), sea_hash(i + vec2<f32>(1.0, 0.0)), f.x),
-    mix(sea_hash(i + vec2<f32>(0.0, 1.0)), sea_hash(i + vec2<f32>(1.0, 1.0)), f.x),
-    f.y
-  );
-}
-
-fn sea_octave(uv_in: vec2<f32>, choppy: f32) -> f32 {
-  let uv = uv_in + sea_noise(uv_in);
-  let wv0 = 1.0 - abs(sin(uv));
-  let wv = mix(wv0, abs(cos(uv)), wv0);
-  return pow(1.0 - pow(wv.x * wv.y, 0.65), choppy);
-}
-
-fn sea_height(p: vec2<f32>, t: f32, o_start: i32, o_end: i32, amp0: f32, choppy0: f32) -> f32 {
-  var freq = SEA_FREQ;
-  var amp = amp0 * SEA_AMP_M;
-  var choppy = choppy0;
-  var h = 0.0;
-  let sea_time = vec2<f32>(t * (SEA_SPEED * 0.6), t * (SEA_SPEED * 0.4));
-  for (var i = 0; i < SEA_OCTAVES; i++) {
-    if (i >= o_start && i < o_end) {
-      let a = f32(i) * SEA_OCTAVE_ANGLE;
-      let sa = sin(a);
-      let ca = cos(a);
-      let duv = vec2<f32>(ca * p.x + sa * p.y, ca * p.y - sa * p.x);
-      let ts = 1.0 - f32(i) * 0.08;
-      h += sea_octave((duv + sea_time * ts) * freq, choppy) * amp;
-    }
-    freq *= 1.9;
-    amp *= 0.45;
-    choppy = mix(choppy, 1.0, 0.3);
-  }
-  return h;
-}
-
-fn sea_height_lf(p: vec2<f32>, t: f32, amp: f32, choppy: f32) -> f32 {
-  let q = p * SEA_FREQ_LF;
-  let a = sea_octave(q + vec2<f32>(0.866, 0.5) * (t * (SEA_SPEED * 0.6)), choppy);
-  let b = sea_octave(q + vec2<f32>(-0.5, 0.866) * (t * (SEA_SPEED * 0.4)), choppy);
-  return (a + b) * (amp * (SEA_AMP_M * 0.5));
-}
-
-fn sea_slope_lf(p: vec2<f32>) -> vec2<f32> {
-  let lf = sea_height_lf(p, water.time, water.amp, water.choppy);
+fn sea_slope_lf(face: u32, p: vec2<f32>) -> vec2<f32> {
+  let lf = sea_height_lf(face, p, water.amp, water.choppy);
   return vec2<f32>(
-    sea_height_lf(p + vec2<f32>(SLOPE_EPS_LF_M, 0.0), water.time, water.amp, water.choppy) - lf,
-    sea_height_lf(p + vec2<f32>(0.0, SLOPE_EPS_LF_M), water.time, water.amp, water.choppy) - lf
+    sea_height_lf(face, p + vec2<f32>(SLOPE_EPS_LF_M, 0.0), water.amp, water.choppy) - lf,
+    sea_height_lf(face, p + vec2<f32>(0.0, SLOPE_EPS_LF_M), water.amp, water.choppy) - lf
   ) / SLOPE_EPS_LF_M;
 }
 
-fn sea_slope(p: vec2<f32>, o0: i32, o1: i32) -> vec2<f32> {
-  let h = sea_height(p, water.time, o0, o1, water.amp, water.choppy);
-  let hx = sea_height(p + vec2<f32>(SLOPE_EPS_M, 0.0), water.time, o0, o1, water.amp, water.choppy);
-  let hy = sea_height(p + vec2<f32>(0.0, SLOPE_EPS_M), water.time, o0, o1, water.amp, water.choppy);
+fn sea_slope(face: u32, p: vec2<f32>, o0: i32, o1: i32) -> vec2<f32> {
+  let h = sea_height(face, p, o0, o1, water.amp, water.choppy);
+  let hx = sea_height(face, p + vec2<f32>(SLOPE_EPS_M, 0.0), o0, o1, water.amp, water.choppy);
+  let hy = sea_height(face, p + vec2<f32>(0.0, SLOPE_EPS_M), o0, o1, water.amp, water.choppy);
   return vec2<f32>(hx - h, hy - h) / SLOPE_EPS_M;
+}
+
+fn wave_point(face: u32, rel: vec3<f32>) -> vec2<f32> {
+  let offset = vec3<f32>(dot(rel, water.faces[face].axis_u), dot(rel, water.faces[face].axis_v), dot(rel, water.faces[face].axis_n)) / water.planet_radius;
+  return sea_chart_offset(water.faces[face].camera, offset, water.planet_radius);
+}
+
+fn wave_height(charts: SeaCharts, rel: vec3<f32>) -> f32 {
+  var height = 0.0;
+  for (var i = 0; i < 3; i++) {
+    if (charts.weight[i] > 0.0) {
+      height += charts.weight[i] * (sea_height(charts.face[i], wave_point(charts.face[i], rel), 0, SEA_OCTAVES, water.amp, water.choppy) - water.sea_mean);
+    }
+  }
+  return height;
+}
+
+fn chart_slope_in_basis(face: u32, slope: vec2<f32>, basis: TangentBasis) -> vec2<f32> {
+  let u = water.faces[face].axis_u;
+  let v = water.faces[face].axis_v;
+  let n = water.faces[face].axis_n;
+  let at = vec3<f32>(dot(basis.uz, u), dot(basis.uz, v), dot(basis.uz, n));
+  let gradient = slope.x * (at.z * u - at.x * n) / (at.x * at.x + at.z * at.z) + slope.y * (at.z * v - at.y * n) / (at.y * at.y + at.z * at.z);
+  return vec2<f32>(dot(gradient, basis.ux), dot(gradient, basis.uy));
+}
+
+fn wave_slope(charts: SeaCharts, rel: vec3<f32>, basis: TangentBasis, o0: i32, o1: i32) -> vec2<f32> {
+  var slope = vec2<f32>(0.0);
+  for (var i = 0; i < 3; i++) {
+    if (charts.weight[i] > 0.0) {
+      slope += charts.weight[i] * chart_slope_in_basis(charts.face[i], sea_slope(charts.face[i], wave_point(charts.face[i], rel), o0, o1), basis);
+    }
+  }
+  return slope;
+}
+
+fn wave_slope_lf(charts: SeaCharts, rel: vec3<f32>, basis: TangentBasis) -> vec2<f32> {
+  var slope = vec2<f32>(0.0);
+  for (var i = 0; i < 3; i++) {
+    if (charts.weight[i] > 0.0) {
+      slope += charts.weight[i] * chart_slope_in_basis(charts.face[i], sea_slope_lf(charts.face[i], wave_point(charts.face[i], rel)), basis);
+    }
+  }
+  return slope;
+}
+
+fn wave_foam(charts: SeaCharts, rel: vec3<f32>) -> f32 {
+  var foam = 0.0;
+  for (var i = 0; i < 3; i++) {
+    if (charts.weight[i] > 0.0) {
+      foam += charts.weight[i] * charts.weight[i] * sea_foam_patch(charts.face[i], wave_point(charts.face[i], rel), water.choppy);
+    }
+  }
+  return foam;
 }
 
 struct TangentBasis {
@@ -160,18 +170,17 @@ const CENSUS_RANGE: f32 = 8.0;
 const CENSUS_FIXED_POINT: f32 = 16777215.0;
 
 fn census_value(mode: u32, p: vec2<f32>, basis: TangentBasis) -> f32 {
-  let t = water.time;
   switch mode {
-    case 0u: { return sea_height(p, t, 0, SEA_OCTAVES, water.amp, water.choppy); }
-    case 1u: { return sea_height(p, t, 2, 6, water.amp, water.choppy); }
-    case 2u: { return sea_height_lf(p, t, water.amp, water.choppy); }
-    case 3u: { return sea_slope(p, 0, SEA_OCTAVES).x; }
-    case 4u: { return sea_slope(p, 0, SEA_OCTAVES).y; }
-    case 5u: { return sea_slope_lf(p).x; }
-    case 6u: { return sea_slope_lf(p).y; }
-    case 7u: { return dot(water_normal(basis, sea_slope(p, 0, SEA_OCTAVES)), basis.ux); }
-    case 8u: { return dot(water_normal(basis, sea_slope(p, 0, SEA_OCTAVES)), basis.uy); }
-    case 9u: { return dot(water_normal(basis, sea_slope(p, 0, SEA_OCTAVES)), basis.uz); }
+    case 0u: { return sea_height(0u, p, 0, SEA_OCTAVES, water.amp, water.choppy); }
+    case 1u: { return sea_height(0u, p, 2, 6, water.amp, water.choppy); }
+    case 2u: { return sea_height_lf(0u, p, water.amp, water.choppy); }
+    case 3u: { return sea_slope(0u, p, 0, SEA_OCTAVES).x; }
+    case 4u: { return sea_slope(0u, p, 0, SEA_OCTAVES).y; }
+    case 5u: { return sea_slope_lf(0u, p).x; }
+    case 6u: { return sea_slope_lf(0u, p).y; }
+    case 7u: { return dot(water_normal(basis, sea_slope(0u, p, 0, SEA_OCTAVES)), basis.ux); }
+    case 8u: { return dot(water_normal(basis, sea_slope(0u, p, 0, SEA_OCTAVES)), basis.uy); }
+    case 9u: { return dot(water_normal(basis, sea_slope(0u, p, 0, SEA_OCTAVES)), basis.uz); }
     case 10u: { return basis.ux.x; }
     case 11u: { return basis.ux.y; }
     case 12u: { return basis.ux.z; }
@@ -196,24 +205,29 @@ fn water_census_fragment(in: WaterVertexOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn water_fragment(in: WaterVertexOut) -> @location(0) vec4<f32> {
-  if (in.land_height > LAND_ABOVE_SEA_DISCARD_M) {
+  let land_height = in.land_height - water.tide;
+  if (land_height > LAND_ABOVE_SEA_DISCARD_M) {
     discard;
   }
   let planet_r = water.planet_radius;
-  let t = water.time;
   let sun = water.sun_dir;
   let basis = tangent_basis(in.dir);
   let uz = basis.uz;
-  let ux = basis.ux;
-  let uy = basis.uy;
   let flat_dist = length(in.rel);
   let ray_dir = in.rel / max(flat_dist, 1e-4);
   let view_w = -ray_dir;
-  let wp_flat = vec2<f32>(dot(in.rel + water.cam_mod, ux), dot(in.rel + water.cam_mod, uy));
+  let charts = sea_charts(water.cam_dir * (1.0 + water.cam_alt / planet_r) + in.rel / planet_r, planet_r);
   var color = vec3<f32>(0.0);
 
+#ifdef VEG_LIVING
+  if (water.cam_alt < water.tide && dot(in.rel, uz) > 0.0) {
+    let waves = wave_slope(charts, in.rel, basis, 0, SEA_OCTAVES) * clamp(1.0 - flat_dist / 120.0, 0.0, 1.0);
+    color = water_underside(in.rel, uz, water_normal(basis, waves), -land_height, 0.0);
+  } else if (water.underwater > 0.5) {
+#else
   if (water.underwater > 0.5) {
-    let slope_w = sea_slope(wp_flat, 0, SEA_OCTAVES);
+#endif
+    let slope_w = wave_slope(charts, in.rel, basis, 0, SEA_OCTAVES);
     let wn = water_normal(basis, slope_w);
     let ndl = max(dot(wn, sun), 0.0);
     let depth_atten = exp(max(0.0, -water.cam_alt) * -0.0005);
@@ -225,10 +239,10 @@ fn water_fragment(in: WaterVertexOut) -> @location(0) vec4<f32> {
   } else {
     let cam_uz = dot(water.cam_dir, uz);
     let dc = water.cam_dir - uz;
-    let ray_h0 = water.cam_alt * cam_uz - planet_r * 0.5 * dot(dc, dc);
+    let ray_h0 = water.cam_alt * cam_uz - planet_r * 0.5 * dot(dc, dc) - water.tide;
     let ray_dir_uz = dot(ray_dir, uz);
     var t_hit = flat_dist;
-    var wp_w = wp_flat;
+    var hit = in.rel;
     if (flat_dist <= MARCH_NEAR_M) {
       var t_min = 0.0;
       var t_max = flat_dist * 1.5;
@@ -236,8 +250,7 @@ fn water_fragment(in: WaterVertexOut) -> @location(0) vec4<f32> {
       var found = 0.0;
       for (var i = 1; i < MARCH_STEPS + 1; i++) {
         let ti = step_t * f32(i);
-        let q = water.cam_mod + ray_dir * ti;
-        let gap = ray_h0 + ti * ray_dir_uz - (sea_height(vec2<f32>(dot(q, ux), dot(q, uy)), t, 0, SEA_OCTAVES, water.amp, water.choppy) - water.sea_mean);
+        let gap = ray_h0 + ti * ray_dir_uz - wave_height(charts, ray_dir * ti);
         if (found < 0.5 && gap < 0.0) {
           t_min = ti - step_t;
           t_max = ti;
@@ -248,8 +261,7 @@ fn water_fragment(in: WaterVertexOut) -> @location(0) vec4<f32> {
       for (var i = 0; i < BISECT_MAX; i++) {
         if (i < bisect_n) {
           let t_mid = (t_min + t_max) * 0.5;
-          let q = water.cam_mod + ray_dir * t_mid;
-          let gap = ray_h0 + t_mid * ray_dir_uz - (sea_height(vec2<f32>(dot(q, ux), dot(q, uy)), t, 0, SEA_OCTAVES, water.amp, water.choppy) - water.sea_mean);
+          let gap = ray_h0 + t_mid * ray_dir_uz - wave_height(charts, ray_dir * t_mid);
           if (gap < 0.0) {
             t_max = t_mid;
           } else {
@@ -258,46 +270,73 @@ fn water_fragment(in: WaterVertexOut) -> @location(0) vec4<f32> {
         }
       }
       t_hit = (t_min + t_max) * 0.5;
-      let q = water.cam_mod + ray_dir * t_hit;
-      wp_w = vec2<f32>(dot(q, ux), dot(q, uy));
+      hit = ray_dir * t_hit;
     }
     let near_fade = clamp(1.0 - t_hit / 120.0, 0.0, 1.0);
     let far_fade = clamp((t_hit - 30.0) / 60.0, 0.0, 1.0) * clamp(1.0 - t_hit / 300.0, 0.0, 1.0);
     let near_start = i32(clamp(2.0 - t_hit / 40.0, 0.0, 2.0));
     let near_end = i32(clamp(8.0 - t_hit / 60.0, 6.0, 8.0));
-    let slope_far = sea_slope_lf(wp_flat);
-    let slope_w = sea_slope(wp_w, near_start, near_end) * near_fade * clamp(-in.land_height / 6.0, 0.0, 1.0) + slope_far * far_fade;
+    var slope_w = vec2<f32>(0.0);
+    if (near_fade > 0.0) {
+      slope_w = wave_slope(charts, hit, basis, near_start, near_end) * near_fade * clamp(-land_height / 6.0, 0.0, 1.0);
+    }
+    if (far_fade > 0.0) {
+      slope_w += wave_slope_lf(charts, in.rel, basis) * far_fade;
+    }
+#ifdef VEG_LIVING
+    let place = hit + water.camera_in_render;
+    let wn = normalize(water_normal(basis, slope_w) - air_ripple_tilt(place, uz, t_hit));
+#else
     let wn = water_normal(basis, slope_w);
+#endif
     let refl_dir = reflect(ray_dir, wn);
     let refl_sun = max(dot(refl_dir, sun), 0.0);
+#ifdef VEG_LIVING
+    let sunlit = air_shade(place) * air_sun_share();
+    let body_lit = air_ambient_share() * mix(0.55, 1.0, sunlit);
+    let clear_refl = mix(SKY_ZENITH, SKY_HORIZON, pow(1.0 - max(dot(refl_dir, uz), 0.0), 3.0))
+      + vec3<f32>(1.0, 0.9, 0.7) * (pow(refl_sun, 8.0) * 0.8 * sunlit)
+      + vec3<f32>(1.0, 0.85, 0.55) * (pow(refl_sun, 16.0) * 0.4 * sunlit);
+    let sky_refl = mix(clear_refl, air_veil_colour(refl_dir), water.air.overcast);
+#else
     let sky_refl = mix(SKY_ZENITH, SKY_HORIZON, pow(1.0 - max(dot(refl_dir, uz), 0.0), 3.0))
       + vec3<f32>(1.0, 0.9, 0.7) * (pow(refl_sun, 8.0) * 0.8)
       + vec3<f32>(1.0, 0.85, 0.55) * (pow(refl_sun, 16.0) * 0.4);
+#endif
     let n_o_v = max(dot(wn, view_w), 0.0);
+#ifdef VEG_LIVING
+    let n_o_l = max(dot(wn, sun), 0.0) * sunlit;
+#else
     let n_o_l = max(dot(wn, sun), 0.0);
+#endif
     let refr_w = 1.0 - smoothstep(250.0, 350.0, t_hit);
     let screen_uv = in.clip.xy / water.viewport;
     let refr_uv = clamp(screen_uv + vec2<f32>(slope_w.x, -slope_w.y) * (refr_w * n_o_v * 0.36), vec2<f32>(0.001), vec2<f32>(0.999));
     let refr_scene = scene_linear_to_display_referred(textureSampleLevel(view_transmission_texture, view_transmission_sampler, refr_uv, 0.0).rgb, water.exposure, water.aces > 0.5);
     let refr_col = mix(refr_scene, DEEP_COLOR, step(dot(refr_scene, vec3<f32>(1.0)), 0.01));
-    let absorb = exp(-ABSORPTION * (max(-in.land_height, 0.0) / max(n_o_v, 0.10)));
+    let absorb = exp(-ABSORPTION * (max(-land_height, 0.0) / max(n_o_v, 0.10)));
     let water_body = refr_col * absorb * 0.40 + DEEP_COLOR * (vec3<f32>(1.0) - absorb);
     let fresnel = pow(1.0 - n_o_v, 5.0) * 0.98 + 0.02;
     let refl_w = fresnel * (1.0 - dot(absorb, vec3<f32>(1.0 / 3.0)));
+#ifdef VEG_LIVING
+    let shaded_body = water_body - DEEP_COLOR * (vec3<f32>(1.0) - absorb) * (1.0 - body_lit);
+    var wcol = mix(shaded_body, mix(DEEP_COLOR * body_lit, sky_refl, 0.7), refl_w) + pow(refl_sun, 64.0) * 0.5 * sunlit;
+#else
     var wcol = mix(water_body, mix(DEEP_COLOR, sky_refl, 0.7), refl_w) + pow(refl_sun, 64.0) * 0.5;
-    let foam_noise = sea_noise(wp_w * 0.7 + vec2<f32>(t * 0.02, t * -0.03));
-    let foam_uv = wp_w * 4.0 + vec2<f32>(t * 1.4, t * 0.9);
-    let patch_mask = mix(
-      foam_noise,
-      mix(sea_octave(foam_uv, water.choppy), sea_octave(foam_uv * 0.5 + vec2<f32>(1.3, 2.7), water.choppy * 0.7), 0.4),
-      0.6
-    );
+#endif
     let crest = clamp((length(slope_w) - 0.45) * 2.0, 0.0, 1.0);
-    let foam_amt = clamp(crest * (patch_mask * 0.6 + 0.4) * water.foam, 0.0, 1.0);
-    wcol = mix(wcol, FOAM_COLOR, foam_amt * (n_o_l * 0.35 + 0.15));
+    if (crest > 0.0) {
+      let foam_amt = clamp(crest * (wave_foam(charts, hit) * 0.6 + 0.4) * water.foam, 0.0, 1.0);
+      wcol = mix(wcol, FOAM_COLOR, foam_amt * (n_o_l * 0.35 + 0.15));
+    }
     let fog_w = t_hit / (t_hit + max(planet_r, 1.0));
     wcol = mix(wcol, mix(SKY_HORIZON, SKY_ZENITH, max(dot(view_w, uz), 0.0)) * 0.5, fog_w * water.haze_mul);
     color = aces_display(wcol);
   }
+#ifdef VEG_LIVING
+  let shown = display_referred_to_scene_linear(color, water.exposure, water.aces > 0.5);
+  return vec4<f32>(air_veiled(shown, ray_dir, select(flat_dist, 0.0, water.underwater > 0.5 && water.air.under <= 0.0)), 1.0);
+#else
   return vec4<f32>(display_referred_to_scene_linear(color, water.exposure, water.aces > 0.5), 1.0);
+#endif
 }

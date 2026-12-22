@@ -8,7 +8,7 @@ if [ -f "$target/.complete" ]; then
 else
   sha=$(git rev-parse "$target") || exit 2
   cache_root=${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}
-  wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs scripts/wasm-glue-labels.cjs scripts/pack-planet-assets.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/favicon.svg web/inspector.js web/status.json"
+  wasm_inputs="src crates/planet crates/world assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs scripts/wasm-glue-labels.cjs scripts/pack-planet-assets.cjs web/wasm-index.html web/wasm-boot.js web/planet-host.mjs web/pump-worker.js web/favicon.svg web/inspector.js web/status.json"
   build=${FAST_WASM_DIR:-}
   if [ -z "$build" ]; then
     for d in "$cache_root"/*/; do
@@ -36,25 +36,30 @@ pages=""
 for query in ${TERRAIN_HOLES_SCENARIOS:-plain=1 pose=flight\&still=1\&atlas=1 pose=cruise\&still=1 pose=forest\&still=1\&turn=3}; do
   pages="$pages page@scan:$query${TERRAIN_HOLES_QUERY:-}"
 done
+game=${TERRAIN_GAME_DIR:-}
+[ -n "$game" ] && pages="$pages page@game:game=moba"
 cat /proc/loadavg > "$out/load.txt"
-PRESENT_FLOOR_BUILDS="scan=$build" FAST_WASM_DIR="$build" PRESENT_FLOOR_PROBE=scripts/lib/holes-probe.js PRESENT_FLOOR_SHOT_DIR="$out/shots" PRESENT_FLOOR_HOLD_MS="${TERRAIN_HOLES_HOLD_MS:-36000}" PRESENT_FLOOR_SETTLE_MS="${TERRAIN_HOLES_WARMUP_MS:-5000}" PRESENT_FLOOR_PAGES="$pages" bash scripts/check-present-floor.sh "$(git rev-parse HEAD)" "$out/run" > /dev/null 2>&1
+PRESENT_FLOOR_GAME_WEB="$game" PRESENT_FLOOR_BUILDS="scan=$build" FAST_WASM_DIR="$build" PRESENT_FLOOR_PROBE=scripts/lib/holes-probe.js PRESENT_FLOOR_SHOT_DIR="$out/shots" PRESENT_FLOOR_HOLD_MS="${TERRAIN_HOLES_HOLD_MS:-36000}" PRESENT_FLOOR_SETTLE_MS="${TERRAIN_HOLES_WARMUP_MS:-5000}" PRESENT_FLOOR_PAGES="$pages" bash scripts/check-present-floor.sh "$(git rev-parse HEAD)" "$out/run" > /dev/null 2>&1
 cat /proc/loadavg >> "$out/load.txt"
 node -e '
 const fs = require("fs");
 const [summary, limit] = [process.argv[1], Number(process.argv[2])];
-const nearScenarios = (process.env.TERRAIN_NEAR_SCENARIOS || "plain=1 pose=cruise pose=forest").split(" ");
+const nearScenarios = (process.env.TERRAIN_NEAR_SCENARIOS || "plain=1 pose=cruise pose=forest page@game").split(" ");
 const nearChecked = (name) => nearScenarios.some((scenario) => name.includes(scenario));
 const lines = fs.readFileSync(summary, "utf8").split("\n").filter((l) => l.startsWith("PRESENT-FLOOR "));
 let failed = 0;
+let faults = 0;
 for (const line of lines) {
+  const [, gpu, page, kind, ...fault] = line.split(" ");
+  if (kind === "ENVIRONMENT") { faults += 1; console.log("TERRAIN-HOLES ERROR " + [gpu, page, ...fault].join(" ")); continue; }
   const at = line.indexOf("{");
   let result = null;
   try { result = at < 0 ? null : JSON.parse(line.slice(at)); } catch (error) {}
   const name = line.split(" ").slice(1, 3).join(" ");
   const reasons = [];
-  if (!result) reasons.push("no result");
+  if (!result) reasons.push("no result: " + line.split(" ").slice(3).join(" ").slice(0, 1200));
   else if (result.panic) reasons.push("panic: " + String(result.panic).split("\n")[0]);
-  else if (!result.ready) reasons.push("no app-ready");
+  else if (!result.ready) reasons.push("no app-ready" + (result.why ? ": " + result.why : ""));
   else {
     if (!result.published) reasons.push("the page publishes no hole count");
     if (!result.overlaps || !result.overlaps.published) reasons.push("the page publishes no overlap count");
@@ -70,9 +75,10 @@ for (const line of lines) {
   console.log((why ? "TERRAIN-HOLES FAIL " : "TERRAIN-HOLES PASS ") + name + (why ? " " + why : " sustained " + (result.sustained ?? result.worst) + " worst " + result.worst + " mean " + result.mean + " over " + result.counted + " samples, no overlaps in " + result.overlaps.samples + ", near ground short in " + result.near.short + " of " + result.near.samples + " (held " + result.near.sustained + "), stalled in " + result.near.stalled + ", at most " + result.near.aheadMost + " builds ahead, " + result.near.built + " built" + ", most live " + result.mostLive));
 }
 if (lines.length === 0) { console.log("TERRAIN-HOLES FAIL no results"); process.exit(1); }
-process.exit(failed ? 1 : 0);
+process.exit(faults ? 4 : failed ? 1 : 0);
 ' "$out/run/summary.txt" "$max_fraction"
 counters=$?
+[ "$counters" -eq 4 ] && exit 4
 horizon=0
 if [ "${TERRAIN_HORIZON:-1}" != 0 ]; then
   python3 -I scripts/check-horizon.py "$out/shots" > "$out/horizon.txt" 2>&1
@@ -83,6 +89,22 @@ robust=0
 if [ "${TERRAIN_ROBUSTNESS:-1}" != 0 ]; then
   bash scripts/check-robustness.sh "$build" "$out/robustness" > "$out/robustness.txt" 2>&1
   robust=$?
-  grep '^ROBUSTNESS' "$out/robustness.txt" | cut -c1-400 | sed 's/^ROBUSTNESS \(PASS\|FAIL\) /TERRAIN-HOLES \1 robustness /' || echo "TERRAIN-HOLES FAIL robustness no result"
+  faults=$(cat "$out/robustness/summary.txt" "$out/robustness/jumps/summary.txt" 2>/dev/null | grep -E '^PRESENT-FLOOR [^ ]+ [^ ]+ ENVIRONMENT ')
+  if [ -n "$faults" ]; then
+    printf '%s\n' "$faults" | sort -u | sed 's/^PRESENT-FLOOR /TERRAIN-HOLES ERROR robustness /'
+    exit 4
+  fi
+  if grep -q '^ROBUSTNESS' "$out/robustness.txt"; then
+    grep '^ROBUSTNESS' "$out/robustness.txt" | cut -c1-700 | sed 's/^ROBUSTNESS \(PASS\|FAIL\) /TERRAIN-HOLES \1 robustness /'
+  else
+    echo "TERRAIN-HOLES FAIL robustness no result"
+  fi
+  node -e '
+const lines = require("fs").readFileSync(process.argv[1], "utf8").split("\n").filter((line) => line.startsWith("PRESENT-FLOOR ") && line.includes("{"));
+for (const line of lines) {
+  let result = {};
+  try { result = JSON.parse(line.slice(line.indexOf("{"))); } catch (error) {}
+  if (result.why && result.ready === false) console.log("TERRAIN-HOLES FAIL robustness " + line.split(" ").slice(1, 3).join(" ") + " no app-ready: " + result.why);
+}' "$out/robustness/jumps/summary.txt" 2> /dev/null
 fi
 [ "$counters" -eq 0 ] && [ "$horizon" -eq 0 ] && [ "$robust" -eq 0 ]

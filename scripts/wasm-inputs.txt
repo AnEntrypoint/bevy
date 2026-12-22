@@ -10,7 +10,14 @@ scripts/wasm-glue-labels.cjs
 scripts/pack-planet-assets.cjs
 web/wasm-index.html
 web/wasm-boot.js
+web/planet-host.mjs
 web/pump-worker.js
+web/planet-room.mjs
+web/planet-sound.mjs
+web/shell
+web/vendor
 web/favicon.svg
 web/inspector.js
 web/status.json
+crates/planet
+crates/world

@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use jayzee_engine::combat::credit::rand_below;
 
 pub const HALF: usize = 5;
-pub const SENTINEL_LAST: usize = 59;
 
 pub fn partner(seat: usize) -> usize {
     if seat <= HALF {
@@ -39,7 +38,7 @@ impl Vote {
         Ok(())
     }
 
-    pub fn finish(&self, seated: &[usize], pool: &[&'static str], rng: &mut u64) -> BTreeMap<usize, &'static str> {
+    pub fn finish(&self, seated: &[usize], pool: &[&'static str], sentinel_last: usize, rng: &mut u64) -> BTreeMap<usize, &'static str> {
         let mut out = BTreeMap::new();
         let mut used = self.used.clone();
         for (&seat, &hero) in &self.picked {
@@ -58,7 +57,7 @@ impl Vote {
                 .enumerate()
                 .filter(|(idx, h)| {
                     let i = *idx;
-                    (side == 0 && i < SENTINEL_LAST || side == 1 && i >= SENTINEL_LAST) && !used.contains(*h)
+                    (side == 0 && i < sentinel_last || side == 1 && i >= sentinel_last) && !used.contains(*h)
                 })
                 .map(|(_, h)| *h)
                 .collect();
@@ -94,7 +93,7 @@ mod tests {
         assert_eq!(vote.press(1, "h01", &pool, &seated), Err("draft-picked"));
         assert_eq!(vote.press(2, "h00", &pool, &seated), Err("draft-taken"), "a hero is taken once");
         let mut rng = 9_u64;
-        let result = vote.finish(&seated, &pool, &mut rng);
+        let result = vote.finish(&seated, &pool, 59, &mut rng);
         assert_eq!(result[&6], "h00", "seat 1 picks for seat 6");
         assert_eq!(result.len(), 10, "every seated seat gets a hero");
         let mut heroes: Vec<&str> = result.values().copied().collect();

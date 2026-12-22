@@ -6,14 +6,14 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 
 1. Fixed: dark band with a stepped edge between the sea and the horizon (cruise on both GPUs, one spot of the plain page). Two causes: the sky took the ground tangent in true kilometres although the camera is scaled into the 6360 km atmosphere, and the limb halo switched on in one step at eye level.
 2. Fixed: the yellow band above the horizon in cruise. Below eye level our halo faded where the reference keeps it; it now equals the reference there (`?skyhalo=0` for the old one).
-3. Done: LOD popping. A refining patch starts on its parent's surface and eases to its own in 0.5 s (`?lodmorph=0` for the old jump). Before, 131 patches jumped by more than 2 px in 10 s of cruise, the largest by 12 px; on screen, frames where more than 100 of 11,520 cells jump went from 4-5 to 0 (NVIDIA) and 60-66 to 21-28 (AMD) in 25 s. Left: what still jumps on AMD.
+3. Done: LOD popping. A refining patch starts on its parent's surface and eases to its own in 0.5 s (`?lodmorph=0` for the old jump). Before, 131 patches jumped by more than 2 px in 10 s of cruise, the largest by 12 px; on screen, frames where more than 100 of 11,520 cells jump went from 4-5 to 0 (NVIDIA) and 60-66 to 21-28 (AMD) in 25 s. Then, for what still jumped on AMD: a slow frame moved the morph by a big share, so it now moves at most one short step per frame (to be confirmed by the next pop count).
    Also fixed: the cruise camera flew under the sea for about 7 of every 20 s, which showed as whole-screen jumps (5,500 to 7,200 of 11,520 cells in one frame; now about 200 at most on both GPUs).
 4. Done: the per-commit terrain check also measures the horizon in the cruise shots (dark notch, rows of saturated sky), and accepted images are named in `scripts/image-baseline.txt`.
 
 ## The live game (handed over by oscraft, 2026-12-22)
 
-17. The live game draws a 2D map: `wasm-game` spawns a `Camera2d` and never loads a model. The 3D scene with unit models exists only in `wasm-rts/src/rts_scene.rs`, which the CI frame witness uses. Bring that scene into the game, then ship only the models the pack names (all 1,152 are 703 MB unpacked).
-18. The rules in `docs/OSCRAFT_HANDOFF.md` with no counterpart in bevy (spells, courier, runes, kill gold, trees, win and more).
+17. Written, in verification: the live game draws the 3D scene with the unit models its packs name (279, fetched on demand). Written, not yet compiled or seen: the models idle, walk, run, swing, cast, channel and die on their skeletons, timed by the swing and cast state the engine hands the scene. The 24 bota heroes came with binds that hold no pose, so `scripts/pack-game-models.mjs` rigs them again from the joints marked in `scripts/hero-joints.json`; all 24 pass the walk test and play the clips within the bounds of the models that already animate, measured by script. Left: 12 animal shapes on human rigs move by the whole-body motion (bob, recoil, topple) instead.
+18. Written, in verification: every rule module of `docs/OSCRAFT_HANDOFF.md`, the draft and lobby modes, and the HUD. Left: talents have no texts in the source, items and abilities show as text because the packs have no icons, and only one sound file is packaged.
 
 ## Main thread
 
@@ -21,17 +21,40 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 6. Done: `prepare_cull` 24-35 to 8-11 ms/s in the flight and turn (17-19 for turn on AMD): one flat row per chunk settles most chunks, and the order sorts packed keys only when the eye moved enough.
 7. `prepare_atlas` 10-11 in cruise (was 11-13): record centres are placed once per frame and tested per view from one flat list. About half of what is left is the cull itself.
 8. `plan_leaves` 7-9 in cruise (0.5 in first view, 2 in the flight since the selection lag).
-9. Physics on the plain page, 23-28 (solver 14-18): the body is a ball that rolls along the sea floor at about 1 m/s and takes the camera with it. Needs a decision: let it roll, or make it stay put, which would also stop the steps.
+9. Done: the ball on the plain page keeps rolling, and its one ground contact is solved directly, bit for bit as Avian does. Its cost against the old 23-28 is still to be read from Kaggle.
 10. `retire_patches` 5-6 in cruise, linear in live patches (about 1700 live). A tighter allowance for out-of-view shields was measured in two alternating rounds per GPU and changed neither the live count nor the time, so it was dropped.
 11. Render schedule overhead (`run` 24-29, `get_component_and_ticks` 10): the number of systems that run each frame on a planet page.
 
 ## Garbage collection and size
 
 12. Fixed: cruise majors had gone from 2 to 4 per minute with the overlap fix (patches built three times as fast, each job with its own promises and messages); jobs and results are packed now and the count is back. Still open: each major collection costs V8 work per compiled wasm function: 119,919 functions, 61.5 MB. Fat LTO gave 106,176 functions but no clear gain per collection.
-13. Transfer size: the wasm is 44.8 MB (was 61.5) since the tree meshes and terrain textures became two fetched files (14.4 MB), and the renderer process uses about 120 MB less. CI checks the gzipped size of every shipped file against `scripts/wasm-size-budget.json`. Left: climate, sky tables, tree layers and sea bias (3 MB) are still in the data section of every worker.
+13. Transfer size: the wasm is 44.8 MB (was 61.5) since the tree meshes and terrain textures became two fetched files (14.4 MB), and the renderer process uses about 120 MB less. CI checks the gzipped size of every shipped file against `scripts/wasm-size-budget.json`. The tree layers (0.4 MB) moved into the tree pack. Left in every worker: climate and sea bias (2 MB), which the workers read, and the sky tables (0.65 MB), which the first frame needs.
 
 ## Tests and tools
 
 14. Done: the wall-clock streaming tests take turns, so `planet_lod` tests pass in parallel.
 15. Kaggle T4 comparisons hold only within one run; pump-worker memory is unmeasured.
 16. Done: `scripts/check-robustness.sh` covers canvas resize, a WebGPU adapter without timestamp queries, a lost device (the page reloads once) and whole-screen jumps. The per-commit check runs it.
+
+## Replacements of the old way, with the reason (2026-12-22)
+
+Written, not yet built or tested.
+
+- Waves are fixed to the planet and the shared clock, not to the camera: two players at one spot saw different waves.
+- Wind and weather are 3D noise over the planet instead of a field per cube face: they jumped at face edges.
+- A weather front eases as a function of the tick, instead of frame-time easing on screen: the sea of the rules and the drawn sea differed for about 4 s.
+- Resting broken bodies are kept encoded and the limit is 8192 instead of 256: strikes past the limit did nothing.
+- Sand settles under a fixed budget per tick: mass digging could stretch a tick.
+- Loose bodies are stepped by the host only, in a private Avian world, and guests extrapolate from the shared waves; the beach moved them on the GPU, where players could not agree.
+- A client whose state differs from the host's replays or repairs it, instead of staying out of step. Late attacks and casts are dropped instead of firing seconds late.
+- Bots shop at catalogue cost and choose only targets they may attack, unlike `bot_lib.lua`: some stood still or never shopped.
+- One hit no longer kills a fountain, unlike oscraft: its health wrapped negative.
+- The game's data packs are fetched per game instead of being compiled into the wasm: a player downloads only the game played.
+- The 24 bota heroes get new skeletons in the packer: the binds in their files cannot be recovered.
+- Bots walk around standing towers, and one between two lane points keeps its direction: they stood behind their own towers.
+- A hero that is casting no longer drops the cast for its own automatic attack; oscraft has no such check.
+- A hero that comes back from death has its attribute bonuses again; in oscraft, and here until this day, it kept bare health and no attribute damage or mana for the rest of the match.
+- The score shows hero kills; the engine's kill count, which includes creeps and is hashed, stays as it is.
+- A page that draws slowly still runs every tick (up to 5 s of them per frame): Bevy's 0.25 s limit made a slow host slow the match for everyone.
+- What the host refuses in the living world travels in the tick stream until it is acknowledged: a refusal lost on a bad link left a guest with a change that never happened.
+- Kaggle page checks retry a missing WebGPU adapter and report machine faults apart from failures: a machine fault looked like a failed commit.

@@ -36,15 +36,15 @@ Hook for the atmosphere piece: aerial_perspective(rel, d_km) returns trans = 1, 
 
 ## Rust module list (new, one job each)
 
-Registration lines in src/main.rs and src/planet_lod/mod.rs are the lead's; nothing below exists yet.
+Registration lines in src/main.rs and crates/planet/src/planet_lod/mod.rs are the lead's; nothing below exists yet.
 
-- src/planet_material/mod.rs: TerrainMaterialPlugin (MaterialPlugin for TerrainMaterial, load the .wesl, add systems) and type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainExtension>.
+- crates/planet/src/planet_material/mod.rs: TerrainMaterialPlugin (MaterialPlugin for TerrainMaterial, load the .wesl, add systems) and type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainExtension>.
 - src/planet_material/extension.rs: TerrainExtension, TerrainParams, MaterialExtension impl (fragment_shader = "shaders/planet/terrain_material.wesl", specialize pushes shader defs from TerrainKey).
-- src/planet_material/layers.rs: decode the 12 JPEGs, the deshade pass, pack to the two array images, mip chains, mean_l and rock_mean; returns TerrainTextureSet.
-- src/planet_material/splat.rs: pure Rust CPU mirror of the splat rule (below). No Bevy types.
+- crates/planet/src/planet_material/layers.rs: decode the 12 JPEGs, the deshade pass, pack to the two array images, mip chains, mean_l and rock_mean; returns TerrainTextureSet.
+- crates/planet/src/planet_material/splat.rs: pure Rust CPU mirror of the splat rule (below). No Bevy types.
 - src/planet_material/vertex_inputs.rs: the two functions the patch builder calls per vertex: climate_uv(dir) and height_uv(h). Patch code inserts Mesh::ATTRIBUTE_UV_0 and ATTRIBUTE_UV_1 with them.
 - src/planet_material/frame_params.rs: one system that writes planet_center, tex_cam_frac, sun_dir, bc_rock, mean_l, surf_ready into the material each frame.
-- src/height/climate.rs: Rust port of the anchor-field regional climate band so the HPF has its zw channels (see Climate).
+- crates/planet/src/height/climate.rs: Rust port of the anchor-field regional climate band so the HPF has its zw channels (see Climate).
 - src/planet_material/census.rs: CPU layer census at a pose and its comparison with the GPU census image.
 - src/planet_material/capture.rs: offscreen render to an image, read back, the image measure.
 - scripts/gen-splat-weights.mjs: reference fixture (uses lib/spoint.mjs writeFixture) from splat-weights.js.
@@ -75,7 +75,7 @@ Winding: the reference uses BackSide with its own winding. The patch builder own
 
 ## Climate (a gap the reference needs and the port lacks)
 
-The reference HPF texture has four channels (seaBias, elevAmp, temp, humidity; bakeHpfTexels in tsl/ops-js.js:1-15) and the fragment reads zw. src/height/anchor.rs only builds the seaBias channel (sea_bias_faces). The temp and humidity formulas are the 'regional' band params in anchor-field-bands.js:105-135 (latitude cosine, two 2D fractals tNoise and hNoise, inland from the band fractal, equatorial wet bulge, subtropical dry trough, temperate recovery, rain shadow from belt), combined through anchor-field.js sampleUV. Stage 2 ports that into src/height/climate.rs with a fixture from createAnchorField(seed).sampleUV for the HPF grid. Until it lands the material takes a constant temp 0.5, humid 0.6 and the climate census rows stay open.
+The reference HPF texture has four channels (seaBias, elevAmp, temp, humidity; bakeHpfTexels in tsl/ops-js.js:1-15) and the fragment reads zw. crates/planet/src/height/anchor.rs only builds the seaBias channel (sea_bias_faces). The temp and humidity formulas are the 'regional' band params in anchor-field-bands.js:105-135 (latitude cosine, two 2D fractals tNoise and hNoise, inland from the band fractal, equatorial wet bulge, subtropical dry trough, temperate recovery, rain shadow from belt), combined through anchor-field.js sampleUV. Stage 2 ports that into crates/planet/src/height/climate.rs with a fixture from createAnchorField(seed).sampleUV for the HPF grid. Until it lands the material takes a constant temp 0.5, humid 0.6 and the climate census rows stay open.
 
 ## Texture array packing and loading
 
@@ -87,7 +87,7 @@ Image construction: Image::new with extent 1024 x 1024 x 4, TextureDimension::D2
 
 ## CPU mirror of the splat rule (pure Rust)
 
-src/planet_material/splat.rs:
+crates/planet/src/planet_material/splat.rs:
 
     pub struct LayerWeights { pub grass: f32, pub rock: f32, pub sand: f32, pub snow: f32 }
     pub fn splat_weights(snoise3: &dyn Fn(V3) -> f64, dir: V3, height_m: f64, slope: f64, humid: f64, temp: f64) -> LayerWeights
@@ -155,6 +155,6 @@ For each pose in docs/planet-parity.md (orbit, high altitude, low altitude, fore
 3. Patch winding and cull mode: which side the Stage 1 patch builder winds, to choose the material cull_mode.
 4. Hash version at the planet: the preset uses Integer; HASH_FLOAT exists only for the Float-hash world option in globe.rs.
 5. Sun colour and illuminance: the reference sun irradiance comes from solarIrradiance times the atmosphere transmittance at the surface, and Bevy exposure scales DirectionalLight illuminance. The light piece must set illuminance times exposure equal to 1.25 times the reference sun luminance for the capture comparison to converge; this needs the atmosphere module's numbers.
-6. The climate port (src/height/climate.rs) is a new ported field with its own fixture; confirm it belongs to stage 2 and not to a separate height stage.
+6. The climate port (crates/planet/src/height/climate.rs) is a new ported field with its own fixture; confirm it belongs to stage 2 and not to a separate height stage.
 7. Exact MaterialExtension::specialize and bind_group_data signatures in 0.20.1 were not compiled (no compile allowed during this design); the implementer must check them against bevy_pbr-0.20.1/src/extended_material.rs and examples/shader/extended_material.rs.
 8. Whether the reference can be captured at a pose from this host: the capture script needs the GPU display; thresholds are proposals until two reference runs give the noise floor.

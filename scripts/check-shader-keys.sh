@@ -34,6 +34,6 @@ if (overlaps.length) { console.log("SCAN-GATE FAIL overlapping terrain in " + ov
 if (near.length) process.exit(1);
 if (holes.length) { console.log("SCAN-GATE FAIL terrain holes in " + holes.length + " scans:"); for (const line of holes) console.log(line); process.exit(1); }
 if (recompiled.size) { console.log("SHADER-KEYS FAIL " + recompiled.size + " shader sources were compiled twice:"); for (const event of recompiled) console.log(event); process.exit(1); }
-if (missing.size) { console.log("SHADER-KEYS FAIL " + missing.size + " compiled shader keys are missing from src/planet_shader_keys.txt:"); for (const key of missing) console.log(key); process.exit(1); }
+if (missing.size) { console.log("SHADER-KEYS FAIL " + missing.size + " compiled shader keys are missing from crates/planet/src/planet_shader_keys.txt:"); for (const key of missing) console.log(key); process.exit(1); }
 console.log("SHADER-KEYS PASS " + scans + " scans compiled only listed shader keys");
 ' "$out"

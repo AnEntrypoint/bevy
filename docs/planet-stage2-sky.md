@@ -119,7 +119,7 @@ time_of_day.rs, pure plus one system. KEYFRAMES at -90, -6, 0, 8, 30, 70, 90 deg
 - Water does not cast or receive shadows (WSL-052).
 - Scene defaults for non-planet materials (WSL-262 to 273): GlobalAmbientLight colour 0xfff4d6 brightness 0.5 / pi until time of day takes over; DistanceFog ExponentialSquared density 0.0025 colour 0x87ceeb on StandardMaterial objects only (the planet materials ignore scene fog: nf3); clear colour 0x87ceeb behind the sky pass; the sRGB output (WSL-267) is the swapchain format.
 
-## 7. Rust modules (one job each, directory src/planet_sky/)
+## 7. Rust modules (one job each, directory crates/planet/src/planet_sky/)
 
 | module | job |
 |---|---|

@@ -22,6 +22,9 @@ struct ImpostorVarying {
     @location(3) uv_a: vec4<f32>,
     @location(4) uv_c: vec2<f32>,
     @location(5) @interpolate(flat) tint: vec3<f32>,
+#ifdef VEG_LIVING
+    @location(6) @interpolate(flat) shade: f32,
+#endif
 }
 
 @group(1) @binding(3) var<storage, read> impostor_dims: array<vec4<f32>>;
@@ -78,7 +81,12 @@ fn vs_impostor(vertex: ImpostorVertex) -> ImpostorVarying {
     let species = tree.species_and_shape & 255u;
     let dims = impostor_dims[species];
     let base = chunk.origin + quat_rotate(chunk.rotation, tree.local_position);
+#ifdef VEG_LIVING
+    let packed = lean_of(visible_index(vertex.instance_index));
+    let centre = base + quat_rotate(rotation, dims.xyz * tree.scale) + leaned(chunk.rotation, packed, dims.y * tree.scale);
+#else
     let centre = base + quat_rotate(rotation, wind_displacement(dims.xyz, tree.wind_phase) * tree.scale);
+#endif
     let size = dims.w * 2.0 * tree.scale;
     let inverse_rotation = vec4<f32>(-rotation.xyz, rotation.w);
     let camera_local = quat_rotate(inverse_rotation, view.eye - centre) / size;
@@ -113,6 +121,9 @@ fn vs_impostor(vertex: ImpostorVertex) -> ImpostorVarying {
     out.uv_a = vec4<f32>(uv_a, uv_b);
     out.uv_c = uv_c;
     out.tint = unpack_tint(tree.tint_rgb8);
+#ifdef VEG_LIVING
+    out.shade = air_unpack_shade(packed);
+#endif
     return out;
 }
 
@@ -172,5 +183,10 @@ fn fs_impostor(in: ImpostorVarying) -> @location(0) vec4<f32> {
     );
     let world_normal = normalize((view.world_from_view * vec4<f32>(view_normal, 0.0)).xyz);
     let albedo = blended.rgb / blended.a * in.tint;
+#ifdef VEG_LIVING
+    plant_sun = in.shade;
+    return vec4<f32>(plant_veiled(light_surface(albedo, world_normal), in.clip_position), 1.0);
+#else
     return vec4<f32>(light_surface(albedo, world_normal), 1.0);
+#endif
 }

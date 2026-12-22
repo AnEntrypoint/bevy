@@ -3,6 +3,7 @@ __SESSION__
 SHA = "__SHA__"
 BUILD = "__BUILD__"
 BASES = json.loads('__BASES__')
+STEPS = json.loads('__STEPS__')
 REPO = "/tmp/bevy"
 CHECKS = "/tmp/checks"
 results = {"sha": SHA, "build": BUILD, "bases": BASES, "lines": [], "seconds": {}}
@@ -13,13 +14,50 @@ def save():
         json.dump(results, handle, indent=1)
 
 
+def page_results(name):
+    for path in sorted(glob.glob("%s/%s/**/summary.txt" % (CHECKS, name), recursive=True)):
+        with open(path) as handle:
+            yield from (line.strip() for line in handle if line.startswith("PRESENT-FLOOR "))
+
+
+def environment_faults(name):
+    fields = [line.split(" ", 4) for line in page_results(name)]
+    return sorted({row[4] for row in fields if len(row) == 5 and row[3] == "ENVIRONMENT"})
+
+
+def unready_images():
+    found = {}
+    for line in page_results("images"):
+        try:
+            page = json.loads(line[line.index("{"):])
+        except ValueError:
+            continue
+        if page.get("why"):
+            found["IMAGES FAIL %s: %s" % (page.get("name"), page["why"])] = True
+    return list(found)
+
+
+def check_adapter():
+    asked = subprocess.run(["node", "scripts/run-probe.cjs", "--adapter"], cwd=REPO, env=ENV, capture_output=True, text=True, timeout=400)
+    text = (asked.stdout + asked.stderr).strip()
+    if asked.returncode != 0:
+        raise RuntimeError("the browser got no adapter: " + text[-1200:])
+    results["adapter"] = json.loads(asked.stdout[asked.stdout.index("{"):])
+    log("adapter " + json.dumps(results["adapter"]))
+
+
 def step(name, command, prefix, timeout):
     began = time.time()
     done = subprocess.run(command, shell=True, cwd=REPO, env=ENV, capture_output=True, text=True, timeout=timeout)
     results["seconds"][name] = round(time.time() - began)
+    faults = environment_faults(name)
+    if faults:
+        raise RuntimeError("%s stopped by the machine: %s" % (name, "; ".join(faults)))
     lines = [line for line in done.stdout.splitlines() if line.startswith(prefix)]
     if done.returncode != 0 and not any("FAIL" in line for line in lines):
         lines.append("%s FAIL %s exited %d: %s" % (prefix, name, done.returncode, (done.stdout + done.stderr)[-600:].replace("\n", " ")))
+    if name == "images" and done.returncode != 0:
+        lines += unready_images()
     results["lines"] += lines
     log("\n".join([name + " %ds" % results["seconds"][name]] + lines))
     save()
@@ -33,8 +71,13 @@ try:
     for sha, path in builds.items():
         fetch_build(sha, path)
     ENV.update(PRESENT_FLOOR_RUNNER="chrome", PRESENT_FLOOR_CHROME_GPU="t4")
-    step("terrain", "bash scripts/check-terrain-holes.sh %s %s/terrain" % (builds[BUILD], CHECKS), "TERRAIN-HOLES", 2400)
-    step("images", "bash scripts/check-images.sh %s %s/images %s" % (builds[BUILD], CHECKS, " ".join(pose + "=" + builds[sha] for pose, sha in BASES.items())), "IMAGES", 2400)
+    check_adapter()
+    if "play" in STEPS:
+        step("play", "bash scripts/check-play.sh %s %s/play" % (builds[BUILD], CHECKS), "PLAY", 2400)
+    if "terrain" in STEPS:
+        step("terrain", "bash scripts/check-terrain-holes.sh %s %s/terrain" % (builds[BUILD], CHECKS), "TERRAIN-HOLES", 2400)
+    if "images" in STEPS:
+        step("images", "bash scripts/check-images.sh %s %s/images %s" % (builds[BUILD], CHECKS, " ".join(pose + "=" + builds[sha] for pose, sha in BASES.items())), "IMAGES", 2400)
     results["finished"] = True
 except Exception as failure:
     results["failure"] = repr(failure)

@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 
-use super::inventory::INV_SLOTS;
+use super::combat::strike::is_structure;
+use super::inventory::{item_def, item_kind, INV_SLOTS};
+use super::native_hooks::visible_to;
+use super::orders::dispatch::attack_is_legal;
 use super::world::{EngineWorld, ABILITY_SLOTS};
 
 pub const DECIDE_EVERY: u32 = 2;
 const CAST_EVERY: i64 = 16;
 const CAST_REACH: f64 = 7.0;
 const LAST_HIT_HP: f64 = 60.0;
-const SHOP_REACH: f64 = 1.5;
+const HOME_REACH: f64 = 4.0;
 const TILE: f64 = 65_536.0;
 const NEUTRAL: u8 = 255;
 
@@ -16,6 +19,16 @@ fn cells(units: f64) -> f64 {
 }
 
 const ENGAGE_HERO: f64 = 12.5;
+const NEUTRAL_REACH: f64 = 5.0;
+const DIVE_LEVEL: u32 = 6;
+const TOWER_MARGIN: f64 = 1.5;
+const TOWER_BAIT: usize = 2;
+const BEHIND_TOWER: f64 = 7.0;
+const BEHIND_WAVE: f64 = 3.0;
+const HOLD_STEP: f64 = 4.0;
+const PAST_THE_HOLD: f64 = 16.0;
+const TOWER_ASIDE: f64 = 14.0;
+const WAVE_ASIDE: f64 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
@@ -26,10 +39,10 @@ pub enum Lane {
 
 const LANE_OF_SEAT: [Lane; 5] = [Lane::Top, Lane::Mid, Lane::Bot, Lane::Mid, Lane::Top];
 
-
-const SHOPPING: [(usize, i32); 6] = [(2, 200), (6, 350), (0, 150), (1, 150), (7, 300), (10, 600)];
 const HEAL_ITEM: &str = "flask";
 const BLINK_ITEM: &str = "blink";
+const SHOPPING: [&str; 7] = ["boots", HEAL_ITEM, "bracer", "phase_boots", HEAL_ITEM, BLINK_ITEM, "black_king_bar"];
+const ASKS_PER_ITEM: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BotCmd {
@@ -48,8 +61,15 @@ pub trait BotWorld {
     fn is_hero(&self, u: usize) -> bool;
     fn route_len(&self, player: u8, id: u8) -> usize;
     fn base_of(&self, player: u8) -> Option<(i32, i32)>;
+    fn home_of(&self, player: u8) -> Option<(i32, i32)>;
+    fn priced_item(&self, name: &str) -> Option<(usize, i32)>;
+    fn holds(&self, hero: usize, item: usize) -> bool;
+    fn may_attack(&self, hero: usize, target: usize) -> bool;
     fn route_point(&self, player: u8, id: u8, step: usize) -> (i32, i32);
     fn hp(&self, u: usize) -> i32;
+    fn full_hp(&self, u: usize) -> i32;
+    fn stands_still(&self, u: usize) -> bool;
+    fn strike_reach(&self, u: usize) -> Option<f64>;
     fn position(&self, u: usize) -> (i32, i32);
     fn team(&self, player: u8) -> u8;
     fn xp(&self, u: usize) -> u32;
@@ -58,6 +78,12 @@ pub trait BotWorld {
     fn ready_item(&self, hero: usize, name: &str) -> Option<u8>;
     fn ready_abilities(&self, hero: usize) -> Vec<u8>;
     fn ability_slots(&self, hero: usize) -> Vec<u8>;
+}
+
+const FILTER_BUILDING: u32 = 2048;
+
+fn base_unit(w: &EngineWorld, player: u8) -> Option<usize> {
+    (0..w.n).find(|&u| w.alive[u] != 0 && w.player[u] == player && w.filter_bits(u) & FILTER_BUILDING != 0)
 }
 
 impl BotWorld for EngineWorld {
@@ -78,7 +104,23 @@ impl BotWorld for EngineWorld {
     }
 
     fn base_of(&self, player: u8) -> Option<(i32, i32)> {
-        (0..self.unit_count()).find(|&u| self.alive(u) && self.owner(u) == player && self.filter_bits(u) & 2048 != 0).map(|u| self.position(u))
+        base_unit(self, player).map(|u| self.position(u))
+    }
+
+    fn home_of(&self, player: u8) -> Option<(i32, i32)> {
+        self.cat.starts.iter().find(|start| start.player == player).map(|start| (start.x, start.y)).or_else(|| self.base_of(player))
+    }
+
+    fn priced_item(&self, name: &str) -> Option<(usize, i32)> {
+        self.cat.item_index(name).map(|item| (item, self.cat.items[item].cost))
+    }
+
+    fn holds(&self, hero: usize, item: usize) -> bool {
+        (hero * INV_SLOTS..(hero + 1) * INV_SLOTS).any(|at| self.inv_count[at] > 0 && self.inv_kind[at] == item_kind(item))
+    }
+
+    fn may_attack(&self, hero: usize, target: usize) -> bool {
+        attack_is_legal(self, hero, target, |w| visible_to(w, w.player[hero], target))
     }
 
     fn route_len(&self, player: u8, id: u8) -> usize {
@@ -91,6 +133,18 @@ impl BotWorld for EngineWorld {
 
     fn hp(&self, u: usize) -> i32 {
         self.hp[u]
+    }
+
+    fn full_hp(&self, u: usize) -> i32 {
+        self.hp_max[u]
+    }
+
+    fn stands_still(&self, u: usize) -> bool {
+        is_structure(self, u)
+    }
+
+    fn strike_reach(&self, u: usize) -> Option<f64> {
+        (self.damage[u] > 0).then(|| f64::from(self.range_q[u]) / TILE)
     }
 
     fn position(&self, u: usize) -> (i32, i32) {
@@ -116,8 +170,7 @@ impl BotWorld for EngineWorld {
     fn ready_item(&self, hero: usize, name: &str) -> Option<u8> {
         (0..INV_SLOTS).find_map(|slot| {
             let at = hero * INV_SLOTS + slot;
-            let kind = usize::try_from(self.inv_kind[at]).ok()?;
-            let item = self.cat.items.get(kind)?;
+            let item = item_def(self, self.inv_kind[at])?;
             (self.inv_count[at] > 0 && self.item_cd[at] == 0 && self.cat.name(item.name) == name).then_some(slot as u8)
         })
     }
@@ -137,11 +190,75 @@ impl BotWorld for EngineWorld {
     }
 }
 
+struct Road {
+    points: Vec<(f64, f64)>,
+    starts: Vec<f64>,
+}
+
+impl Road {
+    fn through(stops: impl Iterator<Item = (i32, i32)>) -> Option<Road> {
+        let points: Vec<(f64, f64)> = stops.map(whole_cells).collect();
+        if points.len() < 2 {
+            return None;
+        }
+        let mut starts = vec![0.0];
+        for pair in points.windows(2) {
+            starts.push(starts[starts.len() - 1] + (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1));
+        }
+        Some(Road { points, starts })
+    }
+
+    fn length(&self) -> f64 {
+        self.starts[self.starts.len() - 1]
+    }
+
+    fn place(&self, at: (i32, i32)) -> (f64, f64) {
+        let (x, y) = whole_cells(at);
+        let (mut along, mut aside) = (0.0, f64::MAX);
+        for (leg, pair) in self.points.windows(2).enumerate() {
+            let (dx, dy) = (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
+            let len2 = dx * dx + dy * dy;
+            let part = if len2 > 0.0 { (((x - pair[0].0) * dx + (y - pair[0].1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            let off = (x - pair[0].0 - dx * part).hypot(y - pair[0].1 - dy * part);
+            if off < aside {
+                along = self.starts[leg] + len2.sqrt() * part;
+                aside = off;
+            }
+        }
+        (along, aside)
+    }
+
+    fn point(&self, along: f64) -> (i32, i32) {
+        let last = self.points.len() - 2;
+        let leg = (0..last).find(|&leg| along < self.starts[leg + 1]).unwrap_or(last);
+        let (from, to) = (self.points[leg], self.points[leg + 1]);
+        let len = self.starts[leg + 1] - self.starts[leg];
+        let part = if len > 0.0 { ((along - self.starts[leg]) / len).clamp(0.0, 1.0) } else { 0.0 };
+        (((from.0 + (to.0 - from.0) * part) * TILE) as i32, ((from.1 + (to.1 - from.1) * part) * TILE) as i32)
+    }
+}
+
+struct Stand {
+    road: Road,
+    hold: f64,
+}
+
+struct Tower {
+    at: (i32, i32),
+    reach: f64,
+}
+
+fn covered(towers: &[Tower], at: (i32, i32)) -> bool {
+    towers.iter().any(|tower| tile_distance(tower.at, at) <= tower.reach)
+}
+
 #[derive(Clone, Debug)]
 pub struct BotSeat {
     pub seat: u8,
     pub lane: Lane,
+    pub leg: Option<usize>,
     pub shopped: usize,
+    pub asks: u32,
     pub last_cast: i64,
     pub hero: Option<usize>,
     pub target: Option<usize>,
@@ -177,7 +294,9 @@ impl Bots {
         self.seats.push(BotSeat {
             seat: player,
             lane: LANE_OF_SEAT[usize::from(player) % LANE_OF_SEAT.len()],
+            leg: None,
             shopped: 0,
+            asks: 0,
             last_cast: -CAST_EVERY,
             hero: None,
             target: None,
@@ -221,7 +340,8 @@ impl Bots {
         if *seen < hp {
             *seen = hp;
         }
-        f64::from(hp) * 100.0 / f64::from(*seen)
+        let full = w.full_hp(u);
+        f64::from(hp) * 100.0 / f64::from(if full > 0 { full } else { *seen })
     }
 
     fn whole_hp(w: &dyn BotWorld, u: usize) -> f64 {
@@ -250,7 +370,7 @@ impl Bots {
     }
 
     fn hostile_list(w: &dyn BotWorld, team: u8, units: &[usize], hero: usize) -> Vec<usize> {
-        units.iter().copied().filter(|&u| u != hero && w.alive(u) && Self::hostile(w, team, u)).collect()
+        units.iter().copied().filter(|&u| u != hero && w.alive(u) && Self::hostile(w, team, u) && w.may_attack(hero, u)).collect()
     }
 
     fn ready_item(w: &dyn BotWorld, hero: usize, name: &str) -> Option<u8> {
@@ -268,16 +388,69 @@ impl Bots {
         near <= 2
     }
 
+    fn own_wave(w: &dyn BotWorld, team: u8, units: &[usize]) -> Vec<(i32, i32)> {
+        units.iter().copied().filter(|&u| !w.is_hero(u) && !w.stands_still(u) && w.strike_reach(u).is_some() && !Self::hostile(w, team, u)).map(|u| w.position(u)).collect()
+    }
+
+    fn unbaited_towers(w: &dyn BotWorld, team: u8, units: &[usize], wave: &[(i32, i32)]) -> Vec<Tower> {
+        units
+            .iter()
+            .copied()
+            .filter(|&u| w.stands_still(u) && Self::hostile(w, team, u))
+            .filter_map(|u| w.strike_reach(u).map(|reach| (w.position(u), reach)))
+            .filter(|&(at, reach)| wave.iter().filter(|&&creep| tile_distance(creep, at) <= reach).count() < TOWER_BAIT)
+            .map(|(at, reach)| Tower { at, reach: reach + TOWER_MARGIN })
+            .collect()
+    }
+
+    fn stand(&self, w: &dyn BotWorld, index: usize, team: u8, units: &[usize], wave: &[(i32, i32)], towers: &[Tower]) -> Option<Stand> {
+        let seat = &self.seats[index];
+        let id = route_of(seat.lane);
+        let road = Road::through(w.home_of(seat.seat).into_iter().chain((0..w.route_len(team, id)).map(|step| w.route_point(team, id, step))))?;
+        let within = |at: (i32, i32), aside: f64| Some(road.place(at)).filter(|&(_, off)| off <= aside).map(|(along, _)| along);
+        let post = units
+            .iter()
+            .copied()
+            .filter(|&u| w.stands_still(u) && w.strike_reach(u).is_some() && !Self::hostile(w, team, u))
+            .filter_map(|u| within(w.position(u), TOWER_ASIDE))
+            .fold(0.0, f64::max);
+        let front = wave.iter().filter_map(|&creep| within(creep, WAVE_ASIDE)).fold(0.0, f64::max);
+        let behind_wave = ((front - BEHIND_WAVE) / HOLD_STEP).floor() * HOLD_STEP;
+        let wanted = (post - BEHIND_TOWER).max(behind_wave).clamp(0.0, road.length());
+        let under_fire = (0..=wanted.floor() as u32).map(f64::from).find(|&along| covered(towers, road.point(along)));
+        let hold = under_fire.map_or(wanted, |along| (along - 1.0).max(0.0));
+        Some(Stand { road, hold })
+    }
+
+    fn worth_fighting(&mut self, w: &dyn BotWorld, hero: usize, u: usize, stand: Option<&Stand>, towers: &[Tower]) -> bool {
+        if w.is_hero(u) {
+            return !self.disengage(w, hero, u) && (Self::level(w, hero) >= DIVE_LEVEL || !covered(towers, w.position(u)));
+        }
+        if covered(towers, w.position(u)) {
+            return false;
+        }
+        if w.owner(u) == NEUTRAL {
+            return Self::dist_from(w, hero, u) <= NEUTRAL_REACH;
+        }
+        stand.is_none_or(|stand| stand.road.place(w.position(u)).0 <= stand.hold + PAST_THE_HOLD)
+    }
+
     fn search_target(w: &dyn BotWorld, hero: usize, enemies: &[usize], hero_ok: bool) -> Option<usize> {
         let (mut hero_pick, mut hero_d) = (None, ENGAGE_HERO);
         let (mut weak_pick, mut weak_d) = (None, cells(1100.0));
         let (mut creep_pick, mut creep_d) = (None, cells(1100.0));
+        let (mut wall_pick, mut wall_d) = (None, cells(1100.0));
         for &u in enemies {
             let d = Self::dist_from(w, hero, u);
             if w.is_hero(u) {
                 if hero_ok && d < hero_d {
                     hero_pick = Some(u);
                     hero_d = d;
+                }
+            } else if w.stands_still(u) {
+                if d < wall_d {
+                    wall_pick = Some(u);
+                    wall_d = d;
                 }
             } else if d < cells(1100.0) {
                 let hp = Self::whole_hp(w, u);
@@ -291,7 +464,7 @@ impl Bots {
                 }
             }
         }
-        hero_pick.or(weak_pick).or(creep_pick)
+        hero_pick.or(weak_pick).or(creep_pick).or(wall_pick)
     }
 
     fn retarget(&mut self, w: &dyn BotWorld, hero: usize, target: usize, enemies: &[usize]) -> usize {
@@ -402,40 +575,68 @@ impl Bots {
         }
     }
 
+    fn trip_price(w: &dyn BotWorld, hero: usize, shopped: usize) -> Option<i32> {
+        let mut price = 0;
+        for name in SHOPPING.iter().skip(shopped) {
+            let Some((_, cost)) = w.priced_item(name).filter(|&(item, _)| !w.holds(hero, item)) else { continue };
+            price += cost;
+            if *name != HEAL_ITEM {
+                return Some(price);
+            }
+        }
+        None
+    }
+
     fn shop(&mut self, w: &dyn BotWorld, index: usize, hero: usize, player: u8, out: &mut Vec<BotCmd>) -> bool {
-        let shopped = self.seats[index].shopped;
-        let Some(&(item, cost)) = SHOPPING.get(shopped) else { return false };
+        let seat = &mut self.seats[index];
+        let Some(&name) = SHOPPING.get(seat.shopped) else { return false };
+        let Some((item, cost)) = w.priced_item(name).filter(|&(item, _)| seat.asks < ASKS_PER_ITEM && !w.holds(hero, item)) else {
+            seat.shopped += 1;
+            seat.asks = 0;
+            return false;
+        };
         if w.gold(player) < cost {
             return false;
         }
-        if let Some((sx, sy)) = w.base_of(player) {
-            if Self::distance(w.position(hero), (sx, sy)) > SHOP_REACH {
-                out.push(BotCmd::Order { unit: hero, x: sx, y: sy });
+        if let Some((x, y)) = w.home_of(player) {
+            if !within_shop_reach(w, hero, player) {
+                if Self::trip_price(w, hero, seat.shopped).is_none_or(|price| w.gold(player) < price) {
+                    return false;
+                }
+                out.push(BotCmd::Order { unit: hero, x, y });
                 return true;
             }
         }
+        seat.asks += 1;
         out.push(BotCmd::Buy { unit: hero, item });
-        self.seats[index].shopped += 1;
         true
     }
 
     fn retreat(&mut self, w: &dyn BotWorld, hero: usize, player: u8, out: &mut Vec<BotCmd>) {
-        let Some((fx, fy)) = w.base_of(player) else { return };
+        let Some((fx, fy)) = w.home_of(player) else { return };
         self.stats.retreats += 1;
         out.push(BotCmd::Order { unit: hero, x: fx, y: fy });
     }
 
     fn walk_lane(&mut self, w: &dyn BotWorld, index: usize, hero: usize, team: u8, out: &mut Vec<BotCmd>) {
-        let id: u8 = match self.seats[index].lane {
-            Lane::Top => 1,
-            Lane::Mid => 2,
-            Lane::Bot => 3,
-        };
+        let id = route_of(self.seats[index].lane);
         let n = w.route_len(team, id);
         if n == 0 {
             return;
         }
         let here = w.position(hero);
+        let units: Vec<usize> = (0..w.unit_count()).filter(|&u| w.alive(u)).collect();
+        let wave = Self::own_wave(w, team, &units);
+        let towers = Self::unbaited_towers(w, team, &units, &wave);
+        if let Some(stand) = self.stand(w, index, team, &units, &wave, &towers) {
+            if stand.road.place(here).0 + HOLD_STEP >= stand.hold {
+                let (x, y) = stand.road.point(stand.hold);
+                self.seats[index].leg = None;
+                self.stats.walks += 1;
+                out.push(BotCmd::Order { unit: hero, x, y });
+                return;
+            }
+        }
         let (mut near, mut near_d) = (0usize, f64::MAX);
         for step in 0..n {
             let d = Self::distance(here, w.route_point(team, id, step));
@@ -444,8 +645,10 @@ impl Bots {
                 near_d = d;
             }
         }
-        if near + 1 < n {
-            let (x, y) = w.route_point(team, id, near + 1);
+        let next = self.seats[index].leg.filter(|&leg| leg == near + 2).unwrap_or(near + 1);
+        self.seats[index].leg = Some(next);
+        if next < n {
+            let (x, y) = w.route_point(team, id, next);
             self.stats.walks += 1;
             out.push(BotCmd::Order { unit: hero, x, y });
             return;
@@ -460,10 +663,14 @@ impl Bots {
     fn think(&mut self, w: &dyn BotWorld, index: usize, units: &[usize], ticks: u32, out: &mut Vec<BotCmd>) {
         let player = self.seats[index].seat;
         let hero = units.iter().copied().find(|&u| w.is_hero(u) && w.owner(u) == player);
-        self.seats[index].hero = hero;
+        let last_hero = std::mem::replace(&mut self.seats[index].hero, hero);
         let Some(hero) = hero else {
+            if let Some(dead) = last_hero {
+                self.max_hp_seen.remove(&dead);
+            }
             self.seats[index].retreating = false;
             self.seats[index].target = None;
+            self.seats[index].leg = None;
             return;
         };
         let team = w.team(player);
@@ -487,23 +694,21 @@ impl Bots {
             return;
         }
 
-        let enemies = Self::hostile_list(w, team, units, hero);
-        let mut target = self.seats[index].target;
-        if let Some(t) = target {
-            if !(w.alive(t) && Self::hostile(w, team, t)) {
-                target = None;
-            }
+        let wave = Self::own_wave(w, team, units);
+        let towers = Self::unbaited_towers(w, team, units, &wave);
+        let stand = self.stand(w, index, team, units, &wave, &towers);
+        let near = Self::hostile_list(w, team, units, hero);
+        let mut enemies = near.clone();
+        enemies.retain(|&u| self.worth_fighting(w, hero, u, stand.as_ref(), &towers));
+        if Self::level(w, hero) < DIVE_LEVEL && covered(&towers, w.position(hero)) {
+            enemies.clear();
         }
+        let mut target = self.seats[index].target.filter(|t| enemies.contains(t));
         if let Some(t) = target {
-            if self.disengage(w, hero, t) {
-                self.seats[index].target = None;
-                self.retreat(w, hero, player, out);
-                return;
-            }
             target = Some(self.retarget(w, hero, t, &enemies));
         }
         if target.is_none() {
-            let hero_ok = self.may_engage(w, hero, &enemies);
+            let hero_ok = self.may_engage(w, hero, &near);
             target = Self::search_target(w, hero, &enemies, hero_ok);
             if target.is_none() && hero_ok {
                 target = Self::help_target(w, hero, units, team, &enemies);
@@ -534,9 +739,32 @@ impl Bots {
     }
 }
 
+fn route_of(lane: Lane) -> u8 {
+    match lane {
+        Lane::Top => 1,
+        Lane::Mid => 2,
+        Lane::Bot => 3,
+    }
+}
+
+fn whole_cells(at: (i32, i32)) -> (f64, f64) {
+    (f64::from(at.0) / TILE, f64::from(at.1) / TILE)
+}
+
+pub fn within_shop_reach(w: &dyn BotWorld, hero: usize, player: u8) -> bool {
+    w.home_of(player).is_some_and(|home| tile_distance(w.position(hero), home) <= HOME_REACH)
+}
+
+fn tile_distance(a: (i32, i32), b: (i32, i32)) -> f64 {
+    let (dx, dy) = ((f64::from(a.0) - f64::from(b.0)) / TILE, (f64::from(a.1) - f64::from(b.1)) / TILE);
+    (dx * dx + dy * dy).sqrt()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::load_native;
+    use crate::seam::{Engine, ACT_BUY};
 
     #[test]
     fn the_lobby_seats_become_bot_seats_and_removal_drops_them() {
@@ -547,6 +775,241 @@ mod tests {
         assert!(!bots.is_bot(0) && bots.is_bot(3));
     }
 
+    const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
+    const RULES: &str = include_str!("../../../testdata/moba/attr_rules.txt");
+    const SETTLE_TICKS: usize = 8;
+    const WALK_HOME_TICKS: u32 = 960;
+
+    fn seated() -> (EngineWorld, usize, Bots) {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        assert!(Engine::seat_hero(&mut w, 0, "antimage"));
+        for _ in 0..SETTLE_TICKS {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        let hero = (0..w.n).find(|&u| w.alive[u] != 0 && w.is_attributed(u) && w.player[u] == 0).expect("the seated hero");
+        let mut bots = Bots::default();
+        bots.sync(&[0]);
+        (w, hero, bots)
+    }
+
+    #[test]
+    fn a_held_flask_is_found_by_its_name() {
+        let (mut w, hero, _) = seated();
+        let flask = (0..w.cat.items.len()).find(|&item| w.cat.name(w.cat.items[item].name) == HEAL_ITEM).expect("the catalogue has a flask");
+        assert_eq!(BotWorld::ready_item(&w, hero, HEAL_ITEM), None);
+        assert!(w.grant_item(hero, flask, 1));
+        let slot = BotWorld::ready_item(&w, hero, HEAL_ITEM).expect("the flask is ready");
+        assert_eq!(w.inv_kind[hero * INV_SLOTS + usize::from(slot)], item_kind(flask));
+    }
+
+    #[test]
+    fn every_item_a_bot_shops_for_is_in_the_catalogue_at_a_price() {
+        let w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for name in SHOPPING {
+            let (item, cost) = w.priced_item(name).unwrap_or_else(|| panic!("{name} is not in the catalogue"));
+            assert_eq!(w.cat.name(w.cat.items[item].name), name);
+            assert!(cost > 0, "{name} costs nothing");
+        }
+    }
+
+    #[test]
+    fn every_seat_has_a_home_beside_the_shops() {
+        let w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for seat in 0..10 {
+            assert!(w.home_of(seat).is_some(), "seat {seat} has nowhere to shop or to heal");
+        }
+    }
+
+    #[test]
+    fn a_bot_with_gold_walks_home_and_asks_for_an_item_until_it_holds_it() {
+        let (mut w, hero, mut bots) = seated();
+        let (item, cost) = w.priced_item(SHOPPING[0]).expect("the first item");
+        let gold = w.gold(0);
+        w.add_resources(0, cost - gold, 0);
+        let home = w.home_of(0).expect("a home");
+        let cell = |(x, y): (i32, i32)| (x / TILE as i32, y / TILE as i32);
+        let (hx, hy) = cell(home);
+        let clear = |&(dx, dy): &(i32, i32)| (0..=8).all(|step| (-1..=1).all(|a| (-1..=1).all(|b| w.grid.walkable(hx + dx * step + a, hy + dy * step + b))));
+        let (dx, dy) = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)].into_iter().find(clear).expect("open ground beside the start");
+        assert!(w.set_position(hero, home.0 + dx * 8 * TILE as i32, home.1 + dy * 8 * TILE as i32));
+        assert!(!within_shop_reach(&w, hero, 0));
+        let asked = (0..WALK_HOME_TICKS).any(|tick| {
+            let orders = Engine::bot_orders(&mut w, &mut bots, tick);
+            Engine::tick(&mut w, &orders).expect("tick");
+            orders.iter().any(|order| order.kind == ACT_BUY && order.aux == item as i32)
+        });
+        assert!(asked && within_shop_reach(&w, hero, 0), "the hero stands at {:?}, its home at {home:?}", w.position(hero));
+        assert_eq!(bots.seats[0].shopped, 0, "asking is not buying");
+        assert!(w.grant_item(hero, item, 1));
+        for tick in 0..2 * DECIDE_EVERY {
+            bots.tick(&w, tick);
+        }
+        assert!(bots.seats[0].shopped >= 1, "a held item is crossed off");
+    }
+
+    #[test]
+    fn a_bot_gives_up_an_item_that_nobody_sells_it() {
+        let (mut w, _, mut bots) = seated();
+        w.add_resources(0, 100_000, 0);
+        let asks = (0..ASKS_PER_ITEM * DECIDE_EVERY).flat_map(|tick| bots.tick(&w, tick)).filter(|cmd| matches!(cmd, BotCmd::Buy { .. })).count();
+        assert_eq!(asks as u32, ASKS_PER_ITEM);
+        for tick in 0..DECIDE_EVERY {
+            bots.tick(&w, tick);
+        }
+        assert_eq!(bots.seats[0].shopped, 1);
+    }
+
+    #[test]
+    fn a_bot_attacks_only_what_its_side_sees_and_drops_a_target_it_loses() {
+        let (mut w, hero, mut bots) = seated();
+        let gold = w.gold(0);
+        w.add_resources(0, -gold, 0);
+        let creep = (0..w.n).find(|&u| w.alive[u] != 0 && w.player[u] == NEUTRAL && !visible_to(&w, 0, u)).expect("a neutral in the fog");
+        let (x, y) = w.position(creep);
+        assert!(w.set_position(hero, x + 3 * TILE as i32, y));
+        let attacks = |cmds: &[BotCmd]| cmds.iter().any(|cmd| matches!(cmd, BotCmd::Attack { .. }));
+        let walks = |cmds: &[BotCmd]| cmds.iter().any(|cmd| matches!(cmd, BotCmd::Order { .. }));
+        w.set_fog(false);
+        assert!(attacks(&bots.tick(&w, 1)), "a neutral in sight is attacked");
+        assert!(bots.seats[0].target.is_some());
+        w.set_fog(true);
+        let blind = bots.tick(&w, 3);
+        assert!(!attacks(&blind) && walks(&blind), "{blind:?}");
+        assert_eq!(bots.seats[0].target, None);
+    }
+
+    #[test]
+    fn a_bot_between_two_lane_points_keeps_the_leg_it_began() {
+        const SEAT: u8 = 7;
+        let (mut w, hero, mut bots) = seated();
+        bots.sync(&[SEAT]);
+        let team = BotWorld::team(&w, SEAT);
+        let (before, after, goal) = (w.route_point(team, 3, 0), w.route_point(team, 3, 1), w.route_point(team, 3, 2));
+        let middle = (before.1 + after.1) / 2;
+        let mut walked = |y: i32| {
+            assert!(w.set_position(hero, before.0, y));
+            let mut out = Vec::new();
+            bots.walk_lane(&w, 0, hero, team, &mut out);
+            out
+        };
+        let onward = vec![BotCmd::Order { unit: hero, x: goal.0, y: goal.1 }];
+        assert_eq!(walked(before.1), vec![BotCmd::Order { unit: hero, x: after.0, y: after.1 }]);
+        assert_eq!(walked(middle + 2 * TILE as i32), onward);
+        assert_eq!(walked(middle - 2 * TILE as i32), onward, "a step back past the middle does not turn the bot round");
+    }
+
+    #[test]
+    fn a_hero_that_returns_with_less_health_than_before_its_death_does_not_retreat_for_ever() {
+        let (mut w, hero, mut bots) = seated();
+        let gold = w.gold(0);
+        w.add_resources(0, -gold, 0);
+        let full = w.hp[hero];
+        w.hp[hero] = full * 4;
+        bots.tick(&w, 1);
+        assert_eq!(bots.max_hp_seen[&hero], full * 4);
+        w.alive[hero] = 0;
+        bots.tick(&w, 3);
+        w.alive[hero] = 1;
+        w.hp[hero] = full;
+        bots.tick(&w, 5);
+        assert!(!bots.seats[0].retreating, "full health reads as {} of {}", w.hp[hero], bots.max_hp_seen[&hero]);
+    }
+
+    const STUCK_AT: (i32, i32) = (82, 94);
+
+    fn cell_point((x, y): (i32, i32)) -> (i32, i32) {
+        (x * TILE as i32 + TILE as i32 / 2, y * TILE as i32 + TILE as i32 / 2)
+    }
+
+    fn left_alone_at(cell: (i32, i32)) -> (EngineWorld, usize, Bots) {
+        let (mut w, hero, bots) = seated();
+        let gold = w.gold(0);
+        w.add_resources(0, -gold, 0);
+        w.set_fog(false);
+        let (x, y) = cell_point(cell);
+        assert!(w.set_position(hero, x, y));
+        (w, hero, bots)
+    }
+
+    fn first_tower(w: &EngineWorld, team: u8, x: f64) -> usize {
+        (0..w.n).find(|&u| w.alive[u] != 0 && w.stands_still(u) && BotWorld::team(w, w.player[u]) == team && (f64::from(w.pos_x[u]) / TILE - x).abs() < 1.0).expect("a tower of the top lane")
+    }
+
+    fn own_creep_at(w: &mut EngineWorld, cell: (i32, i32)) {
+        let creep = (0..w.n).find(|&u| w.alive[u] != 0 && w.player[u] == NEUTRAL && !w.stands_still(u) && w.damage[u] > 0).expect("a creep to enlist");
+        w.set_owner(creep, 0).expect("the creep changes sides");
+        let (x, y) = cell_point(cell);
+        assert!(w.set_position(creep, x, y));
+    }
+
+    fn walk_of(cmds: &[BotCmd]) -> Option<(i32, i32)> {
+        cmds.iter().find_map(|cmd| if let BotCmd::Order { x, y, .. } = *cmd { Some((x, y)) } else { None })
+    }
+
+    #[test]
+    fn a_half_healthy_bot_without_its_wave_goes_to_its_own_tower_and_waits_there() {
+        let (mut w, hero, mut bots) = left_alone_at(STUCK_AT);
+        w.hp[hero] = w.hp_max[hero] / 100 * 53;
+        let own = first_tower(&w, 0, 67.5);
+        let enemy = first_tower(&w, 1, 89.5);
+        let tower = (0..w.n).filter(|&u| w.alive[u] != 0 && w.stands_still(u) && w.player[u] == w.player[own] && (w.pos_x[u] - w.pos_x[own]).abs() < TILE as i32).min_by_key(|&u| w.pos_y[u]).expect("the foremost tower");
+        let goal = walk_of(&bots.tick(&w, 1)).expect("the bot walks");
+        assert!(tile_distance(goal, w.position(tower)) <= BEHIND_TOWER + 1.0, "{goal:?} is not beside its tower");
+        assert!(tile_distance(goal, w.position(enemy)) > w.strike_reach(enemy).expect("a tower shoots"));
+        assert!(w.set_position(hero, goal.0, goal.1));
+        for tick in [3, 5, 7] {
+            assert_eq!(walk_of(&bots.tick(&w, tick)), Some(goal), "the bot waits where it was sent");
+        }
+    }
+
+    #[test]
+    fn a_bot_follows_its_wave_and_stays_behind_it() {
+        let (mut w, hero, mut bots) = left_alone_at((67, 146));
+        let waiting = walk_of(&bots.tick(&w, 1)).expect("the bot waits at its tower");
+        own_creep_at(&mut w, (69, 106));
+        let (x, y) = cell_point((69, 112));
+        assert!(w.set_position(hero, x, y));
+        let following = walk_of(&bots.tick(&w, 3)).expect("the bot follows");
+        assert!(following.1 < waiting.1 && following.1 > 106 * TILE as i32, "{following:?} after {waiting:?}");
+    }
+
+    #[test]
+    fn a_bot_strikes_an_enemy_tower_only_while_its_wave_draws_the_fire() {
+        let (mut w, _, mut bots) = left_alone_at((76, 80));
+        let tower = first_tower(&w, 1, 89.5);
+        let strikes = |cmds: &[BotCmd]| cmds.iter().any(|cmd| matches!(cmd, BotCmd::Attack { target, .. } if *target == tower));
+        assert!(!strikes(&bots.tick(&w, 1)), "a lone hero leaves the tower alone");
+        own_creep_at(&mut w, (86, 77));
+        own_creep_at(&mut w, (87, 77));
+        assert!(strikes(&bots.tick(&w, 3)));
+    }
+
+    #[test]
+    fn a_flask_alone_is_not_worth_a_walk_home() {
+        let (mut w, _, mut bots) = left_alone_at(STUCK_AT);
+        bots.seats[0].shopped = 1;
+        let (_, flask) = w.priced_item(HEAL_ITEM).expect("a flask");
+        let (_, bracer) = w.priced_item(SHOPPING[2]).expect("a bracer");
+        w.add_resources(0, flask, 0);
+        assert_ne!(walk_of(&bots.tick(&w, 1)), w.home_of(0));
+        w.add_resources(0, bracer, 0);
+        assert_eq!(walk_of(&bots.tick(&w, 3)), w.home_of(0));
+    }
+
+    #[test]
+    fn a_hero_healed_to_its_present_full_health_stops_retreating_whatever_it_had_before() {
+        let (mut w, hero, mut bots) = left_alone_at(STUCK_AT);
+        let full = w.hp_max[hero];
+        w.hp[hero] = full * 4;
+        bots.tick(&w, 1);
+        w.hp[hero] = full / 4;
+        bots.tick(&w, 3);
+        assert!(bots.seats[0].retreating);
+        w.hp[hero] = full;
+        bots.tick(&w, 5);
+        assert!(!bots.seats[0].retreating);
+    }
+
     #[test]
     fn seats_take_the_lane_of_their_seat_index() {
         let mut bots = Bots::default();
@@ -555,13 +1018,4 @@ mod tests {
         bots.seat(5);
         assert_eq!(bots.seats[1].lane, Lane::Top);
     }
-}
-
-pub fn within_shop_reach(w: &dyn BotWorld, hero: usize, player: u8) -> bool {
-    w.base_of(player).is_some_and(|base| tile_distance(w.position(hero), base) <= SHOP_REACH)
-}
-
-fn tile_distance(a: (i32, i32), b: (i32, i32)) -> f64 {
-    let (dx, dy) = ((f64::from(a.0) - f64::from(b.0)) / TILE, (f64::from(a.1) - f64::from(b.1)) / TILE);
-    (dx * dx + dy * dy).sqrt()
 }

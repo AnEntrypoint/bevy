@@ -1,11 +1,21 @@
-pub mod bots_link;pub mod controls;
+pub mod bots_link;
+pub mod chat_view;
+pub mod controls;
 pub mod draft;
+pub mod fx_view;
 pub mod ground;
 pub mod hud;
 pub mod lobby;
+pub mod map_frame;
 pub mod match_view;
+#[cfg(test)]
+mod pack_tests;
+pub mod panels;
+pub mod pick3d;
 pub mod plugin;
 pub mod rules;
+pub mod scene_math;
+pub mod sound_view;
 pub use jayzee_engine::seam;
 pub mod editor;
 pub mod editor_view;

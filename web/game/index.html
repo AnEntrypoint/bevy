@@ -7,10 +7,17 @@
 <body>
 <canvas id="bevy-canvas"></canvas>
 <script type="module">
-import init, { start } from './bevy-game-wasm.js';
-await init();
-start();
+import { hostPlanet, loadGame, webgl2Address } from './renderer.mjs';
+const loaded = await loadGame({ onLost: () => location.replace(webgl2Address(location.href)) });
+const { game } = loaded;
+const openPlanet = await hostPlanet(loaded);
+try {
+  game.start();
+} catch (error) {
+  if (!String(error).includes('Using exceptions for control flow')) throw error;
+}
 document.body.dataset.appReady = 'true';
+openPlanet();
 </script>
 </body>
 </html>

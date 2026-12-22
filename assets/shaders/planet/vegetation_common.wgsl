@@ -2,7 +2,7 @@ struct VegView {
     clip_from_world: mat4x4<f32>,
     world_from_view: mat4x4<f32>,
     eye: vec3<f32>,
-    time_s: f32,
+    tree_sway_phase: f32,
     wind_strength: f32,
     reserved0: f32,
     reserved1: f32,

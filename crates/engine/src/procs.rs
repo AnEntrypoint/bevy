@@ -3,7 +3,6 @@ use super::combat::strike_damage::roll_pct;
 use super::data::types::{Ability, NO_INDEX};
 use super::inventory::{item_def, slot_active, INV_SLOTS};
 use super::spell::{AbilityExt, FLAG_AURA, FLAG_COUNTED, FLAG_PROC_ATTACK, FLAG_PROC_ATTACKED, SCALED_CHANCE, SCALED_PERIOD, STATUS_BLOCKS_PROCS};
-use super::spell_effects::Unhandled;
 use super::status::{status_flag, status_left};
 use super::world::{EngineWorld, ABILITY_SLOTS, STATUS_KINDS};
 
@@ -54,10 +53,9 @@ pub fn passive_sources(w: &EngineWorld, owner: usize) -> Vec<(usize, Slot)> {
     out
 }
 
-pub fn run_procs(w: &mut EngineWorld, owner: usize, other: usize, flag: u16, target: i32) -> Vec<Unhandled> {
-    let mut unhandled = Vec::new();
+pub fn run_procs(w: &mut EngineWorld, owner: usize, other: usize, flag: u16, target: i32) {
     if proc_blocked(w, owner) || w.alive[owner] == 0 {
-        return unhandled;
+        return;
     }
     for (ai, slot) in passive_sources(w, owner) {
         if cooldown(w, slot) > 0 {
@@ -99,19 +97,38 @@ pub fn run_procs(w: &mut EngineWorld, owner: usize, other: usize, flag: u16, tar
         if w.spell.proc_log.len() < PROC_LOG_CAP {
             w.spell.proc_log.push((owner as u32, ai as u16));
         }
-        unhandled.extend(run_effects(w, owner, ai, x, y, target));
+        run_effects(w, owner, ai, x, y, target);
     }
-    unhandled
 }
 
-pub fn run_effects(w: &mut EngineWorld, caster: usize, ai: usize, x: i32, y: i32, target: i32) -> Vec<Unhandled> {
+pub fn run_effects(w: &mut EngineWorld, caster: usize, ai: usize, x: i32, y: i32, target: i32) {
     if caster < w.n && w.alive[caster] == 0 {
         w.alive[caster] = 1;
-        let out = w.apply_effects(caster, ai, x, y, target);
+        w.apply_effects(caster, ai, x, y, target);
         w.alive[caster] = 0;
-        out
     } else {
-        w.apply_effects(caster, ai, x, y, target)
+        w.apply_effects(caster, ai, x, y, target);
+    }
+}
+
+pub fn tick_item_auras(w: &mut EngineWorld, i: usize) {
+    for slot in (0..INV_SLOTS).filter(|&s| slot_active(s)) {
+        let key = i * INV_SLOTS + slot;
+        if w.inv_count[key] == 0 {
+            continue;
+        }
+        let Some(ai) = item_def(w, w.inv_kind[key]).map(|d| d.aura).filter(|&a| a != NO_INDEX) else { continue };
+        let ai = ai as usize;
+        let ext = ext_of(w, ai);
+        if ext.flags & FLAG_AURA == 0 && ext.flags & (FLAG_PROC_ATTACK | FLAG_PROC_ATTACKED) != 0 {
+            continue;
+        }
+        let period = w.ability_field(i, ai, SCALED_PERIOD, ext.period).max(1);
+        if (w.ticks as i32).wrapping_add(i as i32).rem_euclid(period) != 0 {
+            continue;
+        }
+        let (x, y) = (w.pos_x[i], w.pos_y[i]);
+        run_effects(w, i, ai, x, y, i as i32);
     }
 }
 
@@ -133,16 +150,15 @@ pub fn tick_auras(w: &mut EngineWorld, i: usize) {
         let period = w.ability_field(i, ai, SCALED_PERIOD, ext.period).max(1);
         set_cooldown(w, slot, period);
         let (x, y) = (w.pos_x[i], w.pos_y[i]);
-        let _ = run_effects(w, i, ai, x, y, i as i32);
+        run_effects(w, i, ai, x, y, i as i32);
     }
 }
 
-pub fn hit_procs(w: &mut EngineWorld, attacker: usize, victim: usize) -> Vec<Unhandled> {
+pub fn hit_procs(w: &mut EngineWorld, attacker: usize, victim: usize) {
     w.spell.hits_made[attacker] += 1;
-    let mut out = run_procs(w, attacker, victim, FLAG_PROC_ATTACK, victim as i32);
+    run_procs(w, attacker, victim, FLAG_PROC_ATTACK, victim as i32);
     if w.alive[victim] != 0 {
         w.spell.hits_taken[victim] += 1;
-        out.extend(run_procs(w, victim, attacker, FLAG_PROC_ATTACKED, attacker as i32));
+        run_procs(w, victim, attacker, FLAG_PROC_ATTACKED, attacker as i32);
     }
-    out
 }

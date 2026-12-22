@@ -24,9 +24,14 @@ const addTree = (sub) => {
 };
 addTree('game');
 addTree('vendor');
-files.set('shell/net.mjs', path.join(web, 'shell', 'net.mjs'));
+addTree('shell');
+const unpacked = ['game/planet-host.mjs', 'game/pump-worker.js', 'game/planet-terrain.gz.bin'].concat(['moba', 'bota'].flatMap((game) => ['game/packs/' + game + '/' + game + '.osdt', 'game/packs/' + game + '/attr_rules.txt'])).filter((name) => !files.has(name));
+if (unpacked.length) {
+  console.error('make-game-bundle: the build lacks ' + unpacked.join(', ') + '; run scripts/game-wasm-build.sh');
+  process.exit(1);
+}
 
-const indexText = '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=game/net.html"><title>bevy-jayzee game</title><a href="game/net.html">Play</a>\n';
+const indexText = '<!doctype html><meta charset="utf-8"><title>bevy-jayzee game</title><a href="game/net.html">Play</a><script>location.replace("game/net.html" + location.search)</script>\n';
 
 fs.rmSync(out, { recursive: true, force: true });
 const manifestFiles = {};
