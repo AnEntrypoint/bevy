@@ -14,10 +14,10 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 
 5. Done: the sea is one mesh of fixed slots and only changed tiles are written (cruise 32-36 to about 7-8 on both GPUs). What remains, about 6-7, is the per-selection pass over every selected leaf and the land heights.
 6. Done: `prepare_cull` 24-35 to 8-11 ms/s in the flight and turn (17-19 for turn on AMD): one flat row per chunk settles most chunks, and the order sorts packed keys only when the eye moved enough.
-7. `prepare_atlas` 11-17 in every scenario: it culls every record for every view each frame.
-8. `plan_leaves` 12 in cruise (0.5 in first view, 2 in the flight since the selection lag).
+7. `prepare_atlas` 10-11 in cruise (was 11-13): record centres are placed once per frame and tested per view from one flat list. About half of what is left is the cull itself.
+8. `plan_leaves` 7-9 in cruise (0.5 in first view, 2 in the flight since the selection lag).
 9. Physics on the plain page, 23-28 (solver 14-18): the body is a ball that rolls along the sea floor at about 1 m/s and takes the camera with it. Needs a decision: let it roll, or make it stay put, which would also stop the steps.
-10. `retire_patches` 5-7 in cruise, linear in live patches (about 1700 live). A tighter allowance for out-of-view shields was measured in two alternating rounds per GPU and changed neither the live count nor the time, so it was dropped.
+10. `retire_patches` 5-6 in cruise, linear in live patches (about 1700 live). A tighter allowance for out-of-view shields was measured in two alternating rounds per GPU and changed neither the live count nor the time, so it was dropped.
 11. Render schedule overhead (`run` 24-29, `get_component_and_ticks` 10): the number of systems that run each frame on a planet page.
 
 ## Garbage collection and size
