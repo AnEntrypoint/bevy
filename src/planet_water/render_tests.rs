@@ -1,5 +1,6 @@
 use super::surface::{WaterFrame, WaterMaterial, WaterMaterialHandle, WaterParams, WaterParamsBuffer, WaterPipelinePlugin, WaterPlugin, WaterSurface, build_water, framed, water_mesh_asset};
 use super::leaves::{LATTICE_POINTS, water_instances};
+use super::tiles::capacity_for;
 use super::waves::*;
 use crate::height::{HashVersion, Planet, PlanetConfig};
 use crate::offscreen::{FOV_Y, Frame, HEIGHT, SKY_COLOUR, WIDTH, add_target, capture, headless_app, image_stats, mean_change, render_lock, spawn_view, texel, write_png};
@@ -329,7 +330,7 @@ fn stream_until(app: &mut App, seen: &mut HashSet<Entity>, done: impl Fn(&App, &
 }
 
 fn water_vertices(leaves: &[NodeKey]) -> u32 {
-    (water_instances(leaves, |dir| planet().height(dir.to_array(), RADIUS)).len() * LATTICE_POINTS) as u32
+    (capacity_for(water_instances(leaves, |dir| planet().height(dir.to_array(), RADIUS)).len()) * LATTICE_POINTS) as u32
 }
 
 fn assert_drawn_from(app: &App, mesh: &Handle<Mesh>, leaves: &[NodeKey]) {
@@ -370,7 +371,7 @@ fn the_plugin_rewrites_one_water_mesh_off_the_main_thread_once_per_selection_cha
     let full_vertices = water_vertices(&full);
     let (second, second_mesh) = stream_until(&mut app, &mut seen, |app, waters| waters.len() == 1 && render_vertices(app, &waters[0].1) == Some(full_vertices));
     pump_steady(&mut app, &mut seen);
-    assert_eq!(app.world().resource::<MeshWrites>().0, writes + 1, "one mesh write for one selection change");
+    assert_eq!(app.world().resource::<MeshWrites>().0, writes + 1, "a sea that outgrows its slots writes the mesh once");
     assert_eq!((second, second_mesh.id()), (first, first_mesh.id()), "the selection change rewrites the one water entity's mesh in place");
     assert_eq!(seen.len(), 1, "no water entity is spawned or despawned on a selection change");
     assert_drawn_from(&app, &second_mesh, &full);
@@ -379,4 +380,53 @@ fn the_plugin_rewrites_one_water_mesh_off_the_main_thread_once_per_selection_cha
     let image = capture(&mut app, target, "plugin");
     write_png(&image, "water-plugin");
     assert!(image_stats(&image).covered >= COVERED_MIN);
+}
+
+fn plugin_app(frame: &Frame, keys: &[NodeKey]) -> (App, Handle<Image>) {
+    let mut app = headless_app();
+    let config = QuadtreeConfig::reference(RADIUS, f64::from(HEIGHT), FOV_Y);
+    app.add_plugins(WaterPlugin { planet: planet_arc(), config, centre: DVec3::ZERO });
+    app.insert_resource(FloatingOrigin { position: frame.position });
+    app.insert_resource(crate::planet_veg::gpu::draw::FrozenAnimation);
+    app.insert_resource(SelectedLeaves { keys: keys.iter().copied().collect(), camera: frame.position, generation: 1, staged: false });
+    app.finish();
+    app.cleanup();
+    let target = add_target(&mut app, TextureFormat::Rgba8UnormSrgb);
+    spawn_view(&mut app, &target, SKY_COLOUR, frame, 1.0);
+    app.init_resource::<MeshWrites>().add_systems(Last, count_mesh_writes);
+    (app, target)
+}
+
+fn settle(app: &mut App) {
+    let mut seen = HashSet::new();
+    stream_until(app, &mut seen, |_, waters| !waters.is_empty());
+    for _ in 0..3 {
+        std::thread::sleep(STREAM_POLL * 10);
+        pump_steady(app, &mut seen);
+    }
+}
+
+#[test]
+fn tiles_written_into_their_slots_draw_the_pixels_of_a_mesh_built_at_once() {
+    let _serial = render_lock();
+    let frame = LOW.frame();
+    let mut full = LOW.leaves(&frame);
+    full.sort_by(|a, b| (a.centre_dir() * RADIUS - frame.position).length().total_cmp(&(b.centre_dir() * RADIUS - frame.position).length()));
+    let third = full.len() / 3;
+    let (start, end) = (full[third..].to_vec(), full[..full.len() - third].to_vec());
+    let (mut streamed, streamed_target) = plugin_app(&frame, &start);
+    settle(&mut streamed);
+    let writes = streamed.world().resource::<MeshWrites>().0;
+    streamed.insert_resource(SelectedLeaves { keys: end.iter().copied().collect(), camera: frame.position, generation: 2, staged: false });
+    settle(&mut streamed);
+    assert_eq!(streamed.world().resource::<MeshWrites>().0, writes, "a changed sea that fits its slots writes no mesh asset");
+    let (mut fresh, fresh_target) = plugin_app(&frame, &end);
+    settle(&mut fresh);
+    let (mut old, old_target) = plugin_app(&frame, &start);
+    settle(&mut old);
+    let streamed = capture(&mut streamed, streamed_target, "streamed tiles");
+    let fresh = capture(&mut fresh, fresh_target, "fresh tiles");
+    let old = capture(&mut old, old_target, "old tiles");
+    assert!(old.data != fresh.data, "the two selections must draw different seas");
+    assert!(streamed.data == fresh.data, "slot writes draw what a fresh mesh draws");
 }

@@ -1,6 +1,7 @@
 use super::leaves::*;
 use super::mesh::*;
 use super::surface::UNDERWATER_BELOW_M;
+use super::tiles::{CAPACITY_STEP, TileChange, WaterTiles, write_runs};
 use super::waves::*;
 use crate::planet_lod::quadtree::NodeKey;
 use crate::testkit::{cases, close, parse};
@@ -205,4 +206,57 @@ fn leaves_deeper_than_the_water_maximum_collapse_onto_their_level_eleven_ancesto
     assert_eq!(clamp_level(ancestor), ancestor);
     let shallow = NodeKey { face: 1, level: 6, x: 3, y: 5 };
     assert_eq!(clamp_level(shallow), shallow);
+}
+
+fn tiles_at(step: u32, count: u32) -> Vec<WaterInstance> {
+    let keys: Vec<NodeKey> = (0..count).map(|n| NodeKey { face: 4, level: 11, x: 900 + (step + n) % 40, y: 1500 + (step + n) / 40 }).collect();
+    water_instances(&keys, |dir| dir.x * 3.0 - 20.0)
+}
+
+#[test]
+fn slot_writes_leave_the_buffer_equal_to_a_mesh_of_the_current_tiles() {
+    const RADIUS: f64 = 63_600.0;
+    let mut tiles = WaterTiles::default();
+    let mut buffer: Vec<TileVertices> = Vec::new();
+    let (mut rebuilds, mut moved_tiles, mut anchors) = (0, 0, std::collections::BTreeSet::new());
+    for step in 0..400u32 {
+        let instances = tiles_at(step, 90 + (step * 7) % 20);
+        let camera = TILE_FIRST_NODE.centre_dir() * (RADIUS + 60.0) + DVec3::X * f64::from(step) * 9.0;
+        match tiles.update(&instances, RADIUS, camera) {
+            TileChange::None => {}
+            TileChange::Rebuild => {
+                rebuilds += 1;
+                buffer = tiles.slots().iter().map(|slot| slot.as_ref().map_or(EMPTY_TILE, |instance| tile_vertices(instance, RADIUS, tiles.anchor()))).collect();
+            }
+            TileChange::Write(writes) => {
+                moved_tiles += writes.len();
+                for (first, run) in write_runs(writes) {
+                    buffer[first as usize..first as usize + run.len()].copy_from_slice(&run);
+                }
+            }
+        }
+        anchors.insert(tiles.anchor().x.to_bits());
+        let mut held: Vec<TileVertices> = buffer.iter().filter(|tile| **tile != EMPTY_TILE).copied().collect();
+        let mut wanted: Vec<TileVertices> = instances.iter().map(|instance| tile_vertices(instance, RADIUS, tiles.anchor())).collect();
+        let order = |a: &TileVertices, b: &TileVertices| a.as_flattened().iter().zip(b.as_flattened()).map(|(a, b)| a.total_cmp(b)).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal);
+        held.sort_by(order);
+        wanted.sort_by(order);
+        assert!(held == wanted, "step {step}: the buffer holds other tiles than the selection");
+    }
+    assert_eq!(rebuilds, 1, "the sea never outgrew its slots");
+    assert_eq!(anchors.len(), 4, "3.6 km of travel moves the anchor every 1024 m");
+    assert!(moved_tiles < 400 * 30, "{moved_tiles} tiles written over 400 steps");
+}
+
+#[test]
+fn slots_grow_and_shrink_with_the_sea_and_an_unchanged_sea_writes_nothing() {
+    let camera = TILE_FIRST_NODE.centre_dir() * 63_700.0;
+    let mut tiles = WaterTiles::default();
+    assert!(matches!(tiles.update(&tiles_at(0, 10), 63_600.0, camera), TileChange::Rebuild));
+    assert_eq!(tiles.slots().len(), CAPACITY_STEP);
+    assert!(matches!(tiles.update(&tiles_at(0, 10), 63_600.0, camera), TileChange::None));
+    assert!(matches!(tiles.update(&tiles_at(0, 600), 63_600.0, camera), TileChange::Rebuild));
+    assert_eq!(tiles.slots().len(), 768);
+    assert!(matches!(tiles.update(&tiles_at(0, 10), 63_600.0, camera), TileChange::Rebuild));
+    assert_eq!(tiles.slots().len(), CAPACITY_STEP);
 }

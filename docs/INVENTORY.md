@@ -11,7 +11,7 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 
 ## Main thread
 
-5. Water mesh rebuild in cruise, about 55: lattice directions (`tan` 9, `start_water` 14), vertex packing 11, mesh allocator 20. The atlas terrain already draws one shared grid by record; the sea can do the same.
+5. Done: the sea is one mesh of fixed slots and only changed tiles are written (cruise 32-36 to about 7-8 on both GPUs). What remains, about 6-7, is the per-selection pass over every selected leaf and the land heights.
 6. `prepare_cull` 29 in the flight and 34 in turn, half of it the per-chunk reach (`Interval::of`).
 7. `prepare_atlas` 11-17 in every scenario: it culls every record for every view each frame.
 8. `plan_leaves` 12 in cruise (0.5 in first view, 2 in the flight since the selection lag).
@@ -22,7 +22,7 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 ## Garbage collection and size
 
 12. Each major collection costs V8 work per compiled wasm function: 119,919 functions, 61.5 MB. Fat LTO gave 106,176 functions but no clear gain per collection.
-13. Load time and compressed transfer size have no tracked number.
+13. Transfer size: the wasm is 61.5 MB, 23.7 MB gzipped, and no gate tracks it. 25.2 MB of it is the data section (embedded tables and textures); moving those to files fetched on their own would let the code compile sooner and cache apart from them.
 
 ## Tests and tools
 

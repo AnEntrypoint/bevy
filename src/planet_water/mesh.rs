@@ -34,18 +34,34 @@ fn to_f32(v: DVec3) -> [f32; 3] {
     [v.x as f32, v.y as f32, v.z as f32]
 }
 
-pub fn build_water_mesh(instances: &[WaterInstance], radius: f64, origin: DVec3) -> WaterMesh {
+pub const VERTEX_FLOATS: usize = 8;
+pub type TileVertices = [[f32; VERTEX_FLOATS]; LATTICE_POINTS];
+pub const EMPTY_TILE: TileVertices = [[0.0; VERTEX_FLOATS]; LATTICE_POINTS];
+
+pub fn tile_vertices(instance: &WaterInstance, radius: f64, origin: DVec3) -> TileVertices {
+    std::array::from_fn(|point| {
+        let dir = lattice_dir(instance.key, point);
+        let ([x, y, z], [dx, dy, dz]) = (to_f32(dir * (radius + SEA_LEVEL_M) - origin), to_f32(dir));
+        [x, y, z, dx, dy, dz, instance.land[point], 0.0]
+    })
+}
+
+pub fn build_slot_mesh(slots: &[Option<WaterInstance>], radius: f64, origin: DVec3) -> WaterMesh {
     let local = instance_indices();
     let mut mesh = WaterMesh { positions: Vec::new(), dirs: Vec::new(), land: Vec::new(), indices: Vec::new() };
-    for instance in instances {
+    for slot in slots {
         let base = mesh.positions.len() as u32;
-        for point in 0..LATTICE_POINTS {
-            let dir = lattice_dir(instance.key, point);
-            mesh.positions.push(to_f32(dir * (radius + SEA_LEVEL_M) - origin));
-            mesh.dirs.push(to_f32(dir));
-            mesh.land.push([instance.land[point], 0.0]);
+        for [x, y, z, dx, dy, dz, land, pad] in slot.as_ref().map_or(EMPTY_TILE, |instance| tile_vertices(instance, radius, origin)) {
+            mesh.positions.push([x, y, z]);
+            mesh.dirs.push([dx, dy, dz]);
+            mesh.land.push([land, pad]);
         }
         mesh.indices.extend(local.iter().map(|index| base + index));
     }
     mesh
+}
+
+#[cfg(test)]
+pub fn build_water_mesh(instances: &[WaterInstance], radius: f64, origin: DVec3) -> WaterMesh {
+    build_slot_mesh(&instances.iter().copied().map(Some).collect::<Vec<_>>(), radius, origin)
 }

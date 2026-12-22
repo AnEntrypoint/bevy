@@ -1,5 +1,6 @@
 use super::leaves::{LandCache, water_instances_sliced};
-use super::mesh::{WaterMesh, build_water_mesh};
+use super::mesh::{TileVertices, VERTEX_FLOATS, WaterMesh, build_slot_mesh};
+use super::tiles::{TileChange, WaterTiles, write_runs};
 use super::waves::{DEFAULT_AMPLITUDE, DEFAULT_CHOPPINESS, DEFAULT_FOAM, sea_height_mean_sliced, shipped_sea_height_mean, wave_tile_offset};
 use crate::height::Planet;
 use crate::planet_lod::guard::note_build;
@@ -20,7 +21,8 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::BufferId;
 use bevy::render::renderer::RenderQueue;
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::mesh::allocator::MeshAllocator;
+use bevy::render::{ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems};
 use bevy::shader::{Shader, ShaderRef};
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use std::sync::Arc;
@@ -246,6 +248,8 @@ pub fn water_mesh_asset(mesh: WaterMesh) -> Mesh {
 
 #[cfg(test)]
 use super::leaves::water_instances;
+#[cfg(test)]
+use super::mesh::build_water_mesh;
 
 #[cfg(test)]
 pub fn build_water<'a>(planet: &Planet, radius: f64, leaves: impl IntoIterator<Item = &'a NodeKey>, origin: DVec3) -> WaterMesh {
@@ -267,9 +271,46 @@ struct WaterStreamer {
     generation: u64,
     live: Option<Handle<Mesh>>,
     heights: LandCache,
-    built: std::sync::Arc<Vec<super::leaves::WaterInstance>>,
+    tiles: WaterTiles,
     started_frame: u32,
-    pending: Option<Task<(DVec3, Option<(Mesh, std::sync::Arc<Vec<super::leaves::WaterInstance>>)>, LandCache)>>,
+    pending: Option<Task<(WaterBuild, WaterTiles, LandCache)>>,
+}
+
+enum WaterBuild {
+    Unchanged,
+    Mesh(Mesh),
+    Tiles(Vec<(u32, TileVertices)>),
+}
+
+#[derive(Resource, Default)]
+pub struct WaterTileWrites {
+    mesh: Option<AssetId<Mesh>>,
+    replaced: bool,
+    tiles: Vec<(u32, TileVertices)>,
+}
+
+fn extract_tile_writes(mut uploads: ResMut<WaterTileWrites>, mut main_world: ResMut<MainWorld>) {
+    let Some(mut writes) = main_world.get_resource_mut::<WaterTileWrites>() else { return };
+    if writes.tiles.is_empty() && !writes.replaced {
+        return;
+    }
+    if std::mem::take(&mut writes.replaced) {
+        uploads.tiles.clear();
+    }
+    uploads.mesh = writes.mesh;
+    uploads.tiles.append(&mut writes.tiles);
+}
+
+fn upload_tile_writes(mut uploads: ResMut<WaterTileWrites>, allocator: Res<MeshAllocator>, queue: Res<RenderQueue>) {
+    if uploads.tiles.is_empty() {
+        return;
+    }
+    let Some(slice) = uploads.mesh.as_ref().and_then(|mesh| allocator.mesh_vertex_slice(mesh)) else { return };
+    let tile_bytes = size_of::<TileVertices>() as u64;
+    let base = u64::from(slice.range.start) * (VERTEX_FLOATS * size_of::<f32>()) as u64;
+    for (slot, tiles) in write_runs(std::mem::take(&mut uploads.tiles)) {
+        queue.write_buffer(slice.buffer, base + u64::from(slot) * tile_bytes, bytemuck::cast_slice(tiles.as_flattened()));
+    }
 }
 
 #[derive(Resource)]
@@ -324,8 +365,7 @@ fn start_water(source: Res<Source>, mean: Res<SeaMean>, selection: Res<SelectedL
         selection.keys.iter().copied().collect()
     };
     let mut heights = std::mem::take(&mut streamer.heights);
-    let built = streamer.built.clone();
-    let first = streamer.live.is_none();
+    let mut tiles = std::mem::take(&mut streamer.tiles);
     streamer.generation = selection.generation;
     streamer.pending = Some(AsyncComputeTaskPool::get().spawn(async move {
         note_build();
@@ -337,10 +377,12 @@ fn start_water(source: Res<Source>, mean: Res<SeaMean>, selection: Res<SelectedL
             }
         }
         let instances = water_instances_sliced(&keys, &mut heights, |dir| planet.height(dir.to_array(), radius)).await;
-        if !first && instances == *built {
-            return (position, None, heights);
-        }
-        (position, Some((water_mesh_asset(build_water_mesh(&instances, radius, position)), std::sync::Arc::new(instances))), heights)
+        let build = match tiles.update(&instances, radius, position) {
+            TileChange::None => WaterBuild::Unchanged,
+            TileChange::Rebuild => WaterBuild::Mesh(water_mesh_asset(build_slot_mesh(tiles.slots(), radius, tiles.anchor()))),
+            TileChange::Write(writes) => WaterBuild::Tiles(writes),
+        };
+        (build, tiles, heights)
     }));
 });
 }
@@ -351,15 +393,25 @@ fn finish_water(
     mut meshes: ResMut<Assets<Mesh>>,
     mut surface: ResMut<WaterSurface>,
     mut streamer: ResMut<WaterStreamer>,
+    mut writes: ResMut<WaterTileWrites>,
 ) {
     crate::frame_clock::timed(6, || {
     let Some(task) = streamer.pending.as_mut() else { return };
-    let Some((origin, built, heights)) = check_ready(task) else { return };
+    let Some((build, tiles, heights)) = check_ready(task) else { return };
     streamer.pending = None;
     streamer.heights = heights;
-    let Some((mesh, instances)) = built else { return };
-    streamer.built = instances;
-    surface.origin = origin;
+    streamer.tiles = tiles;
+    surface.origin = streamer.tiles.anchor();
+    let mesh = match build {
+        WaterBuild::Unchanged => return,
+        WaterBuild::Tiles(tiles) => {
+            writes.tiles.extend(tiles);
+            return;
+        }
+        WaterBuild::Mesh(mesh) => mesh,
+    };
+    writes.tiles.clear();
+    writes.replaced = true;
     match streamer.live.as_ref() {
         Some(live) => {
             let _ = meshes.insert(live, mesh);
@@ -367,6 +419,7 @@ fn finish_water(
         None => {
             let live = meshes.add(mesh);
             commands.spawn((Mesh3d(live.clone()), MeshMaterial3d(handle.0.clone()), Transform::IDENTITY, NoFrustumCulling));
+            writes.mesh = Some(live.id());
             streamer.live = Some(live);
         }
     }
@@ -427,7 +480,10 @@ impl Plugin for WaterPipelinePlugin {
         app.add_plugins((MaterialPlugin::<WaterMaterial>::default(), ExtractResourcePlugin::<WaterParamsBuffer>::default())).add_systems(Startup, insert_material)
             .add_systems(Update, add_screen_space_transmission);
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
-            render.add_systems(Render, write_water_params.in_set(RenderSystems::PrepareResources));
+            render
+                .init_resource::<WaterTileWrites>()
+                .add_systems(ExtractSchedule, extract_tile_writes)
+                .add_systems(Render, (write_water_params, upload_tile_writes).in_set(RenderSystems::PrepareResources));
         }
     }
 }
@@ -450,6 +506,7 @@ impl Plugin for WaterPlugin {
             .init_resource::<WaterClock>()
             .init_resource::<WaterSurface>()
             .init_resource::<WaterStreamer>()
+            .init_resource::<WaterTileWrites>()
             .add_systems(Startup, spawn_sea_mean)
             .add_systems(Update, (tick_clock, poll_sea_mean, start_water, finish_water, update_params).chain().after(rebase_system));
     }
