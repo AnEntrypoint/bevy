@@ -1,0 +1,81 @@
+__SESSION__
+
+ARMS = json.loads('__ARMS__')
+RELEASED = json.loads('__RELEASED__')
+SCENARIOS = json.loads('__SCENARIOS__')
+REPEATS = int("__REPEATS__")
+WORK = "/tmp/bevy-web"
+PORT = 9650
+DEBUG_PORT = 9222
+results = {"arms": ARMS, "scenarios": SCENARIOS, "repeats": REPEATS, "runs": []}
+
+
+def save():
+    with open(os.path.join(OUT, "web-results.json"), "w") as handle:
+        json.dump(results, handle, indent=1)
+
+
+def setup():
+    prepare_browser(results)
+    source = next(path for path in glob.glob("/kaggle/input/**/tools.bundle", recursive=True))
+    shutil.rmtree(WORK, ignore_errors=True)
+    os.makedirs(WORK + "/web")
+    sh("tar -xzf %s -C %s" % (source, WORK))
+    for arm in ARMS:
+        if arm in RELEASED:
+            fetch_build(ARMS[arm], WORK + "/web/" + arm)
+            continue
+        os.makedirs(WORK + "/web/" + arm)
+        sh("tar -xzf %s -C %s" % (os.path.join(os.path.dirname(source), arm + ".bundle"), WORK + "/web/" + arm))
+
+
+def browser():
+    shutil.rmtree("/tmp/chrome-profile", ignore_errors=True)
+    handle = open("/tmp/chrome.log", "a")
+    process = subprocess.Popen(["google-chrome", "--headless=new", "--no-sandbox", "--no-first-run", "--user-data-dir=/tmp/chrome-profile", "--remote-debugging-port=%d" % DEBUG_PORT, "--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=vulkan", "--disable-vulkan-surface", "--ignore-gpu-blocklist", "--window-size=960,600", "about:blank"], env=ENV, stdout=handle, stderr=handle)
+    for _ in range(120):
+        if subprocess.run("curl -s http://127.0.0.1:%d/json/version" % DEBUG_PORT, shell=True, capture_output=True).returncode == 0:
+            return process
+        time.sleep(0.5)
+    raise RuntimeError("chrome did not open its debugging port: " + open("/tmp/chrome.log").read()[-2000:])
+
+
+def scan(arm, scenario, repeat):
+    out = "%s/%s-%s-%d" % (WORK, arm, scenario["name"], repeat)
+    process = browser()
+    began = time.time()
+    try:
+        url = "http://127.0.0.1:%d/web/%s/index.html%s" % (PORT, arm, "?" + scenario["query"] if scenario["query"] else "")
+        text = sh("node %s/scripts/hitch-scan.cjs --port=%d --url='%s' --startAfterReadyMs=%d --seconds=%d --names=%s/web/%s/bevy-jayzee-wasm.names --keepProfile=1 --out=%s" % (WORK, DEBUG_PORT, url, scenario["startMs"], scenario["seconds"], WORK, arm, out), timeout=420, check=False)
+    finally:
+        process.terminate()
+        process.wait()
+    run = {"arm": arm, "scenario": scenario["name"], "repeat": repeat, "wallS": round(time.time() - began, 1), "load": os.getloadavg()[0]}
+    if not os.path.exists(out + ".json"):
+        return dict(run, error=text[-1500:], chrome=open("/tmp/chrome.log").read()[-1500:])
+    with open(out + ".json") as handle:
+        report = json.load(handle)
+    run.update({key: report.get(key) for key in ("readyMs", "n", "p50", "p99", "max", "over33", "over50", "panic", "physicsGate", "terrainHoles", "gcPauses10", "gcMaxMs")})
+    run["profile"] = json.loads(sh("node %s/scripts/profile-systems.cjs %s.cpuprofile %s/web/%s/bevy-jayzee-wasm.names %d 160" % (WORK, out, WORK, arm, scenario["seconds"] - 2)))
+    os.remove(out + ".cpuprofile")
+    return run
+
+
+try:
+    setup()
+    log(json.dumps({key: results.get(key) for key in ("chrome", "cpu", "vulkan")}))
+    server = subprocess.Popen(["python3", WORK + "/scripts/serve-wasm.py"], env=dict(ENV, SERVE_ROOT=WORK, PORT=str(PORT)), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(2)
+    names = list(ARMS)
+    for repeat in range(REPEATS):
+        for scenario in SCENARIOS:
+            for arm in (names if repeat % 2 == 0 else names[::-1]):
+                run = scan(arm, scenario, repeat)
+                results["runs"].append(run)
+                log(json.dumps({key: run.get(key) for key in ("arm", "scenario", "repeat", "n", "p50", "p99", "error")} | {"busy": run.get("profile", {}).get("busy")}))
+                save()
+    server.terminate()
+except Exception as failure:
+    results["failure"] = repr(failure)
+    log("FAILED " + repr(failure))
+save()

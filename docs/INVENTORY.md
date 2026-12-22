@@ -10,6 +10,11 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
    Also fixed: the cruise camera flew under the sea for about 7 of every 20 s, which showed as whole-screen jumps (5,500 to 7,200 of 11,520 cells in one frame; now about 200 at most on both GPUs).
 4. Done: the per-commit terrain check also measures the horizon in the cruise shots (dark notch, rows of saturated sky), and accepted images are named in `scripts/image-baseline.txt`.
 
+## The live game (handed over by oscraft, 2026-12-22)
+
+17. The live game draws a 2D map: `wasm-game` spawns a `Camera2d` and never loads a model. The 3D scene with unit models exists only in `wasm-rts/src/rts_scene.rs`, which the CI frame witness uses. Bring that scene into the game, then ship only the models the pack names (all 1,152 are 703 MB unpacked).
+18. The rules in `docs/OSCRAFT_HANDOFF.md` with no counterpart in bevy (spells, courier, runes, kill gold, trees, win and more).
+
 ## Main thread
 
 5. Done: the sea is one mesh of fixed slots and only changed tiles are written (cruise 32-36 to about 7-8 on both GPUs). What remains, about 6-7, is the per-selection pass over every selected leaf and the land heights.

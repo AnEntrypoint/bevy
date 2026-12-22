@@ -18,7 +18,7 @@ if [ -z "$dir" ]; then
   done
 fi
 if [ -z "$dir" ]; then
-  found=$(gh run list --workflow planet-wasm.yml --branch main --limit 300 --json databaseId,headSha,conclusion -q '.[] | select(.conclusion=="success") | [.databaseId, .headSha] | @tsv' | while IFS=$'\t' read -r id built; do
+  found=$(gh run list --workflow planet-wasm.yml --limit 300 --json databaseId,headSha,conclusion -q '.[] | select(.conclusion=="success") | [.databaseId, .headSha] | @tsv' | while IFS=$'\t' read -r id built; do
     if git cat-file -e "$built^{commit}" 2>/dev/null && git diff --quiet "$built" "$sha" -- $wasm_inputs; then echo "$id $built"; break; fi
   done)
   [ -n "$found" ] || { echo "PRESENT-FLOOR FAIL no planet-wasm artifact for $sha" | tee -a "$out/summary.txt"; exit 1; }
@@ -49,9 +49,12 @@ for _ in $(seq 60); do [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0
 pages=${PRESENT_FLOOR_PAGES:-floor clearonly flight}
 run_gpu() {
   local gpu=$1 icd=$2 gate=$3
+  local runner=${PRESENT_FLOOR_RUNNER:-playwriter} probe=${PRESENT_FLOOR_PROBE:-scripts/lib/present-floor-probe.js}
+  if [ "$runner" = playwriter ]; then
   mkdir -p "$gate"
   PLAYWRITER_CHROMIUM_ARGS="${PRESENT_FLOOR_CHROMIUM_ARGS:-[]}" PLAYWRITER_CLIENTLESS_MS="${PRESENT_FLOOR_CLIENTLESS_MS:-900000}" PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth "$pw" start > /dev/null 2>&1 || true
   sleep 3
+  fi
   for entry in $pages; do
     local page=${entry%%:*} extra=
     [ "$entry" != "$page" ] && extra="&${entry#*:}"
@@ -68,16 +71,26 @@ run_gpu() {
     if [ -n "$extra" ]; then
       case "$url" in *\?*) url="$url$extra" ;; *) url="$url?${extra#&}" ;; esac
     fi
-    local sid line raw
+    local sid line raw probe_env
+    probe_env=$(URL="$url" SHOT="${PRESENT_FLOOR_SHOT:+$PRESENT_FLOOR_SHOT-$gpu.png}" HOLD="${PRESENT_FLOOR_HOLD_MS:-}" SETTLE="${PRESENT_FLOOR_SETTLE_MS:-}" CATEGORIES="${PRESENT_FLOOR_CATEGORIES:-}" SHOT_DIR="${PRESENT_FLOOR_SHOT_DIR:-}" GPU="$gpu" node -e 'console.log(JSON.stringify({ URL: process.env.URL, SHOT: process.env.SHOT || undefined, HOLD_MS: process.env.HOLD || undefined, SETTLE_MS: process.env.SETTLE || undefined, CATEGORIES: process.env.CATEGORIES || undefined, SHOT_DIR: process.env.SHOT_DIR || undefined, GPU: process.env.GPU }))')
+    if [ "$runner" = chrome ]; then
+      raw=$(timeout 400 node scripts/run-probe.cjs "$probe" "$probe_env" 2>&1)
+    else
     sid=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 60 "$pw" session 2>&1 | grep -o "Session [0-9]*" | grep -o "[0-9]*")
-    raw=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 300 playwriter -s "$sid" --timeout 280000 -e "const probeEnv = $(URL="$url" SHOT="${PRESENT_FLOOR_SHOT:+$PRESENT_FLOOR_SHOT-$gpu.png}" HOLD="${PRESENT_FLOOR_HOLD_MS:-}" SETTLE="${PRESENT_FLOOR_SETTLE_MS:-}" CATEGORIES="${PRESENT_FLOOR_CATEGORIES:-}" SHOT_DIR="${PRESENT_FLOOR_SHOT_DIR:-}" GPU="$gpu" node -e 'console.log(JSON.stringify({ URL: process.env.URL, SHOT: process.env.SHOT || undefined, HOLD_MS: process.env.HOLD || undefined, SETTLE_MS: process.env.SETTLE || undefined, CATEGORIES: process.env.CATEGORIES || undefined, SHOT_DIR: process.env.SHOT_DIR || undefined, GPU: process.env.GPU }))');
-$(cat "${PRESENT_FLOOR_PROBE:-scripts/lib/present-floor-probe.js}")" 2>&1)
+    raw=$(PLAYWRITER_PROJECT_DIR="$gate" timeout 300 playwriter -s "$sid" --timeout 280000 -e "const probeEnv = $probe_env;
+$(cat "$probe")" 2>&1)
+    fi
     line=$(printf '%s\n' "$raw" | grep -o 'RESULT {.*' | head -1 | cut -c8-)
     [ -z "$line" ] && line="NO-RESULT $(printf '%s' "$raw" | tr '\n' ' ' | tail -c 600)"
     echo "PRESENT-FLOOR $gpu $entry $line" >> "$out/summary.txt"
   done
 }
 gpus=" ${PRESENT_FLOOR_GPUS:-nvidia amd} "
+if [ "${PRESENT_FLOOR_RUNNER:-playwriter}" = chrome ]; then
+  run_gpu "${PRESENT_FLOOR_CHROME_GPU:-chrome}" "" ""
+  cat "$out/summary.txt"
+  exit 0
+fi
 [[ $gpus == *" nvidia "* ]] && run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy${PRESENT_FLOOR_GATE_SUFFIX:-}
 [[ $gpus == *" amd "* ]] && run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy${PRESENT_FLOOR_GATE_SUFFIX:-}
 cat "$out/summary.txt"

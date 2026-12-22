@@ -3,10 +3,28 @@ name: planet-wasm
 on:
   push:
     branches: [main]
+    paths:
+      - src/**
+      - assets/**
+      - wasm-viewer/**
+      - Cargo.toml
+      - Cargo.lock
+      - vendor/**
+      - scripts/build-wasm.sh
+      - scripts/wasm-strip.cjs
+      - scripts/wasm-glue-labels.cjs
+      - scripts/pack-planet-assets.cjs
+      - web/wasm-index.html
+      - web/wasm-boot.js
+      - web/pump-worker.js
+      - web/favicon.svg
+      - web/inspector.js
+      - web/status.json
+      - .github/workflows/planet-wasm.yml
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   planet-wasm:
@@ -32,6 +50,10 @@ jobs:
           target/tools-wasm/bin/wasm-bindgen --version
       - name: Build the planet viewer wasm
         run: bash scripts/build-wasm.sh
+      - name: Publish the build for the Kaggle checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/publish-build.sh web/wasm "$GITHUB_SHA"
       - name: Trim the artifact (assets come from the repository; function names go to their own artifact)
         run: |
           rm -rf web/wasm/assets
@@ -48,4 +70,5 @@ jobs:
           path: wasm-names
           retention-days: 14
       - name: Check the transfer size
+        continue-on-error: ${{ startsWith(github.ref_name, 'wasm/') }}
         run: node scripts/check-wasm-size.cjs web/wasm

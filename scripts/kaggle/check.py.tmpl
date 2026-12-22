@@ -1,0 +1,44 @@
+__SESSION__
+
+SHA = "__SHA__"
+BUILD = "__BUILD__"
+BASES = json.loads('__BASES__')
+REPO = "/tmp/bevy"
+CHECKS = "/tmp/checks"
+results = {"sha": SHA, "build": BUILD, "bases": BASES, "lines": [], "seconds": {}}
+
+
+def save():
+    with open(os.path.join(OUT, "check.json"), "w") as handle:
+        json.dump(results, handle, indent=1)
+
+
+def step(name, command, prefix, timeout):
+    began = time.time()
+    done = subprocess.run(command, shell=True, cwd=REPO, env=ENV, capture_output=True, text=True, timeout=timeout)
+    results["seconds"][name] = round(time.time() - began)
+    lines = [line for line in done.stdout.splitlines() if line.startswith(prefix)]
+    if done.returncode != 0 and not any("FAIL" in line for line in lines):
+        lines.append("%s FAIL %s exited %d: %s" % (prefix, name, done.returncode, (done.stdout + done.stderr)[-600:].replace("\n", " ")))
+    results["lines"] += lines
+    log("\n".join([name + " %ds" % results["seconds"][name]] + lines))
+    save()
+
+
+try:
+    prepare_browser(results)
+    log(json.dumps({key: results.get(key) for key in ("chrome", "cpu", "vulkan")}))
+    sh("git init -q %s && cd %s && git fetch -q --depth 1 https://github.com/AnEntrypoint/bevy %s && git checkout -q FETCH_HEAD && npm ci --silent --ignore-scripts" % (REPO, REPO, SHA))
+    builds = {sha: "/tmp/builds/" + sha for sha in {BUILD, *BASES.values()}}
+    for sha, path in builds.items():
+        fetch_build(sha, path)
+    ENV.update(PRESENT_FLOOR_RUNNER="chrome", PRESENT_FLOOR_CHROME_GPU="t4")
+    step("terrain", "bash scripts/check-terrain-holes.sh %s %s/terrain" % (builds[BUILD], CHECKS), "TERRAIN-HOLES", 2400)
+    step("images", "bash scripts/check-images.sh %s %s/images %s" % (builds[BUILD], CHECKS, " ".join(pose + "=" + builds[sha] for pose, sha in BASES.items())), "IMAGES", 2400)
+    results["finished"] = True
+except Exception as failure:
+    results["failure"] = repr(failure)
+    log("FAILED " + repr(failure))
+if os.path.isdir(CHECKS):
+    sh("tar -czf %s/checks.tar.gz -C %s ." % (OUT, CHECKS), check=False)
+save()

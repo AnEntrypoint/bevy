@@ -4,136 +4,112 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
-const arg = (name, fallback) => { const hit = process.argv.find((a) => a.startsWith('--' + name + '=')); return hit ? hit.slice(name.length + 3) : fallback; };
 const flag = (name) => process.argv.includes('--' + name);
 const stateDir = process.env.TERRAIN_HOLES_STATE || '/workspace/tmp/bevy/next/terrain-holes-watch';
-const queueFile = arg('queue', process.env.TERRAIN_HOLES_QUEUE || '/data/workspace/hyperagent/specs/queue/bevy.md');
-const postStatus = arg('status', '1') !== '0';
-const onlySha = arg('sha', '');
-const pollMs = Number(arg('poll-ms', process.env.TERRAIN_HOLES_POLL_MS || 120000));
-const gate = process.env.GATE_TICKET || '/workspace/hyperagent/scripts/gate-ticket.cjs';
+const queueFile = process.env.TERRAIN_HOLES_QUEUE || '/data/workspace/hyperagent/specs/queue/bevy.md';
+const postStatus = process.env.TERRAIN_HOLES_STATUS !== '0';
+const pollMs = Number(process.env.TERRAIN_HOLES_POLL_MS || 120000);
 const repo = process.env.TERRAIN_HOLES_REPO || 'AnEntrypoint/bevy';
 const pidFile = path.join(stateDir, 'watch.pid');
 const logFile = path.join(stateDir, 'watch.log');
+const lastFile = path.join(stateDir, 'last.json');
+const FAILURE_MARK = '0. dispatcher: BROWSER CHECK FAIL at ';
+const CHECK_FILES = ['scripts/check-terrain-holes.sh', 'scripts/check-robustness.sh', 'scripts/check-present-floor.sh', 'scripts/check-horizon.py', 'scripts/check-images.sh', 'scripts/check-images.py', 'scripts/image-baseline.txt', 'scripts/run-probe.cjs', 'scripts/serve-wasm.py', 'scripts/lib/holes-probe.js', 'scripts/lib/robustness-probe.js', 'scripts/lib/pop-probe.js', 'scripts/lib/image-probe.js', 'scripts/kaggle/check.py.tmpl', 'scripts/kaggle/session.py'];
+const buildFiles = fs.readFileSync(path.join(root, 'scripts/wasm-inputs.txt'), 'utf8').trim().split('\n');
 fs.mkdirSync(stateDir, { recursive: true });
 
 const log = (line) => fs.appendFileSync(logFile, new Date().toISOString() + ' ' + line + '\n');
-const run = (command, args, timeout, env) => {
-  const result = cp.spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout: timeout || 600000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } });
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const run = (command, args, timeout = 120000) => {
+  const result = cp.spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 });
   return { status: result.status, out: String(result.stdout || '') + String(result.stderr || '') };
 };
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const runningPid = () => { try { const pid = Number(fs.readFileSync(pidFile, 'utf8')); return pid && alive(pid) ? pid : 0; } catch { return 0; } };
 
 if (flag('ensure')) {
-  if (runningPid()) process.exit(0);
-  const child = cp.spawn(process.execPath, [__filename], { cwd: root, detached: true, stdio: ['ignore', fs.openSync(logFile, 'a'), fs.openSync(logFile, 'a')], env: process.env });
-  child.unref();
+  if (!runningPid()) cp.spawn(process.execPath, [__filename], { cwd: root, detached: true, stdio: ['ignore', fs.openSync(logFile, 'a'), fs.openSync(logFile, 'a')], env: process.env }).unref();
   process.exit(0);
 }
 
-const resultFile = (sha) => path.join(stateDir, sha + '.json');
-const done = (sha) => fs.existsSync(resultFile(sha));
-
 const setStatus = (sha, state, description) => {
   if (!postStatus) return;
-  const r = run('gh', ['api', '-X', 'POST', 'repos/' + repo + '/statuses/' + sha, '-f', 'state=' + state, '-f', 'context=terrain-holes', '-f', 'description=' + description.slice(0, 139)], 60000);
-  if (r.status !== 0) log('status post failed for ' + sha + ': ' + r.out.slice(0, 300));
+  const posted = run('gh', ['api', '-X', 'POST', 'repos/' + repo + '/statuses/' + sha, '-f', 'state=' + state, '-f', 'context=terrain-holes', '-f', 'description=' + description.slice(0, 139)]);
+  if (posted.status !== 0) log('status post failed for ' + sha + ': ' + posted.out.slice(0, 300));
 };
-
-const reportFailure = (sha, lines, out) => {
-  const failing = lines.filter((line) => line.includes('FAIL')).map((line) => line.replace(/^TERRAIN-HOLES FAIL /, '')).join('; ');
-  const entry = '0. dispatcher: TERRAIN HOLES FAIL at ' + sha.slice(0, 8) + ' (' + new Date().toISOString().slice(0, 16) + ' UTC, per-commit check): ' + failing.slice(0, 600) + '. Shots and summary: ' + out + '. Fix the terrain before any other item.';
-  let text = '';
-  try { text = fs.readFileSync(queueFile, 'utf8'); } catch {}
-  const lines_ = text.split('\n');
-  const at = lines_.findIndex((line, index) => index > 0 && line.trim() === '') + 1;
-  lines_.splice(at > 0 ? at : lines_.length, 0, entry);
-  fs.writeFileSync(queueFile, lines_.join('\n'));
-};
-
-const checkingFile = path.join(stateDir, 'checking');
-const buildRunning = () => run('pgrep', ['-u', String(process.getuid()), '-x', 'rustc'], 10000).status === 0;
-const waitForBuilds = async () => {
-  const until = Date.now() + 45 * 60000;
-  while (buildRunning() && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 30000));
-};
-
-const clearFailure = (sha) => {
+const editQueue = (change) => {
   let text = '';
   try { text = fs.readFileSync(queueFile, 'utf8'); } catch { return; }
-  const kept = text.split('\n').filter((line) => !line.startsWith('0. dispatcher: TERRAIN HOLES FAIL at ' + sha.slice(0, 8)));
-  if (kept.join('\n') !== text) fs.writeFileSync(queueFile, kept.join('\n'));
+  const next = change(text.split('\n').filter((line) => !line.startsWith(FAILURE_MARK))).join('\n');
+  if (next !== text) fs.writeFileSync(queueFile, next);
+};
+const reportFailure = (sha, reasons, out) => editQueue((lines) => [lines[0], FAILURE_MARK + sha.slice(0, 8) + ' (' + new Date().toISOString().slice(0, 16) + ' UTC, Kaggle T4): ' + reasons.join('; ').slice(0, 600) + '. Shots: ' + out + '/checks.tar.gz. Fix this before any other item.', ...lines.slice(1)]);
+
+const same = (a, b, files) => run('git', ['diff', '--quiet', a, b, '--', ...files]).status === 0;
+const lastChecked = () => { try { return JSON.parse(fs.readFileSync(lastFile, 'utf8')); } catch { return null; } };
+const record = (result) => {
+  fs.writeFileSync(path.join(stateDir, result.sha + '.json'), JSON.stringify(result) + '\n');
+  fs.writeFileSync(lastFile, JSON.stringify(result) + '\n');
+  fs.appendFileSync(path.join(stateDir, 'history.log'), [result.at, result.sha.slice(0, 12), result.result, ...result.lines].join(' | ') + '\n');
+  log(result.sha + ' ' + result.result);
 };
 
-const check = async (sha) => {
+const buildFor = (sha) => {
+  const listed = run('gh', ['run', 'list', '--repo', repo, '--workflow', 'planet-wasm.yml', '--limit', '40', '--json', 'headSha,status,conclusion']);
+  if (listed.status !== 0) return { state: 'waiting' };
+  const runs = JSON.parse(listed.out).filter((entry) => run('git', ['cat-file', '-e', entry.headSha + '^{commit}']).status === 0 && same(entry.headSha, sha, buildFiles));
+  const published = run('gh', ['release', 'view', 'planet-builds', '--repo', repo, '--json', 'assets', '-q', '.assets[].name']).out;
+  const ready = runs.find((entry) => published.includes('planet-' + entry.headSha + '.tar.gz'));
+  if (ready) return { state: 'ready', sha: ready.headSha };
+  return { state: runs.length && runs.every((entry) => entry.status === 'completed') ? 'failed' : 'waiting' };
+};
+
+const check = (sha, build) => {
   const out = path.join(stateDir, sha.slice(0, 12));
-  log('checking ' + sha);
-  const prefetch = run('bash', ['scripts/prefetch-wasm.sh', sha], 1800000);
-  if (!/PREFETCH (CACHED|DOWNLOADED)/.test(prefetch.out)) {
-    const why = (prefetch.out.trim().split('\n').pop() || 'prefetch failed').slice(0, 200);
-    fs.writeFileSync(resultFile(sha), JSON.stringify({ sha, at: new Date().toISOString(), result: 'error', why }) + '\n');
-    setStatus(sha, 'error', 'no planet-wasm artifact to check: ' + why);
-    log('prefetch failed for ' + sha + ': ' + why);
+  log('checking ' + sha + ' with the build of ' + build + ' on Kaggle');
+  setStatus(sha, 'pending', 'drawing on a Kaggle T4');
+  const began = Date.now();
+  const checked = run(process.execPath, ['scripts/kaggle/check.mjs', sha, build, out], 4 * 3600 * 1000);
+  const lines = checked.out.split('\n').filter((line) => / (PASS|FAIL) /.test(line));
+  const failures = lines.filter((line) => line.includes(' FAIL '));
+  const result = { sha, build, at: new Date().toISOString(), minutes: Math.round((Date.now() - began) / 60000), result: checked.status === 0 ? 'pass' : failures.length ? 'fail' : 'error', lines: lines.length ? lines : [checked.out.trim().slice(-400)], out };
+  record(result);
+  if (result.result === 'pass') {
+    setStatus(sha, 'success', lines.length + ' browser checks passed on a Kaggle T4');
+    editQueue((queue) => queue);
+  } else {
+    const reasons = failures.length ? failures : ['the check did not run: ' + result.lines[0]];
+    setStatus(sha, failures.length ? 'failure' : 'error', reasons[0]);
+    reportFailure(sha, reasons, out);
+  }
+};
+
+const visit = () => {
+  run('git', ['fetch', '-q', 'origin']);
+  const tip = run('git', ['rev-parse', 'origin/main']).out.trim();
+  const last = lastChecked();
+  if (!/^[0-9a-f]{40}$/.test(tip) || (last && (last.sha === tip || last.skippedTo === tip))) return;
+  if (last && last.result !== 'error' && same(last.sha, tip, [...buildFiles, ...CHECK_FILES])) {
+    fs.writeFileSync(lastFile, JSON.stringify({ ...last, skippedTo: tip }) + '\n');
+    setStatus(tip, last.result === 'pass' ? 'success' : 'failure', 'draws the same as ' + last.sha.slice(0, 8) + ', which ended ' + last.result);
+    log(tip + ' skipped: nothing the browser check reads changed since ' + last.sha);
     return;
   }
-  await waitForBuilds();
-  fs.writeFileSync(checkingFile, sha);
-  const checked = run(process.execPath, [gate, 'run', 'bevy-terrain-holes-' + sha.slice(0, 8), '--', 'bash', 'scripts/check-terrain-holes.sh', sha, out], 3600000, { GATE_EXCLUSIVE: '1' });
-  fs.rmSync(checkingFile, { force: true });
-  const lines = checked.out.split('\n').filter((line) => line.startsWith('TERRAIN-HOLES'));
-  const passed = checked.status === 0 && lines.length > 0 && lines.every((line) => line.startsWith('TERRAIN-HOLES PASS'));
-  const ran = lines.length > 0;
-  const result = { sha, at: new Date().toISOString(), result: passed ? 'pass' : ran ? 'fail' : 'error', rc: checked.status, lines: ran ? lines : [checked.out.trim().split('\n').slice(-2).join(' ').slice(0, 300)], out };
-  fs.writeFileSync(resultFile(sha), JSON.stringify(result) + '\n');
-  fs.appendFileSync(path.join(stateDir, 'history.log'), [result.at, sha.slice(0, 12), result.result, ...lines].join(' | ') + '\n');
-  if (passed) {
-    const worst = Math.max(0, ...lines.map((line) => Number((line.match(/sustained ([0-9.]+)/) || [])[1] || 0)));
-    setStatus(sha, 'success', 'no sustained terrain holes in 8 scenario runs (worst held ' + worst + ')');
-    clearFailure(sha);
-  } else if (ran) {
-    setStatus(sha, 'failure', 'terrain holes: ' + lines.find((line) => line.includes('FAIL')).replace('TERRAIN-HOLES FAIL ', ''));
-    reportFailure(sha, lines, out);
-  } else {
-    setStatus(sha, 'error', 'the terrain holes check did not run: ' + result.lines[0]);
-    reportFailure(sha, ['TERRAIN-HOLES FAIL the per-commit check did not run: ' + result.lines[0]], out);
+  const build = buildFor(tip);
+  if (build.state === 'ready') check(tip, build.sha);
+  if (build.state === 'failed') {
+    record({ sha: tip, at: new Date().toISOString(), result: 'error', lines: ['no published viewer build'] });
+    setStatus(tip, 'error', 'no published viewer build to check');
   }
-  log(sha + ' ' + result.result);
-};
-
-const pendingRuns = () => {
-  run('git', ['fetch', '-q', 'origin'], 120000);
-  const listed = run('gh', ['run', 'list', '--repo', repo, '--workflow', 'planet-wasm.yml', '--branch', 'main', '--limit', '20', '--json', 'databaseId,headSha,status,conclusion,createdAt'], 60000);
-  if (listed.status !== 0) { log('gh run list failed: ' + listed.out.slice(0, 200)); return { ready: [], waiting: 0 }; }
-  const runs = JSON.parse(listed.out).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const sinceFile = path.join(stateDir, 'since');
-  if (!fs.existsSync(sinceFile)) {
-    const newest = runs.filter((r) => r.status === 'completed').pop();
-    fs.writeFileSync(sinceFile, newest ? newest.createdAt : new Date().toISOString());
-  }
-  const since = fs.readFileSync(sinceFile, 'utf8').trim();
-  const wanted = runs.filter((r) => (onlySha ? r.headSha.startsWith(onlySha) : r.createdAt >= since) && !done(r.headSha));
-  return { ready: wanted.filter((r) => r.status === 'completed'), waiting: wanted.filter((r) => r.status !== 'completed').length };
 };
 
 const main = async () => {
-  if (!flag('once')) {
-    if (runningPid() && runningPid() !== process.pid) process.exit(0);
-    fs.writeFileSync(pidFile, String(process.pid));
-  }
-  log('watcher started' + (flag('once') ? ' (once)' : '') + ' pid ' + process.pid);
+  if (runningPid() && runningPid() !== process.pid) return;
+  fs.writeFileSync(pidFile, String(process.pid));
+  log('watcher started pid ' + process.pid);
   for (;;) {
-    const { ready, waiting } = pendingRuns();
-    for (const r of ready) {
-      if (r.conclusion === 'success') await check(r.headSha);
-      else {
-        fs.writeFileSync(resultFile(r.headSha), JSON.stringify({ sha: r.headSha, at: new Date().toISOString(), result: 'no-artifact', conclusion: r.conclusion }) + '\n');
-        log(r.headSha + ' planet-wasm ' + r.conclusion + ': nothing to check');
-      }
-    }
-    if (flag('once') && waiting === 0) break;
-    await new Promise((resolve) => setTimeout(resolve, pollMs));
+    try { visit(); } catch (error) { log('visit failed: ' + (error.stack || error)); }
+    await pause(pollMs);
   }
-  log('watcher finished');
 };
 main();

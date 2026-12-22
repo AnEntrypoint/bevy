@@ -7,7 +7,7 @@ retry() { for i in $(seq 1 60); do "$@" && return 0; sleep 15; done; return 1; }
 wait_green() {
   local sha=$1 id="" state="" conclusion=""
   for i in $(seq 1 240); do
-    id=$(gh run list --workflow planet-wasm.yml --branch main --limit 300 --json databaseId,headSha -q ".[] | select(.headSha==\"$sha\") | .databaseId" 2>/dev/null | head -1)
+    id=$(gh run list --workflow planet-wasm.yml --limit 300 --json databaseId,headSha -q ".[] | select(.headSha==\"$sha\") | .databaseId" 2>/dev/null | head -1)
     [ -n "$id" ] && break
     sleep 10
   done

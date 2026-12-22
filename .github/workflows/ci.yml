@@ -69,6 +69,26 @@ jobs:
           name: production-start-trace
           path: production-start-trace.tsv
           retention-days: 14
+  planet-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: planet-tests
+      - name: System libraries for Bevy and a software Vulkan device
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev mesa-vulkan-drivers
+      - name: Planet, terrain, physics and vegetation tests
+        env:
+          RUSTFLAGS: ""
+          CARGO_INCREMENTAL: "0"
+        run: |
+          BEVY_TEST_ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          export BEVY_TEST_ICD
+          cargo test -p bevy-jayzee --bin bevy-jayzee --config 'profile.dev.debug=0' -- planet_ globe:: --test-threads=1
+
   wasm-check:
     runs-on: ubuntu-latest
     timeout-minutes: 45

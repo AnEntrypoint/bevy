@@ -19,7 +19,7 @@ if [ -z "$dir" ]; then
   done
 fi
 if [ -z "$dir" ]; then
-  found=$(gh run list --workflow planet-wasm.yml --branch main --limit 300 --json databaseId,headSha,conclusion -q '.[] | select(.conclusion=="success") | [.databaseId, .headSha] | @tsv' | while IFS=$'\t' read -r id built; do
+  found=$(gh run list --workflow planet-wasm.yml --limit 300 --json databaseId,headSha,conclusion -q '.[] | select(.conclusion=="success") | [.databaseId, .headSha] | @tsv' | while IFS=$'\t' read -r id built; do
     if git cat-file -e "$built^{commit}" 2>/dev/null && git diff --quiet "$built" "$sha" -- $wasm_inputs; then echo "$id $built"; break; fi
   done)
   [ -n "$found" ] || { echo "DEFAULT-PAGE-RESULT FAIL no planet-wasm artifact for $sha" | tee -a "$out/summary.txt"; exit 1; }
