@@ -1,6 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
-import { decodePng } from '/workspace/oscraft/scripts/reference/png.mjs';
+import { decodePng } from './lib/png.mjs';
 const [refDir, candDir, ticksArg] = process.argv.slice(2);
 const ticks = ticksArg.split(',');
 const horizonRow = 0.5;

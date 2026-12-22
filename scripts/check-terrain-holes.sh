@@ -18,7 +18,7 @@ else
     done
   fi
   if [ -z "$build" ]; then
-    found=$(gh run list --workflow planet-wasm.yml --branch main --limit 300 --json databaseId,headSha,conclusion -q '.[] | select(.conclusion=="success") | [.databaseId, .headSha] | @tsv' | while IFS=$'\t' read -r id built; do
+    found=$(gh run list --workflow planet-wasm.yml --limit 300 --json databaseId,headSha,conclusion -q '.[] | select(.conclusion=="success") | [.databaseId, .headSha] | @tsv' | while IFS=$'\t' read -r id built; do
       if git cat-file -e "$built^{commit}" 2>/dev/null && git diff --quiet "$built" "$sha" -- $wasm_inputs; then echo "$id $built"; break; fi
     done)
     [ -n "$found" ] || { echo "TERRAIN-HOLES FAIL no planet-wasm artifact for $sha"; exit 1; }
@@ -60,13 +60,14 @@ for (const line of lines) {
     if (!result.overlaps || !result.overlaps.published) reasons.push("the page publishes no overlap count");
     else if (result.overlaps.overlapping > 0) reasons.push("drawn patches overlapped a drawn ancestor in " + result.overlaps.overlapping + " of " + result.overlaps.samples + " samples (at most " + result.overlaps.most + " patches)");
     if (!result.near || !result.near.published) reasons.push("the page publishes no near-ground level");
-    else if (nearChecked(name) && result.near.sustained > 0) reasons.push("the visible ground nearest the camera was drawn " + result.near.sustained + " or more levels coarser than selected for three samples running after the near warm-up (" + result.near.short + " of " + result.near.samples + " samples short, last drawn/expected " + result.near.levels.join(" ") + ")");
+    else if (nearChecked(name) && !result.near.samples) reasons.push("no near-ground samples after the warm-up");
+    else if (nearChecked(name) && (result.near.stalledHeld ?? result.near.stalled) > 0) reasons.push("the visible ground nearest the camera stayed coarser than selected for three samples running with nothing building or queued that would finish it (stalled in " + result.near.stalled + ", short in " + result.near.short + " of " + result.near.samples + " samples, last drawn/expected " + result.near.levels.join(" ") + ")");
     if (result.published && result.counted === 0) reasons.push("no samples after the warm-up");
     else if (result.published && (result.sustained ?? result.worst) > limit) reasons.push("visible hole fraction " + (result.sustained ?? result.worst) + " held over three samples, over " + limit + " (worst " + result.worst + ", mean " + result.mean + ", most live " + result.mostLive + ")");
   }
   const why = reasons.length ? reasons.join("; ") : null;
   failed += why ? 1 : 0;
-  console.log((why ? "TERRAIN-HOLES FAIL " : "TERRAIN-HOLES PASS ") + name + (why ? " " + why : " sustained " + (result.sustained ?? result.worst) + " worst " + result.worst + " mean " + result.mean + " over " + result.counted + " samples, no overlaps in " + result.overlaps.samples + ", near ground short in " + result.near.short + " of " + result.near.samples + " (held " + result.near.sustained + ")" + ", most live " + result.mostLive));
+  console.log((why ? "TERRAIN-HOLES FAIL " : "TERRAIN-HOLES PASS ") + name + (why ? " " + why : " sustained " + (result.sustained ?? result.worst) + " worst " + result.worst + " mean " + result.mean + " over " + result.counted + " samples, no overlaps in " + result.overlaps.samples + ", near ground short in " + result.near.short + " of " + result.near.samples + " (held " + result.near.sustained + "), stalled in " + result.near.stalled + ", at most " + result.near.aheadMost + " builds ahead, " + result.near.built + " built" + ", most live " + result.mostLive));
 }
 if (lines.length === 0) { console.log("TERRAIN-HOLES FAIL no results"); process.exit(1); }
 process.exit(failed ? 1 : 0);

@@ -28,7 +28,7 @@ for lane in 4.5 12.5 20.5; do
     RTS_OUT="$out" bash scripts/rts-capture-lane.sh "$lane" "$from" "$to" >> "$out/lanes.out" 2>&1
     echo LANE_PART_RC $lane $from $to $?
   done
-  node /workspace/oscraft/scripts/reference/compare-frames.mjs "$ref/frames-lane-$lane" "$out/lane-$lane" 0.5 > "$out/compare-$lane.out" 2>&1
+  node scripts/compare-frames.mjs "$ref/frames-lane-$lane" "$out/lane-$lane" 0.5 > "$out/compare-$lane.out" 2>&1
   echo COMPARE_LANE_$lane rc $? $(tail -1 "$out/compare-$lane.out" | cut -c1-160)
 done
 echo RTS_CAPTURE_DONE

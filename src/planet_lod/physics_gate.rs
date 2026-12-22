@@ -1,8 +1,14 @@
 use super::collider::ColliderReach;
+use super::ground_step::{Ground, GroundContact, Motion, StepBody, StepLengths, StepRules};
 use crate::globe::GlobeBody;
-use avian3d::prelude::{AngularVelocity, Collider, ComputedAngularInertia, LinearVelocity, LockedAxes, Physics, PhysicsSystems, PhysicsTime, Position, RigidBody, Rotation, Sleeping, SubstepCount};
+use avian3d::prelude::{
+    AngularDamping, AngularVelocity, Collider, ColliderDisabled, CollisionLayers, CollisionMargin, ComputedAngularInertia, ComputedCenterOfMass, ComputedMass, ConstantAngularAcceleration, ConstantForce, ConstantLinearAcceleration, ConstantLocalAngularAcceleration, ConstantLocalForce,
+    ConstantLocalLinearAcceleration, ConstantLocalTorque, ConstantTorque, CustomPositionIntegration, CustomVelocityIntegration, Dominance, Friction, GravityScale, LinearDamping, LinearVelocity, LockedAxes, MaxAngularSpeed, MaxLinearSpeed, Physics, PhysicsSystems, PhysicsTime, Position,
+    Restitution, RigidBody, RigidBodyColliders, RigidBodyDisabled, Rotation, Sensor, Sleeping, SpeculativeCcd, SubstepCount, SweptCcd,
+};
 use avian3d::schedule::LastPhysicsTick;
 use bevy::app::PluginGroupBuilder;
+use bevy::ecs::query::QueryData;
 use bevy::ecs::system::SystemChangeTick;
 use bevy::prelude::*;
 
@@ -26,14 +32,16 @@ pub fn planet_physics_plugins() -> PluginGroupBuilder {
 #[derive(Resource, Debug, Clone, Copy)]
 pub struct PhysicsGate {
     pub enabled: bool,
+    pub direct: bool,
     pub step: bool,
     pub stepped: u64,
+    pub solved: u64,
     pub skipped: u64,
 }
 
 impl Default for PhysicsGate {
     fn default() -> Self {
-        Self { enabled: true, step: true, stepped: 0, skipped: 0 }
+        Self { enabled: true, direct: true, step: true, stepped: 0, solved: 0, skipped: 0 }
     }
 }
 
@@ -52,60 +60,161 @@ fn bounding_radius(collider: &Collider) -> f32 {
     local.min.abs().max(local.max.abs()).length()
 }
 
-type FreeBodies<'w, 's> = Query<
-    'w,
-    's,
-    (&'static Collider, &'static mut Position, &'static mut Rotation, &'static LinearVelocity, &'static AngularVelocity, &'static RigidBody, &'static ComputedAngularInertia, Has<LockedAxes>, Has<Sleeping>),
-    With<GlobeBody>,
->;
+#[derive(QueryData)]
+#[query_data(mutable)]
+struct GateBody {
+    entity: Entity,
+    collider: &'static Collider,
+    position: &'static mut Position,
+    rotation: &'static mut Rotation,
+    linear: &'static mut LinearVelocity,
+    angular: &'static mut AngularVelocity,
+    kind: &'static RigidBody,
+    mass: &'static ComputedMass,
+    inertia: &'static ComputedAngularInertia,
+    centre_of_mass: &'static ComputedCenterOfMass,
+    gravity_scale: Option<&'static GravityScale>,
+}
 
 fn isotropic(inertia: &ComputedAngularInertia) -> bool {
     let m = inertia.inverse();
     let near = |a: f32, b: f32| (a - b).abs() <= ISOTROPY_EPSILON;
     near(m.m00, m.m11) && near(m.m11, m.m22) && [m.m01, m.m02, m.m12].iter().all(|x| x.abs() < ISOTROPY_EPSILON)
 }
+
+type SpecialSurface = Or<(With<Friction>, With<Restitution>, With<CollisionMargin>, With<Sensor>, With<ColliderDisabled>, With<RigidBodyDisabled>)>;
+type SpecialMotion = Or<(
+    With<LockedAxes>,
+    With<Sleeping>,
+    With<LinearDamping>,
+    With<AngularDamping>,
+    With<MaxLinearSpeed>,
+    With<MaxAngularSpeed>,
+    With<Dominance>,
+    With<SpeculativeCcd>,
+    With<SweptCcd>,
+    With<CustomVelocityIntegration>,
+    With<CustomPositionIntegration>,
+)>;
+type ConstantPush = Or<(
+    With<ConstantForce>,
+    With<ConstantTorque>,
+    With<ConstantLocalForce>,
+    With<ConstantLocalTorque>,
+    With<ConstantLinearAcceleration>,
+    With<ConstantAngularAcceleration>,
+    With<ConstantLocalLinearAcceleration>,
+    With<ConstantLocalAngularAcceleration>,
+)>;
+type SpecialBodies<'w, 's> = Query<'w, 's, (), (Or<(With<GlobeBody>, With<ColliderReach>)>, Or<(SpecialSurface, SpecialMotion, ConstantPush)>)>;
 type UnknownColliders<'w, 's> = Query<'w, 's, (), (Or<(With<Collider>, With<RigidBody>)>, Without<GlobeBody>, Without<ColliderReach>)>;
+type Grounds<'w, 's> = Query<'w, 's, (Entity, &'static ColliderReach, &'static Collider, &'static Position, &'static Rotation), Without<GlobeBody>>;
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct Surroundings<'w, 's> {
+    grounds: Grounds<'w, 's>,
+    unknown: UnknownColliders<'w, 's>,
+    special: SpecialBodies<'w, 's>,
+    layers: Query<'w, 's, &'static CollisionLayers, Or<(With<GlobeBody>, With<ColliderReach>)>>,
+    parts: Query<'w, 's, &'static RigidBodyColliders, With<GlobeBody>>,
+}
+
+impl Surroundings<'_, '_> {
+    fn beyond_the_direct_step(&self) -> bool {
+        !self.unknown.is_empty() || !self.special.is_empty() || self.layers.iter().any(|layers| *layers != CollisionLayers::default()) || self.parts.iter().any(|parts| parts.iter().count() != 1)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Below {
+    Nothing,
+    One(Entity),
+    Several,
+}
 
 #[allow(clippy::too_many_arguments)]
-fn gate_physics(mut gate: ResMut<PhysicsGate>, time: Res<Time>, physics: Res<Time<Physics>>, substeps: Res<SubstepCount>, mut last_tick: ResMut<LastPhysicsTick>, ticks: SystemChangeTick, mut bodies: FreeBodies, reaches: Query<&ColliderReach>, unknown: UnknownColliders, mut flying: Local<bool>) {
+fn gate_physics(
+    mut gate: ResMut<PhysicsGate>,
+    time: Res<Time>,
+    physics: Res<Time<Physics>>,
+    substeps: Res<SubstepCount>,
+    rules: StepRules,
+    mut last_tick: ResMut<LastPhysicsTick>,
+    ticks: SystemChangeTick,
+    mut bodies: Query<GateBody, With<GlobeBody>>,
+    around: Surroundings,
+    mut contacts: Local<bevy::platform::collections::HashMap<Entity, GroundContact>>,
+    mut bypassed: Local<bool>,
+) {
     let timestep = time.delta().mul_f64(physics.relative_speed_f64());
     let dt = timestep.as_secs_f32();
-    let spheres: Vec<(Vec3, f32, bool)> = bodies
+    let spheres: Vec<(Vec3, f32, bool, Below)> = bodies
         .iter()
-        .map(|(collider, position, _, velocity, _, body, ..)| (position.0, bounding_radius(collider) + velocity.0.length() * dt * TRAVEL_REACH_FACTOR + REACH_SLACK_M, body.is_dynamic()))
+        .map(|body| {
+            let (centre, dynamic) = (body.position.0, body.kind.is_dynamic());
+            let reach = bounding_radius(body.collider) + body.linear.0.length() * dt * TRAVEL_REACH_FACTOR + REACH_SLACK_M;
+            let mut below = around.grounds.iter().filter(|(_, field, ..)| dynamic && field.reaches(centre, reach)).map(|(ground, ..)| ground);
+            let ground = match (below.next(), below.next()) {
+                (None, _) => Below::Nothing,
+                (Some(ground), None) => Below::One(ground),
+                _ => Below::Several,
+            };
+            (centre, reach, dynamic, ground)
+        })
         .collect();
-    let near_ground = spheres.iter().any(|&(centre, reach, dynamic)| dynamic && reaches.iter().any(|field| field.reaches(centre, reach)));
     let near_each_other = spheres
         .iter()
         .enumerate()
-        .any(|(index, &(centre, reach, dynamic))| spheres[index + 1..].iter().any(|&(other, other_reach, other_dynamic)| (dynamic || other_dynamic) && centre.distance(other) <= reach + other_reach));
-    let beyond_free_flight = bodies.iter().any(|(_, _, _, _, _, body, inertia, locked, sleeping)| body.is_static() || locked || sleeping || (body.is_dynamic() && !isotropic(inertia)));
-    gate.step = !gate.enabled || physics.is_paused() || !unknown.is_empty() || near_ground || near_each_other || beyond_free_flight;
+        .any(|(index, &(centre, reach, dynamic, _))| spheres[index + 1..].iter().any(|&(other, other_reach, other_dynamic, _)| (dynamic || other_dynamic) && centre.distance(other) <= reach + other_reach));
+    let on_ground = spheres.iter().any(|sphere| sphere.3 != Below::Nothing);
+    let on_several = spheres.iter().any(|sphere| sphere.3 == Below::Several);
+    let beyond_free_flight = bodies.iter().any(|body| body.kind.is_static() || (body.kind.is_dynamic() && !isotropic(body.inertia)));
+    gate.step = !gate.enabled || physics.is_paused() || dt <= 0.0 || (on_ground && !gate.direct) || on_several || near_each_other || beyond_free_flight || around.beyond_the_direct_step();
     if gate.step {
         gate.stepped += 1;
-        if std::mem::take(&mut *flying) {
-            for (_, mut position, ..) in &mut bodies {
-                position.set_changed();
+        contacts.clear();
+        if std::mem::take(&mut *bypassed) {
+            for mut body in &mut bodies {
+                body.position.set_changed();
             }
         }
         return;
     }
-    gate.skipped += 1;
-    *flying = true;
-    let count = substeps.0;
-    let substep = timestep.div_f64(f64::from(count)).as_secs_f32();
-    for (_, mut position, mut rotation, velocity, angular, ..) in &mut bodies {
-        let mut delta = Vec3::ZERO;
-        let mut turn = Quat::IDENTITY;
-        for _ in 0..count {
-            delta += velocity.0 * substep;
-            turn = Quat::from_scaled_axis(angular.0 * substep) * turn;
+    if on_ground {
+        gate.solved += 1;
+    } else {
+        gate.skipped += 1;
+    }
+    *bypassed = true;
+    let lengths = StepLengths { step: dt, substep: timestep.div_f64(f64::from(substeps.0)).as_secs_f32(), substeps: substeps.0 };
+    for (mut body, sphere) in (&mut bodies).into_iter().zip(&spheres) {
+        let motion = Motion { position: body.position.0, rotation: body.rotation.0, linear: body.linear.0, angular: body.angular.0 };
+        let Below::One(ground) = sphere.3 else {
+            contacts.remove(&body.entity);
+            (body.position.0, body.rotation.0) = fly(&motion, lengths);
+            continue;
+        };
+        let contact = contacts.entry(body.entity).or_insert_with(|| GroundContact::new(ground));
+        if contact.ground != ground {
+            *contact = GroundContact::new(ground);
         }
-        let turned = turn * rotation.0;
-        rotation.0 = turned * (0.5 * (3.0 - turned.length_squared()));
-        position.0 += delta;
+        let (_, _, collider, position, rotation) = around.grounds.get(ground).expect("the ground found above");
+        let part = StepBody { collider: body.collider, mass: body.mass, inertia: body.inertia, centre_of_mass: body.centre_of_mass, gravity_scale: body.gravity_scale.map_or(1.0, |scale| scale.0) };
+        let moved = contact.step(&motion, &part, &Ground { collider, position: position.0, rotation: rotation.0 }, &rules, lengths);
+        (body.position.0, body.rotation.0, body.linear.0, body.angular.0) = (moved.position, moved.rotation, moved.linear, moved.angular);
     }
     last_tick.0 = ticks.this_run();
+}
+
+fn fly(motion: &Motion, lengths: StepLengths) -> (Vec3, Quat) {
+    let mut delta = Vec3::ZERO;
+    let mut turn = Quat::IDENTITY;
+    for _ in 0..lengths.substeps {
+        delta += motion.linear * lengths.substep;
+        turn = Quat::from_scaled_axis(motion.angular * lengths.substep) * turn;
+    }
+    let turned = turn * motion.rotation;
+    (motion.position + delta, turned * (0.5 * (3.0 - turned.length_squared())))
 }
 
 #[cfg(test)]
@@ -205,10 +314,10 @@ mod tests {
         let (gated, gate) = trajectory(app(viewer_physics_plugins(), true, DROP_HEIGHT_M, None));
         let (planet, planet_gate) = trajectory(app(planet_physics_plugins(), true, DROP_HEIGHT_M, None));
         assert_eq!(ungated.skipped, 0);
-        assert!(gate.skipped > 60 && gate.stepped > 60, "the drop should be skipped in flight and stepped near the field: {gate:?}");
+        assert!(gate.skipped > 60 && gate.solved > 60 && gate.stepped <= STARTUP_STEPS, "the drop should be skipped in flight and solved directly near the field: {gate:?}");
         assert_eq!(first_difference(&reference, &gated), None, "the gated drop left the reference trajectory");
         assert_eq!(first_difference(&reference, &planet), None, "the planet plugin set left the reference trajectory");
-        assert_eq!((planet_gate.skipped, planet_gate.stepped), (gate.skipped, gate.stepped));
+        assert_eq!((planet_gate.skipped, planet_gate.solved, planet_gate.stepped), (gate.skipped, gate.solved, gate.stepped));
         let rest = reference.last().unwrap();
         let resting = Vec3::new(f32::from_bits(rest[0]), f32::from_bits(rest[1]), f32::from_bits(rest[2]));
         let height = (field_pose().rotation.inverse() * (resting - field_pose().translation)).y;
@@ -237,7 +346,7 @@ mod tests {
         let heights: Vec<Option<f32>> = (0..FRAMES).map(plan).collect();
         let (reference, _) = trajectory(app_with_plan(viewer_physics_plugins(), false, CRUISE_HEIGHT_M, heights.clone()));
         let (gated, gate) = trajectory(app_with_plan(planet_physics_plugins(), true, CRUISE_HEIGHT_M, heights));
-        assert!(gate.skipped > 150 && gate.stepped > 90, "{gate:?}");
+        assert!(gate.skipped > 150 && gate.solved > 90 && gate.stepped <= STARTUP_STEPS, "{gate:?}");
         assert_eq!(first_difference(&reference, &gated), None, "the teleported body left the reference trajectory");
     }
 
@@ -256,6 +365,32 @@ mod tests {
         let mut gated = app(planet_physics_plugins(), true, CRUISE_HEIGHT_M, Some(CRUISE_HEIGHT_M));
         gated.world_mut().spawn((RigidBody::Static, Collider::cuboid(1.0, 1.0, 1.0), Transform::from_xyz(500.0, 0.0, 0.0)));
         let (_, gate) = trajectory(gated);
-        assert_eq!(gate.skipped, 0, "{gate:?}");
+        assert_eq!((gate.skipped, gate.solved), (0, 0), "{gate:?}");
+    }
+
+    #[test]
+    fn a_body_rolling_across_the_field_follows_the_same_bits_without_the_solver() {
+        let rolling = |gated: bool, plugins: PluginGroupBuilder| {
+            let mut app = app(plugins, gated, 1.6, None);
+            let along = field_pose().rotation * Vec3::new(4.0, 0.0, 2.5);
+            let mut bodies = app.world_mut().query_filtered::<&mut LinearVelocity, With<GlobeBody>>();
+            bodies.single_mut(app.world_mut()).unwrap().0 = along;
+            trajectory(app)
+        };
+        let (reference, _) = rolling(false, viewer_physics_plugins());
+        let (direct, gate) = rolling(true, planet_physics_plugins());
+        assert!(gate.solved > 250 && gate.stepped <= STARTUP_STEPS, "{gate:?}");
+        let travelled = |frame: &[u32; 10]| Vec3::new(f32::from_bits(frame[0]), f32::from_bits(frame[1]), f32::from_bits(frame[2]));
+        assert!(travelled(&reference[0]).distance(travelled(&reference[FRAMES - 1])) > 3.0, "the body should roll across several cells");
+        assert_eq!(first_difference(&reference, &direct), None, "the rolling body left the reference trajectory");
+    }
+
+    #[test]
+    fn a_special_body_keeps_every_step() {
+        let mut gated = app(planet_physics_plugins(), true, 1.6, None);
+        let body = gated.world_mut().query_filtered::<Entity, With<GlobeBody>>().single(gated.world()).unwrap();
+        gated.world_mut().entity_mut(body).insert(Friction::new(0.1));
+        let (_, gate) = trajectory(gated);
+        assert_eq!((gate.skipped, gate.solved), (0, 0), "{gate:?}");
     }
 }

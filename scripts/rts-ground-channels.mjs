@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { decodePng } from '/workspace/oscraft/scripts/reference/png.mjs';
+import { decodePng } from './lib/png.mjs';
 const [refDir, candDir, ticksArg] = process.argv.slice(2);
 for (const t of ticksArg.split(',')) {
   const name = `tick-${t}.png`;

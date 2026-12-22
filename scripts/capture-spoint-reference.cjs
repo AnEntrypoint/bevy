@@ -1,6 +1,6 @@
 'use strict';
 const fs = require('fs');
-const { decodePng } = require('/workspace/oscraft/scripts/reference/png.mjs');
+const { decodePng } = require('./lib/png.mjs');
 const [url, dbgPort, outDir, name] = process.argv.slice(2);
 const { chromium } = require('playwright-core');
 const log = (m) => { fs.appendFileSync(outDir + '/spoint-capture.log', new Date().toISOString() + ' ' + m + '\n'); console.log(m); };

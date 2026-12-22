@@ -21,7 +21,7 @@ let shot = 0;
 while (Date.now() - readyAt < hold) {
   const lod = await page.evaluate(() => { try { return JSON.parse(document.getElementById('app-status').dataset.planetState || '{}').lod || null; } catch (e) { return null; } });
   const at = Date.now() - readyAt;
-  if (lod && typeof lod.holes === 'number') samples.push([at, lod.holes, lod.visibleLeaves, lod.livePatches, typeof lod.overlaps === 'number' ? lod.overlaps : null, lod.drawnPatches ?? null, typeof lod.nearDeficit === 'number' ? lod.nearDeficit : null, lod.nearExpected ?? null, lod.nearDrawn ?? null]);
+  if (lod && typeof lod.holes === 'number') samples.push([at, lod.holes, lod.visibleLeaves, lod.livePatches, typeof lod.overlaps === 'number' ? lod.overlaps : null, lod.drawnPatches ?? null, typeof lod.nearDeficit === 'number' ? lod.nearDeficit : null, lod.nearExpected ?? null, lod.nearDrawn ?? null, typeof lod.nearStalled === 'number' ? lod.nearStalled : null, lod.nearAhead ?? null, lod.built ?? null]);
   if (dir && at >= shot * 3000) {
     await page.screenshot({ path: dir + '/' + tag + '-' + String(shot).padStart(2, '0') + '.png', clip: box }).catch(() => null);
     shot += 1;
@@ -38,9 +38,12 @@ const held = Number(probeEnv.HOLD_SAMPLES || 3);
 const runs = fractions.slice(held - 1).map((_, index) => Math.min(...fractions.slice(index, index + held)));
 const sustained = runs.length ? Math.max(...runs) : worst;
 const nearWarmup = Number(new URL(probeEnv.URL).searchParams.get('_nearwarmup') ?? probeEnv.NEAR_WARMUP_MS ?? 15000);
-const nearAfter = samples.filter((sample) => sample[0] >= nearWarmup && sample[6] !== null);
-const nearRuns = nearAfter.slice(held - 1).map((_, index) => Math.min(...nearAfter.slice(index, index + held).map((sample) => sample[6])));
-const near = { published: samples.some((sample) => sample[6] !== null), samples: nearAfter.length, short: nearAfter.filter((sample) => sample[6] > 0).length, sustained: nearRuns.length ? Math.max(...nearRuns) : null, worst: nearAfter.length ? Math.max(...nearAfter.map((sample) => sample[6])) : null, levels: nearAfter.slice(-6).map((sample) => sample[8] + '/' + sample[7]) };
+const nearAfter = samples.filter((sample) => sample[0] >= nearWarmup && sample[9] !== null);
+const heldFor = (rows, column) => rows.slice(held - 1).map((_, index) => Math.min(...rows.slice(index, index + held).map((sample) => sample[column])));
+const nearRuns = heldFor(nearAfter, 6);
+const stalledRuns = heldFor(nearAfter, 9);
+const aheadRuns = heldFor(nearAfter, 10);
+const near = { published: samples.some((sample) => sample[9] !== null), stalled: nearAfter.filter((sample) => sample[9] > 0).length, stalledHeld: stalledRuns.length ? Math.max(...stalledRuns) : null, aheadHeld: aheadRuns.length ? Math.max(...aheadRuns) : null, aheadMost: nearAfter.length ? Math.max(...nearAfter.map((sample) => sample[10])) : null, built: nearAfter.length ? nearAfter.at(-1)[11] - nearAfter[0][11] : null, samples: nearAfter.length, short: nearAfter.filter((sample) => sample[6] > 0).length, sustained: nearRuns.length ? Math.max(...nearRuns) : null, worst: nearAfter.length ? Math.max(...nearAfter.map((sample) => sample[6])) : null, levels: nearAfter.slice(-6).map((sample) => sample[8] + '/' + sample[7]) };
 const overlapCounts = samples.map((sample) => sample[4]).filter((count) => count !== null);
 const overlaps = { published: overlapCounts.length > 0 && overlapCounts.length === samples.length, samples: overlapCounts.length, overlapping: overlapCounts.filter((count) => count > 0).length, most: overlapCounts.length ? Math.max(...overlapCounts) : null };
 return 'RESULT ' + JSON.stringify({ tag, ready, panic, overlaps, near, published: samples.length > 0, counted: counted.length, worst: worst === null ? null : +worst.toFixed(4), sustained: sustained === null ? null : +sustained.toFixed(4), mean: mean === null ? null : +mean.toFixed(4), mostLive: Math.max(0, ...samples.map((s) => s[3])), samples: samples.map(([at, holes, visible, , overlapping, , deficit]) => [Math.round(at / 100) / 10, holes, visible, overlapping, deficit]) });
