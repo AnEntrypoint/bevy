@@ -156,55 +156,97 @@ pub static DRAW_CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 #[derive(Resource, Clone, Copy)]
 pub struct DrawCut(pub bool);
 
-struct CutItem {
-    code: u64,
+const NOT_SELECTED: u32 = u32::MAX;
+
+#[derive(Clone, Copy)]
+struct LiveItem {
+    order: u128,
     key: NodeKey,
-    selected: bool,
+    leaf: u32,
+    meshed: bool,
+    ready: bool,
+    shown: bool,
 }
 
-fn place_cut(items: &[CutItem], lo: usize, hi: usize, node: NodeKey, code: u64, drawn: &mut [bool]) -> bool {
-    if lo == hi {
-        return false;
+impl LiveItem {
+    fn code(&self) -> u64 {
+        (self.order >> 8) as u64
     }
-    if items[lo].key == node {
-        if items[lo].selected || !children_cut(items, lo + 1, hi, node, code, drawn) {
-            drawn[lo + 1..hi].fill(false);
-            drawn[lo] = true;
-        }
-        return true;
+
+    fn contains(&self, other: &LiveItem) -> bool {
+        self.key.face == other.key.face && (self.code() ^ other.code()).checked_shr(area_bits(self.key.level)).unwrap_or(0) == 0
     }
-    children_cut(items, lo, hi, node, code, drawn)
 }
 
-fn children_cut(items: &[CutItem], lo: usize, hi: usize, node: NodeKey, code: u64, drawn: &mut [bool]) -> bool {
-    if lo == hi || u32::from(node.level) >= CUT_LEVEL_LIMIT {
-        return false;
-    }
-    let bit = 2 * (31 - u32::from(node.level));
-    let mut at = lo;
-    let mut full = true;
-    for (dx, dy, quarter) in [(0u32, 0u32, 0u64), (1, 0, 1), (0, 1, 2), (1, 1, 3)] {
-        let child = NodeKey { face: node.face, level: node.level + 1, x: 2 * node.x + dx, y: 2 * node.y + dy };
-        let child_code = code | quarter << bit;
-        let limit = u128::from(child_code) + (1u128 << bit);
-        let end = at + items[at..hi].partition_point(|item| u128::from(item.code) < limit);
-        full &= place_cut(items, at, end, child, child_code, drawn);
-        at = end;
-    }
-    full
+fn area_bits(level: u8) -> u32 {
+    2 * (CUT_LEVEL_LIMIT - u32::from(level))
+}
+
+fn wrapped_area(level: u8) -> u64 {
+    1u64.checked_shl(area_bits(level)).unwrap_or(0)
+}
+
+struct OpenPatch {
+    index: usize,
+    covered: u64,
+    any: bool,
+}
+
+#[derive(Default)]
+struct CutWork {
+    drawn: Vec<bool>,
+    replaced: Vec<bool>,
+    ends: Vec<usize>,
+    open: Vec<OpenPatch>,
 }
 
 const CUT_LEVEL_LIMIT: u32 = 32;
 
-fn draw_cut(items: &[CutItem]) -> Vec<bool> {
-    let mut drawn = vec![false; items.len()];
-    let mut at = 0;
-    for face in 0..6u8 {
-        let end = at + items[at..].partition_point(|item| item.key.face <= face);
-        place_cut(items, at, end, NodeKey { face, level: 0, x: 0, y: 0 }, 0, &mut drawn);
-        at = end;
+fn draw_cut(items: &[LiveItem], work: &mut CutWork) {
+    let CutWork { drawn, replaced, ends, open } = work;
+    drawn.clear();
+    drawn.resize(items.len(), false);
+    replaced.clear();
+    replaced.resize(items.len(), false);
+    ends.clear();
+    ends.resize(items.len(), items.len());
+    let mut close = |patch: OpenPatch, end: usize| {
+        let item = &items[patch.index];
+        replaced[patch.index] = item.leaf == NOT_SELECTED && patch.any && patch.covered == wrapped_area(item.key.level);
+        ends[patch.index] = end;
+    };
+    for (index, item) in items.iter().enumerate().filter(|(_, item)| item.ready) {
+        while let Some(done) = open.pop_if(|top| !items[top.index].contains(item)) {
+            close(done, index);
+        }
+        if let Some(top) = open.last_mut() {
+            top.covered = top.covered.wrapping_add(wrapped_area(item.key.level));
+            top.any = true;
+        }
+        open.push(OpenPatch { index, covered: 0, any: false });
     }
-    drawn
+    while let Some(done) = open.pop() {
+        close(done, items.len());
+    }
+    let mut index = 0;
+    while index < items.len() {
+        if items[index].ready && !replaced[index] {
+            drawn[index] = true;
+            index = ends[index];
+        } else {
+            index += 1;
+        }
+    }
+}
+
+fn match_leaves(items: &mut [LiveItem], leaf_orders: &[u128]) {
+    let mut at = 0;
+    for item in items {
+        while at < leaf_orders.len() && leaf_orders[at] < item.order {
+            at += 1;
+        }
+        item.leaf = if leaf_orders.get(at) == Some(&item.order) { at as u32 } else { NOT_SELECTED };
+    }
 }
 
 const NEAR_VIEW_SHARES: [f64; 2] = [0.95, 0.5];
@@ -304,10 +346,14 @@ const REHOMES_PER_FRAME: usize = 32;
 struct LiveSet {
     patches: KeyMap<LivePatch>,
     per_level: [u32; LEVEL_SLOTS],
+    ordered: Vec<LiveItem>,
+    merged: Vec<LiveItem>,
+    touched: Vec<(u128, NodeKey)>,
 }
 
 impl LiveSet {
     fn insert(&mut self, key: NodeKey, patch: LivePatch) -> Option<LivePatch> {
+        self.touched.push((traversal_key(&key), key));
         let old = self.patches.insert(key, patch);
         if old.is_none() {
             self.per_level[key.level as usize % LEVEL_SLOTS] += 1;
@@ -316,11 +362,47 @@ impl LiveSet {
     }
 
     fn remove(&mut self, key: &NodeKey) -> Option<LivePatch> {
+        self.touched.push((traversal_key(key), *key));
         let old = self.patches.remove(key);
         if old.is_some() {
             self.per_level[key.level as usize % LEVEL_SLOTS] -= 1;
         }
         old
+    }
+
+    fn sync_order(&mut self, uploaded: &UploadedMeshes) {
+        let LiveSet { patches, ordered, merged, touched, .. } = self;
+        if !touched.is_empty() {
+            touched.sort_unstable_by_key(|(order, _)| *order);
+            touched.dedup_by_key(|(order, _)| *order);
+            merged.clear();
+            let mut kept = ordered.iter().peekable();
+            for (order, key) in touched.drain(..) {
+                while let Some(item) = kept.next_if(|item| item.order < order) {
+                    merged.push(*item);
+                }
+                kept.next_if(|item| item.order == order);
+                if let Some(patch) = patches.get(&key) {
+                    merged.push(LiveItem { order, key, leaf: NOT_SELECTED, meshed: patch.drawn.is_some(), ready: patch.drawn.is_none(), shown: patch.shown });
+                }
+            }
+            merged.extend(kept);
+            std::mem::swap(ordered, merged);
+        }
+        for item in ordered.iter_mut().filter(|item| item.meshed) {
+            let mesh = patches.get(&item.key).and_then(|patch| patch.drawn).map(|(_, mesh)| mesh);
+            item.meshed = mesh.is_some();
+            item.ready = mesh.is_none_or(|mesh| uploaded.is_uploaded(mesh));
+        }
+        #[cfg(test)]
+        {
+            assert!(ordered.windows(2).all(|pair| pair[0].order < pair[1].order), "the kept live order is not sorted");
+            assert_eq!(ordered.iter().map(|item| item.key).collect::<KeySet>(), patches.keys().copied().collect::<KeySet>(), "the kept live order drifted from the live patches");
+            for item in ordered.iter() {
+                let patch = &patches[&item.key];
+                assert_eq!((item.order, item.shown, item.ready), (traversal_key(&item.key), patch.shown, patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh))), "the kept state of {:?} drifted", item.key);
+            }
+        }
     }
 
     fn highest_level(&self) -> u8 {
@@ -338,6 +420,7 @@ struct Streamer {
     leaf_flags: Vec<u8>,
     far_faces: FarFaceCache,
     cut: Vec<(u128, NodeKey)>,
+    cut_work: CutWork,
     cut_due: bool,
     covers: KeySet,
     planned_forward: Option<DVec3>,
@@ -713,6 +796,7 @@ fn plan_leaves(
             streamer.leaf_flags = flags;
             if !added.is_empty() || !removed.is_empty() || selected.generation == 0 {
                 changed = true;
+                streamer.cut_due |= added.iter().any(|key| streamer.live.patches.contains_key(key));
                 stats.bookkeeping_passes += 1;
                 for key in &removed {
                     selected.keys.remove(key);
@@ -964,19 +1048,30 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     }
     stats.bookkeeping_passes += 1;
     let streamer = &mut *streamer;
-    let live = &streamer.live.patches;
-    let ready = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
+    let full_pass = streamer.retirement.full_due || streamer.retirement.generation != Some(selected.generation);
+    let cut_now = std::mem::take(&mut streamer.cut_due) || full_pass;
+    if cut_now {
+        streamer.live.sync_order(&uploaded);
+        match_leaves(&mut streamer.live.ordered, &streamer.leaf_orders);
+    }
     let retirement = &mut streamer.retirement;
-    let full_pass = retirement.full_due || retirement.generation != Some(selected.generation);
     if full_pass {
-        for (flags, key) in streamer.leaf_flags.iter_mut().zip(&streamer.leaves) {
-            *flags = (*flags & HIDDEN) | readiness(live.contains_key(key), ready(key));
+        for flags in streamer.leaf_flags.iter_mut() {
+            *flags &= HIDDEN;
         }
-        retirement.extras = live.keys().filter(|key| !selected.keys.contains(*key)).copied().collect();
+        retirement.extras.clear();
+        for item in &streamer.live.ordered {
+            if item.leaf == NOT_SELECTED {
+                retirement.extras.insert(item.key);
+            } else {
+                streamer.leaf_flags[item.leaf as usize] |= readiness(true, item.ready);
+            }
+        }
         retirement.generation = Some(selected.generation);
         retirement.full_due = false;
         retirement.changed.clear();
     } else {
+        let live = &streamer.live.patches;
         for key in retirement.changed.drain(..) {
             if !selected.keys.contains(&key) && live.contains_key(&key) {
                 retirement.extras.insert(key);
@@ -985,9 +1080,15 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
             }
         }
     }
-    let cut_on = cut.map_or_else(|| DRAW_CUT.load(std::sync::atomic::Ordering::Relaxed), |cut| cut.0);
-    if std::mem::take(&mut streamer.cut_due) || full_pass {
-        apply_draw_cut(streamer, &uploaded, instances.as_deref_mut(), &mut commands, cut_on);
+    if cut_now {
+        let cut_on = cut.as_ref().map_or_else(|| DRAW_CUT.load(std::sync::atomic::Ordering::Relaxed), |cut| cut.0);
+        apply_draw_cut(streamer, instances.as_deref_mut(), &mut commands, cut_on);
+    }
+    #[cfg(test)]
+    if cut.as_ref().map_or_else(|| DRAW_CUT.load(std::sync::atomic::Ordering::Relaxed), |cut| cut.0) {
+        let mut items = streamer.live.ordered.clone();
+        match_leaves(&mut items, &streamer.leaf_orders);
+        assert_eq!(streamer.cut.iter().map(|(_, key)| *key).collect::<KeySet>(), tests::recursive_cut(&items), "the kept cut is stale for this selection");
     }
     let live = &streamer.live.patches;
     let ready = |key: &NodeKey| live.get(key).is_some_and(|patch| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
@@ -1089,29 +1190,30 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
 });
 }
 
-fn apply_draw_cut(streamer: &mut Streamer, uploaded: &UploadedMeshes, mut instances: Option<&mut InstanceTable>, commands: &mut Commands, cut_on: bool) {
-    let live = &mut streamer.live.patches;
-    let mut items: Vec<CutItem> = live
-        .iter()
-        .filter(|(_, patch)| patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)))
-        .map(|(key, _)| CutItem { code: traversal_order(key).1, key: *key, selected: streamer.leaf_orders.binary_search(&traversal_key(key)).is_ok() })
-        .collect();
-    items.sort_unstable_by_key(|item| traversal_key(&item.key));
-    let drawn = if cut_on { draw_cut(&items) } else { vec![true; items.len()] };
-    for flags in streamer.leaf_flags.iter_mut() {
+fn apply_draw_cut(streamer: &mut Streamer, mut instances: Option<&mut InstanceTable>, commands: &mut Commands, cut_on: bool) {
+    let Streamer { live: LiveSet { patches, ordered, .. }, cut, cut_work, leaf_flags, .. } = streamer;
+    if cut_on {
+        draw_cut(ordered, cut_work);
+    } else {
+        cut_work.drawn.clear();
+        cut_work.drawn.extend(ordered.iter().map(|item| item.ready));
+    }
+    for flags in leaf_flags.iter_mut() {
         *flags &= !SHOWN;
     }
-    for (item, wanted) in items.iter().zip(&drawn) {
-        if *wanted && item.selected {
-            if let Ok(index) = streamer.leaf_orders.binary_search(&traversal_key(&item.key)) {
-                streamer.leaf_flags[index] |= SHOWN;
+    cut.clear();
+    for (item, wanted) in ordered.iter_mut().zip(cut_work.drawn.iter().copied()) {
+        if wanted {
+            cut.push((item.order, item.key));
+            if item.leaf != NOT_SELECTED {
+                leaf_flags[item.leaf as usize] |= SHOWN;
             }
         }
-    }
-    let mut show = |key: NodeKey, patch: &mut LivePatch, wanted: bool| {
-        if patch.shown == wanted {
-            return;
+        if item.shown == wanted {
+            continue;
         }
+        let Some(patch) = patches.get_mut(&item.key) else { continue };
+        item.shown = wanted;
         patch.shown = wanted;
         match patch.drawn {
             Some((entity, _)) => {
@@ -1119,26 +1221,16 @@ fn apply_draw_cut(streamer: &mut Streamer, uploaded: &UploadedMeshes, mut instan
             }
             None => {
                 if let Some(instances) = instances.as_deref_mut() {
-                    instances.set_drawn(key, wanted);
+                    instances.set_drawn(item.key, wanted);
                 }
             }
         }
-    };
-    for (item, wanted) in items.iter().zip(&drawn) {
-        if let Some(patch) = live.get_mut(&item.key) {
-            show(item.key, patch, *wanted);
-        }
     }
-    for (key, patch) in live.iter_mut() {
-        if patch.shown && !patch.drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)) {
-            show(*key, patch, false);
-        }
-    }
-    streamer.cut = items.iter().zip(&drawn).filter(|(_, wanted)| **wanted).map(|(item, _)| (traversal_key(&item.key), item.key)).collect();
     #[cfg(test)]
     if cut_on {
-        let drawn_set: KeySet = streamer.cut.iter().map(|(_, key)| *key).collect();
-        for (_, key) in &streamer.cut {
+        assert_eq!(cut.iter().map(|(_, key)| *key).collect::<KeySet>(), tests::recursive_cut(ordered), "the linear cut differs from the recursive cut");
+        let drawn_set: KeySet = cut.iter().map(|(_, key)| *key).collect();
+        for (_, key) in cut.iter() {
             assert!(!std::iter::successors(parent(*key), |up| parent(*up)).any(|up| drawn_set.contains(&up)), "{key:?} is drawn under a drawn ancestor");
         }
     }
@@ -1830,11 +1922,104 @@ mod tests {
         assert!(settled(&mut app), "the old leaves must retire once the new ones are uploaded");
     }
 
+    #[derive(Clone, Copy)]
+    struct CutItem {
+        code: u64,
+        key: NodeKey,
+        selected: bool,
+    }
+
+    fn place_cut(items: &[CutItem], lo: usize, hi: usize, node: NodeKey, code: u64, drawn: &mut [bool]) -> bool {
+        if lo == hi {
+            return false;
+        }
+        if items[lo].key == node {
+            if items[lo].selected || !children_cut(items, lo + 1, hi, node, code, drawn) {
+                drawn[lo + 1..hi].fill(false);
+                drawn[lo] = true;
+            }
+            return true;
+        }
+        children_cut(items, lo, hi, node, code, drawn)
+    }
+
+    fn children_cut(items: &[CutItem], lo: usize, hi: usize, node: NodeKey, code: u64, drawn: &mut [bool]) -> bool {
+        if lo == hi || u32::from(node.level) >= CUT_LEVEL_LIMIT {
+            return false;
+        }
+        let bit = 2 * (31 - u32::from(node.level));
+        let mut at = lo;
+        let mut full = true;
+        for (dx, dy, quarter) in [(0u32, 0u32, 0u64), (1, 0, 1), (0, 1, 2), (1, 1, 3)] {
+            let child = NodeKey { face: node.face, level: node.level + 1, x: 2 * node.x + dx, y: 2 * node.y + dy };
+            let child_code = code | quarter << bit;
+            let limit = u128::from(child_code) + (1u128 << bit);
+            let end = at + items[at..hi].partition_point(|item| u128::from(item.code) < limit);
+            full &= place_cut(items, at, end, child, child_code, drawn);
+            at = end;
+        }
+        full
+    }
+
+    fn place_faces(items: &[CutItem]) -> Vec<bool> {
+        let mut drawn = vec![false; items.len()];
+        let mut at = 0;
+        for face in 0..6u8 {
+            let end = at + items[at..].partition_point(|item| item.key.face <= face);
+            place_cut(items, at, end, NodeKey { face, level: 0, x: 0, y: 0 }, 0, &mut drawn);
+            at = end;
+        }
+        drawn
+    }
+
+    pub(super) fn recursive_cut(live: &[LiveItem]) -> KeySet {
+        let items: Vec<CutItem> = live.iter().filter(|item| item.ready).map(|item| CutItem { code: traversal_order(&item.key).1, key: item.key, selected: item.leaf != NOT_SELECTED }).collect();
+        items.iter().zip(place_faces(&items)).filter(|(_, drawn)| *drawn).map(|(item, _)| item.key).collect()
+    }
+
     fn cut_of(keys: &[NodeKey]) -> KeySet {
-        let mut items: Vec<CutItem> = keys.iter().map(|key| CutItem { code: traversal_order(key).1, key: *key, selected: false }).collect();
-        items.sort_unstable_by_key(|item| traversal_key(&item.key));
-        let drawn = draw_cut(&items);
-        items.iter().zip(drawn).filter(|(_, drawn)| *drawn).map(|(item, _)| item.key).collect()
+        let mut items: Vec<LiveItem> = keys.iter().map(|key| LiveItem { order: traversal_key(key), key: *key, leaf: NOT_SELECTED, meshed: false, ready: true, shown: false }).collect();
+        items.sort_unstable_by_key(|item| item.order);
+        let mut work = CutWork::default();
+        draw_cut(&items, &mut work);
+        let cut: KeySet = items.iter().zip(work.drawn).filter(|(_, drawn)| *drawn).map(|(item, _)| item.key).collect();
+        assert_eq!(cut, recursive_cut(&items), "the linear cut differs from the recursive cut");
+        cut
+    }
+
+    #[test]
+    fn the_linear_cut_equals_the_recursive_cut_on_random_live_sets() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % bound
+        };
+        let mut finer = 0;
+        for _ in 0..2000 {
+            let mut keys = KeySet::default();
+            let mut open: Vec<NodeKey> = (0..6).map(|face| NodeKey { face, level: 0, x: 0, y: 0 }).collect();
+            while let Some(node) = open.pop() {
+                if next(10) < 7 {
+                    keys.insert(node);
+                }
+                if node.level < 5 && next(10) < 6 {
+                    open.extend([(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| NodeKey { face: node.face, level: node.level + 1, x: 2 * node.x + dx, y: 2 * node.y + dy }));
+                }
+            }
+            let mut items: Vec<LiveItem> = keys
+                .iter()
+                .map(|key| LiveItem { order: traversal_key(key), key: *key, leaf: if next(8) == 0 { 0 } else { NOT_SELECTED }, meshed: false, ready: next(10) > 0, shown: false })
+                .collect();
+            items.sort_unstable_by_key(|item| item.order);
+            let mut work = CutWork::default();
+            draw_cut(&items, &mut work);
+            let cut: KeySet = items.iter().zip(&work.drawn).filter(|(_, drawn)| **drawn).map(|(item, _)| item.key).collect();
+            assert_eq!(cut, recursive_cut(&items));
+            finer += work.replaced.iter().filter(|replaced| **replaced).count();
+        }
+        assert!(finer > 100, "only {finer} patches were replaced by a finer tiling");
     }
 
     fn node(face: u8, level: u8, x: u32, y: u32) -> NodeKey {
@@ -1916,6 +2101,8 @@ mod tests {
         (overlaps, covered as f64 / visible.len().max(1) as f64, near.deficit)
     }
 
+    const HOP_ALTITUDES_M: [f64; 6] = [GROUND_ALTITUDE_M, 60.0, 140.0, 300.0, 700.0, 1500.0];
+
     fn cruise_draw_state(cut: bool, step: f64, frames: usize) -> (usize, f64, f64) {
         let radius = 63_600.0;
         let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
@@ -1951,6 +2138,26 @@ mod tests {
         assert!(full_detail >= NEAR_DETAIL_SHARE, "the visible ground nearest the camera was drawn at its selected level in only {full_detail:.3} of the cruise frames");
         let (old_overlaps, _, _) = cruise_draw_state(false, CRUISE_STEP_M, CRUISE_FRAMES);
         assert!(old_overlaps > 0, "drawing every live patch should overlap while cruising");
+    }
+
+    #[test]
+    fn a_camera_that_hops_between_altitudes_keeps_the_cut_of_its_selection() {
+        let radius = 63_600.0;
+        let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
+        settle(&mut app, &KeySet::default());
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut hop = 0;
+        for _ in 0..240 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            hop = if state % 3 == 0 { (state >> 8) as usize % HOP_ALTITUDES_M.len() } else { hop };
+            move_camera_on_surface(&mut app, radius, HOP_ALTITUDES_M[hop], ((state >> 16) % 7) as f64 * 40.0 - 120.0);
+            std::thread::sleep(CRUISE_FRAME_PAUSE);
+            app.update();
+            let (overlaps, _, _) = drawn_state(&mut app);
+            assert_eq!(overlaps, 0, "a drawn patch overlapped a drawn ancestor while hopping");
+        }
     }
 
     #[test]
