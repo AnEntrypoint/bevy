@@ -106,18 +106,53 @@ pub fn worker_configure(seed: Option<u32>) {
 }
 
 #[wasm_bindgen]
-pub fn worker_build_patch(face: u8, level: u8, x: u32, y: u32) -> Vec<u8> {
-    crate::planet_lod::offload::worker_build_patch(face, level, x, y)
+pub fn worker_queue(words: Vec<u32>) {
+    crate::planet_lod::offload::worker_queue(&words);
 }
 
 #[wasm_bindgen]
-pub fn worker_place_chunk(kind: u32, key_high: u32, key_low: u32) -> Vec<u8> {
-    crate::planet_lod::offload::worker_place_chunk(kind, key_high, key_low)
+pub fn worker_run_next() -> bool {
+    crate::planet_lod::offload::worker_run_next()
 }
 
 #[wasm_bindgen]
-pub fn worker_land_heights(keys: Vec<u32>) -> Vec<u8> {
-    crate::planet_lod::offload::worker_land_heights(keys)
+pub fn worker_take_results() -> Vec<u8> {
+    crate::planet_lod::offload::worker_take_results()
+}
+
+#[wasm_bindgen]
+pub fn worker_ready(index: usize) {
+    crate::planet_lod::offload::worker_ready(index);
+}
+
+#[wasm_bindgen]
+pub fn worker_lost(index: usize) {
+    crate::planet_lod::offload::worker_lost(index);
+}
+
+#[wasm_bindgen]
+pub fn take_worker_jobs(index: usize) -> Vec<u32> {
+    crate::planet_lod::offload::take_worker_jobs(index)
+}
+
+#[wasm_bindgen]
+pub fn accept_worker_results(packed: &[u8]) {
+    crate::planet_lod::offload::accept_worker_results(packed);
+}
+
+#[wasm_bindgen]
+pub fn lease_worker(weight: u32) -> Option<usize> {
+    crate::planet_lod::offload::lease_worker(weight)
+}
+
+#[wasm_bindgen]
+pub fn release_worker(index: usize, weight: u32) {
+    crate::planet_lod::offload::release_worker(index, weight);
+}
+
+#[wasm_bindgen]
+pub fn worker_job_counts() -> Vec<u32> {
+    crate::planet_lod::offload::worker_job_counts()
 }
 
 #[wasm_bindgen]
@@ -126,13 +161,8 @@ pub fn worker_set_climate(res: u32, bytes: Vec<u8>) {
 }
 
 #[wasm_bindgen]
-pub fn worker_collider_field(x: f64, y: f64, z: f64, n: u32, spacing: f64, extent: f64) -> Vec<u8> {
-    crate::planet_lod::offload::worker_collider_field(x, y, z, n, spacing, extent)
-}
-
-#[wasm_bindgen]
-pub fn worker_terrain_layers() -> Vec<u8> {
-    crate::planet_lod::offload::worker_terrain_layers()
+pub fn worker_terrain_layers(assets: Vec<u8>) -> Vec<u8> {
+    crate::planet_lod::offload::worker_terrain_layers(assets)
 }
 
 #[wasm_bindgen]

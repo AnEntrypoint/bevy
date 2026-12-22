@@ -363,7 +363,10 @@ struct TerrainLayerUpload {
 }
 
 pub async fn decoded_layers() -> Result<Layers, Refusal> {
-    decode_layers_sliced(&crate::globe::texture_dir().unwrap_or_else(|| Path::new(TEXTURE_DIR).to_path_buf())).await
+    crate::planet_assets::load(crate::planet_assets::TERRAIN_PACK).await;
+    let layers = decode_layers_sliced(&crate::globe::texture_dir().unwrap_or_else(|| Path::new(TEXTURE_DIR).to_path_buf())).await;
+    crate::planet_assets::unload(crate::planet_assets::TERRAIN_PACK);
+    layers
 }
 
 #[cfg(target_arch = "wasm32")]

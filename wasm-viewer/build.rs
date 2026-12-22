@@ -18,12 +18,11 @@ fn main() {
     let mut files = Vec::new();
     collect(&root, &mut files);
     files.sort();
-    let mut table = String::from("pub(crate) static EMBEDDED_PLANET_ASSETS: &[(&str, &[u8])] = &[\n");
+    let mut table = String::from("pub(crate) static PLANET_ASSET_KEYS: &[&str] = &[\n");
     for file in &files {
         let key = file.strip_prefix(&root).unwrap().to_str().unwrap().replace('\\', "/");
-        let absolute = fs::canonicalize(file).unwrap();
-        table.push_str(&format!("    ({:?}, include_bytes!({:?})),\n", key, absolute.display().to_string()));
+        table.push_str(&format!("    {key:?},\n"));
     }
     table.push_str("];\n");
-    fs::write(PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("embedded_planet_assets.rs"), table).unwrap();
+    fs::write(PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("planet_asset_keys.rs"), table).unwrap();
 }

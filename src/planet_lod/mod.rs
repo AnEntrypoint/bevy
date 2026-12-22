@@ -11,4 +11,6 @@ pub mod patch;
 pub mod quadtree;
 pub mod stream;
 pub mod uploaded;
+#[cfg(any(target_arch = "wasm32", test))]
+pub mod worker_jobs;
 pub mod yield_slice;

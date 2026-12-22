@@ -1,4 +1,16 @@
 globalThis.__keepGpuLabels = ['labels', 'inspector'].some((key) => new URLSearchParams(location.search).has(key));
+window.__planetAsset = async (name) => {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const response = await fetch(new URL('./' + name, import.meta.url));
+      if (!response.ok) throw new Error(name + ': HTTP ' + response.status);
+      return new Uint8Array(await response.arrayBuffer());
+    } catch (error) {
+      if (attempt === 2) { console.error('[planet-assets] ' + error); throw error; }
+      await new Promise((resolve) => setTimeout(resolve, 500 * (attempt + 1)));
+    }
+  }
+};
 window.__rafCalls = [];
 window.__frameTiming = [];
 const hookQuery = new URLSearchParams(location.search);
@@ -149,7 +161,7 @@ if (!hasWebGpu) {
       bootMark('bootModuleInitBegin');
       const compiled = await WebAssembly.compileStreaming(fetch(new URL('./bevy-jayzee-wasm_bg.wasm', import.meta.url))).catch(() => null);
       const exports = compiled ? await module.default({ module_or_path: compiled }) : await module.default();
-      if (compiled) startPumpWorkers(compiled);
+      if (compiled) startPumpWorkers(compiled, module);
       window.__wasmMemory = exports && exports.memory;
       window.__wasmTable = exports && exports.__wbindgen_externrefs;
       bootMark('bootModuleInitEnd');
@@ -485,10 +497,18 @@ if (bootQuery.get('gapprobe') === '1') {
 if (bootQuery.get('gputimer') === '1') installPassTimer();
 if (bootQuery.get('inspector') === '1' || bootQuery.has('inspector')) window.__installGpuHooks();
 
-function startPumpWorkers(compiled) {
+function startPumpWorkers(compiled, app) {
   const query = new URLSearchParams(location.search);
   const wanted = query.has('workers') ? Number(query.get('workers')) : Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 2));
-  const pool = { ready: false, workers: [], pending: new Map(), nextId: 1, turn: 0, failures: [], built: 0 };
+  const pool = {
+    ready: false,
+    workers: [],
+    failures: [],
+    get built() { return app.worker_job_counts()[0]; },
+    get pending() { return { size: app.worker_job_counts()[1] + bulky.size }; },
+  };
+  const bulky = new Map();
+  let nextBulkyId = 1;
   let markReady = null;
   let markFailed = null;
   pool.whenReady = new Promise((resolve, reject) => { markReady = resolve; markFailed = reject; });
@@ -497,58 +517,60 @@ function startPumpWorkers(compiled) {
   if (!(wanted > 0) || typeof Worker === 'undefined') { markFailed(new Error('pump workers are off')); return; }
   const seedText = query.get('seed');
   const seed = seedText !== null && /^[0-9]+$/.test(seedText) ? Number(seedText) : undefined;
-  const batchJobs = query.get('batch') !== '0';
-  const flushOutbox = (worker) => {
-    worker.flushQueued = false;
-    const jobs = worker.outbox;
-    worker.outbox = [];
-    if (jobs.length === 1) worker.handle.postMessage(jobs[0]);
-    else if (jobs.length > 1) worker.handle.postMessage({ type: 'batch', jobs });
+  const flush = () => {
+    pool.workers.forEach((handle, index) => {
+      const words = app.take_worker_jobs(index);
+      if (words.length) handle.postMessage({ type: 'jobs', words }, [words.buffer]);
+    });
   };
-  const dispatch = (message, weight = 1) => new Promise((resolve, reject) => {
-    const ready = pool.workers.filter((worker) => worker.ready);
-    if (!ready.length) { reject(new Error('no pump worker is ready')); return; }
-    const worker = ready.reduce((least, candidate) => (candidate.load < least.load ? candidate : least));
-    const id = pool.nextId++;
-    worker.load += weight;
-    pool.pending.set(id, { resolve, reject, worker, weight });
-    worker.outbox.push({ ...message, id });
-    if (!batchJobs) { flushOutbox(worker); return; }
-    if (!worker.flushQueued) {
-      worker.flushQueued = true;
-      queueMicrotask(() => flushOutbox(worker));
-    }
+  pool.flushSoon = () => queueMicrotask(flush);
+  const dispatchBulky = (message, weight) => new Promise((resolve, reject) => {
+    const worker = app.lease_worker(weight);
+    if (worker === undefined) { reject(new Error('no pump worker is ready')); return; }
+    const id = nextBulkyId++;
+    bulky.set(id, { resolve, reject, worker, weight });
+    pool.workers[worker].postMessage({ ...message, id });
   });
-  const settle = (message) => {
-    const job = pool.pending.get(message.id);
+  const settleBulky = (message) => {
+    const job = bulky.get(message.id);
     if (!job) return;
-    pool.pending.delete(message.id);
-    job.worker.load -= job.weight;
-    if (message.type === 'done') { pool.built += 1; job.resolve(message.bytes); } else job.reject(new Error(message.error));
+    bulky.delete(message.id);
+    app.release_worker(job.worker, job.weight);
+    if (message.type === 'done') job.resolve(message.bytes); else job.reject(new Error(message.error));
   };
-  pool.buildPatch = (face, level, x, y) => dispatch({ type: 'patch', face, level, x, y });
-  pool.placeChunk = (kind, keyHigh, keyLow) => dispatch({ type: 'chunk', kind, keyHigh, keyLow });
-  pool.landHeights = (keys) => dispatch({ type: 'land', keys });
-  pool.climateFace = (seed, face, res, maxLevel) => dispatch({ type: 'climateFace', seed, face, res, maxLevel });
-  pool.terrainLayers = () => dispatch({ type: 'layers' }, 1000);
-  pool.colliderField = (x, y, z, n, spacing, extent) => dispatch({ type: 'collider', x, y, z, n, spacing, extent }, 100);
-  pool.setClimate = (res, bytes) => { for (const worker of pool.workers) worker.handle.postMessage({ type: 'climate', res, bytes }); };
+  const lose = (index, error) => {
+    pool.failures.push(error);
+    console.error('[pump-worker] ' + index + ' stopped: ' + error);
+    pool.workers[index].terminate();
+    for (const [id, job] of bulky) {
+      if (job.worker === index) settleBulky({ type: 'error', id, error });
+    }
+    app.worker_lost(index);
+    if (pool.failures.length >= pool.workers.length && !pool.ready) markFailed(new Error(error));
+  };
+  pool.climateFace = (seed, face, res, maxLevel) => dispatchBulky({ type: 'climateFace', seed, face, res, maxLevel }, 1);
+  pool.terrainLayers = async () => dispatchBulky({ type: 'layers', assets: await window.__planetAsset('planet-terrain.bin') }, 1000);
+  pool.setClimate = (res, bytes) => { for (const handle of pool.workers) handle.postMessage({ type: 'climate', res, bytes }); };
   for (let index = 0; index < wanted; index++) {
-    const entry = { ready: false, load: 0, outbox: [], flushQueued: false, handle: new Worker(new URL('./pump-worker.js', import.meta.url), { type: 'module' }) };
-    entry.handle.onmessage = (event) => {
+    const handle = new Worker(new URL('./pump-worker.js', import.meta.url), { type: 'module' });
+    handle.onmessage = (event) => {
       const message = event.data;
-      if (message.type === 'ready') { entry.ready = true; pool.ready = true; markReady(pool); return; }
-      if (message.type === 'failed') {
-        pool.failures.push(message.error);
-        if (pool.failures.length >= pool.workers.length && !pool.ready) markFailed(new Error(message.error));
-        return;
+      if (message.type === 'packed') {
+        app.accept_worker_results(message.bytes);
+        if (message.bytes.buffer.transfer) message.bytes.buffer.transfer(0);
+      } else if (message.type === 'ready') {
+        pool.ready = true;
+        app.worker_ready(index);
+        markReady(pool);
+      } else if (message.type === 'lost') {
+        lose(index, message.error);
+      } else {
+        settleBulky(message);
       }
-      if (message.type === 'results') { for (const result of message.results) settle(result); return; }
-      settle(message);
     };
-    entry.handle.onerror = (event) => { pool.failures.push(String(event.message || event)); };
-    entry.handle.postMessage({ type: 'init', module: compiled, seed });
-    pool.workers.push(entry);
+    handle.onerror = (event) => lose(index, String(event.message || event));
+    handle.postMessage({ type: 'init', module: compiled, seed });
+    pool.workers.push(handle);
   }
 }
 

@@ -214,7 +214,10 @@ pub fn build_tree_assets(dir: &Path, budget: TextureBudget, look: TreeLook) -> R
 }
 
 pub async fn build_tree_assets_sliced(dir: &Path, budget: TextureBudget, look: TreeLook) -> Result<TreeAssets, Refusal> {
-    let species = load_species(dir)?;
+    planet_assets::load(planet_assets::TREE_PACK).await;
+    let species = load_species(dir);
+    planet_assets::unload(planet_assets::TREE_PACK);
+    let species = species?;
     let (materials, bark_files, leaf_files) = materials_and_files(&species);
     let tiers = species.iter().map(|geometry| geometry.tiers.each_ref().map(merge_tier)).collect();
     let spheres = species.iter().map(|geometry| [geometry.sphere_centre[0], geometry.sphere_centre[1], geometry.sphere_centre[2], geometry.sphere_radius]).collect();

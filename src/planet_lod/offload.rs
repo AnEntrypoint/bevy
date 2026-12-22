@@ -1,5 +1,6 @@
 use super::patch::{PatchRow, build_patch_sliced, decode_patch, encode_patch};
 use super::quadtree::{NodeKey, QuadtreeConfig};
+use super::worker_jobs::{CHUNK_JOB, COLLIDER_JOB, JobInbox, JobQueue, LAND_JOB, PATCH_JOB, float_words, push_result, words_float};
 use super::yield_slice::set_immediate;
 use crate::height::Planet;
 use crate::planet_water::leaves::{LATTICE_POINTS, land_heights as lattice_heights};
@@ -44,8 +45,50 @@ fn pool() -> Option<JsValue> {
     ready.then_some(pool)
 }
 
+thread_local! {
+    static JOBS: RefCell<JobQueue> = RefCell::new(JobQueue::default());
+}
+
 pub fn available() -> bool {
-    pool().is_some()
+    JOBS.with_borrow(JobQueue::any_ready)
+}
+
+pub fn worker_ready(index: usize) {
+    JOBS.with_borrow_mut(|jobs| jobs.worker_ready(index));
+}
+
+pub fn worker_lost(index: usize) {
+    let wakers = JOBS.with_borrow_mut(|jobs| jobs.worker_lost(index));
+    wakers.into_iter().for_each(Waker::wake);
+}
+
+pub fn take_worker_jobs(index: usize) -> Vec<u32> {
+    JOBS.with_borrow_mut(|jobs| jobs.take_outbox(index))
+}
+
+pub fn accept_worker_results(packed: &[u8]) {
+    let wakers = JOBS.with_borrow_mut(|jobs| jobs.accept(packed));
+    wakers.into_iter().for_each(Waker::wake);
+}
+
+pub fn lease_worker(weight: u32) -> Option<usize> {
+    JOBS.with_borrow_mut(|jobs| jobs.lease(weight))
+}
+
+pub fn release_worker(index: usize, weight: u32) {
+    JOBS.with_borrow_mut(|jobs| jobs.release(index, weight));
+}
+
+pub fn worker_job_counts() -> Vec<u32> {
+    JOBS.with_borrow(|jobs| vec![jobs.built(), jobs.pending() as u32])
+}
+
+async fn submitted(kind: u32, payload: &[u32], weight: u32) -> Option<Vec<u8>> {
+    let (job, flush) = JOBS.with_borrow_mut(|jobs| jobs.submit(kind, payload, weight))?;
+    if flush {
+        call_pool(&pool()?, "flushSoon", &js_sys::Array::new());
+    }
+    job.await
 }
 
 fn call_pool(pool: &JsValue, method: &'static str, args: &js_sys::Array) -> Option<JsValue> {
@@ -72,10 +115,6 @@ fn taken(value: JsValue) -> Option<Vec<u8>> {
     Some(copied)
 }
 
-async fn run_job(method: &'static str, args: &js_sys::Array) -> Option<Vec<u8>> {
-    taken(start_job(&pool()?, method, args)?.await.ok()?)
-}
-
 async fn ready_pool() -> Option<JsValue> {
     let window = web_sys::window()?;
     let pool = js_sys::Reflect::get(&window, &key("__pumpWorkers")).ok().filter(|pool| pool.is_object())?;
@@ -99,6 +138,7 @@ pub async fn bake_climate(seed: i32, res: usize, max_level: u32) -> Option<HpfFa
     Some(climate)
 }
 
+const COLLIDER_WEIGHT: u32 = 100;
 const COPY_SLICE_BYTES: u32 = 1 << 20;
 
 pub static COLLIDER_OFFLOAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -115,6 +155,16 @@ async fn copy_sliced(bytes: &js_sys::Uint8Array, start: u32, end: u32) -> Vec<u8
         super::yield_slice::yield_slice().await;
     }
     copied
+}
+
+pub async fn fetch_asset(name: &str) -> Option<Vec<u8>> {
+    let window = web_sys::window()?;
+    let fetch: js_sys::Function = js_sys::Reflect::get(&window, &key("__planetAsset")).ok()?.dyn_into().ok()?;
+    let promise: js_sys::Promise = fetch.call1(&window, &JsValue::from_str(name)).ok()?.dyn_into().ok()?;
+    let bytes: js_sys::Uint8Array = wasm_bindgen_futures::JsFuture::from(promise).await.ok()?.dyn_into().ok()?;
+    let copied = copy_sliced(&bytes, 0, bytes.length()).await;
+    release(&bytes);
+    Some(copied)
 }
 
 pub async fn terrain_layers() -> Option<crate::planet_material::layers::LayerArrays> {
@@ -136,16 +186,12 @@ pub async fn collider_field(lattice: &super::collider::Lattice, body: bevy::math
     if !COLLIDER_OFFLOAD.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    let args = js_sys::Array::new();
-    for value in [f64::from(body.x), f64::from(body.y), f64::from(body.z), lattice.n as f64, lattice.spacing, lattice.extent] {
-        args.push(&JsValue::from(value));
-    }
-    super::collider::decode_field(&run_job("colliderField", &args).await?)
+    let words = float_words(&[f64::from(body.x), f64::from(body.y), f64::from(body.z), lattice.n as f64, lattice.spacing, lattice.extent]);
+    super::collider::decode_field(&submitted(COLLIDER_JOB, &words, COLLIDER_WEIGHT).await?)
 }
 
 pub async fn build_patch(key: NodeKey) -> Option<PatchRow> {
-    let args = js_sys::Array::of4(&JsValue::from(key.face), &JsValue::from(key.level), &JsValue::from(key.x), &JsValue::from(key.y));
-    decode_patch(&run_job("buildPatch", &args).await?)
+    decode_patch(&submitted(PATCH_JOB, &[u32::from(key.face), u32::from(key.level), key.x, key.y], 1).await?)
 }
 
 pub async fn land_heights(keys: &[NodeKey]) -> Option<Vec<[f64; LATTICE_POINTS]>> {
@@ -153,14 +199,12 @@ pub async fn land_heights(keys: &[NodeKey]) -> Option<Vec<[f64; LATTICE_POINTS]>
         return Some(Vec::new());
     }
     let words: Vec<u32> = keys.iter().flat_map(|key| [u32::from(key.face), u32::from(key.level), key.x, key.y]).collect();
-    let args = js_sys::Array::of1(&js_sys::Uint32Array::from(words.as_slice()).into());
-    let bytes = run_job("landHeights", &args).await?;
+    let bytes = submitted(LAND_JOB, &words, 1).await?;
     (bytes.len() == keys.len() * LATTICE_POINTS * 8).then(|| bytes.chunks_exact(LATTICE_POINTS * 8).map(|chunk| std::array::from_fn(|point| f64::from_le_bytes(chunk[point * 8..point * 8 + 8].try_into().expect("an eight-byte height")))).collect())
 }
 
 pub async fn place_chunk(kind: VegKind, key: u64) -> Option<PlacedChunk> {
-    let args = js_sys::Array::of3(&JsValue::from(kind.index() as u32), &JsValue::from((key >> 32) as u32), &JsValue::from(key as u32));
-    decode_placed(&run_job("placeChunk", &args).await?)
+    decode_placed(&submitted(CHUNK_JOB, &[kind.index() as u32, (key >> 32) as u32, key as u32], 1).await?)
 }
 
 struct WorkerState {
@@ -211,7 +255,8 @@ pub fn worker_climate_face(seed: i32, face: u32, res: u32, max_level: u32) -> Ve
     face_to_bytes(&run_now(bake_face_sliced(i64::from(seed), face as usize, res as usize, max_level)))
 }
 
-pub fn worker_terrain_layers() -> Vec<u8> {
+pub fn worker_terrain_layers(pack: Vec<u8>) -> Vec<u8> {
+    crate::planet_assets::install(crate::planet_assets::TERRAIN_PACK, pack);
     run_now(async {
         let layers = crate::planet_material::terrain::decoded_layers().await.ok()?;
         Some(crate::planet_material::layers::layer_bytes_sliced(&layers).await)
@@ -219,7 +264,7 @@ pub fn worker_terrain_layers() -> Vec<u8> {
     .unwrap_or_default()
 }
 
-pub fn worker_collider_field(x: f64, y: f64, z: f64, n: u32, spacing: f64, extent: f64) -> Vec<u8> {
+fn worker_collider_field(x: f64, y: f64, z: f64, n: u32, spacing: f64, extent: f64) -> Vec<u8> {
     WORKER.with_borrow(|state| {
         let state = state.as_ref().expect("worker_configure runs before worker_collider_field");
         let body = bevy::math::Vec3::new(x as f32, y as f32, z as f32);
@@ -229,7 +274,7 @@ pub fn worker_collider_field(x: f64, y: f64, z: f64, n: u32, spacing: f64, exten
     })
 }
 
-pub fn worker_build_patch(face: u8, level: u8, x: u32, y: u32) -> Vec<u8> {
+fn worker_build_patch(face: u8, level: u8, x: u32, y: u32) -> Vec<u8> {
     WORKER.with_borrow(|state| {
         let state = state.as_ref().expect("worker_configure runs before worker_build_patch");
         let Some(climate) = state.climate.as_ref() else { return Vec::new() };
@@ -237,7 +282,7 @@ pub fn worker_build_patch(face: u8, level: u8, x: u32, y: u32) -> Vec<u8> {
     })
 }
 
-pub fn worker_place_chunk(kind: u32, key_high: u32, key_low: u32) -> Vec<u8> {
+fn worker_place_chunk(kind: u32, key_high: u32, key_low: u32) -> Vec<u8> {
     WORKER.with_borrow(|state| {
         let state = state.as_ref().expect("worker_configure runs before worker_place_chunk");
         let kind = VegKind::ALL[kind as usize];
@@ -245,7 +290,7 @@ pub fn worker_place_chunk(kind: u32, key_high: u32, key_low: u32) -> Vec<u8> {
     })
 }
 
-pub fn worker_land_heights(words: Vec<u32>) -> Vec<u8> {
+fn worker_land_heights(words: &[u32]) -> Vec<u8> {
     WORKER.with_borrow(|state| {
         let state = state.as_ref().expect("worker_configure runs before worker_land_heights");
         let radius = state.config.radius;
@@ -256,4 +301,33 @@ pub fn worker_land_heights(words: Vec<u32>) -> Vec<u8> {
             .flat_map(f64::to_le_bytes)
             .collect()
     })
+}
+
+thread_local! {
+    static INBOX: RefCell<JobInbox> = RefCell::new(JobInbox::default());
+    static RESULTS: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn worker_queue(words: &[u32]) {
+    INBOX.with_borrow_mut(|inbox| inbox.queue(words));
+}
+
+pub fn worker_run_next() -> bool {
+    let Some((id, kind, words)) = INBOX.with_borrow_mut(JobInbox::next) else { return false };
+    let bytes = match (kind, words.as_slice()) {
+        (PATCH_JOB, [face, level, x, y]) => Some(worker_build_patch(*face as u8, *level as u8, *x, *y)),
+        (CHUNK_JOB, [kind, high, low]) => Some(worker_place_chunk(*kind, *high, *low)),
+        (LAND_JOB, words) => Some(worker_land_heights(words)),
+        (COLLIDER_JOB, words) if words.len() == 12 => {
+            let value = |index: usize| words_float(&words[2 * index..]);
+            Some(worker_collider_field(value(0), value(1), value(2), value(3) as u32, value(4), value(5)))
+        }
+        _ => None,
+    };
+    RESULTS.with_borrow_mut(|packed| push_result(packed, id, bytes.as_deref()));
+    true
+}
+
+pub fn worker_take_results() -> Vec<u8> {
+    RESULTS.with_borrow_mut(std::mem::take)
 }

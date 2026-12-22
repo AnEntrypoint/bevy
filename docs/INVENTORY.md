@@ -21,8 +21,8 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 
 ## Garbage collection and size
 
-12. Cruise majors went from 2 to 4 per minute with the overlap fix, because patches are built three times as fast and every job makes promises and message objects; packing jobs and results into one buffer per message is in progress. Each major collection costs V8 work per compiled wasm function: 119,919 functions, 61.5 MB. Fat LTO gave 106,176 functions but no clear gain per collection.
-13. Transfer size: the wasm is 61.5 MB, 23.7 MB gzipped, and no gate tracks it. Its 25.2 MB data section is attributed: vegetation 15.3 MB (meshes 12.8; bark and leaf images 2.5, which the browser never reads), terrain textures 1.6, climate 1.57, sky tables 0.66, tree layers 0.42, sea bias 0.39, the rest shaders, strings and type names. Every pump worker holds its own copy in memory. Moving the vegetation and textures into fetched files is in progress.
+12. Fixed: cruise majors had gone from 2 to 4 per minute with the overlap fix (patches built three times as fast, each job with its own promises and messages); jobs and results are packed now and the count is back. Still open: each major collection costs V8 work per compiled wasm function: 119,919 functions, 61.5 MB. Fat LTO gave 106,176 functions but no clear gain per collection.
+13. Transfer size: the wasm is 44.8 MB (was 61.5) since the tree meshes and terrain textures became two fetched files (14.4 MB), and the renderer process uses about 120 MB less. Left: no gate tracks the size, and climate, sky tables, tree layers and sea bias (3 MB) are still in the data section of every worker.
 
 ## Tests and tools
 
