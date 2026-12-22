@@ -1,0 +1,9 @@
+{
+  "gzippedBytes": {
+    "bevy-jayzee-wasm_bg.wasm": 14100000,
+    "planet-trees.bin": 6600000,
+    "planet-terrain.bin": 1700000,
+    "bevy-jayzee-wasm.js": 60000,
+    "wasm-boot.js": 20000
+  }
+}

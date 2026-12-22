@@ -478,6 +478,7 @@ pub struct VegGpu {
 pub struct OrderState {
     pub source: Option<Arc<Vec<OrderChunk>>>,
     pub eye: Vec3,
+    pub resort_m: f32,
     pub encoded: bool,
     pub bytes: Vec<u8>,
 }

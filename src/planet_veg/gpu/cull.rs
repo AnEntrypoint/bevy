@@ -50,6 +50,7 @@ const STAGING_MAPPING: u8 = 2;
 const TREE_ENTRIES: [&str; 4] = ["reset_tree_draws", "cull_trees_ordered", "cull_trees", "finish_tree_draws"];
 const ROCK_ENTRIES: [&str; 4] = ["reset_rock_draws", "cull_rocks_ordered", "cull_rocks", "finish_rock_draws"];
 pub const ORDER_RESORT_M: f32 = 8.0;
+const ORDER_RESORT_SHARE: f32 = 0.05;
 const GRASS_ENTRIES: [&str; 4] = ["reset_grass_draws", "select_grass_chunks", "cull_grass", "finish_grass_draws"];
 const GRASS_INDIRECT_ENTRY: &str = "cull_grass";
 const GRASS_INDIRECT_GROUP: usize = 3;
@@ -496,11 +497,12 @@ pub fn prepare_cull(
             (None, None) => true,
             _ => false,
         };
-        if state.encoded && same_source && state.eye.distance(view.eye) < ORDER_RESORT_M {
+        if state.encoded && same_source && state.eye.distance(view.eye) < state.resort_m {
             continue;
         }
         let permutation = (kind == VegKind::Grass).then(|| config.chunk_slots[index] as usize);
         let (bytes, total) = source.as_deref().map_or_else(|| (vec![0; 8], 0), |chunks| encode_order(chunks, view.eye, permutation));
+        state.resort_m = source.as_deref().map_or(ORDER_RESORT_M, |chunks| resort_distance(chunks, view.eye));
         (state.source, state.eye, state.encoded) = (source, view.eye, true);
         if bytes != state.bytes {
             queue.write_buffer(&gpu_state.order[index], 0, &bytes);
@@ -563,17 +565,23 @@ pub fn poll_stats(staging: Option<Res<StatsStaging>>, witness: Res<VegWitness>) 
     });
 }
 
+pub fn resort_distance(chunks: &[OrderChunk], eye: Vec3) -> f32 {
+    let nearest = chunks.iter().map(|chunk| chunk.centre.distance_squared(eye)).fold(f32::INFINITY, f32::min).sqrt();
+    if nearest.is_finite() { ORDER_RESORT_M.max(nearest * ORDER_RESORT_SHARE) } else { ORDER_RESORT_M }
+}
+
 pub fn encode_order(chunks: &[OrderChunk], eye: Vec3, permutation: Option<usize>) -> (Vec<u8>, u32) {
-    let mut sorted: Vec<(f32, u16, u32, u32)> = chunks.iter().map(|chunk| (chunk.centre.distance_squared(eye), chunk.slot, chunk.first, chunk.count)).collect();
-    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut keys: Vec<u64> = chunks.iter().enumerate().map(|(index, chunk)| (u64::from(chunk.centre.distance_squared(eye).to_bits()) << 32) | (u64::from(chunk.slot) << 16) | index as u64).collect();
+    keys.sort_unstable();
+    let sorted: Vec<&OrderChunk> = keys.iter().map(|key| &chunks[(key & 0xffff) as usize]).collect();
     let mut bytes = Vec::with_capacity((sorted.len().max(permutation.unwrap_or(0)) + 1) * 8);
     match permutation {
         Some(slots) => {
             let mut listed = vec![false; slots];
             let mut order: Vec<u32> = Vec::with_capacity(slots);
-            for entry in sorted.iter().filter(|entry| usize::from(entry.1) < slots) {
-                listed[usize::from(entry.1)] = true;
-                order.push(u32::from(entry.1));
+            for chunk in sorted.iter().filter(|chunk| usize::from(chunk.slot) < slots) {
+                listed[usize::from(chunk.slot)] = true;
+                order.push(u32::from(chunk.slot));
             }
             order.extend((0..slots as u32).filter(|slot| !listed[*slot as usize]));
             Packer(&mut bytes).u32s(&[order.len() as u32, 0]);
@@ -583,12 +591,12 @@ pub fn encode_order(chunks: &[OrderChunk], eye: Vec3, permutation: Option<usize>
             (bytes, 0)
         }
         None => {
-            let total: u32 = sorted.iter().map(|entry| entry.3).sum();
+            let total: u32 = sorted.iter().map(|chunk| chunk.count).sum();
             Packer(&mut bytes).u32s(&[sorted.len() as u32, total]);
             let mut end = 0u32;
-            sorted.iter().for_each(|entry| {
-                end += entry.3;
-                Packer(&mut bytes).u32s(&[entry.2, end]);
+            sorted.iter().for_each(|chunk| {
+                end += chunk.count;
+                Packer(&mut bytes).u32s(&[chunk.first, end]);
             });
             (bytes, total)
         }

@@ -574,6 +574,11 @@ fn veg_reach_covers_every_slot_the_cull_fills_and_skips_the_rest() {
     let mut scene = reach_scene(&config);
     let chunks = VegKind::ALL.map(|kind| scene.store.table(kind).records(&scene.origin));
     let extents = scene.store.frame(&scene.origin).extents.expect("the store publishes its reach");
+    let ungated = extents.clone().map(|table| {
+        let mut table = (*table).clone();
+        table.rows.iter_mut().for_each(|row| (row.radius, row.classes) = (f32::INFINITY, super::store::UNLISTED_CLASSES));
+        std::sync::Arc::new(table)
+    });
     let projection = PerspectiveProjection { fov: 1.0, aspect_ratio: 16.0 / 9.0, near: 0.3, ..Default::default() }.get_clip_from_view();
     let (mut tree_states, mut rock_states) = (vec![0; scene.trees.len()], vec![0; scene.rocks.len()]);
     let mut filled = [0u32; 3];
@@ -586,6 +591,7 @@ fn veg_reach_covers_every_slot_the_cull_fills_and_skips_the_rest() {
         let rocks = cull_rocks(&scene.rocks, &chunks[1], &scene.bounds.rock_kind, &config, &settings.rock, &view, &rock_states);
         let grass = cull_grass(&scene.blades, &chunks[2], &settings.grass, &view);
         let reach = reach_slots(&config, &settings, &view, &scene.bounds, &extents, &[]);
+        assert!(reach == reach_slots(&config, &settings, &view, &scene.bounds, &ungated, &[]), "step {step}: skipping settled chunks changed the reach");
         for (kind, outcome) in [(VegKind::Tree, &trees), (VegKind::Rock, &rocks), (VegKind::Grass, &grass)] {
             for (slot, list) in outcome.lists.iter().enumerate() {
                 if kind == VegKind::Tree && shadow(slot) {
@@ -630,7 +636,7 @@ fn veg_extents_follow_the_origin_and_leave_with_their_chunk() {
     near(extent.max_scale, 1.5);
     let moved = FloatingOrigin { position: DVec3::new(1000.0, 0.0, 0.0) };
     near(store.extents(&moved)[0][0].centre.x, 1.0);
-    assert!(store.publish(&moved).is_some_and(|frame| frame.extents.is_some_and(|extents| extents[0].iter().flatten().count() == 1)));
+    assert!(store.publish(&moved).is_some_and(|frame| frame.extents.is_some_and(|extents| extents[0].chunks.iter().flatten().count() == 1)));
     assert!(store.remove_chunk(chunk));
     assert!(store.extents(&moved)[0].is_empty());
 }

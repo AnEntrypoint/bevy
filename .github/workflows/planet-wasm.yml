@@ -47,3 +47,5 @@ jobs:
           name: planet-wasm-names
           path: wasm-names
           retention-days: 14
+      - name: Check the transfer size
+        run: node scripts/check-wasm-size.cjs web/wasm

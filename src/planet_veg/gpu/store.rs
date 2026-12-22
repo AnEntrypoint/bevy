@@ -346,7 +346,47 @@ impl ChunkReach {
     }
 }
 
-pub type KindReach = Arc<Vec<Option<Arc<ChunkReach>>>>;
+pub const UNLISTED_CLASSES: u64 = u64::MAX;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ReachRow {
+    pub centre: Vec3,
+    pub radius: f32,
+    pub max_scale: f32,
+    pub classes: u64,
+}
+
+impl ReachRow {
+    const EMPTY: Self = Self { centre: Vec3::ZERO, radius: f32::NEG_INFINITY, max_scale: 0.0, classes: 0 };
+
+    fn of(chunk: Option<&ChunkReach>) -> Self {
+        chunk.map_or(Self::EMPTY, |chunk| Self {
+            centre: chunk.bound.centre,
+            radius: chunk.bound.radius,
+            max_scale: chunk.bound.max_scale,
+            classes: chunk.classes.iter().fold(0, |listed, extent| listed | 1u64.checked_shl(extent.class).unwrap_or(UNLISTED_CLASSES)),
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ReachTable {
+    pub rows: Vec<ReachRow>,
+    pub chunks: Vec<Option<Arc<ChunkReach>>>,
+}
+
+impl ReachTable {
+    fn new(slots: usize) -> Self {
+        Self { rows: vec![ReachRow::EMPTY; slots], chunks: vec![None; slots] }
+    }
+
+    fn set(&mut self, slot: usize, chunk: Option<Arc<ChunkReach>>) {
+        self.rows[slot] = ReachRow::of(chunk.as_deref());
+        self.chunks[slot] = chunk;
+    }
+}
+
+pub type KindReach = Arc<ReachTable>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrderChunk {
@@ -383,7 +423,7 @@ impl KindStore {
             classes: vec![Vec::new(); slots],
             local: vec![Vec::new(); slots],
             bounds: vec![None; slots],
-            reach: Arc::new(vec![None; slots]),
+            reach: Arc::new(ReachTable::new(slots)),
             reach_dirty: Vec::new(),
             occupied: vec![0; config.class_count(kind)],
             occupancy_dirty: true,
@@ -399,7 +439,7 @@ impl KindStore {
                 if count == 0 || !self.table.is_published(slot) {
                     return None;
                 }
-                let centre = self.reach[slot].as_ref().map(|reach| reach.bound.centre).or_else(|| self.table.placement(slot, origin).map(|(chunk_origin, _)| chunk_origin))?;
+                let centre = self.reach.chunks[slot].as_ref().map(|reach| reach.bound.centre).or_else(|| self.table.placement(slot, origin).map(|(chunk_origin, _)| chunk_origin))?;
                 Some(OrderChunk { centre, first, count, slot: slot as u16 })
             })
             .collect()
@@ -427,7 +467,7 @@ impl KindStore {
         }
         let placed: Vec<(usize, Option<Arc<ChunkReach>>)> = slots.iter().map(|slot| (usize::from(*slot), self.place(usize::from(*slot), origin))).collect();
         let reach = Arc::make_mut(&mut self.reach);
-        placed.into_iter().for_each(|(slot, extent)| reach[slot] = extent);
+        placed.into_iter().for_each(|(slot, extent)| reach.set(slot, extent));
         true
     }
 

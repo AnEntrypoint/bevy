@@ -1,7 +1,8 @@
 use super::buffers::{TREE_SLOTS_PER_GEO, VegBounds, VegGpuConfig, VegKind};
 use super::cull::{CullView, GrassCullSettings, RockCullSettings, TreeCullSettings, VegCullSettings};
-use super::store::{ChunkReach, KindReach, VegExtent};
+use super::store::{ChunkReach, KindReach, ReachRow, UNLISTED_CLASSES, VegExtent};
 use bevy::prelude::*;
+use std::sync::Arc;
 
 pub const REACH_MARGIN_M: f32 = 1.0;
 const REACH_MARGIN_PER_M: f32 = 1.0e-4;
@@ -25,9 +26,13 @@ struct Interval {
 
 impl Interval {
     fn of(extent: &VegExtent, eye: Vec3) -> Self {
-        let distance = extent.centre.distance(eye);
-        let margin = REACH_MARGIN_M + REACH_MARGIN_PER_M * (distance + extent.radius);
-        Self { near: (distance - extent.radius - margin).max(0.0), far: distance + extent.radius + margin }
+        Self::around(extent.centre.distance(eye), extent.radius)
+    }
+
+    #[inline]
+    fn around(distance: f32, radius: f32) -> Self {
+        let margin = REACH_MARGIN_M + REACH_MARGIN_PER_M * (distance + radius);
+        Self { near: (distance - radius - margin).max(0.0), far: distance + radius + margin }
     }
 
     fn meets(self, from: f32, to: f32) -> bool {
@@ -55,21 +60,33 @@ fn frustum_may_hold(view: &CullView, bounds: Option<&[f32; 4]>, extent: &VegExte
 
 struct ChunkGate {
     largest_bound: f32,
-    classes: usize,
+    bounded_classes: u64,
 }
 
 impl ChunkGate {
     fn new(bounds: &[[f32; 4]]) -> Self {
-        Self { largest_bound: bounds.iter().map(bound_reach).fold(0.0, f32::max), classes: bounds.len() }
+        Self { largest_bound: bounds.iter().map(bound_reach).fold(0.0, f32::max), bounded_classes: 1u64.checked_shl(bounds.len() as u32).map_or(u64::MAX, |past| past - 1) }
     }
 
-    fn may_hold(&self, view: &CullView, chunk: &ChunkReach) -> bool {
-        chunk.classes.iter().any(|extent| extent.class as usize >= self.classes) || sphere_reach_visible(view, &chunk.bound, chunk.bound.radius + self.largest_bound * chunk.bound.max_scale)
+    fn may_hold(&self, view: &CullView, row: &ReachRow, distance: f32) -> bool {
+        if row.classes == UNLISTED_CLASSES || row.classes & !self.bounded_classes != 0 {
+            return true;
+        }
+        let radius = row.radius + self.largest_bound * row.max_scale;
+        sphere_may_be_visible(view, row.centre, radius + REACH_MARGIN_M + REACH_MARGIN_PER_M * (distance + radius))
     }
 }
 
-fn resident(reach: &KindReach) -> impl Iterator<Item = &ChunkReach> {
-    reach.iter().flatten().map(|chunk| chunk.as_ref())
+fn all_listed(classes: u64, set: u64) -> bool {
+    classes != UNLISTED_CLASSES && classes & !set == 0
+}
+
+fn class_bit(class: u32) -> u64 {
+    1u64.checked_shl(class).unwrap_or(0)
+}
+
+fn rows_with_chunks(reach: &KindReach) -> impl Iterator<Item = (&ReachRow, &Option<Arc<ChunkReach>>)> {
+    reach.rows.iter().zip(&reach.chunks)
 }
 
 pub fn tree_tier_bands(settings: &TreeCullSettings) -> [(f32, f32); 3] {
@@ -85,23 +102,22 @@ fn reach_trees(config: &VegGpuConfig, settings: &TreeCullSettings, lod: &[[f32; 
     let geo_bands: Vec<[(f32, f32); 3]> = geo_settings.iter().map(tree_tier_bands).collect();
     let settings_of = |class: u32| geo_settings.get(class as usize).copied().unwrap_or(*settings);
     let bands_of = |class: u32| geo_bands.get(class as usize).copied().unwrap_or_else(|| tree_tier_bands(settings));
+    let widest = geo_bands.iter().fold(tree_tier_bands(settings), |widest, bands| std::array::from_fn(|tier| (widest[tier].0.min(bands[tier].0), widest[tier].1.max(bands[tier].1))));
+    let nearest_impostor = geo_settings.iter().map(|geo| geo.impostor_start_m).fold(settings.impostor_start_m, f32::min);
     let gate = ChunkGate::new(bounds);
     let impostor = config.impostor_slot() as usize;
-    for chunk in resident(chunks) {
-        let reach = Interval::of(&chunk.bound, view.eye);
+    let mut set = [0u64; 3];
+    for (row, chunk) in rows_with_chunks(chunks) {
+        let distance = row.centre.distance(view.eye);
+        let reach = Interval::around(distance, row.radius);
         if reach.near > settings.ring_drop_m {
             continue;
         }
-        let impostor_open = !slots[impostor] && chunk.classes.iter().any(|extent| reach.far >= settings_of(extent.class).impostor_start_m);
-        let settled = !impostor_open
-            && chunk.classes.iter().all(|extent| {
-                let base = (extent.class * TREE_SLOTS_PER_GEO) as usize;
-                bands_of(extent.class).iter().enumerate().filter(|(_, (from, to))| reach.meets(*from, *to)).all(|(tier, _)| slots.get(base + tier).copied().unwrap_or(false))
-            });
-        if settled || !gate.may_hold(view, chunk) {
+        let settled = (slots[impostor] || reach.far < nearest_impostor) && widest.iter().zip(&set).all(|((from, to), set)| !reach.meets(*from, *to) || all_listed(row.classes, *set));
+        if settled || !gate.may_hold(view, row, distance) {
             continue;
         }
-        for extent in &chunk.classes {
+        for extent in chunk.iter().flat_map(|chunk| &chunk.classes) {
             let interval = Interval::of(extent, view.eye);
             if interval.near > settings.ring_drop_m || !frustum_may_hold(view, bounds.get(extent.class as usize), extent) {
                 continue;
@@ -109,6 +125,7 @@ fn reach_trees(config: &VegGpuConfig, settings: &TreeCullSettings, lod: &[[f32; 
             for (tier, (from, to)) in bands_of(extent.class).iter().enumerate() {
                 if interval.meets(*from, *to) {
                     slots[(extent.class * TREE_SLOTS_PER_GEO) as usize + tier] = true;
+                    set[tier] |= class_bit(extent.class);
                 }
             }
             if interval.far >= settings_of(extent.class).impostor_start_m {
@@ -122,17 +139,20 @@ fn reach_trees(config: &VegGpuConfig, settings: &TreeCullSettings, lod: &[[f32; 
 fn reach_rocks(config: &VegGpuConfig, settings: &RockCullSettings, view: &CullView, bounds: &[[f32; 4]], chunks: &KindReach) -> Vec<bool> {
     let mut slots = vec![false; config.slot_count(VegKind::Rock) as usize];
     let gate = ChunkGate::new(bounds);
-    for chunk in resident(chunks) {
-        if chunk.classes.iter().all(|extent| slots.get(extent.class as usize).copied().unwrap_or(false)) {
+    let mut set = 0u64;
+    for (row, chunk) in rows_with_chunks(chunks) {
+        if all_listed(row.classes, set) {
             continue;
         }
-        if Interval::of(&chunk.bound, view.eye).near > settings.ring_drop_m || !gate.may_hold(view, chunk) {
+        let distance = row.centre.distance(view.eye);
+        if Interval::around(distance, row.radius).near > settings.ring_drop_m || !gate.may_hold(view, row, distance) {
             continue;
         }
-        for extent in &chunk.classes {
+        for extent in chunk.iter().flat_map(|chunk| &chunk.classes) {
             if Interval::of(extent, view.eye).near <= settings.ring_drop_m && frustum_may_hold(view, bounds.get(extent.class as usize), extent) {
                 if let Some(slot) = slots.get_mut(extent.class as usize) {
                     *slot = true;
+                    set |= class_bit(extent.class);
                 }
             }
         }
@@ -142,14 +162,14 @@ fn reach_rocks(config: &VegGpuConfig, settings: &RockCullSettings, view: &CullVi
 
 fn reach_grass(config: &VegGpuConfig, settings: &GrassCullSettings, view: &CullView, chunks: &KindReach) -> Vec<bool> {
     let mut slots = vec![false; config.slot_count(VegKind::Grass) as usize];
-    for chunk in resident(chunks) {
+    for (row, chunk) in rows_with_chunks(chunks) {
         if slots.iter().all(|slot| *slot) {
             break;
         }
-        if Interval::of(&chunk.bound, view.eye).near >= settings.edge_cap_m {
+        if Interval::around(row.centre.distance(view.eye), row.radius).near >= settings.edge_cap_m {
             continue;
         }
-        for extent in &chunk.classes {
+        for extent in chunk.iter().flat_map(|chunk| &chunk.classes) {
             let interval = Interval::of(extent, view.eye);
             if interval.near >= settings.edge_cap_m {
                 continue;
