@@ -12,7 +12,8 @@ while (!ready && Date.now() - opened < 150000) {
   if (!ready) await new Promise((r) => setTimeout(r, 250));
 }
 await new Promise((r) => setTimeout(r, settle));
-const result = await page.evaluate(({ hold }) => new Promise((resolve) => {
+const eventCells = Number(url.searchParams.get('_event') || 1000);
+const result = await page.evaluate(({ hold, eventCells }) => new Promise((resolve) => {
   const [columns, rows] = [160, 72];
   const cells = columns * rows;
   const source = document.getElementById('bevy-canvas');
@@ -21,7 +22,9 @@ const result = await page.evaluate(({ hold }) => new Promise((resolve) => {
   const steps = [];
   const bitmaps = [];
   const events = [];
-  const EVENT_CELLS = 1000;
+  let repeated = 0;
+  let repeatedBefore = false;
+  let afterRepeat = 0;
   const popped = [];
   let previous = null;
   let frames = 0;
@@ -43,21 +46,38 @@ const result = await page.evaluate(({ hold }) => new Promise((resolve) => {
     for (let i = 0; i < cells; i++) luma[i] = 0.2126 * pixels[i * 4] + 0.7152 * pixels[i * 4 + 1] + 0.0722 * pixels[i * 4 + 2];
     if (previous) {
       const step = new Float32Array(cells);
-      for (let i = 0; i < cells; i++) step[i] = Math.abs(luma[i] - previous[i]);
+      let changed = false;
+      for (let i = 0; i < cells; i++) { step[i] = Math.abs(luma[i] - previous[i]); changed ||= step[i] > 0; }
+      if (!changed) {
+        repeated++;
+        repeatedBefore = true;
+        bitmaps.pop();
+        frames++;
+        if (last) intervals.push(now - last);
+        last = now;
+        if (performance.now() - started < hold) { requestAnimationFrame(frame); return; }
+        finish(luma);
+        return;
+      }
       steps.push(step);
       if (steps.length > 3) steps.shift();
       if (steps.length === 3) {
         let count = 0;
         for (let i = 0; i < cells; i++) if (steps[1][i] > 6 && steps[1][i] > 4 * Math.max(steps[0][i], steps[2][i])) count++;
         popped.push(count);
-        if (count > EVENT_CELLS && events.length < 6) events.push({ atMs: Math.round(performance.now() - started), count, frames: bitmaps.slice(-3), state: planet() });
+        if (count > 100 && repeatedBefore) afterRepeat++;
+        if (count > eventCells && events.length < 6) events.push({ atMs: Math.round(performance.now() - started), count, frames: bitmaps.slice(-3), state: planet() });
       }
     }
+    repeatedBefore = false;
     if (last) intervals.push(now - last);
     last = now;
     previous = luma;
     frames++;
     if (performance.now() - started < hold) { requestAnimationFrame(frame); return; }
+    finish(luma);
+  };
+  const finish = (luma) => {
     const sorted = [...popped].sort((a, b) => b - a);
     const blank = luma.every((value) => value === 0);
     const sheet = document.createElement('canvas');
@@ -66,10 +86,10 @@ const result = await page.evaluate(({ hold }) => new Promise((resolve) => {
     sheet.style.cssText = 'position:fixed;left:0;top:0;z-index:99999;background:#000';
     events.forEach((event, row) => event.frames.forEach((frame, column) => sheet.getContext('2d').drawImage(frame, column * SHEET_WIDTH, row * SHEET_HEIGHT)));
     document.body.append(sheet);
-    resolve({ events: events.map(({ atMs, count, state }) => ({ atMs, count, state })), frames, blank, built: patches() - builtBefore, poppedCells: popped.reduce((a, b) => a + b, 0), framesOver20: popped.filter((n) => n > 20).length, framesOver100: popped.filter((n) => n > 100).length, worst: sorted.slice(0, 12), p50Ms: [...intervals].sort((a, b) => a - b)[intervals.length >> 1] });
+    resolve({ events: events.map(({ atMs, count, state }) => ({ atMs, count, state })), frames, repeated, afterRepeat, blank, built: patches() - builtBefore, poppedCells: popped.reduce((a, b) => a + b, 0), framesOver20: popped.filter((n) => n > 20).length, framesOver100: popped.filter((n) => n > 100).length, worst: sorted.slice(0, 12), p50Ms: [...intervals].sort((a, b) => a - b)[intervals.length >> 1] });
   };
   requestAnimationFrame(frame);
-}), { hold });
+}), { hold, eventCells });
 const panic = await page.evaluate(() => window.__bevyPanic || null);
 if (probeEnv.SHOT_DIR && result.events.length) {
   await page.setViewportSize({ width: 960, height: 860 });

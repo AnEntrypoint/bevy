@@ -542,14 +542,15 @@ fn settle_bodies(
         let offset = position.0 - globe.center;
         let unit = offset.normalize_or_zero();
         let (latitude, longitude) = globe.unit_to_lat_lon(unit);
-        let floor = globe.surface_position(latitude, longitude, globe.body_altitude);
+        let elevation = globe.elevation(latitude, longitude);
+        let floor = globe.center + globe.lat_lon_to_unit(latitude, longitude) * (globe.radius + elevation + globe.body_altitude);
         if offset.length() < (floor - globe.center).length() {
             position.0 = floor;
             let radial = velocity.0.dot(unit);
             if radial < 0.0 { velocity.0 -= unit * radial; }
         }
         let q = globe.orientation(latitude, longitude, 0.0);
-        let altitude = (position.0 - globe.center).length() - globe.radius - globe.elevation(latitude, longitude);
+        let altitude = (position.0 - globe.center).length() - globe.radius - elevation;
         body.latitude = latitude;
         body.longitude = longitude;
         body.altitude = altitude;

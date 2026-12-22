@@ -102,6 +102,8 @@ pub struct PlanetLodStats {
     pub near_deficit: u32,
     pub near_expected: u8,
     pub near_drawn: u8,
+    pub near_stalled: usize,
+    pub near_ahead: usize,
     pub far_faces_reused: u64,
     pub far_faces_recorded: u64,
     pub far_faces_walked: u64,
@@ -311,6 +313,54 @@ pub struct NearGround {
     pub expected: u8,
     pub drawn: u8,
     pub points: [Option<u32>; 2],
+    pub short: Vec<ShortGround>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ShortGround {
+    leaf: NodeKey,
+    drawn: Option<NodeKey>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct NearWait {
+    stalled: usize,
+    ahead: usize,
+}
+
+fn regions_short_of(ground: &ShortGround, ready: &[(u64, NodeKey)]) -> Vec<NodeKey> {
+    let unbuilt = |region: &NodeKey| !region_covered(ready, *region);
+    let Some(stand_in) = ground.drawn else {
+        return vec![ground.leaf];
+    };
+    let chain = std::iter::successors(Some(ground.leaf), |key| parent(*key)).take_while(|key| key.level > stand_in.level);
+    let beside = chain.filter_map(|key| parent(key).map(|up| (key, up))).flat_map(|(key, up)| {
+        [(0u32, 0u32), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| NodeKey { face: up.face, level: key.level, x: 2 * up.x + dx, y: 2 * up.y + dy }).into_iter().filter(move |sibling| *sibling != key)
+    });
+    std::iter::once(ground.leaf).chain(beside).filter(unbuilt).collect()
+}
+
+fn near_wait(short: &[ShortGround], drawn: &KeySet, ready: &[(u64, NodeKey)], pending: &[NodeKey], queue: &[MissingLeaf]) -> NearWait {
+    let mut wait = NearWait::default();
+    for ground in short {
+        let regions = regions_short_of(ground, ready);
+        let inside = |region: &NodeKey, key: &NodeKey| key.level >= region.level && overlaps(*region, *key);
+        let ahead: Option<usize> = regions
+            .iter()
+            .map(|region| {
+                if pending.iter().any(|key| inside(region, key)) {
+                    return Some(0);
+                }
+                let next = queue.iter().filter(|leaf| inside(region, &leaf.2)).map(nearest_order).max()?;
+                Some(queue.iter().filter(|leaf| nearest_order(leaf) > next).count())
+            })
+            .try_fold(0, |most, ahead| ahead.map(|ahead: usize| most.max(ahead)));
+        match ahead {
+            Some(ahead) if !regions.is_empty() && !drawn.contains(&ground.leaf) => wait.ahead = wait.ahead.max(ahead),
+            _ => wait.stalled += 1,
+        }
+    }
+    wait
 }
 
 pub struct NearView {
@@ -332,16 +382,20 @@ fn ground_hit(origin: DVec3, direction: DVec3, radius: f64) -> Option<DVec3> {
 }
 
 fn near_ground(view: &NearView, radius: f64, selected: &KeySet, drawn: &KeySet) -> NearGround {
-    let mut near = NearGround { deficit: 0, expected: 0, drawn: 0, points: [None; 2] };
+    let mut near = NearGround { deficit: 0, expected: 0, drawn: 0, points: [None; 2], short: Vec::new() };
     for (index, share) in NEAR_VIEW_SHARES.iter().enumerate() {
         let angle = view.half_fov * share;
         let direction = (view.forward * angle.cos() - view.up * angle.sin()).normalize_or_zero();
         let Some(hit) = ground_hit(view.position, direction, view.ground_radius) else { continue };
         let point = point_key(hit.normalize_or_zero() * radius, radius);
         let Some(expected) = ancestor_in(selected, point, false) else { continue };
-        let drawn_level = ancestor_in(drawn, point, true).map(|key| key.level);
+        let stand_in = ancestor_in(drawn, point, true);
+        let drawn_level = stand_in.map(|key| key.level);
         let deficit = drawn_level.map_or(u32::from(expected.level) + 1, |level| u32::from(expected.level.saturating_sub(level)));
         near.deficit = near.deficit.max(deficit);
+        if deficit > 0 {
+            near.short.push(ShortGround { leaf: expected, drawn: stand_in });
+        }
         near.points[index] = Some(deficit);
         if index == 0 {
             near.expected = expected.level;
@@ -489,6 +543,13 @@ struct Retirement {
 impl Streamer {
     fn leaf_index(&self, key: &NodeKey) -> Option<usize> {
         self.leaf_orders.binary_search(&traversal_key(key)).ok()
+    }
+
+    fn near_wait(&self, short: &[ShortGround], drawn: &KeySet) -> NearWait {
+        let (ready, uploading): (Vec<&LiveItem>, Vec<&LiveItem>) = self.live.ordered.iter().partition(|item| item.ready);
+        let ready: Vec<(u64, NodeKey)> = ready.iter().map(|item| (item.order, item.key)).collect();
+        let pending: Vec<NodeKey> = self.pending.iter().map(|(key, _)| *key).chain(uploading.iter().map(|item| item.key)).collect();
+        near_wait(short, drawn, &ready, &pending, &self.nearest_last.leaves)
     }
 
     fn advance_stage(&mut self, to: usize) {
@@ -1370,6 +1431,13 @@ fn count_holes(source: Res<Source>, origin: Res<FloatingOrigin>, camera: Query<(
     stats.near_deficit = near.deficit;
     stats.near_expected = near.expected;
     stats.near_drawn = near.drawn;
+    let wait = if near.short.is_empty() {
+        NearWait::default()
+    } else {
+        streamer.near_wait(&near.short, &drawn_set)
+    };
+    stats.near_stalled = wait.stalled;
+    stats.near_ahead = wait.ahead;
 }
 
 pub struct PlanetLodPlugin {
@@ -2137,6 +2205,64 @@ mod tests {
     fn streaming_clock() -> std::sync::MutexGuard<'static, ()> {
         static CLOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         CLOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn stalled_and_waiting(cut: bool, pause: Duration) -> (usize, usize, usize) {
+        let _alone = streaming_clock();
+        let radius = 63_600.0;
+        let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
+        app.insert_resource(DrawCut(cut));
+        app.update();
+        let mut altitude = GROUND_ALTITUDE_M;
+        let (mut stalled, mut waiting, mut counted) = (0, 0, 0);
+        for frame in 0..VIEWER_CRUISE_FRAMES {
+            altitude += (CRUISE_ALTITUDE_M - altitude) * CRUISE_EASE;
+            move_camera_on_surface(&mut app, radius, altitude, VIEWER_CRUISE_STEP_M);
+            aim_along_track(&mut app, CRUISE_PITCH_RAD);
+            std::thread::sleep(pause);
+            app.update();
+            if frame >= CRUISE_WARMUP_FRAMES && frame as u32 % HOLE_CHECK_FRAMES == 0 {
+                let stats = app.world().resource::<PlanetLodStats>();
+                counted += 1;
+                stalled += usize::from(stats.near_stalled > 0);
+                waiting += usize::from(stats.near_deficit > 0 && stats.near_stalled == 0);
+            }
+        }
+        (stalled, waiting, counted)
+    }
+
+    #[test]
+    fn near_ground_that_builds_cannot_keep_up_with_waits_and_ground_drawn_under_an_ancestor_is_stalled() {
+        let (stalled, waiting, counted) = stalled_and_waiting(true, Duration::ZERO);
+        assert!(waiting > 0, "with no time between frames the builds should fall behind in some of {counted} samples");
+        assert!(stalled <= counted / 10, "{stalled} of {counted} samples were stalled although the streamer had asked for what they lacked ({waiting} waited)");
+        let (stalled, _, counted) = stalled_and_waiting(false, CRUISE_FRAME_PAUSE);
+        assert!(stalled * 2 > counted, "drawing every live patch stalled only {stalled} of {counted} samples");
+    }
+
+    #[test]
+    fn near_ground_is_stalled_only_when_nothing_on_the_way_would_finish_it() {
+        let node = |level: u8, x: u32, y: u32| NodeKey { face: 0, level, x, y };
+        let stand_in = node(2, 1, 1);
+        let leaf = node(4, 5, 6);
+        let short = [ShortGround { leaf, drawn: Some(stand_in) }];
+        let drawn: KeySet = [stand_in].into_iter().collect();
+        let ready = |keys: &[NodeKey]| {
+            let mut sorted: Vec<(u64, NodeKey)> = keys.iter().map(|key| (traversal_key(key), *key)).collect();
+            sorted.sort_unstable();
+            sorted
+        };
+        let beside: Vec<NodeKey> = [(4, 4, 6), (4, 4, 7), (4, 5, 7), (3, 3, 2), (3, 2, 2), (3, 3, 3)].map(|(level, x, y)| node(level, x, y)).to_vec();
+        let queued = |keys: &[NodeKey]| -> Vec<MissingLeaf> { keys.iter().enumerate().map(|(index, key)| (1, index as f64, *key, index as u32)).collect() };
+        let everything: Vec<NodeKey> = beside.iter().copied().chain([leaf]).collect();
+        assert_eq!(near_wait(&short, &drawn, &ready(&[stand_in]), &everything, &[]), NearWait { stalled: 0, ahead: 0 });
+        assert_eq!(near_wait(&short, &drawn, &ready(&[stand_in, leaf]), &[], &queued(&beside)), NearWait { stalled: 0, ahead: beside.len() - 1 });
+        assert_eq!(near_wait(&short, &drawn, &ready(&[stand_in, leaf]), &[], &queued(&beside[1..])).stalled, 1, "a sibling nobody asked for keeps the stand-in for ever");
+        let built: Vec<NodeKey> = everything.iter().copied().chain([stand_in]).collect();
+        assert_eq!(near_wait(&short, &drawn, &ready(&built), &[], &[]).stalled, 1, "everything is built and the stand-in is still drawn");
+        let both: KeySet = [stand_in, leaf].into_iter().collect();
+        assert_eq!(near_wait(&short, &both, &ready(&[stand_in, leaf]), &beside, &[]).stalled, 1, "the leaf is drawn under a drawn ancestor");
+        assert_eq!(near_wait(&[ShortGround { leaf, drawn: None }], &KeySet::default(), &[], &[], &[]).stalled, 1, "a leaf nobody asked for");
     }
 
     fn cruise_draw_state(cut: bool, step: f64, frames: usize) -> (usize, f64, f64) {

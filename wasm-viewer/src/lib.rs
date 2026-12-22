@@ -513,6 +513,9 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     if query_value("physicsgate").as_deref() == Some("0") {
         app.world_mut().resource_mut::<crate::planet_lod::physics_gate::PhysicsGate>().enabled = false;
     }
+    if query_value("physicsdirect").as_deref() == Some("0") {
+        app.world_mut().resource_mut::<crate::planet_lod::physics_gate::PhysicsGate>().direct = false;
+    }
     if query_value("skyhalo").as_deref() == Some("0") {
         app.world_mut().resource_mut::<crate::planet_sky::sky::SkyConfig>().halo_lead = false;
     }
@@ -667,11 +670,14 @@ fn forest_dir(world: &World) -> DVec3 {
     planet_poses::forest_dir(world.resource::<GlobeWorld>())
 }
 
-fn drive_pose(world: &mut World) {
-    crate::frame_clock::update_timed(0, || drive_pose_inner(world));
+type PosedCameras = QueryState<(&'static mut Transform, &'static mut Projection), With<Camera3d>>;
+type PosedBodies = QueryState<&'static mut Transform, With<NearBody>>;
+
+fn drive_pose(world: &mut World, cameras: &mut PosedCameras, bodies: &mut PosedBodies) {
+    crate::frame_clock::update_timed(0, || drive_pose_inner(world, cameras, bodies));
 }
 
-fn drive_pose_inner(world: &mut World) {
+fn drive_pose_inner(world: &mut World, cameras: &mut PosedCameras, bodies: &mut PosedBodies) {
     let frame_index = FRAME_INDEX.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     let virtual_dt_ms = world.resource::<Time>().delta_secs_f64() * 1000.0;
     let real_dt_ms = f64::from_bits(LAST_REAL_MS.load(std::sync::atomic::Ordering::Relaxed));
@@ -754,15 +760,11 @@ fn drive_pose_inner(world: &mut World) {
     }
     let translation = frame.position.as_vec3();
     let camera_transform = Transform::from_translation(translation).looking_to(frame.forward.as_vec3(), frame.up.as_vec3());
-    let mut cameras = world.query_filtered::<&mut Transform, With<Camera3d>>();
-    for mut transform in cameras.iter_mut(world) {
-        transform.set_if_neq(camera_transform);
-    }
     let fov_deg = world.resource::<PoseDriver>().pose.matched_fov_deg();
     let fov = fov_deg.unwrap_or(45.0).to_radians();
     let near = if fov_deg.is_some() { 0.3 } else { 0.1 };
-    let mut projections = world.query_filtered::<&mut Projection, With<Camera3d>>();
-    for mut projection in projections.iter_mut(world) {
+    for (mut transform, mut projection) in cameras.iter_mut(world) {
+        transform.set_if_neq(camera_transform);
         let current = match projection.as_ref() {
             Projection::Perspective(perspective) => perspective.fov == fov && perspective.near == near,
             _ => false,
@@ -772,7 +774,6 @@ fn drive_pose_inner(world: &mut World) {
         }
     }
     let body_transform = Transform::from_translation(translation);
-    let mut bodies = world.query_filtered::<&mut Transform, With<NearBody>>();
     for mut transform in bodies.iter_mut(world) {
         transform.set_if_neq(body_transform);
     }
@@ -804,7 +805,7 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
     let physics = world.get_resource::<crate::planet_lod::physics_gate::PhysicsGate>().copied().unwrap_or_default();
     let gpu = bevy::render::renderer::gpu_memory::snapshot();
     format!(
-        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{},\"atlasPeak\":{},\"atlasRefused\":{},\"selected\":{},\"unready\":{},\"extras\":{},\"covering\":{},\"retired\":{},\"built\":{},\"retiredUnseen\":{},\"firstViewDone\":{},\"visibleLeaves\":{},\"holes\":{},\"overlaps\":{},\"drawnPatches\":{},\"nearDeficit\":{},\"nearExpected\":{},\"nearDrawn\":{},\"farFacesReused\":{},\"farFacesRecorded\":{},\"farFacesWalked\":{},\"facesTooFast\":{},\"cameraFaceReused\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"skipped\":{}}},\"typeRegistry\":{},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
+        "{{\"lod\":{{\"livePatches\":{},\"vertices\":{},\"triangles\":{},\"tasksInFlight\":{},\"waitingOnClimate\":{},\"spawnedThisFrame\":{},\"maxSpawnedInFrame\":{},\"highestLevel\":{},\"bookkeepingPasses\":{},\"stage\":{},\"atlasPeak\":{},\"atlasRefused\":{},\"selected\":{},\"unready\":{},\"extras\":{},\"covering\":{},\"retired\":{},\"built\":{},\"retiredUnseen\":{},\"firstViewDone\":{},\"visibleLeaves\":{},\"holes\":{},\"overlaps\":{},\"drawnPatches\":{},\"nearDeficit\":{},\"nearExpected\":{},\"nearDrawn\":{},\"nearStalled\":{},\"nearAhead\":{},\"farFacesReused\":{},\"farFacesRecorded\":{},\"farFacesWalked\":{},\"facesTooFast\":{},\"cameraFaceReused\":{}}},\"veg\":{{\"residentChunks\":{:?},\"queuedChunks\":{:?},\"refusedChunks\":{},\"tasksInFlight\":{},\"ringWork\":{}}},\"render\":{{\"proxyMainDraws\":{},\"proxyMainTriangles\":{},\"proxyShadowDraws\":{},\"shadowPasses\":{}}},\"gpu\":{{\"bufferBytes\":{},\"bufferCount\":{},\"textureBytes\":{},\"textureCount\":{}}},\"origin\":{:?},\"physics\":{{\"stepped\":{},\"solved\":{},\"skipped\":{}}},\"typeRegistry\":{},\"tickHz\":{},\"budgetScale\":{},\"unsettled\":{:?}}}",
         lod.live_patches,
         lod.vertices,
         lod.triangles,
@@ -832,6 +833,8 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
         lod.near_deficit,
         lod.near_expected,
         lod.near_drawn,
+        lod.near_stalled,
+        lod.near_ahead,
         lod.far_faces_reused,
         lod.far_faces_recorded,
         lod.far_faces_walked,
@@ -852,6 +855,7 @@ fn planet_state_json(world: &World, reasons: &[&str]) -> String {
         gpu[3],
         origin,
         physics.stepped,
+        physics.solved,
         physics.skipped,
         world.resource::<AppTypeRegistry>().read().iter().count(),
         tick_hz,
