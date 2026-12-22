@@ -5,9 +5,9 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 ## Seen on screen
 
 1. Fixed: dark band with a stepped edge between the sea and the horizon (cruise on both GPUs, one spot of the plain page). Two causes: the sky took the ground tangent in true kilometres although the camera is scaled into the 6360 km atmosphere, and the limb halo switched on in one step at eye level.
-2. Saturated yellow band above the horizon at the default sun (plain page and cruise). The saturation of 1.3 is applied after the display curve; compare with the reference at the same sun height before changing it.
+2. Fixed: the yellow band above the horizon in cruise. Below eye level our halo faded where the reference keeps it; it now equals the reference there (`?skyhalo=0` for the old one).
 3. LOD transitions switch in one frame. No measurement of popping exists: a cruise capture that diffs consecutive frames around each cut change would rank it.
-4. No gate looks at the horizon or at colours; every terrain rule reads counters. A row profile across the horizon in the holes shots would have failed on item 1.
+4. Done: the per-commit terrain check also measures the horizon in the cruise shots (dark notch, rows of saturated sky), and accepted images are named in `scripts/image-baseline.txt`.
 
 ## Main thread
 
@@ -21,8 +21,8 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 
 ## Garbage collection and size
 
-12. Each major collection costs V8 work per compiled wasm function: 119,919 functions, 61.5 MB. Fat LTO gave 106,176 functions but no clear gain per collection.
-13. Transfer size: the wasm is 61.5 MB, 23.7 MB gzipped, and no gate tracks it. 25.2 MB of it is the data section, of which the shipped climate, sea, sky and tree tables are 3 MB; the other 22 MB is not attributed yet. Attribute it first, then move what is large into files fetched and cached on their own.
+12. Cruise majors went from 2 to 4 per minute with the overlap fix, because patches are built three times as fast and every job makes promises and message objects; packing jobs and results into one buffer per message is in progress. Each major collection costs V8 work per compiled wasm function: 119,919 functions, 61.5 MB. Fat LTO gave 106,176 functions but no clear gain per collection.
+13. Transfer size: the wasm is 61.5 MB, 23.7 MB gzipped, and no gate tracks it. Its 25.2 MB data section is attributed: vegetation 15.3 MB (meshes 12.8; bark and leaf images 2.5, which the browser never reads), terrain textures 1.6, climate 1.57, sky tables 0.66, tree layers 0.42, sea bias 0.39, the rest shaders, strings and type names. Every pump worker holds its own copy in memory. Moving the vegetation and textures into fetched files is in progress.
 
 ## Tests and tools
 

@@ -8,7 +8,7 @@ if [ -f "$target/.complete" ]; then
 else
   sha=$(git rev-parse "$target") || exit 2
   cache_root=${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}
-  wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs scripts/wasm-glue-labels.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/favicon.svg web/inspector.js web/status.json"
+  wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs scripts/wasm-glue-labels.cjs scripts/pack-planet-assets.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/favicon.svg web/inspector.js web/status.json"
   build=${FAST_WASM_DIR:-}
   if [ -z "$build" ]; then
     for d in "$cache_root"/*/; do
@@ -36,7 +36,9 @@ pages=""
 for query in ${TERRAIN_HOLES_SCENARIOS:-plain=1 pose=flight\&still=1\&atlas=1 pose=cruise\&still=1 pose=forest\&still=1\&turn=3}; do
   pages="$pages page@scan:$query${TERRAIN_HOLES_QUERY:-}"
 done
+cat /proc/loadavg > "$out/load.txt"
 PRESENT_FLOOR_BUILDS="scan=$build" FAST_WASM_DIR="$build" PRESENT_FLOOR_PROBE=scripts/lib/holes-probe.js PRESENT_FLOOR_SHOT_DIR="$out/shots" PRESENT_FLOOR_HOLD_MS="${TERRAIN_HOLES_HOLD_MS:-36000}" PRESENT_FLOOR_SETTLE_MS="${TERRAIN_HOLES_WARMUP_MS:-5000}" PRESENT_FLOOR_PAGES="$pages" bash scripts/check-present-floor.sh "$(git rev-parse HEAD)" "$out/run" > /dev/null 2>&1
+cat /proc/loadavg >> "$out/load.txt"
 node -e '
 const fs = require("fs");
 const [summary, limit] = [process.argv[1], Number(process.argv[2])];
@@ -69,3 +71,11 @@ for (const line of lines) {
 if (lines.length === 0) { console.log("TERRAIN-HOLES FAIL no results"); process.exit(1); }
 process.exit(failed ? 1 : 0);
 ' "$out/run/summary.txt" "$max_fraction"
+counters=$?
+horizon=0
+if [ "${TERRAIN_HORIZON:-1}" != 0 ]; then
+  python3 -I scripts/check-horizon.py "$out/shots" > "$out/horizon.txt" 2>&1
+  horizon=$?
+  sed 's/^HORIZON \(PASS\|FAIL\) /TERRAIN-HOLES \1 horizon /' "$out/horizon.txt"
+fi
+[ "$counters" -eq 0 ] && [ "$horizon" -eq 0 ]

@@ -2,7 +2,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 2
 cache_root=${WASM_CACHE:-/workspace/tmp/bevy/next/planet-wasm-cache}
-wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs scripts/wasm-glue-labels.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/favicon.svg web/inspector.js web/status.json"
+wasm_inputs="src assets wasm-viewer Cargo.toml Cargo.lock vendor scripts/build-wasm.sh scripts/wasm-strip.cjs scripts/wasm-glue-labels.cjs scripts/pack-planet-assets.cjs web/wasm-index.html web/wasm-boot.js web/pump-worker.js web/favicon.svg web/inspector.js web/status.json"
 status=0
 for ref in "$@"; do
   sha=$(git rev-parse "$ref^{commit}") || { echo "PREFETCH FAIL $ref is not a commit"; status=1; continue; }

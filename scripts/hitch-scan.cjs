@@ -253,7 +253,7 @@ async function main() {
     const table0 = await evaluate('(window.__wasmTable && window.__wasmTable.length) || null');
     if (args.allocations) {
       await on('HeapProfiler.enable');
-      await on('HeapProfiler.startSampling', { samplingInterval: Number(args.allocations) > 1 ? Number(args.allocations) : 8192 });
+      await on('HeapProfiler.startSampling', { samplingInterval: Number(args.allocations) > 1 ? Number(args.allocations) : 8192, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
     }
     await on('Profiler.start');
     const mark0 = await evaluate('window.__hitchMark()');

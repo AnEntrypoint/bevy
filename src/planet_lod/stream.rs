@@ -92,6 +92,8 @@ pub struct PlanetLodStats {
     pub extras: usize,
     pub covering: usize,
     pub retired: usize,
+    pub built: usize,
+    pub retired_unseen: usize,
     pub first_view_done: bool,
     pub visible_leaves: usize,
     pub holes: usize,
@@ -149,6 +151,7 @@ struct LivePatch {
     min_elevation: f32,
     max_elevation: f32,
     shown: bool,
+    seen: bool,
 }
 
 pub static DRAW_CUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
@@ -1050,11 +1053,15 @@ fn finish_tasks(
         }
     }
     stats.spawned_this_frame = finished.len();
+    stats.built += finished.len();
     stats.max_spawned_in_frame = stats.max_spawned_in_frame.max(finished.len());
     streamer.bookkeeping_due |= !finished.is_empty();
     if uploaded.take_news() {
         streamer.bookkeeping_due = true;
         streamer.retirement.full_due = true;
+    }
+    if let Some(atlas) = atlas.as_deref_mut().filter(|_| atlas_on) {
+        atlas.layers.aim_at_run(finished.len());
     }
     for (key, patch) in finished {
         let local = origin.to_local(patch.origin + source.centre);
@@ -1085,7 +1092,7 @@ fn finish_tasks(
             *flags = (*flags & HIDDEN) | readiness(true, drawn.is_none_or(|(_, mesh)| uploaded.is_uploaded(mesh)));
         }
         streamer.cut_due = true;
-        if let Some(old) = streamer.live.insert(key, LivePatch { drawn, row, min_elevation, max_elevation, shown: false }) {
+        if let Some(old) = streamer.live.insert(key, LivePatch { drawn, row, min_elevation, max_elevation, shown: false, seen: false }) {
             if let Some((entity, mesh)) = old.drawn {
                 uploaded.forget(mesh);
                 commands.entity(entity).despawn();
@@ -1173,6 +1180,7 @@ fn retire_patches(mut commands: Commands, selected: Res<SelectedLeaves>, uploade
     stats.retired += replaced.len();
     for key in replaced {
         if let Some(patch) = streamer.live.remove(&key) {
+            stats.retired_unseen += usize::from(!patch.seen);
             if let Some(atlas) = atlas.as_mut() {
                 streamer.rehome_due |= atlas.release(key).is_some();
             }
@@ -1221,6 +1229,7 @@ fn apply_draw_cut(streamer: &mut Streamer, mut instances: Option<&mut InstanceTa
         let Some(patch) = patches.get_mut(&item.key) else { continue };
         item.shown = wanted;
         patch.shown = wanted;
+        patch.seen |= wanted;
         match patch.drawn {
             Some((entity, _)) => {
                 commands.entity(entity).insert(if wanted { Visibility::Inherited } else { Visibility::Hidden });
@@ -1249,6 +1258,7 @@ fn rehome_mesh_patches(mut commands: Commands, source: Res<Source>, origin: Res<
     let (Some(atlas), Some(instances)) = (atlas.as_deref_mut(), instances.as_deref_mut()) else { return };
     let streamer = &mut *streamer;
     let keys: Vec<NodeKey> = streamer.live.patches.iter().filter(|(_, patch)| patch.row.is_some()).map(|(key, _)| *key).collect();
+    atlas.layers.aim_at_run(keys.len().min(REHOMES_PER_FRAME));
     for (moved, key) in keys.into_iter().enumerate() {
         if moved == REHOMES_PER_FRAME {
             streamer.rehome_due = true;
@@ -2198,6 +2208,48 @@ mod tests {
         let (overlaps, cover, near) = drawn_state(&mut app);
         assert_eq!((overlaps, near), (0, 0), "settled: overlaps and near-ground deficit");
         assert!(cover >= 1.0);
+    }
+
+    #[test]
+    #[ignore]
+    fn cruise_build_waste() {
+        let radius = 63_600.0;
+        for (in_flight, pause) in [(24usize, CRUISE_FRAME_PAUSE), (8, CRUISE_FRAME_PAUSE)] {
+            let mut app = app_at(radius, 13, surface_direction() * (radius + GROUND_ALTITUDE_M));
+            TASKS_IN_FLIGHT.store(in_flight, std::sync::atomic::Ordering::Relaxed);
+            app.update();
+            let mut altitude = GROUND_ALTITUDE_M;
+            let mut keys: KeyMap<usize> = KeyMap::default();
+            let mut live = KeySet::default();
+            let mut start = PlanetLodStats::default();
+            let mut levels = [0usize; 32];
+            let (mut off_cut, mut arrivals) = (0usize, 0usize);
+            for frame in 0..1500 {
+                altitude += (CRUISE_ALTITUDE_M - altitude) * CRUISE_EASE;
+                move_camera_on_surface(&mut app, radius, altitude, VIEWER_CRUISE_STEP_M);
+                aim_along_track(&mut app, CRUISE_PITCH_RAD);
+                std::thread::sleep(pause);
+                app.update();
+                if frame == 600 {
+                    start = app.world().resource::<PlanetLodStats>().clone();
+                }
+                let now: KeySet = app.world().resource::<Streamer>().live.patches.keys().copied().collect();
+                let selected = &app.world().resource::<SelectedLeaves>().keys;
+                if frame > 600 {
+                    for key in now.difference(&live) {
+                        *keys.entry(*key).or_insert(0) += 1;
+                        levels[key.level as usize] += 1;
+                        arrivals += 1;
+                        off_cut += usize::from(!selected.contains(key));
+                    }
+                }
+                live = now;
+            }
+            let end = app.world().resource::<PlanetLodStats>().clone();
+            let again: usize = keys.values().map(|count| count - 1).sum();
+            println!("in flight {in_flight}: built {} unseen {} retired {} live {} selected {} arrivals {arrivals} off the selection {off_cut} built again {again} per level {levels:?}", end.built - start.built, end.retired_unseen - start.retired_unseen, end.retired - start.retired, end.live_patches, end.selected);
+        }
+        TASKS_IN_FLIGHT.store(MAX_TASKS_IN_FLIGHT, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[test]

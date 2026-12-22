@@ -46,6 +46,8 @@ const SKY_SATURATION: f64 = 1.3;
 const SKY_HALO_COLOUR: DVec3 = DVec3::new(0.32, 0.55, 1.0);
 const SKY_HALO_GAIN: f64 = 0.03;
 const HALO_DIP_MIN: f64 = 1e-4;
+const HALO_LEAD_DIPS: f64 = 2.0;
+const HALO_LEAD_MAX: f64 = 0.09;
 const SKY_DISC_GAIN: f64 = 6.0;
 const SKY_MARCH_STEPS: usize = 8;
 const HORIZON_BLEND_MU: f64 = 0.006;
@@ -192,22 +194,40 @@ fn mie_phase(nu: f64) -> f64 {
 fn halo_strength(r: f64, mu: f64, t0: f64) -> f64 {
     let (bottom, top) = (ATMOSPHERE.bottom, ATMOSPHERE.top);
     let dip = (1.0 - bottom * bottom / (r * r)).max(0.0).sqrt().max(HALO_DIP_MIN);
-    smoothstep(bottom, top, r) * smoothstep(0.0, dip, -mu) * smoothstep(0.0, 0.06, t0) * (1.0 - smoothstep(0.25, 1.6, t0))
+    (1.0 - smoothstep(0.0, (HALO_LEAD_DIPS * dip).min(HALO_LEAD_MAX), mu)) * reference_halo_shape(t0)
+}
+
+fn reference_halo_shape(t0: f64) -> f64 {
+    smoothstep(0.0, 0.06, t0) * (1.0 - smoothstep(0.25, 1.6, t0))
+}
+
+fn halo_offset(r: f64, mu: f64) -> f64 {
+    (r * (1.0 - mu * mu).max(0.0).sqrt() - ATMOSPHERE.bottom) / (ATMOSPHERE.top - ATMOSPHERE.bottom)
+}
+
+#[test]
+fn the_halo_is_the_reference_halo_everywhere_below_eye_level() {
+    for share in [0.0001, 0.003, 0.043, 0.3, 1.0, 20.0] {
+        let r = ATMOSPHERE.bottom + share * (ATMOSPHERE.top - ATMOSPHERE.bottom);
+        for step in 0..1000 {
+            let mu = -f64::from(step) * 1e-3;
+            assert_eq!(halo_strength(r, mu, halo_offset(r, mu)), reference_halo_shape(halo_offset(r, mu)), "share {share} mu {mu}");
+        }
+    }
 }
 
 #[test]
 fn the_limb_halo_has_no_step_at_eye_level_and_is_whole_from_orbit() {
     let (bottom, top) = (ATMOSPHERE.bottom, ATMOSPHERE.top);
-    let strength = |r: f64, mu: f64| halo_strength(r, mu, (r * (1.0 - mu * mu).max(0.0).sqrt() - bottom) / (top - bottom));
+    let strength = |r: f64, mu: f64| halo_strength(r, mu, halo_offset(r, mu));
     for share in [0.0001, 0.05, 0.5, 1.0, 1.5, 4.0] {
         let r = bottom + share * (top - bottom);
         let steps = 4000;
         let largest = (0..steps).map(|i| 0.2 - 0.4 * f64::from(i) / f64::from(steps)).map(|mu| (strength(r, mu) - strength(r, mu - 1e-4)).abs()).fold(0.0, f64::max);
         assert!(largest < 0.05, "share {share}: the halo steps by {largest:.3} over 0.0001 of view cosine");
     }
-    let cruise = bottom + 0.043 * (top - bottom);
-    assert!((0..200).all(|i| strength(cruise, -f64::from(i) * 1e-3) < 0.01), "a low camera sees the orbital halo");
     let orbit = bottom + 2000.0;
+    assert!((1..1000).all(|i| strength(orbit, f64::from(i) * 1e-3) < 0.01), "the halo must not show behind an orbiting camera");
     let limb = -(1.0 - ((bottom + 0.15 * (top - bottom)) / orbit).powi(2)).sqrt();
     assert!(strength(orbit, limb) > 0.99, "the halo at the limb from orbit is {}", strength(orbit, limb));
 }

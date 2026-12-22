@@ -103,12 +103,13 @@ pub struct SkyConfig {
     pub enabled: bool,
     pub display_exposure: f32,
     pub aces: bool,
+    pub halo_lead: bool,
     pub view: SkyView,
 }
 
 impl Default for SkyConfig {
     fn default() -> Self {
-        Self { enabled: true, display_exposure: 1.0, aces: false, view: SkyView::Sky }
+        Self { enabled: true, display_exposure: 1.0, aces: false, halo_lead: true, view: SkyView::Sky }
     }
 }
 
@@ -126,6 +127,7 @@ pub struct SkyFrame {
     pub aces: f32,
     pub sun_dir: Vec3,
     pub cam_excess: f32,
+    pub halo_lead: f32,
 }
 
 pub fn sky_frame(world_from_view: &GlobalTransform, clip_from_view: Mat4, planet: &SkyPlanet, sun: &SkySun, config: &SkyConfig) -> SkyFrame {
@@ -139,6 +141,7 @@ pub fn sky_frame(world_from_view: &GlobalTransform, clip_from_view: Mat4, planet
         aces: f32::from(config.aces),
         sun_dir: sun.0.normalize_or(Vec3::Y),
         cam_excess: camera_excess(from_centre, planet.radius),
+        halo_lead: f32::from(config.halo_lead),
     }
 }
 

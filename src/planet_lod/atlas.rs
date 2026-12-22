@@ -365,9 +365,8 @@ impl InstanceTable {
 }
 
 pub struct LayerAllocator {
-    capacity: usize,
-    next: u32,
-    free: Vec<u32>,
+    used: Vec<bool>,
+    cursor: usize,
     layers: HashMap<NodeKey, u32>,
     peak: usize,
     refused: usize,
@@ -375,32 +374,55 @@ pub struct LayerAllocator {
 
 impl LayerAllocator {
     pub fn new(capacity: usize) -> Self {
-        Self { capacity, next: 0, free: Vec::new(), layers: HashMap::new(), peak: 0, refused: 0 }
+        Self { used: vec![false; capacity], cursor: 0, layers: HashMap::new(), peak: 0, refused: 0 }
+    }
+
+    pub fn aim_at_run(&mut self, wanted: usize) {
+        let capacity = self.used.len();
+        let (mut best_start, mut best_length) = (self.cursor, 0);
+        let (mut start, mut length) = (self.cursor, 0);
+        for step in 0..capacity {
+            let layer = (self.cursor + step) % capacity;
+            if layer == 0 || self.used[layer] {
+                (start, length) = (layer, 0);
+            }
+            if self.used[layer] {
+                continue;
+            }
+            if length == 0 {
+                start = layer;
+            }
+            length += 1;
+            if length > best_length {
+                (best_start, best_length) = (start, length);
+            }
+            if best_length >= wanted {
+                break;
+            }
+        }
+        self.cursor = best_start;
     }
 
     pub fn allocate(&mut self, key: NodeKey) -> Option<u32> {
         if let Some(&layer) = self.layers.get(&key) {
             return Some(layer);
         }
-        let layer = match self.free.pop() {
-            Some(layer) => layer,
-            None if (self.next as usize) < self.capacity => {
-                self.next += 1;
-                self.next - 1
-            }
-            None => {
-                self.refused += 1;
-                return None;
-            }
-        };
-        self.layers.insert(key, layer);
+        let capacity = self.used.len();
+        if self.layers.len() == capacity {
+            self.refused += 1;
+            return None;
+        }
+        let layer = (0..capacity).map(|step| (self.cursor + step) % capacity).find(|layer| !self.used[*layer])?;
+        self.used[layer] = true;
+        self.cursor = (layer + 1) % capacity;
+        self.layers.insert(key, layer as u32);
         self.peak = self.peak.max(self.layers.len());
-        Some(layer)
+        Some(layer as u32)
     }
 
     pub fn release(&mut self, key: NodeKey) -> Option<u32> {
         let layer = self.layers.remove(&key)?;
-        self.free.push(layer);
+        self.used[layer as usize] = false;
         Some(layer)
     }
 
@@ -614,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn allocator_hands_out_distinct_layers_and_reuses_released_ones() {
+    fn allocator_hands_out_distinct_layers_and_reuses_released_ones_once_the_rest_are_taken() {
         let mut layers = LayerAllocator::new(3);
         let a = layers.allocate(key(1)).unwrap();
         let b = layers.allocate(key(2)).unwrap();
@@ -623,8 +645,45 @@ mod tests {
         assert_eq!(layers.release(key(1)), Some(a));
         assert_eq!(layers.layer(key(1)), None);
         let c = layers.allocate(key(3)).unwrap();
-        assert_eq!(c, a, "the released layer is reused before a new one is taken");
-        assert_eq!(layers.resident(), 2);
+        assert!(c != a && c != b, "a layer nobody used yet comes before a released one");
+        assert_eq!(layers.allocate(key(4)), Some(a), "the released layer is reused once every other layer is taken");
+        assert_eq!(layers.resident(), 3);
+    }
+
+    #[test]
+    fn a_frame_of_patches_lands_in_few_runs_of_layers_while_patches_churn() {
+        const LIVE: usize = 1_700;
+        const PER_FRAME: usize = 6;
+        const FRAMES: usize = 6_000;
+        let mut layers = LayerAllocator::new(ATLAS_LAYERS);
+        let mut live: Vec<NodeKey> = Vec::new();
+        let mut next = 0u32;
+        let mut runs = 0usize;
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for frame in 0..FRAMES {
+            while live.len() > LIVE {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let gone = live.swap_remove(state as usize % live.len());
+                assert!(layers.release(gone).is_some());
+            }
+            layers.aim_at_run(PER_FRAME);
+            let mut taken: Vec<u32> = (0..PER_FRAME)
+                .map(|_| {
+                    next += 1;
+                    let key = NodeKey { face: 0, level: 24, x: next, y: 0 };
+                    live.push(key);
+                    layers.allocate(key).unwrap()
+                })
+                .collect();
+            taken.sort_unstable();
+            if frame > FRAMES / 2 {
+                runs += 1 + taken.windows(2).filter(|pair| pair[1] != pair[0] + 1).count();
+            }
+        }
+        let mean = runs as f64 / (FRAMES / 2 - 1) as f64;
+        assert!(mean < 1.5, "{PER_FRAME} patches a frame landed in {mean:.2} runs of layers");
     }
 
     #[test]

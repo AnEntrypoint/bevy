@@ -2,9 +2,11 @@
 set -u
 cd "$(dirname "$0")/.." || exit 2
 new=${FAST_SHA:?FAST_SHA is the build under test}
-base=${BASE_SHA:?BASE_SHA is the pre-redesign high reference}
-base_forest=${BASE_FOREST_SHA:?BASE_FOREST_SHA is the forest reference with the panic fix}
-base_query=${BASE_QUERY-&vegreach=0}
+accepted() { awk -v pose="$1" '$1 == pose { print $2 }' scripts/image-baseline.txt; }
+base=${BASE_SHA:-$(accepted high)}
+base_forest=${BASE_FOREST_SHA:-$(accepted forest)}
+[ -n "$base" ] && [ -n "$base_forest" ] || { echo "scripts/image-baseline.txt names no accepted commit"; exit 2; }
+base_query=${BASE_QUERY-}
 still_poses=${COMPARE_POSES:-forest,high}
 out=${COMPARE_OUT:-/workspace/tmp/bevy/next/witness-draws-compare-$new}
 rm -rf "$out"
