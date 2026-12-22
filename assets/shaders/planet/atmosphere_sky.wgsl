@@ -19,6 +19,7 @@ const SKY_HALO_COLOR: vec3<f32> = vec3<f32>(0.32, 0.55, 1.0);
 const SKY_MARCH_STEPS: u32 = 8u;
 const SKY_SUN_DISC_GAIN: f32 = 6.0;
 const SKY_HALO_GAIN: f32 = 0.03;
+const SKY_HALO_DIP_MIN: f32 = 0.0001;
 
 struct SkyVertexOut {
   @builtin(position) clip: vec4<f32>,
@@ -70,10 +71,9 @@ fn sky_radiance(ndc: vec2<f32>) -> vec3<f32> {
   let muc = dot(cam_in, ray) / rc;
   let b = rc * sqrt(max(1.0 - muc * muc, 0.0));
   let t0 = (b - ATM_BOTTOM) / (ATM_TOP - ATM_BOTTOM);
-  var halo = 0.0;
-  if (muc < 0.0) {
-    halo = smoothstep(0.0, 0.06, t0) * (1.0 - smoothstep(0.25, 1.6, t0));
-  }
+  let dip = max(sqrt(max(sky.cam_excess, 0.0)) / rc, SKY_HALO_DIP_MIN);
+  let halo_view = smoothstep(ATM_BOTTOM, ATM_TOP, rc) * smoothstep(0.0, dip, -muc);
+  let halo = halo_view * smoothstep(0.0, 0.06, t0) * (1.0 - smoothstep(0.25, 1.6, t0));
   let limb_dir = normalize(cam_in + ray * (-rc * muc));
   let lit = smoothstep(-0.5, 0.6, dot(limb_dir, sun)) * 0.75 + 0.25;
   var sun_disc = vec3<f32>(0.0);

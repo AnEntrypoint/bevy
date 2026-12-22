@@ -143,8 +143,9 @@ pub fn sky_frame(world_from_view: &GlobalTransform, clip_from_view: Mat4, planet
 }
 
 fn camera_excess(from_centre: Vec3, radius: f32) -> f32 {
-    let altitude_km = (from_centre.as_dvec3().length() - f64::from(radius)) / 1000.0;
-    (altitude_km * (2.0 * ATMOSPHERE.bottom + altitude_km)) as f32
+    let share = from_centre.as_dvec3().length() / f64::from(radius) - 1.0;
+    let atmosphere_altitude_km = share * ATMOSPHERE.bottom;
+    (atmosphere_altitude_km * (2.0 * ATMOSPHERE.bottom + atmosphere_altitude_km)) as f32
 }
 
 #[derive(Resource)]

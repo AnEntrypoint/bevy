@@ -45,6 +45,7 @@ const SKY_EXPOSURE_LOW_SUN: f64 = 48.0;
 const SKY_SATURATION: f64 = 1.3;
 const SKY_HALO_COLOUR: DVec3 = DVec3::new(0.32, 0.55, 1.0);
 const SKY_HALO_GAIN: f64 = 0.03;
+const HALO_DIP_MIN: f64 = 1e-4;
 const SKY_DISC_GAIN: f64 = 6.0;
 const SKY_MARCH_STEPS: usize = 8;
 const HORIZON_BLEND_MU: f64 = 0.006;
@@ -188,6 +189,29 @@ fn mie_phase(nu: f64) -> f64 {
     k * (1.0 + nu * nu) / (1.0 + g2 - 2.0 * MIE_G * nu).powf(1.5)
 }
 
+fn halo_strength(r: f64, mu: f64, t0: f64) -> f64 {
+    let (bottom, top) = (ATMOSPHERE.bottom, ATMOSPHERE.top);
+    let dip = (1.0 - bottom * bottom / (r * r)).max(0.0).sqrt().max(HALO_DIP_MIN);
+    smoothstep(bottom, top, r) * smoothstep(0.0, dip, -mu) * smoothstep(0.0, 0.06, t0) * (1.0 - smoothstep(0.25, 1.6, t0))
+}
+
+#[test]
+fn the_limb_halo_has_no_step_at_eye_level_and_is_whole_from_orbit() {
+    let (bottom, top) = (ATMOSPHERE.bottom, ATMOSPHERE.top);
+    let strength = |r: f64, mu: f64| halo_strength(r, mu, (r * (1.0 - mu * mu).max(0.0).sqrt() - bottom) / (top - bottom));
+    for share in [0.0001, 0.05, 0.5, 1.0, 1.5, 4.0] {
+        let r = bottom + share * (top - bottom);
+        let steps = 4000;
+        let largest = (0..steps).map(|i| 0.2 - 0.4 * f64::from(i) / f64::from(steps)).map(|mu| (strength(r, mu) - strength(r, mu - 1e-4)).abs()).fold(0.0, f64::max);
+        assert!(largest < 0.05, "share {share}: the halo steps by {largest:.3} over 0.0001 of view cosine");
+    }
+    let cruise = bottom + 0.043 * (top - bottom);
+    assert!((0..200).all(|i| strength(cruise, -f64::from(i) * 1e-3) < 0.01), "a low camera sees the orbital halo");
+    let orbit = bottom + 2000.0;
+    let limb = -(1.0 - ((bottom + 0.15 * (top - bottom)) / orbit).powi(2)).sqrt();
+    assert!(strength(orbit, limb) > 0.99, "the halo at the limb from orbit is {}", strength(orbit, limb));
+}
+
 fn sky_radiance(lut: &TransmittanceLut, frame: &Frame, x: u32, y: u32) -> DVec3 {
     let ray = frame.pixel_ray(x, y);
     let sun = frame.sun_to;
@@ -222,7 +246,7 @@ fn sky_radiance(lut: &TransmittanceLut, frame: &Frame, x: u32, y: u32) -> DVec3 
     let (radiance_base, trans) = if sky_visible { (radiance_base, t_view * w_sky) } else { (DVec3::ZERO, DVec3::ONE) };
     let muc = cam_in.dot(ray) / r_in;
     let t0 = (r_in * (1.0 - muc * muc).max(0.0).sqrt() - bottom) / (top - bottom);
-    let halo = if muc < 0.0 { smoothstep(0.0, 0.06, t0) * (1.0 - smoothstep(0.25, 1.6, t0)) } else { 0.0 };
+    let halo = halo_strength(r_in, muc, t0);
     let limb_dir = (cam_in + ray * (-r_in * muc)).normalize();
     let lit = smoothstep(-0.5, 0.6, limb_dir.dot(sun)) * 0.75 + 0.25;
     let disc = if nu > SUN_ANGULAR_RADIUS.cos() { trans * SOLAR_IRRADIANCE * SKY_DISC_GAIN } else { DVec3::ZERO };
@@ -336,6 +360,20 @@ const ZENITH_BLUENESS_GAIN: f64 = 1.0;
 const SUN_SIDE_GAIN: f64 = 1.0;
 const LIMB_BAND_DIVISOR: usize = 4;
 const LIMB_RING_GAIN: f64 = 2.0;
+
+#[test]
+fn the_sky_tangent_is_the_horizon_of_a_planet_of_any_radius() {
+    for radius in [63_600.0f64, 636_000.0, 6_360_000.0] {
+        for altitude in [2.0f64, 60.0, 5_000.0] {
+            let eye = radius + altitude;
+            let planet = SkyPlanet { centre: Vec3::ZERO, radius: radius as f32 };
+            let frame = sky_frame(&GlobalTransform::from_xyz(0.0, eye as f32, 0.0), Mat4::IDENTITY, &planet, &SkySun::default(), &SkyConfig::default());
+            let tangent = f64::from(frame.cam_excess).sqrt() / f64::from(frame.cam_atm.length());
+            let horizon = (1.0 - (radius / f64::from(eye as f32)).powi(2)).sqrt();
+            assert!((tangent - horizon).abs() < 1e-4, "radius {radius} altitude {altitude}: the sky ends at {tangent:.5}, the planet at {horizon:.5}");
+        }
+    }
+}
 
 #[test]
 fn the_frame_uniform_follows_the_view_the_planet_the_sun_and_the_fade_altitude() {
