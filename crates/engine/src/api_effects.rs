@@ -63,7 +63,7 @@ impl EngineWorld {
         let first = ability.effect_first as usize;
         let count = ability.effect_count as usize;
         let spawns = self.cat.effects[first..first + count].iter().any(|e| e.kind == EFFECT_SPAWN);
-        if spawns && self.head >= self.cap { self.refuse(Refusal::NoSpawnSlot); return false; }
+        if spawns && !self.has_free_slot() { self.refuse(Refusal::NoSpawnSlot); return false; }
         let heals = self.cat.effects[first..first + count].iter().any(|e| e.kind == EFFECT_CREATE_HEALER);
         if heals && self.free_healer().is_none() { self.refuse(Refusal::NoHealerSlot); return false; }
         if ability.is_projectile() && self.missiles.free().is_none() { self.refuse(Refusal::NoMissileSlot); return false; }
@@ -281,6 +281,12 @@ impl EngineWorld {
             self.spell.charge_t[k] = self.charge_restore_ticks(i, ai);
         }
         self.spell.charge_n[k] -= 1;
+    }
+
+    pub fn charge_wait(&self, unit: usize, slot: usize) -> i32 {
+        let k = unit * ABILITY_SLOTS + slot;
+        let charged = self.ability_in_slot(unit, slot).is_some_and(|ai| self.max_charges(ai) > 0);
+        if charged && self.spell.charge_n[k] == 0 { self.spell.charge_t[k].max(1) } else { 0 }
     }
 
     pub fn charge_restore_ticks(&self, i: usize, ai: usize) -> i32 {

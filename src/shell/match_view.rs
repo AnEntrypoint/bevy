@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::system::SystemParam;
 use bevy::image::{Image, ImageSampler};
+use bevy::input::keyboard::KeyboardFocusLost;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::window::PrimaryWindow;
@@ -13,16 +14,19 @@ use super::fx_view::{OrderMarks, Projector};
 use super::hud::SelectionText;
 use super::panels::{PanelState, UiHover};
 use super::pick3d::{SceneCamera, ScenePick};
+use super::ping_wheel::{kind_of, Opener, PingWheel, Wheel, WHEEL_KEYS};
 use super::plugin::{playing, AppState, GameOut, HashCheck, MatchTerrain, Outbox};
 use super::seam::{Engine, EngineHandle, HudView, Order, OutEvent, Terrain, UnitView, ACT_ATTACK, MAX_SEATS, ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_MOVE, ORDER_STOP};
 use super::scene_math::{clamp_distance, CAMERA_DISTANCE};
 use crate::games::moba::action::{self, RuleAction};
 use crate::games::moba::chat::CAMERA_DISTANCE_EVENT;
+use crate::games::moba::post_view::team_name;
 use crate::net::frames::WireOrder;
 use jayzee_engine::fixed::{from_int, ONE};
 
 pub const MAP: [f32; 4] = [340.0, 16.0, 924.0, 688.0];
 pub const LOCAL_PLAYER: u8 = 0;
+pub const OBSERVER_SEAT: u8 = MAX_SEATS as u8;
 const MINIMAP_SIZE: f32 = 224.0;
 const MINIMAP_MARGIN: f32 = 8.0;
 const UNIT_SIZE: f32 = 8.0;
@@ -35,6 +39,7 @@ const REFUSED_MODES_SECONDS: f32 = 12.0;
 const WAYPOINT_REACH: usize = 48;
 const BOARD_LAYER: i32 = 10;
 const DRAG_LAYER: i32 = 40;
+const BOARD_KEY: KeyCode = KeyCode::KeyO;
 const BANNER_LAYER: i32 = 30;
 
 #[derive(Component)]
@@ -79,14 +84,14 @@ enum PressPlace {
 
 #[derive(Resource, Default)]
 pub struct Press {
-    left: Option<(Vec2, PressPlace)>,
-    right: Option<Vec2>,
+    left: Option<(Vec2, PressPlace, Mods)>,
+    right: Option<(Vec2, Mods)>,
 }
 
 #[derive(Resource, Default, Clone, Copy)]
 pub struct Outcome(pub Option<bool>);
 
-#[derive(Resource, Clone, Copy, Debug)]
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalSeat(pub u8);
 
 impl Default for LocalSeat {
@@ -146,10 +151,18 @@ pub enum ShellSet {
     Draw,
 }
 
-fn sync_local_seat(lobby: Res<super::lobby::Lobby>, mut seat: ResMut<LocalSeat>) {
-    if let Some(local) = lobby.local_seat.filter(|&local| local != seat.0) {
-        seat.0 = local;
+impl LocalSeat {
+    pub fn observes(&self) -> bool {
+        usize::from(self.0) >= MAX_SEATS
     }
+
+    fn near_side(&self) -> u8 {
+        if self.observes() { LOCAL_PLAYER } else { self.0 }
+    }
+}
+
+fn sync_local_seat(lobby: Res<super::lobby::Lobby>, mut seat: ResMut<LocalSeat>) {
+    seat.set_if_neq(LocalSeat(lobby.local_seat.unwrap_or(OBSERVER_SEAT)));
 }
 
 pub struct MatchViewPlugin;
@@ -160,6 +173,7 @@ impl Plugin for MatchViewPlugin {
             .init_resource::<BoardArea>()
             .init_resource::<Routes>()
             .init_resource::<Press>()
+            .init_resource::<PingWheel>()
             .init_resource::<Outcome>()
             .init_resource::<LocalSeat>()
             .init_resource::<LatestHud>()
@@ -173,7 +187,7 @@ impl Plugin for MatchViewPlugin {
             .configure_sets(Update, (ShellSet::Watch, ShellSet::Input, ShellSet::Apply, ShellSet::Draw).chain())
             .init_resource::<super::ground::GroundPlan>()
             .add_systems(Startup, (super::ground::load_textures, super::ground::plan_early))
-            .add_systems(OnEnter(AppState::Match), (draft_on_start, super::ground::plan_for_match, spawn_terrain, centre_on_start).chain().after(super::plugin::keep_match_terrain))
+            .add_systems(OnEnter(AppState::Match), (sync_local_seat, draft_on_start, super::ground::plan_for_match, spawn_terrain, centre_on_start).chain().after(super::plugin::keep_match_terrain))
             .add_systems(Update, (super::ground::work_on_ground, super::ground::show_board.run_if(resource_exists::<super::ground::TerrainImage>)).chain())
             .add_systems(OnEnter(AppState::Over), (spawn_banner, end_input))
             .add_systems(Update, (sync_local_seat, place_board, watch_engine).chain().in_set(ShellSet::Watch).run_if(playing))
@@ -440,8 +454,8 @@ pub fn terrain_image(t: &Terrain) -> Image {
 
 fn place_board(windows: Query<&Window, With<PrimaryWindow>>, keys: Res<ButtonInput<KeyCode>>, panels: Res<PanelState>, latest: Res<LatestHud>, mut area: ResMut<BoardArea>) {
     let hero = latest.0.hero.as_ref();
-    let claimed = hero.is_some_and(|h| h.abilities.iter().any(|a| a.key.eq_ignore_ascii_case(&'m')));
-    let toggled = keys.just_pressed(KeyCode::KeyM) && !panels.typing() && !claimed;
+    let claimed = hero.is_some_and(|h| h.abilities.iter().any(|a| Some(a.key.to_ascii_lowercase()) == letter_of(BOARD_KEY)));
+    let toggled = keys.just_pressed(BOARD_KEY) && !panels.typing() && !claimed;
     let full = area.full != toggled;
     let Ok(window) = windows.single() else { return };
     let rect = if full { MAP } else { minimap_rect(window.width(), window.height()) };
@@ -456,7 +470,7 @@ fn watch_engine(engine: Res<EngineHandle>, seat: Res<LocalSeat>, controls: Res<C
     let first = seen.tick.is_none();
     let SeenUnits { units, kinds, seated, tick: last } = &mut *seen;
     *last = Some(tick);
-    let team = engine.0.team_of(seat.0);
+    let team = engine.0.team_of(seat.near_side());
     units.clear();
     *seated = [0; 2];
     for unit in engine.0.scene_units() {
@@ -475,7 +489,7 @@ fn watch_engine(engine: Res<EngineHandle>, seat: Res<LocalSeat>, controls: Res<C
                 kind
             }
         };
-        units.push(Seen { id: unit.id, x: unit.x, y: unit.y, owner: unit.owner, hostile, mobile: engine.0.is_mobile(unit.id), kind, hp: unit.hp, hp_max: unit.hp_max });
+        units.push(Seen { id: unit.id, x: unit.x, y: unit.y, owner: unit.owner, hostile, deniable: engine.0.is_deniable(seat.0, unit.id), mobile: engine.0.is_mobile(unit.id), kind, hp: unit.hp, hp_max: unit.hp_max });
     }
     units.sort_by_key(|u| u.id);
     if first || tick % HUD_TICKS == 0 || controls.has_pending() || panels.dirty || seat.is_changed() {
@@ -484,33 +498,37 @@ fn watch_engine(engine: Res<EngineHandle>, seat: Res<LocalSeat>, controls: Res<C
     }
 }
 
-fn centre_on_start(engine: Res<EngineHandle>, lobby: Res<super::lobby::Lobby>, seat: Res<LocalSeat>, mut camera: ResMut<SceneCamera>, mut intents: ResMut<Intents>) {
+fn centre_on_start(engine: Res<EngineHandle>, seat: Res<LocalSeat>, mut camera: ResMut<SceneCamera>, mut intents: ResMut<Intents>) {
     intents.0.clear();
-    let seat = lobby.local_seat.unwrap_or(seat.0);
+    if seat.observes() {
+        let [left, top, right, bottom] = map_bounds(engine.0.as_ref());
+        return aim_camera(&mut camera, (left + right) / 2.0, (top + bottom) / 2.0);
+    }
     let units = engine.0.scene_units();
-    let mine = |mobile: bool| units.iter().find(|u| u.owner == seat && engine.0.is_mobile(u.id) == mobile);
+    let mine = |mobile: bool| units.iter().find(|u| u.owner == seat.0 && engine.0.is_mobile(u.id) == mobile);
     if let Some(at) = mine(true).or_else(|| mine(false)) {
         aim_camera(&mut camera, at.x, at.y);
     }
 }
 
+const CTRL_KEYS: [KeyCode; 4] = [KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight];
+const SHIFT_KEYS: [KeyCode; 2] = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
+const ALT_KEYS: [KeyCode; 2] = [KeyCode::AltLeft, KeyCode::AltRight];
+
 fn mods_of(keys: &ButtonInput<KeyCode>) -> Mods {
-    Mods {
-        ctrl: keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]),
-        shift: keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
-        alt: keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]),
-    }
+    Mods { ctrl: keys.any_pressed(CTRL_KEYS), shift: keys.any_pressed(SHIFT_KEYS), alt: keys.any_pressed(ALT_KEYS) }
+}
+
+fn mods_in_frame(keys: &ButtonInput<KeyCode>) -> Mods {
+    let held = mods_of(keys);
+    Mods { ctrl: held.ctrl || keys.any_just_released(CTRL_KEYS), shift: held.shift || keys.any_just_released(SHIFT_KEYS), alt: held.alt || keys.any_just_released(ALT_KEYS) }
 }
 
 fn fixed_wide(cells: f32) -> i64 {
     i64::from(controls::fixed(cells))
 }
 
-const DANGER_PING: u8 = 1;
-const PLAIN_PING: u8 = 0;
-
-fn ping_at(at: Aimed, mods: Mods) -> Intent {
-    let kind = if mods.ctrl { DANGER_PING } else { PLAIN_PING };
+fn ping_at(at: Aimed, kind: u8) -> Intent {
     Intent::Rule(RuleAction::Ping { kind, x: fixed_wide(at.x), y: fixed_wide(at.y) })
 }
 
@@ -550,33 +568,59 @@ impl Pointer<'_, '_> {
     }
 }
 
-fn mouse_input(pointer: Pointer, sight: Sight, mut camera: ResMut<SceneCamera>, mut controls: ResMut<Controls>, mut selection: ResMut<Selection>, mut intents: ResMut<Intents>, mut press: ResMut<Press>) {
+fn mouse_input(
+    pointer: Pointer,
+    sight: Sight,
+    mut focus_lost: MessageReader<KeyboardFocusLost>,
+    mut camera: ResMut<SceneCamera>,
+    mut controls: ResMut<Controls>,
+    mut selection: ResMut<Selection>,
+    mut intents: ResMut<Intents>,
+    mut press: ResMut<Press>,
+    mut wheel: ResMut<PingWheel>,
+) {
+    if focus_lost.read().count() > 0 {
+        wheel.set_if_neq(PingWheel(None));
+    }
     let Some(cursor) = pointer.cursor() else { return };
-    let mods = mods_of(&pointer.keys);
+    let now = mods_in_frame(&pointer.keys);
     let on_board = pointer.on_board(cursor);
     let facts = sight.facts();
     let out = &mut intents.0;
     if pointer.buttons.just_pressed(MouseButton::Left) {
         press.left = if on_board {
-            Some((cursor, PressPlace::Board))
+            Some((cursor, PressPlace::Board, now))
         } else if pointer.hover.0 {
             None
         } else {
-            scene_cursor(&pointer.pick).map(|at| (cursor, PressPlace::World(at.x, at.y)))
+            let at = scene_cursor(&pointer.pick);
+            let pings = now.alt || now.ctrl;
+            if let Some(at) = at.filter(|_| pings) {
+                wheel.0 = Some(Wheel::new(cursor, Opener::Press { at, mods: now }));
+            }
+            at.filter(|_| !pings).map(|at| (cursor, PressPlace::World(at.x, at.y), now))
         };
     }
     if pointer.buttons.just_pressed(MouseButton::Right) {
-        press.right = (on_board || !pointer.hover.0).then_some(cursor);
+        press.right = (on_board || !pointer.hover.0).then_some((cursor, now));
     }
     if pointer.buttons.just_released(MouseButton::Right) {
-        if let (Some(start), Some(at)) = (press.right.take(), pointer.aimed()) {
+        if let (Some((start, mods)), Some(at)) = (press.right.take(), pointer.aimed()) {
             if start.distance(cursor) <= DRAG_SLOP_PX {
                 controls.right_click(&facts, &selection, at, mods.shift, out);
             }
         }
     }
-    let Some((start, place)) = press.left else { return };
     let held = pointer.buttons.pressed(MouseButton::Left);
+    if let Some(open) = wheel.0 {
+        if let Opener::Press { at, mods } = open.opener {
+            if !held {
+                out.push(ping_at(at, open.kind_at(cursor).unwrap_or_else(|| kind_of(mods))));
+            }
+            wheel.set_if_neq(PingWheel(held.then(|| open.lit_by(cursor))));
+        }
+    }
+    let Some((start, place, mods)) = press.left else { return };
     let aiming = controls.armed.is_some() || controls.next != NextClick::None;
     match place {
         PressPlace::Board => {
@@ -594,11 +638,11 @@ fn mouse_input(pointer: Pointer, sight: Sight, mut camera: ResMut<SceneCamera>, 
                 return;
             }
             if mods.alt {
-                out.push(ping_at(at, mods));
+                out.push(ping_at(at, kind_of(mods)));
             } else if aiming {
                 controls.left_click(&facts, &mut selection, at, mods.shift, |_| true, out);
             } else {
-                board_click(&facts, &pointer, start, cursor, on_board.then_some((x, y)), &mut selection, out);
+                board_click(&facts, &pointer, start, cursor, on_board.then_some((x, y)), &mut controls, &mut selection, out);
             }
         }
         PressPlace::World(x, y) => {
@@ -608,9 +652,7 @@ fn mouse_input(pointer: Pointer, sight: Sight, mut camera: ResMut<SceneCamera>, 
             press.left = None;
             let Some(at) = scene_cursor(&pointer.pick) else { return };
             let dragged = start.distance(cursor) > DRAG_SLOP_PX && (at.x - x).abs().max((at.y - y).abs()) > DRAG_SLOP_CELLS;
-            if mods.alt {
-                out.push(ping_at(at, mods));
-            } else if dragged && !aiming {
+            if dragged && !aiming {
                 Controls::box_select(&facts, &mut selection, (x, y), (at.x, at.y), mods.shift);
             } else {
                 controls.left_click(&facts, &mut selection, at, mods.shift, |u| pointer.on_screen(u), out);
@@ -619,7 +661,7 @@ fn mouse_input(pointer: Pointer, sight: Sight, mut camera: ResMut<SceneCamera>, 
     }
 }
 
-fn board_click(facts: &Facts, pointer: &Pointer, start: Vec2, cursor: Vec2, ground: Option<(f32, f32)>, selection: &mut Selection, out: &mut Vec<Intent>) {
+fn board_click(facts: &Facts, pointer: &Pointer, start: Vec2, cursor: Vec2, ground: Option<(f32, f32)>, controls: &mut Controls, selection: &mut Selection, out: &mut Vec<Intent>) {
     let owned: Vec<(u32, Vec2)> = facts
         .seen
         .iter()
@@ -637,43 +679,75 @@ fn board_click(facts: &Facts, pointer: &Pointer, start: Vec2, cursor: Vec2, grou
         return;
     }
     let Some((x, y)) = ground else { return };
+    controls.forget_pending();
     out.extend(Controls::mine(facts, selection).into_iter().map(|unit| Intent::Walk { unit, x, y }));
 }
 
-fn keyboard_input(pointer: Pointer, sight: Sight, panels: Res<PanelState>, mut controls: ResMut<Controls>, mut selection: ResMut<Selection>, mut intents: ResMut<Intents>) {
+fn press_key(key: KeyCode, mods: Mods, facts: &Facts, cursor: Option<Aimed>, controls: &mut Controls, selection: &mut Selection, out: &mut Vec<Intent>) {
+    if courier_key(key).is_some() && !mods.ctrl && controls.courier_press(key, facts, selection, out) {
+        return;
+    }
+    let hero = Controls::selected_hero(facts, selection);
+    let Some(action) = resolve_key(key, mods, hero) else {
+        if letter_of(key).is_some_and(|letter| "qwer".contains(letter)) && hero.is_none() {
+            out.push(Intent::Refuse("noHero"));
+        }
+        return;
+    };
+    if mods.alt {
+        if let KeyAction::Item(slot) = action {
+            out.push(Intent::Rule(RuleAction::Ping { kind: crate::games::moba::pings::ITEM, x: i64::from(slot), y: 0 }));
+            return;
+        }
+    }
+    controls.press(action, key, facts, selection, cursor, out);
+}
+
+fn keyboard_input(
+    pointer: Pointer,
+    sight: Sight,
+    panels: Res<PanelState>,
+    mut controls: ResMut<Controls>,
+    mut selection: ResMut<Selection>,
+    mut intents: ResMut<Intents>,
+    mut wheel: ResMut<PingWheel>,
+) {
     if panels.typing() {
+        wheel.set_if_neq(PingWheel(None));
         return;
     }
     let mods = mods_of(&pointer.keys);
     let facts = sight.facts();
     let cursor = pointer.aimed().filter(|_| !pointer.hover.0);
+    let pixel = pointer.cursor();
     let out = &mut intents.0;
     for &key in pointer.keys.get_just_pressed() {
         if key == KeyCode::Escape {
             controls.cancel();
+            wheel.set_if_neq(PingWheel(None));
             continue;
         }
-        let steers_courier = key == KeyCode::KeyW || courier_key(key).is_some();
-        if steers_courier && !mods.ctrl && controls.courier_press(key, &facts, &selection, out) {
-            continue;
-        }
-        let hero = Controls::selected_hero(&facts, &selection);
-        let Some(action) = resolve_key(key, mods, hero) else {
-            if letter_of(key).is_some_and(|letter| "qwer".contains(letter)) && hero.is_none() {
-                out.push(Intent::Refuse("noHero"));
+        if let Some(centre) = pixel.filter(|_| WHEEL_KEYS.contains(&key) && !mods.ctrl && !mods.alt) {
+            if wheel.0.is_none() {
+                wheel.0 = Some(Wheel::new(centre, Opener::Key(key)));
             }
             continue;
-        };
-        if mods.alt {
-            if let KeyAction::Item(slot) = action {
-                out.push(Intent::Rule(RuleAction::Ping { kind: crate::games::moba::pings::ITEM, x: i64::from(slot), y: 0 }));
-                continue;
-            }
         }
-        controls.press(action, key, &facts, &mut selection, cursor, out);
+        press_key(key, mods, &facts, cursor, &mut controls, &mut selection, out);
     }
     for &key in pointer.keys.get_just_released() {
+        if let Some(open) = wheel.0.filter(|open| open.opener == Opener::Key(key)) {
+            wheel.0 = None;
+            if let Some(kind) = pixel.and_then(|pixel| open.kind_at(pixel)) {
+                out.extend(cursor.map(|at| ping_at(at, kind)));
+                continue;
+            }
+            press_key(key, mods, &facts, cursor, &mut controls, &mut selection, out);
+        }
         controls.release(key, &facts, &selection, cursor, out);
+    }
+    if let (Some(open), Some(pixel)) = (wheel.0, pixel) {
+        wheel.set_if_neq(PingWheel(Some(open.lit_by(pixel))));
     }
 }
 
@@ -691,7 +765,8 @@ fn step_controls(sight: Sight, mut last: Local<Option<u32>>, mut controls: ResMu
     }
 }
 
-fn end_input(mut controls: ResMut<Controls>, mut routes: ResMut<Routes>) {
+fn end_input(mut controls: ResMut<Controls>, mut routes: ResMut<Routes>, mut wheel: ResMut<PingWheel>) {
+    wheel.0 = None;
     controls.cancel();
     controls.forget_pending();
     routes.0.clear();
@@ -734,6 +809,9 @@ fn apply_intents(
                 let here = (at.x.floor() as i32, at.y.floor() as i32);
                 let points = walk_points(&ground, walkable_near(&ground, here.0, here.1).unwrap_or(here), x, y);
                 routes.0.insert(unit, Route { points, ..Default::default() });
+            }
+            Intent::EndWalk { unit } => {
+                routes.0.remove(&unit);
             }
             Intent::Give(order) => {
                 if replaces_walk(order.kind) {
@@ -892,8 +970,8 @@ fn marker_node(marker: Option<Marker>) -> Node {
 
 fn draw_drag(mut commands: Commands, pointer: Pointer, press: Res<Press>, mut rects: Query<&mut Node, With<DragRect>>) {
     let dragging = match press.left {
-        Some((start, PressPlace::Board)) if pointer.area.full => Some((start, DRAG_THRESHOLD)),
-        Some((start, PressPlace::World(..))) => Some((start, DRAG_SLOP_PX)),
+        Some((start, PressPlace::Board, _)) if pointer.area.full => Some((start, DRAG_THRESHOLD)),
+        Some((start, PressPlace::World(..), _)) => Some((start, DRAG_SLOP_PX)),
         _ => None,
     };
     let corners = dragging.and_then(|(start, slop)| pointer.cursor().filter(|c| c.distance(start) >= slop).map(|c| (start.min(c), start.max(c))));
@@ -957,16 +1035,21 @@ fn check_outcome(engine: Res<EngineHandle>, seat: Res<LocalSeat>, seen: Res<Seen
     let local_team = engine.0.team_of(seat.0);
     let declared = latest.0.winner.map(|side| side == local_team);
     if let Some(won) = declared.or_else(|| outcome_for(seen.seated[0], seen.seated[1])) {
-        outcome.0 = Some(won);
+        outcome.0 = (!seat.observes()).then_some(won);
         next.set(AppState::Over);
     }
 }
 
-fn spawn_banner(mut commands: Commands, outcome: Res<Outcome>) {
-    let (word, colour) = match outcome.0 {
-        Some(true) => ("VICTORY", Color::srgb(0.4, 1.0, 0.5)),
-        _ => ("DEFEAT", Color::srgb(1.0, 0.4, 0.35)),
-    };
+fn banner_words(won: Option<bool>, winner: Option<u8>) -> (String, Color) {
+    match won {
+        Some(true) => ("VICTORY".to_owned(), Color::srgb(0.4, 1.0, 0.5)),
+        Some(false) => ("DEFEAT".to_owned(), Color::srgb(1.0, 0.4, 0.35)),
+        None => (winner.map_or_else(|| "MATCH OVER".to_owned(), |side| format!("{} WINS", team_name(side.into()).to_uppercase())), PLAIN_COLOUR),
+    }
+}
+
+fn spawn_banner(mut commands: Commands, outcome: Res<Outcome>, latest: Res<LatestHud>) {
+    let (word, colour) = banner_words(outcome.0, latest.0.winner);
     commands
         .spawn((
             OverBanner,
@@ -999,6 +1082,18 @@ fn aim_camera(camera: &mut SceneCamera, x: f32, y: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_let_go_in_the_frame_of_a_press_still_counts_for_it() {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::AltLeft);
+        keys.clear();
+        assert!(mods_in_frame(&keys).alt);
+        keys.release(KeyCode::AltLeft);
+        assert!(mods_in_frame(&keys).alt && !mods_of(&keys).alt);
+        keys.clear();
+        assert!(!mods_in_frame(&keys).alt);
+    }
 
     fn walled(w: usize, h: usize, solid: &[(usize, usize)]) -> Terrain {
         let mut flags = vec![0u8; w * h];
@@ -1067,6 +1162,26 @@ mod tests {
         assert_eq!(calls, expected);
         assert!(world.resource::<HashCheck>().last_error.as_ref().is_some_and(|text| text.ends_with("invalid")));
         assert_eq!(world.resource::<Notices>().lines.len(), 1);
+    }
+
+    #[test]
+    fn a_viewer_without_a_seat_observes_and_never_sees_through_seat_zero() {
+        let mut world = World::new();
+        world.insert_resource(super::super::lobby::Lobby::joiner());
+        world.init_resource::<LocalSeat>();
+        world.insert_resource(EngineHandle(Box::new(Opening { calls: Default::default(), refusal: None })));
+        world.init_resource::<SceneCamera>();
+        world.init_resource::<Intents>();
+        let mut schedule = Schedule::default();
+        schedule.add_systems((sync_local_seat, centre_on_start).chain());
+        schedule.run(&mut world);
+        assert_eq!(*world.resource::<LocalSeat>(), LocalSeat(OBSERVER_SEAT));
+        assert_eq!(world.resource::<SceneCamera>().centre, Vec2::new(0.5, 0.5), "the camera starts in the middle of the map");
+        world.resource_mut::<super::super::lobby::Lobby>().local_seat = Some(3);
+        schedule.run(&mut world);
+        assert_eq!(*world.resource::<LocalSeat>(), LocalSeat(3));
+        assert_eq!(banner_words(None, Some(1)).0, "THE SCOURGE WINS");
+        assert_eq!(banner_words(Some(false), Some(1)).0, "DEFEAT");
     }
 
     #[test]

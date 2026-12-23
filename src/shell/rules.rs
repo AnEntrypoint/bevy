@@ -76,8 +76,7 @@ pub fn remote_listeners(line: &ChatLine, lobby: &Lobby, engine: &dyn Engine) -> 
         .collect()
 }
 
-pub fn host_bot_orders(lobby: &Lobby, engine: &mut dyn Engine, bots: &mut Bots, ticks: u32) -> Vec<Order> {
-    let bot_seats = lobby.bot_seats();
+pub fn host_bot_orders(bot_seats: &[PlayerId], engine: &mut dyn Engine, bots: &mut Bots, ticks: u32) -> Vec<Order> {
     engine
         .bot_orders(bots, ticks)
         .into_iter()
@@ -178,7 +177,7 @@ mod tests {
         lobby.act(7, Action::FillBots).unwrap();
         let mut engine = Fake { owners: vec![(5, 2), (1, 0)] };
         let mut bots = Bots::default();
-        let orders = host_bot_orders(&lobby, &mut engine, &mut bots, 0);
+        let orders = host_bot_orders(&lobby.bot_seats(), &mut engine, &mut bots, 0);
         assert_eq!(orders.len(), 1);
         assert_eq!(orders[0].player, 2);
         assert_eq!(orders[0].unit, 5);

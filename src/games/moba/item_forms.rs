@@ -49,6 +49,15 @@ pub struct State {
     pub couriers: Vec<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { info, seen, couriers } = self;
+        info.remove(&unit);
+        seen.remove(&unit);
+        couriers.retain(|&courier| courier != unit);
+    }
+}
+
 fn kind_name(w: &EngineWorld, u: usize) -> String {
     usize::try_from(w.type_of[u]).ok().and_then(|k| w.cat.units.get(k)).map(|d| w.cat.name(d.name).to_owned()).unwrap_or_default()
 }

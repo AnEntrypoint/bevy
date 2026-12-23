@@ -88,6 +88,15 @@ pub struct State {
     pub burning: BTreeSet<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { overloaded, cloaked, sieging, burning } = self;
+        for units in [overloaded, cloaked, sieging, burning] {
+            units.remove(&unit);
+        }
+    }
+}
+
 fn desolate_hit(g: &mut Game, attacker: usize, victim: usize) {
     let rank = g.rank_of(attacker, DESOLATE);
     if rank == 0 || held(g, attacker, "break") {

@@ -16,6 +16,7 @@ const start = { x: 116, y: 149 };
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const page = await context.newPage();
+    await require('./lib/game-renderer.cjs').watchPage(page);
     page.on('pageerror', (e) => errors.push(String(e).slice(0, 240)));
     await page.goto(url, { waitUntil: 'load', timeout: 120000 });
     const ready = await page.waitForFunction(() => document.body && document.body.dataset.appReady === 'true', null, { timeout: 240000, polling: 1000 }).then(() => true, () => false);

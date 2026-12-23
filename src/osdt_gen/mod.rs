@@ -108,6 +108,11 @@ mod tests {
     }
 
     #[test]
+    fn bota_directory_generates_the_committed_image() {
+        assert!(generate(&data_dir("bota")).expect("generate bota") == committed("bota"));
+    }
+
+    #[test]
     fn duel_routes_directory_generates_the_committed_image() {
         assert!(generate(&data_dir("duel-routes")).expect("generate duel-routes") == committed("duel-routes"));
     }

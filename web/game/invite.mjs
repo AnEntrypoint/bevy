@@ -2,8 +2,10 @@ import { showNotice } from './renderer.mjs';
 
 const BUTTON_STYLE = 'margin-left:12px;padding:6px 12px;font:inherit;cursor:pointer';
 
-export function showInvite(address) {
-  const note = showNotice('invite-link', 'The browser did not allow copying. Copy this link yourself: ');
+export const ROOM_IS_OPEN = 'Your room is open. Send this link to the players who should join: ';
+
+export function showInvite(address, message = 'The browser did not allow copying. Copy this link yourself: ') {
+  const note = showNotice('invite-link', message);
   const field = document.createElement('input');
   field.readOnly = true;
   field.value = address;
@@ -18,7 +20,7 @@ export function showInvite(address) {
   field.focus();
 }
 
-export async function copyInvite(address, { clipboard = globalThis.navigator.clipboard, copied, refused = showInvite }) {
+export async function copyInvite(address, { clipboard = globalThis.navigator.clipboard, copied, refused = (link) => showInvite(link) }) {
   try {
     await clipboard.writeText(address);
   } catch {

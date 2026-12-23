@@ -2,6 +2,7 @@ use super::game::Game;
 use super::rules::MobaRules;
 use super::{dispatch, draft_flow, hud, trees};
 use jayzee_engine::bots::{Bots, BotWorld};
+use jayzee_engine::diplomacy::CONTROLLER_COMPUTER;
 use jayzee_engine::draft_data::Roster;
 use jayzee_engine::hash::live_hash;
 use jayzee_engine::inventory::{inventory_slot, INV_SLOTS};
@@ -38,7 +39,13 @@ impl Engine for MobaEngine {
         hud::view(&self.rules, seat)
     }
     fn is_visible(&self, seat: PlayerId, unit: u32) -> bool {
+        if usize::from(seat) >= MAX_SEATS {
+            return self.world.alive.get(unit as usize).is_some_and(|&alive| alive != 0);
+        }
         Engine::is_visible(&self.world, seat, unit)
+    }
+    fn is_deniable(&self, seat: PlayerId, unit: u32) -> bool {
+        Engine::is_deniable(&self.world, seat, unit)
     }
     fn tick_number(&self) -> u32 {
         Engine::tick_number(&self.world)
@@ -90,6 +97,11 @@ impl Engine for MobaEngine {
     }
     fn open_match(&mut self, codes: &[&str], calls: i64, debts: &[(PlayerId, i64)]) -> Result<(), &'static str> {
         draft_flow::open_match(&mut Game { w: &mut self.world, r: &mut self.rules }, codes, calls, debts)
+    }
+    fn seat_computers(&mut self, seats: &[PlayerId]) {
+        for &seat in seats {
+            self.world.controller[usize::from(seat)] = CONTROLLER_COMPUTER;
+        }
     }
     fn seat_hero(&mut self, seat: PlayerId, hero: &str) -> bool {
         Engine::seat_hero(&mut self.world, seat, hero)
@@ -143,6 +155,21 @@ mod tests {
 
     fn alive_of_team(w: &MobaEngine, team: u8) -> usize {
         (0..MAX_SEATS as u8).filter(|&p| Engine::team_of(w, p) == team).map(|p| Engine::units_of(w, p).len()).sum()
+    }
+
+    #[test]
+    fn a_viewer_without_a_seat_sees_every_unit_and_gets_the_observer_panel() {
+        let observer = crate::shell::match_view::OBSERVER_SEAT;
+        let mut w = MobaEngine::new(load_native(IMAGE, RULES, 1024).expect("moba loads"));
+        Engine::draft_heroes(&mut w, &[0, 1]);
+        for _ in 0..64 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        let units: Vec<u32> = Engine::scene_units(&w).iter().map(|unit| unit.id).collect();
+        assert!(units.iter().all(|&unit| Engine::is_visible(&w, observer, unit)));
+        assert!(units.iter().any(|&unit| !Engine::is_visible(&w, 0, unit)), "a player does not see everything");
+        let panels = Engine::take_out(&mut w).into_iter().filter(|out| matches!(out, OutEvent::Event { player: Some(player), text, .. } if *player == observer && text.contains("Observer Info"))).count();
+        assert!(panels > 0);
     }
 
     #[test]
@@ -285,6 +312,23 @@ mod tests {
         let away = Order::new(0, hero as u32, ORDER_MOVE, x + 4 * 65_536, y);
         Engine::tick(&mut engine, &[away]).expect("tick");
         assert_eq!(shown(&engine, hero).swinging, None);
+    }
+
+    #[test]
+    fn a_worn_down_creep_can_be_denied_by_its_own_side_and_a_worn_down_hero_cannot() {
+        let mut field = Field::duel();
+        let hero = field.caster;
+        let (x, y) = field.game().position(hero);
+        let creep = field.game().spawn(0, "creep", x, y).expect("a creep");
+        let mut engine = engine_of(field);
+        assert!(!Engine::is_deniable(&engine, 0, creep as u32), "a healthy creep is no target");
+        for unit in [hero, creep] {
+            engine.world.hp[unit] = engine.world.hp_max[unit] / 4;
+        }
+        assert!(Engine::is_deniable(&engine, 0, creep as u32));
+        assert!(!Engine::is_deniable(&engine, 1, creep as u32), "the enemy attacks it, which is no deny");
+        assert!(!Engine::is_deniable(&engine, 0, hero as u32));
+        assert!(!Engine::is_deniable(&engine, 0, u32::MAX));
     }
 
     fn cast_at_once(hero: &str, ability: &str) -> (MobaEngine, usize) {

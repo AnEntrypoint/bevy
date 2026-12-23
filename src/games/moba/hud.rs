@@ -6,10 +6,11 @@ use jayzee_engine::data::types::{Item, Skill};
 use jayzee_engine::inventory::{ITEM_STATS, MAIN_SLOTS, NEUTRAL_SLOT};
 use jayzee_engine::refusal::Refusal;
 use jayzee_engine::spell::{FLAG_PASSIVE, S_ARMOR_X100, S_DAMAGE};
-use jayzee_engine::status::STATUS_NAMES;
+use jayzee_engine::status::{effective_speed, STATUS_NAMES};
 
 use super::commend;
 use super::courier;
+use super::forms;
 use super::game::{Game, ItemRow, NEUTRAL, PLAYERS, TICKS, WHOLE};
 use super::glyph;
 use super::heroes;
@@ -27,7 +28,7 @@ use super::stats;
 use super::store;
 use super::units;
 use super::{ability_keys, ability_text, ui_fill};
-use crate::shell::seam::{AbilityHud, CourierHud, HeroHud, HudView, ItemHud, ScoreRow, ShopRow};
+use crate::shell::seam::{AbilityHud, CourierHud, FightHud, HeroHud, HudView, ItemHud, ScoreRow, ShopRow};
 
 const REFRESH_TICKS: i64 = 4;
 const ASK_HOLD_TICKS: i64 = 2 * TICKS;
@@ -577,6 +578,7 @@ fn abilities(g: &Game, hero: usize, points: i64, level: i64) -> Vec<AbilityHud> 
         let row = usize::try_from(rank.max(1) - 1).unwrap_or(0);
         let cost = i64::from(skill.and_then(|s| s.energy.get(row).copied()).unwrap_or(def.energy));
         let gate = skill.filter(|_| rank < max).and_then(|s| s.gates.get(usize::try_from(rank).ok()?)).copied();
+        let wait = i64::from(a.cooldown).max(i64::from(g.w.charge_wait(hero, a.slot)));
         let passive = g.w.ability_gate(a.index).is_some_and(|gate| gate.0 & FLAG_PASSIVE != 0);
         out.push(AbilityHud {
             slot: a.slot as u8,
@@ -585,17 +587,22 @@ fn abilities(g: &Game, hero: usize, points: i64, level: i64) -> Vec<AbilityHud> 
             key: key.unwrap_or_default(),
             rank,
             max,
-            cooldown_s: seconds_f(a.cooldown),
+            cooldown_s: seconds_f(wait),
             mana: cost,
             target: def.target,
             passive,
             learnable: points > 0 && gate.is_some_and(|gate| level >= i64::from(gate)),
-            ready: !passive && (rank > 0 || skill.is_none()) && a.cooldown <= 0 && cost <= mana,
+            ready: !passive && (rank > 0 || skill.is_none()) && wait <= 0 && cost <= mana,
             one_hand: one_hand::aim(g, hero, a.index, false),
+            range: range_cells(g, hero, a.index),
             name: a.name.clone(),
         });
     }
     out
+}
+
+fn range_cells(g: &Game, unit: usize, ability: usize) -> f32 {
+    if ability < g.w.cat.abilities.len() { g.w.cast_range_of(unit, ability) as f32 / 1000.0 } else { 0.0 }
 }
 
 fn item_hud(g: &Game, unit: usize, row: &ItemRow) -> ItemHud {
@@ -608,6 +615,7 @@ fn item_hud(g: &Game, unit: usize, row: &ItemRow) -> ItemHud {
         target: ability.map_or(0, |a| a.target),
         locked: g.item_lock_left(unit, row.slot) > 0,
         one_hand: g.w.cat.items.get(row.index).and_then(|def| one_hand::aim(g, unit, usize::from(def.ability), true)),
+        range: g.w.cat.items.get(row.index).map_or(0.0, |def| range_cells(g, unit, usize::from(def.ability))),
     }
 }
 
@@ -647,11 +655,12 @@ fn hero_hud(g: &Game, hero: usize) -> HeroHud {
         mana_max: g.max_mana(hero),
         damage: whole(&g.w.damage).div_euclid(WHOLE) + g.stat_value(hero, S_DAMAGE),
         armor: armour_x100.div_euclid(100),
-        speed: g.unit_speed(hero).div_euclid(g.rule("speed_point_q16").max(1)),
+        speed: i64::from(effective_speed(g.w, hero)).div_euclid(g.rule("speed_point_q16").max(1)),
         strength: spell_lib::strength_of(g, hero),
         agility: spell_lib::agility_of(g, hero),
         intelligence: intelligence_of(g, hero),
         alive,
+        hidden: !alive && !g.is_fallen(hero),
         respawn_s: if alive { 0 } else { seconds_up(heroes::respawn_left(g, hero)) },
         skill_points: points,
         abilities: abilities(g, hero, points, level),
@@ -745,7 +754,7 @@ fn score_rows(g: &Game, by_player: &BTreeMap<u8, usize>) -> Vec<ScoreRow> {
             seat: player,
             team: u8::try_from(g.team(player)).unwrap_or(0),
             name: seat_colours::name_of(player),
-            hero: hero.map_or_else(|| NOTHING.to_owned(), |hero| g.unit_kind(hero)),
+            hero: hero.map_or_else(|| NOTHING.to_owned(), |hero| forms::own_kind(g.r.pack, &g.unit_kind(hero)).to_owned()),
             level: hero.map_or(0, |hero| g.character_level(hero)),
             kills: hero.map_or(0, |hero| stats::hero_kills(g, hero)),
             deaths: hero.map_or(0, |hero| g.deaths_of(hero)),
@@ -846,12 +855,7 @@ fn death_lines(fall: &Fall) -> Vec<String> {
 }
 
 fn recap_lines(g: &Game, hero: Option<usize>) -> Vec<String> {
-    let state = &g.r.m.recap;
-    let mut out = state.teamfight(g.ticks()).map(fight_lines).unwrap_or_default();
-    if let Some(fall) = hero.filter(|&hero| !g.alive(hero)).and_then(|hero| state.last_death(hero)) {
-        out.extend(death_lines(fall));
-    }
-    out
+    hero.filter(|&hero| g.is_fallen(hero)).and_then(|hero| g.r.m.recap.last_death(hero)).map(death_lines).unwrap_or_default()
 }
 
 fn refresh_quick(g: &Game, seat: u8, hero: Option<usize>, view: &mut HudView) {
@@ -862,7 +866,8 @@ fn refresh_quick(g: &Game, seat: u8, hero: Option<usize>, view: &mut HudView) {
     view.reliable = hero.map_or(0, |hero| g.counter(hero, "reliable_gold").min(view.gold).max(0));
     let (cost, wait) = hero.map_or((0, 0), |hero| heroes::buyback_quote(g, hero));
     view.buyback_cost = cost;
-    view.buyback_ready = hero.is_some_and(|hero| !g.alive(hero)) && wait == 0 && view.gold >= cost;
+    view.buyback_ready = hero.is_some_and(|hero| g.is_fallen(hero)) && wait == 0 && view.gold >= cost;
+    view.buyback_wait_s = seconds_up(wait);
     view.glyph_left_s = glyph::left_s(g, seat);
     view.hero = hero.map(|hero| hero_hud(g, hero));
     view.courier = courier_hud(g, seat);
@@ -882,6 +887,7 @@ fn build(g: &Game, seat: u8, by_player: &BTreeMap<u8, usize>, listed: &[usize], 
     view.shop = shop.rows;
     view.scoreboard = score_rows(g, by_player);
     view.kills = team_kills(&view.scoreboard);
+    view.fight = g.r.m.recap.teamfight(g.ticks()).map(|fight| FightHud { id: fight.id, lines: fight_lines(fight) });
     view.recap = recap_lines(g, hero);
     let mut info = vec![
         (SHOP, shop.offers),
@@ -993,6 +999,70 @@ mod tests {
         let items = ItemInfo::read(&info(g, ITEMS));
         assert_eq!(items.len(), hud.shop.len());
         assert_eq!(Offer::read(&info(g, SHOP)).len(), items.len());
+    }
+
+    #[test]
+    fn an_ability_without_a_charge_shows_the_wait_for_the_next_one() {
+        let mut f = crate::games::moba::spells::field::Field::of("broodmother", "axe");
+        let mother = f.caster;
+        f.teach(mother, "broodmother_spin_web", 1);
+        let slot = f.game().slot_of(mother, "broodmother_spin_web").expect("the ability is held");
+        let web = |f: &mut crate::games::moba::spells::field::Field| abilities(&f.game(), mother, 0, 1).into_iter().find(|a| usize::from(a.slot) == slot).expect("the ability is shown");
+        assert_eq!(web(&mut f).cooldown_s, 0.0);
+        let held = mother * ABILITY_SLOTS + slot;
+        f.w.spell.charge_n[held] = 0;
+        f.w.spell.charge_t[held] = 2 * TICKS as i32;
+        let empty = web(&mut f);
+        assert!(!empty.ready && empty.cooldown_s == 2.0);
+    }
+
+    #[test]
+    fn the_speed_on_the_panel_counts_the_boots_the_hero_wears() {
+        let mut f = crate::games::moba::spells::field::Field::duel();
+        let hero = f.caster;
+        let bare = hero_hud(&f.game(), hero).speed;
+        let boots = f.w.cat.item_index("boots").expect("the catalogue has boots");
+        assert!(f.w.grant_item(hero, boots, 1));
+        let shod = hero_hud(&f.game(), hero).speed;
+        assert!((45..=55).contains(&(shod - bare)), "{bare} without boots, {shod} with them");
+    }
+
+    #[test]
+    fn a_ranged_ability_tells_how_far_it_reaches() {
+        let mut f = crate::games::moba::spells::field::Field::duel();
+        let hero = f.caster;
+        f.learn("sven_storm_bolt", 1);
+        let shown = abilities(&f.game(), hero, 0, 1);
+        let bolt = shown.iter().find(|a| a.name == "sven_storm_bolt").expect("the ability is shown");
+        let index = f.game().ability_index("sven_storm_bolt").expect("the catalogue has it");
+        let (x, y) = (f.w.pos_x[hero], f.w.pos_y[hero]);
+        let reaches = |cells: f32| f.w.cast_in_range(hero, index, x + (cells * 65_536.0) as i32, y);
+        assert!(bolt.range > 1.0 && reaches(bolt.range - 0.1) && !reaches(bolt.range + 0.1));
+        assert!(shown.iter().any(|a| a.range == 0.0), "a spell without a target has no range");
+    }
+
+    #[test]
+    fn a_teamfight_is_shown_apart_from_the_death_recap() {
+        let (mut w, mut r) = fixture::world(&[0, 1]);
+        let g = &mut Game { w: &mut w, r: &mut r };
+        let (a, b) = (fixture::hero(g, 0), fixture::hero(g, 1));
+        for (victim, killer, players) in [(b, a, (1, 0)), (a, b, (0, 1))] {
+            recap::hero_died(g, victim, Some(killer), Some(players.1), players.0, &BTreeMap::new());
+        }
+        let view = shown(g, 0);
+        assert!(view.fight.is_some_and(|fight| !fight.lines.is_empty()));
+        assert!(view.recap.is_empty(), "a living hero has no death recap");
+    }
+
+    #[test]
+    fn the_buyback_wait_is_shown_in_whole_seconds() {
+        let (mut w, mut r) = fixture::world(&[0]);
+        let g = &mut Game { w: &mut w, r: &mut r };
+        let hero = fixture::hero(g, 0);
+        assert_eq!(shown(g, 0).buyback_wait_s, 0);
+        let ready = g.ticks() + 90 * TICKS;
+        g.set_counter(hero, "buyback_ready", ready);
+        assert_eq!(shown(g, 0).buyback_wait_s, 90);
     }
 
     #[test]

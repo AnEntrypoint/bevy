@@ -39,16 +39,16 @@ pub fn close_window(g: &mut Game) -> BTreeMap<u8, (i64, i64)> {
 }
 
 fn refresh(g: &mut Game) {
-    let count = g.unit_count();
-    if g.r.m.bounty.counted_units == Some(count) {
+    let made = g.units_made();
+    if g.r.m.bounty.counted_units == Some(made) {
         return;
     }
     let mut state = std::mem::take(&mut g.r.m.bounty);
-    state.counted_units = Some(count);
+    state.counted_units = Some(made);
     state.hero_ids.clear();
     state.every_hero_id.clear();
     state.hero_by_player.clear();
-    for unit in (0..count).filter(|&u| g.is_attributed(u)) {
+    for unit in (0..g.unit_count()).filter(|&u| g.is_attributed(u)) {
         state.every_hero_id.push(unit);
         let player = g.owner(unit);
         if player != NEUTRAL {

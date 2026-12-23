@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jayzee_engine::combat::credit::rand_below;
 use jayzee_engine::draft_data::{BOTA_HEROES, HEROES};
 
+use super::plugin::LOCAL_PEER;
 use super::draft::{flow_seat, hero_title, place_in_team, put_seat, reaches, team_seats, Mode, Script, Session, Step, TEAM_SEATS};
 use super::seam::{Engine, PlayerId, Seat, SeatKind, MAX_SEATS};
 use crate::games::moba::action::ChatCommand;
@@ -41,8 +42,11 @@ const ASK: &str = "|cff99ccff";
 const ERROR_SOUND: &str = "ui_error";
 const FRAME_SHAPE: &str = "lobby frame has the wrong shape";
 const DRAFT_RUNNING: &str = "the draft is running";
+const NOT_READY: &str = "not every player is ready";
+const LEAVE_CODE: u8 = 9;
+const READY_CODE: u8 = 10;
 const PICKED_FOR_THE_PLAYER: [&str; 7] = ["ar", "sh", "cm", "cd", "rd", "sd", "rv"];
-const MOBA_MELEE: &[u8; HEROES.len()] = b"0000011110010110110011000000011111011010000011000101011011010111110010010100110011111000101110000110000001010011";
+const MOBA_MELEE: &[u8; HEROES.len()] = b"0000011110010110110011000000011111011010000011000101011011010111110010010100110011111000101110000110000001010011110011001110011";
 const BOTA_MELEE: &[u8; BOTA_HEROES.len()] = b"111010100111111110001010";
 const REFUSED_HOST_SECONDS: i64 = 30;
 pub const OTHER_PACK: &str = "the other page plays another hero list";
@@ -59,6 +63,8 @@ pub enum Action {
     Chat(u8),
     Toggle(u8),
     Command(ChatCommand),
+    Leave,
+    Ready(bool),
 }
 
 impl Action {
@@ -78,6 +84,8 @@ impl Action {
                 out.extend_from_slice(&n.to_le_bytes());
                 out
             }
+            Action::Leave => vec![LEAVE_CODE],
+            Action::Ready(ready) => vec![READY_CODE, u8::from(ready)],
         }
     }
 
@@ -92,6 +100,8 @@ impl Action {
             [6, p] => Ok(Action::Chat(*p)),
             [7, b] => Ok(Action::Toggle(*b)),
             [8, code, a, b, c, d] => ChatCommand::from_code(*code, i32::from_le_bytes([*a, *b, *c, *d])).map(Action::Command).ok_or("unknown chat command"),
+            [LEAVE_CODE] => Ok(Action::Leave),
+            [READY_CODE, ready @ (0 | 1)] => Ok(Action::Ready(*ready == 1)),
             [] => Err("empty lobby action"),
             _ => Err("unknown lobby action"),
         }
@@ -272,6 +282,12 @@ fn conflict_text(why: &str) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct NumberRolls {
+    uses: i64,
+    ready_at: u32,
+}
+
 #[derive(bevy::prelude::Resource)]
 pub struct Lobby {
     pub seats: [Seat; MAX_SEATS],
@@ -288,6 +304,7 @@ pub struct Lobby {
     pub draft_clock: i64,
     pub turn: Option<PlayerId>,
     pub assigned: [u8; MAX_SEATS],
+    pub ready: [bool; MAX_SEATS],
     pub offers: [[u8; OFFERS]; MAX_SEATS],
     pub chat_seq: u8,
     pub chat_from: u8,
@@ -307,6 +324,9 @@ pub struct Lobby {
     swaps: BTreeMap<u32, BTreeSet<(u8, u8)>>,
     switch: Option<Switch>,
     roll_ready: BTreeMap<PlayerId, u32>,
+    number_rolls: BTreeMap<u32, NumberRolls>,
+    away: BTreeSet<u32>,
+    kept_seats: BTreeMap<u32, (PlayerId, u8)>,
     notices: Vec<Notice>,
     notice_seq: u32,
     pending: Vec<Event>,
@@ -337,6 +357,7 @@ impl Lobby {
             draft_clock: 0,
             turn: None,
             assigned: [0; MAX_SEATS],
+            ready: [false; MAX_SEATS],
             offers: [[0; OFFERS]; MAX_SEATS],
             chat_seq: 0,
             chat_from: 0,
@@ -356,6 +377,9 @@ impl Lobby {
             swaps: BTreeMap::new(),
             switch: None,
             roll_ready: BTreeMap::new(),
+            number_rolls: BTreeMap::new(),
+            away: BTreeSet::new(),
+            kept_seats: BTreeMap::new(),
             notices: Vec::new(),
             notice_seq: 0,
             pending: Vec::new(),
@@ -370,9 +394,14 @@ impl Lobby {
         self.pack
     }
 
+    pub fn start_opens_the_match(&self) -> bool {
+        self.local_seat.is_some() && !self.drafting && (Mode::of_codes(&self.codes) == Mode::Default || self.session.is_some())
+    }
+
     pub fn play_pack(&mut self, pack: Pack) {
         self.pack = pack;
         self.assigned = [0; MAX_SEATS];
+        self.ready = [false; MAX_SEATS];
         self.refused_host = None;
         self.refused_pack = None;
         self.drop_draft();
@@ -393,6 +422,9 @@ impl Lobby {
         }
         if self.refused_host.is_some() && !matches!(action, Action::Claim(_)) {
             return Err(OTHER_PACK);
+        }
+        if action == Action::Leave {
+            self.pending_claim = None;
         }
         if let Action::Claim(seat) = action {
             self.pending_claim = Some(seat);
@@ -449,7 +481,12 @@ impl Lobby {
             (Action::Toggle(button), Some(_)) => self.toggle(button),
             (Action::FillBots, Some(_)) => self.fill_bots(),
             (Action::Remove(seat), Some(_)) => self.remove(seat),
-            (Action::Start, Some(_)) => self.start(),
+            (Action::Start, Some(own)) => self.ask_to_start(from, own),
+            (Action::Leave, Some(own)) => self.remove(own),
+            (Action::Ready(ready), Some(own)) => {
+                self.ready[usize::from(own)] = ready;
+                Ok(())
+            }
             (Action::Pick(hero), Some(own)) => self.pick(own, hero),
             (Action::Command(command), Some(own)) => self.command(from, own, command),
             (Action::Chat(phrase), Some(own)) => {
@@ -466,14 +503,22 @@ impl Lobby {
 
     fn claim(&mut self, from: u32, seat: PlayerId) -> Result<(), &'static str> {
         let slot = self.seats.get_mut(usize::from(seat)).ok_or("no such seat")?;
-        if slot.kind != SeatKind::Empty {
+        if slot.kind == SeatKind::Human {
             return Err("seat is taken");
         }
         if self.drafting {
             return Err(DRAFT_RUNNING);
         }
         *slot = Seat { kind: SeatKind::Human, peer: from };
-        self.assigned[usize::from(seat)] = 0;
+        self.ready[usize::from(seat)] = false;
+        if self.session.is_none() {
+            self.assigned[usize::from(seat)] = 0;
+        }
+        self.kept_seats.remove(&from);
+        if from == LOCAL_PEER {
+            self.first_claimer = Some(from);
+            self.local_seat = Some(seat);
+        }
         self.first_claimer.get_or_insert(from);
         self.refresh_debts();
         Ok(())
@@ -507,6 +552,7 @@ impl Lobby {
         }
         self.codes = codes;
         self.mode = Mode::of_codes(&self.codes).code();
+        self.ready = [false; MAX_SEATS];
         self.drop_draft();
         for seat in 0..MAX_SEATS {
             let allowed = self.assigned[seat].checked_sub(1).is_some_and(|hero| permits(self.pack, &self.codes, usize::from(hero), modes::side_of_player(seat as PlayerId)));
@@ -541,7 +587,14 @@ impl Lobby {
         if gone.kind == SeatKind::Human && self.first_claimer == Some(gone.peer) {
             self.first_claimer = self.seats.iter().find(|held| held.kind == SeatKind::Human).map(|held| held.peer);
         }
+        if gone.kind == SeatKind::Human {
+            self.kept_seats.remove(&gone.peer);
+            if gone.peer == LOCAL_PEER {
+                self.local_seat = None;
+            }
+        }
         self.assigned[usize::from(seat)] = 0;
+        self.ready[usize::from(seat)] = false;
         self.refresh_debts();
         if self.drafting {
             if let Some(session) = self.session.as_mut() {
@@ -550,6 +603,52 @@ impl Lobby {
             self.refresh_draft();
         }
         Ok(())
+    }
+
+    pub fn peer_gone(&mut self, peer: u32) {
+        if !self.started {
+            self.away.insert(peer);
+            self.free_away_seats();
+        }
+    }
+
+    pub fn peer_back(&mut self, peer: u32) {
+        self.away.remove(&peer);
+        if self.started || self.drafting || self.human_seat_of(peer).is_some() {
+            return;
+        }
+        let Some((seat, hero)) = self.kept_seats.remove(&peer) else { return };
+        if self.claim(peer, seat).is_ok() && hero != 0 {
+            let _ = self.pick(seat, hero - 1);
+        }
+    }
+
+    fn free_away_seats(&mut self) {
+        if self.drafting {
+            return;
+        }
+        for peer in std::mem::take(&mut self.away) {
+            let Some(seat) = self.human_seat_of(peer) else { continue };
+            let hero = self.hero_of(seat);
+            if self.remove(seat).is_ok() {
+                self.kept_seats.insert(peer, (seat, hero));
+            }
+        }
+    }
+
+    pub fn ready_players(&self) -> (usize, usize) {
+        let humans = self.human_seats();
+        (humans.iter().filter(|&&seat| self.ready[usize::from(seat)]).count(), humans.len())
+    }
+
+    fn ask_to_start(&mut self, from: u32, own: PlayerId) -> Result<(), &'static str> {
+        let hosts = from == LOCAL_PEER || self.first_claimer == Some(from);
+        let others_ready = self.human_seats().iter().all(|&seat| seat == own || self.ready[usize::from(seat)]);
+        if !hosts && !others_ready {
+            self.tell(own, NOT_READY, 10);
+            return Err(NOT_READY);
+        }
+        self.start()
     }
 
     fn start(&mut self) -> Result<(), &'static str> {
@@ -651,6 +750,7 @@ impl Lobby {
         if self.drafting {
             self.refresh_draft();
         }
+        self.free_away_seats();
     }
 
     pub fn take_events(&mut self) -> Vec<Event> {
@@ -771,6 +871,7 @@ impl Lobby {
             ChatCommand::Random(kind) => self.random_command(from, seat, kind),
             ChatCommand::Repick => self.repick(from, seat),
             ChatCommand::RollHero => self.roll_hero(seat),
+            ChatCommand::Roll(top) => self.roll_number(from, seat, i64::from(top)),
             ChatCommand::SwapList | ChatCommand::Swap(_) | ChatCommand::SwapAll | ChatCommand::SwapCancel => self.swap(from, seat, command),
             ChatCommand::SwitchList | ChatCommand::Switch(_) | ChatCommand::SwitchAccept | ChatCommand::SwitchReject => self.switch_command(seat, command),
             _ => return Err("this command works once the match has started"),
@@ -808,12 +909,30 @@ impl Lobby {
 
     fn roll_hero(&mut self, seat: PlayerId) {
         if self.roll_ready.get(&seat).is_some_and(|&ready| ready > self.clock) {
-            return self.tell(seat, "Do not spam.", 10);
+            return self.tell(seat, chat::SPAM, 10);
         }
         self.roll_ready.insert(seat, self.clock + ROLL_GAP_TICKS);
         let heroes = self.pack.roster().heroes;
         let hero = heroes[rand_below(&mut self.roll_rng, heroes.len() as u32) as usize];
         self.tell(seat, format!("You randomly rolled {}", hero_title(self.pack, hero)), 10);
+    }
+
+    fn roll_number(&mut self, from: u32, seat: PlayerId, wanted: i64) {
+        let mut rolls = self.number_rolls.get(&from).copied().unwrap_or_default();
+        if rolls.ready_at > self.clock {
+            return self.tell(seat, chat::SPAM, 10);
+        }
+        rolls = NumberRolls { uses: rolls.uses + 1, ready_at: self.clock + ROLL_GAP_TICKS };
+        self.number_rolls.insert(from, rolls);
+        if rolls.uses > chat::ROLL_USES {
+            return self.tell(seat, chat::ROLLS_SPENT, 10);
+        }
+        let top = if wanted == 0 { chat::ROLL_DEFAULT } else { wanted };
+        if !(1..=chat::ROLL_MAX).contains(&top) {
+            return self.tell(seat, chat::ROLL_RANGE, 10);
+        }
+        let value = 1 + rand_below(&mut self.roll_rng, top as u32);
+        self.tell_all(format!("{} has rolled {value} out of {top}", seat_colours::name_of(seat)), 5);
     }
 
     fn hero_of(&self, seat: PlayerId) -> u8 {
@@ -980,6 +1099,7 @@ impl Lobby {
     fn exchange_seats(&mut self, a: PlayerId, b: PlayerId) {
         self.seats.swap(usize::from(a), usize::from(b));
         self.assigned.swap(usize::from(a), usize::from(b));
+        self.ready.swap(usize::from(a), usize::from(b));
         self.local_seat = self.local_seat.map(|seat| match seat {
             seat if seat == a => b,
             seat if seat == b => a,
@@ -1013,6 +1133,7 @@ impl Lobby {
         }
         out.extend_from_slice(&[u8::from(self.started), u8::from(self.drafting)]);
         out.extend_from_slice(&self.assigned);
+        out.extend(self.ready.map(u8::from));
         out.extend_from_slice(&[self.chat_from, self.chat_phrase, self.chat_seq]);
         out.push(self.codes.len() as u8);
         out.extend(self.codes.iter().filter_map(|&code| modes::BUTTONS.iter().position(|&button| button == code)).map(|button| button as u8));
@@ -1050,6 +1171,7 @@ impl Lobby {
         if assigned.iter().any(|&code| usize::from(code) > self.pack.roster().heroes.len()) {
             return Err("the lobby names a hero outside the hero list");
         }
+        let ready: [u8; MAX_SEATS] = reader.array()?;
         let [chat_from, chat_phrase, chat_seq] = reader.array()?;
         let mut codes = Vec::new();
         for _ in 0..reader.u8()? {
@@ -1076,6 +1198,7 @@ impl Lobby {
         self.started = started;
         self.drafting = drafting;
         self.assigned = assigned;
+        self.ready = ready.map(|byte| byte != 0);
         (self.chat_from, self.chat_phrase, self.chat_seq) = (chat_from, chat_phrase, chat_seq);
         self.mode = Mode::of_codes(&codes).code();
         self.codes = codes;
@@ -1100,6 +1223,7 @@ impl Lobby {
             self.host_seen = false;
             self.seats = [Seat::EMPTY; MAX_SEATS];
             self.assigned = [0; MAX_SEATS];
+            self.ready = [false; MAX_SEATS];
             self.drop_draft();
         }
         OTHER_PACK
@@ -1125,6 +1249,8 @@ impl Lobby {
             return Err(OTHER_ENGINE);
         }
         let opened = engine.open_match(&self.codes, i64::from(self.calls), &self.debt_list());
+        let computers: Vec<PlayerId> = (0..MAX_SEATS as PlayerId).filter(|&seat| self.seats[usize::from(seat)].kind != SeatKind::Human).collect();
+        engine.seat_computers(&computers);
         if self.assigned.iter().any(|&code| code != 0) {
             for (seat, &code) in self.assigned.iter().enumerate() {
                 if let Some(hero) = hero_at(self.pack, code) {
@@ -1153,8 +1279,11 @@ impl Lobby {
                 self.outbox.push(Action::Claim(seat));
             }
         }
-        if let Some(seat) = self.own_peer.and_then(|peer| self.human_seat_of(peer)) {
-            self.local_seat = Some(seat);
+        if let Some(own) = self.own_peer {
+            let settled = self.human_seat_of(own);
+            if settled.is_some() || self.pending_claim.is_none() {
+                self.local_seat = settled;
+            }
         }
     }
 
@@ -1177,6 +1306,9 @@ impl Lobby {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::games::moba::action::{self, RuleAction};
+    use crate::games::moba::game::ticks_of;
+    use crate::games::moba::leave::RETURN_WITHIN_S;
     use crate::games::moba::live::MobaEngine;
     use crate::games::moba::units::fixture;
     use crate::games::moba::witness;
@@ -1320,11 +1452,12 @@ mod tests {
     #[test]
     fn actions_encode_and_decode_and_unknown_bytes_are_refused() {
         let commands = [ChatCommand::Random(2), ChatCommand::Repick, ChatCommand::Swap(-3), ChatCommand::SwitchAccept].map(Action::Command);
-        let plain = [Action::Claim(3), Action::Mode(2), Action::FillBots, Action::Remove(5), Action::Start, Action::Pick(7), Action::Chat(1), Action::Toggle(9)];
+        let plain = [Action::Claim(3), Action::Mode(2), Action::FillBots, Action::Remove(5), Action::Start, Action::Pick(7), Action::Chat(1), Action::Toggle(9), Action::Leave, Action::Ready(true), Action::Ready(false)];
         for action in plain.into_iter().chain(commands) {
             assert_eq!(Action::decode(&action.encode()), Ok(action));
         }
         assert!(Action::decode(&[99]).is_err());
+        assert!(Action::decode(&[READY_CODE, 2]).is_err());
         assert!(Action::decode(&[8, u8::MAX, 0, 0, 0, 0]).is_err());
         assert!(Action::decode(&[]).is_err());
     }
@@ -1600,6 +1733,146 @@ mod tests {
         host.typed(HOST, "-rh").unwrap();
         assert!(texts(&mut host)[0].starts_with("You randomly rolled "));
         assert!(host.typed(HOST, "-ma").is_err());
+    }
+
+    #[test]
+    fn a_number_roll_in_the_lobby_is_told_to_everyone_and_keeps_the_match_limits() {
+        let mut host = ready_host(&[(HOST, 0), (RIVAL, 1)]);
+        host.local_seat = Some(0);
+        let wait = |host: &mut Lobby| (0..ROLL_GAP_TICKS).for_each(|_| host.tick());
+        host.typed(RIVAL, "-roll 6").unwrap();
+        let said = texts(&mut host);
+        let value = said[0].strip_prefix(&format!("{} has rolled ", seat_colours::name_of(1))).and_then(|rest| rest.strip_suffix(" out of 6")).expect("a roll");
+        assert!((1..=6).contains(&value.parse::<i64>().unwrap()));
+        host.typed(HOST, "-roll 2001").unwrap();
+        host.typed(HOST, "-roll").unwrap();
+        assert_eq!(texts(&mut host), [chat::ROLL_RANGE, chat::SPAM]);
+        for _ in 1..chat::ROLL_USES {
+            wait(&mut host);
+            host.typed(HOST, "-roll").unwrap();
+            assert!(texts(&mut host)[0].ends_with(" out of 100"));
+        }
+        wait(&mut host);
+        host.typed(HOST, "-roll").unwrap();
+        assert_eq!(texts(&mut host), [chat::ROLLS_SPENT]);
+    }
+
+    #[test]
+    fn a_player_takes_the_place_of_a_bot_and_can_leave_it() {
+        let mut host = ready_host(&[(HOST, 0)]);
+        host.act(HOST, Action::FillBots).unwrap();
+        host.act(FRIEND, Action::Claim(3)).unwrap();
+        assert_eq!((host.seats[3], host.assigned[3]), (Seat { kind: SeatKind::Human, peer: FRIEND }, 0));
+        assert!(host.act(RIVAL, Action::Claim(3)).is_err(), "a player's seat is not taken");
+        let mut client = Lobby::joiner();
+        client.set_own_peer(FRIEND);
+        client.adopt(&host.encode()).unwrap();
+        assert_eq!(client.local_seat, Some(3));
+        host.act(FRIEND, Action::Ready(true)).unwrap();
+        host.act(FRIEND, Action::Leave).unwrap();
+        assert_eq!((host.seats[3], host.ready[3]), (Seat::EMPTY, false));
+        client.adopt(&host.encode()).unwrap();
+        assert_eq!(client.local_seat, None, "the page follows");
+        host.peer_back(FRIEND);
+        assert_eq!(host.seats[3], Seat::EMPTY, "a seat that was left is not given back");
+    }
+
+    #[test]
+    fn a_seat_is_freed_when_its_player_goes_and_given_back_with_its_hero_until_the_match_starts() {
+        let mut host = ready_host(&[(HOST, 0), (FRIEND, 1), (RIVAL, 2)]);
+        host.act(FRIEND, Action::Pick(named("axe"))).unwrap();
+        host.peer_gone(FRIEND);
+        assert_eq!((host.seats[1], host.assigned[1]), (Seat::EMPTY, 0));
+        host.peer_back(FRIEND);
+        assert_eq!((host.human_seat_of(FRIEND), host.assigned[1]), (Some(1), named("axe") + 1));
+        host.peer_gone(FRIEND);
+        host.act(RIVAL, Action::Leave).unwrap();
+        host.act(RIVAL, Action::Claim(1)).unwrap();
+        host.peer_back(FRIEND);
+        assert_eq!((host.human_seat_of(FRIEND), host.human_seat_of(RIVAL)), (None, Some(1)), "a seat taken meanwhile stays taken");
+        host.act(HOST, Action::Start).unwrap();
+        host.peer_gone(RIVAL);
+        assert_eq!(host.human_seat_of(RIVAL), Some(1), "a running match keeps the seat for its player");
+    }
+
+    #[test]
+    fn a_player_who_goes_during_the_draft_keeps_the_seat_until_the_draft_ends() {
+        let mut host = ready_host(&[(HOST, 0), (FRIEND, 1)]);
+        host.act(HOST, Action::Mode(2)).unwrap();
+        host.act(HOST, Action::Start).unwrap();
+        host.peer_gone(FRIEND);
+        host.tick();
+        assert!(host.drafting && host.human_seat_of(FRIEND) == Some(1));
+        for _ in 0..LONGEST_DRAFT_TICKS {
+            if !host.drafting {
+                break;
+            }
+            host.tick();
+        }
+        assert!(!host.drafting && host.human_seat_of(FRIEND).is_none());
+    }
+
+    #[test]
+    fn a_guest_starts_only_when_everyone_is_ready_and_the_host_starts_anyway() {
+        let seats = [(HOST, 0), (FRIEND, 1), (RIVAL, 2)];
+        let mut host = ready_host(&seats);
+        assert_eq!(host.act(RIVAL, Action::Start), Err(NOT_READY));
+        host.act(FRIEND, Action::Ready(true)).unwrap();
+        host.act(HOST, Action::Ready(true)).unwrap();
+        assert_eq!((host.ready_players(), joined(&host).ready), ((2, 3), host.ready));
+        host.act(FRIEND, Action::Ready(false)).unwrap();
+        assert!(host.act(RIVAL, Action::Start).is_err() && !host.started);
+        host.act(FRIEND, Action::Ready(true)).unwrap();
+        host.act(RIVAL, Action::Start).unwrap();
+        assert!(host.started, "pressing Start says ready");
+        let mut hasty = ready_host(&seats);
+        hasty.act(HOST, Action::Start).unwrap();
+        assert!(hasty.started);
+        let mut changed = ready_host(&seats);
+        changed.act(FRIEND, Action::Ready(true)).unwrap();
+        changed.act(HOST, button("em")).unwrap();
+        assert_eq!(changed.ready_players(), (0, 3), "another mode asks everyone again");
+    }
+
+    #[test]
+    fn bots_get_none_of_a_leavers_gold_and_do_not_keep_a_side_in_the_match() {
+        let load = || MobaEngine::new(load_native(witness::MOBA.image, witness::MOBA.rules, 1024).expect("the pack loads"));
+        let mut host = ready_host(&[(HOST, 0), (RIVAL, 1), (FRIEND, 2)]);
+        host.act(HOST, Action::FillBots).unwrap();
+        host.act(HOST, Action::Start).unwrap();
+        let (mut engine, mut guest) = (load(), load());
+        host.open_engine(&mut engine).unwrap();
+        joined(&host).open_engine(&mut guest).unwrap();
+        assert_eq!(engine.hash(), guest.hash(), "both pages seat the same computers");
+        engine.tick(&[]).unwrap();
+        let leaves = |engine: &MobaEngine, player: PlayerId| {
+            let world = &engine.world;
+            let hero = (0..world.n).find(|&unit| world.alive[unit] != 0 && world.is_hero(unit) && world.owner(unit) == player).expect("the player has a hero");
+            action::encode(player, hero as u32, &RuleAction::PeerLeft { player })
+        };
+        engine.world.add_resources(2, 5000, 0);
+        let before = [0, 4].map(|seat| engine.world.gold(seat));
+        let order = leaves(&engine, 2);
+        engine.tick(&[order]).unwrap();
+        for _ in 0..5 * TICKS {
+            engine.tick(&[]).unwrap();
+        }
+        assert!(engine.world.gold(0) - before[0] < 1000, "the gold waits for its owner to come back");
+        engine.world.ticks += ticks_of(RETURN_WITHIN_S);
+        for _ in 0..5 * TICKS {
+            engine.tick(&[]).unwrap();
+        }
+        let gained = [engine.world.gold(0) - before[0], engine.world.gold(4) - before[1]];
+        assert!(gained[0] >= 5000 && gained[1] < 1000, "the player and the bot of the side gained {gained:?}");
+        assert!(engine.world.winner().is_none(), "a player of the side is still there");
+        let order = leaves(&engine, 1);
+        engine.tick(&[order]).unwrap();
+        assert!(engine.world.winner().is_none(), "the player may come back");
+        engine.world.ticks += ticks_of(RETURN_WITHIN_S);
+        for _ in 0..5 * TICKS {
+            engine.tick(&[]).unwrap();
+        }
+        assert_eq!(engine.world.winner().map(i64::from), Some(i64::from(engine.world.team(0))), "four bots do not play on for the side");
     }
 
     #[test]

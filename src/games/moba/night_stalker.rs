@@ -15,6 +15,13 @@ pub struct State {
     pub hunters: Vec<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { hunters } = self;
+        hunters.retain(|&hunter| hunter != unit);
+    }
+}
+
 fn find_hunters(g: &Game) -> Vec<usize> {
     let Some(kind) = g.unit_index(KIND).and_then(|k| i32::try_from(k).ok()) else { return Vec::new() };
     (0..g.unit_count()).filter(|&u| g.w.type_of[u] == kind && g.alive(u)).collect()
@@ -73,6 +80,7 @@ pub fn on_tick(g: &mut Game) {
 mod tests {
     use super::*;
     use crate::games::moba::spells::field::Field;
+    use crate::shell::seam::Engine;
 
     fn hunter_field() -> (Field, usize) {
         let mut f = Field::of("night_stalker", "axe");
@@ -99,6 +107,22 @@ mod tests {
         f.game().set_clock(false, 0, day, night);
         on_tick(&mut f.game());
         assert_eq!(f.game().stat_value(hunter, STAT_ATTACK_SPEED), base);
+    }
+
+    #[test]
+    fn darkness_makes_it_night_by_day_in_a_whole_tick() {
+        let (mut f, hunter) = hunter_field();
+        let run = |f: &mut Field| {
+            for _ in 0..=TICKS {
+                Engine::tick(&mut f.w, &[]).expect("tick");
+                f.r.on_tick(&mut f.w);
+            }
+        };
+        run(&mut f);
+        assert!(!f.game().is_night(), "the match opens by day");
+        on_cast(&mut f.game(), hunter, DARKNESS);
+        run(&mut f);
+        assert!(f.game().is_night());
     }
 
     #[test]

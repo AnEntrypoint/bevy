@@ -31,6 +31,40 @@ pub struct State {
     walls: Vec<Wall>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State {
+            pending_home,
+            surging,
+            shelled,
+            history,
+            weaving,
+            persuaded,
+            storms,
+            stampeders,
+            frostbitten,
+            rifting,
+            strikes,
+            poisoned,
+            walls,
+        } = self;
+        for units in [pending_home, surging, shelled, weaving, stampeders, frostbitten, rifting, poisoned] {
+            units.remove(&unit);
+        }
+        history.remove(&unit);
+        persuaded.remove(&unit);
+        for followers in persuaded.values_mut() {
+            followers.retain(|&follower| follower != unit);
+        }
+        storms.retain(|storm| storm.caster != unit);
+        strikes.retain(|strike| strike.caster != unit && strike.target != unit);
+        walls.retain(|wall| wall.caster != unit);
+        for wall in walls {
+            wall.hit.remove(&unit);
+        }
+    }
+}
+
 fn state<'g>(g: &'g mut Game<'_>) -> &'g mut State {
     &mut g.r.m.trigger_spells_c_d
 }

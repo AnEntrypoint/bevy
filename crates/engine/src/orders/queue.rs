@@ -48,6 +48,17 @@ impl OrderQueue {
         self.len[i] += 1;
     }
 
+    pub fn forget_target(&mut self, i: usize, unit: i32) {
+        let queued = self.queued(i);
+        if queued.iter().all(|&(_, _, _, target)| target != unit) {
+            return;
+        }
+        self.clear(i);
+        for (kind, x, y, target) in queued.into_iter().filter(|&(_, _, _, target)| target != unit) {
+            self.push(i, kind, x, y, target);
+        }
+    }
+
     fn pop(&mut self, i: usize) -> (u8, i32, i32, i32) {
         let base = i * QUEUE_MAX;
         let end = base + usize::from(self.len[i]);

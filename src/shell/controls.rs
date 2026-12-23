@@ -13,10 +13,9 @@ pub const DRAG_SLOP_PX: f32 = 4.0;
 const FORMATION_SPACING: f32 = 0.7;
 const DOUBLE_TAP_TICKS: u32 = 5;
 const WALK_TICKS: u32 = 160;
-const FIRST_RETRY_TICKS: u32 = 10;
-const RETRY_TICKS: u32 = 4;
-const TOUCHING_CELLS: f32 = 1.0;
+const RETARGET_TICKS: u32 = 4;
 const RETARGET_CELLS: f32 = 1.0;
+const APPROACH_SHARE: f32 = 0.9;
 const GROUPS: usize = 9;
 const QUICK_SLOTS: usize = 8;
 
@@ -50,6 +49,7 @@ pub fn refusal_text(reason: &str) -> &'static str {
         "noItem" => "empty item slot",
         "mana" => "no mana",
         "range" => "out of range",
+        "outofreach" => "not near a shop",
         _ => "refused",
     }
 }
@@ -90,7 +90,7 @@ pub enum NextClick {
     Drop(u8),
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mods {
     pub ctrl: bool,
     pub shift: bool,
@@ -104,6 +104,7 @@ pub struct Seen {
     pub y: f32,
     pub owner: PlayerId,
     pub hostile: bool,
+    pub deniable: bool,
     pub mobile: bool,
     pub kind: u8,
     pub hp: i32,
@@ -152,6 +153,7 @@ impl Facts<'_> {
 
 pub enum Intent {
     Walk { unit: u32, x: f32, y: f32 },
+    EndWalk { unit: u32 },
     Give(Order),
     Rule(RuleAction),
     Refuse(&'static str),
@@ -161,16 +163,31 @@ pub enum Intent {
 
 struct Pending {
     order: Order,
-    item: bool,
-    slot: u8,
     target: Option<u32>,
-    x: f32,
-    y: f32,
-    walked_to: Option<(f32, f32)>,
-    mana: i64,
-    held: i64,
-    retry: u32,
+    goal: (f32, f32),
+    reach: f32,
+    walked_to: (f32, f32),
+    walked_at: u32,
     expires: u32,
+}
+
+impl Pending {
+    fn is_beyond(&self, here: (f32, f32)) -> bool {
+        self.reach > 0.0 && apart(here, self.goal) > self.reach
+    }
+
+    fn walk_closer(&mut self, here: (f32, f32), tick: u32, out: &mut Vec<Intent>) {
+        let share = self.reach * APPROACH_SHARE / apart(here, self.goal);
+        let along = |from: f32, goal: f32| goal + (from - goal) * share;
+        out.push(Intent::Walk { unit: self.order.unit, x: along(here.0, self.goal.0), y: along(here.1, self.goal.1) });
+        self.walked_to = self.goal;
+        self.walked_at = tick;
+    }
+
+    fn has_lost_its_goal(&self, tick: u32) -> bool {
+        let moved = apart(self.walked_to, self.goal);
+        moved > RETARGET_CELLS || (moved > 0.0 && tick >= self.walked_at + RETARGET_TICKS)
+    }
 }
 
 #[derive(Resource, Default)]
@@ -194,6 +211,7 @@ pub enum KeyAction {
     RecallGroup(usize),
     FocusHero,
     AttackMove,
+    Move,
     Stop,
     Hold,
     Centre,
@@ -270,6 +288,7 @@ pub fn resolve_key(key: KeyCode, mods: Mods, hero: Option<&HeroHud>) -> Option<K
     let slot_in = |keys: &[KeyCode]| keys.iter().position(|&k| k == key).map(|slot| KeyAction::Item(slot as u8));
     match key {
         KeyCode::KeyA => Some(KeyAction::AttackMove),
+        KeyCode::KeyM if !mods.shift => Some(KeyAction::Move),
         KeyCode::KeyS => Some(KeyAction::Stop),
         KeyCode::KeyH => Some(KeyAction::Hold),
         KeyCode::Space => Some(KeyAction::Centre),
@@ -281,13 +300,15 @@ pub fn resolve_key(key: KeyCode, mods: Mods, hero: Option<&HeroHud>) -> Option<K
     }
 }
 
-pub fn courier_key(key: KeyCode) -> Option<CourierOrder> {
+pub fn courier_key(key: KeyCode) -> Option<RuleAction> {
     match key {
-        KeyCode::KeyE => Some(CourierOrder::Return),
-        KeyCode::KeyD => Some(CourierOrder::Transfer),
-        KeyCode::KeyA => Some(CourierOrder::TakeItems),
-        KeyCode::KeyR => Some(CourierOrder::Burst),
-        KeyCode::KeyF => Some(CourierOrder::Secret),
+        KeyCode::KeyE => Some(RuleAction::Courier(CourierOrder::Return)),
+        KeyCode::KeyD => Some(RuleAction::Courier(CourierOrder::Drop)),
+        KeyCode::KeyA => Some(RuleAction::Courier(CourierOrder::TakeItems)),
+        KeyCode::KeyR => Some(RuleAction::Courier(CourierOrder::Burst)),
+        KeyCode::KeyF => Some(RuleAction::Courier(CourierOrder::Secret)),
+        KeyCode::KeyW => Some(RuleAction::CourierPing),
+        KeyCode::KeyG => Some(RuleAction::CourierSkin),
         _ => None,
     }
 }
@@ -328,22 +349,23 @@ impl Controls {
         if ids.is_empty() {
             return;
         }
-        let enemy = facts.picked(at).filter(|u| u.hostile).map(|u| u.id);
-        out.push(Intent::Mark { x: at.x, y: at.y, attack: attack || enemy.is_some() });
+        let denied = |u: &Seen| u.deniable && !ids.contains(&u.id) && facts.courier() != Some(u.id);
+        let victim = facts.picked(at).filter(|u| u.hostile || denied(u)).map(|u| u.id);
+        out.push(Intent::Mark { x: at.x, y: at.y, attack: attack || victim.is_some() });
         for (i, unit) in ids.into_iter().enumerate() {
-            let (x, y) = if enemy.is_some() { (at.x, at.y) } else { formation(at.x, at.y, i) };
+            let (x, y) = if victim.is_some() { (at.x, at.y) } else { formation(at.x, at.y, i) };
             let owned = facts.unit(unit).is_some_and(|u| u.owner == facts.seat);
             if !owned {
-                if enemy.is_none() {
+                if victim.is_none() {
                     out.push(Intent::Rule(RuleAction::Courier(CourierOrder::Move { x: i64::from(fixed(x)), y: i64::from(fixed(y)) })));
                 }
                 continue;
             }
             if queued {
-                let kind = if enemy.is_some() { QUEUE_ATTACK } else if attack { ORDER_ATTACK_MOVE } else { ORDER_MOVE };
-                out.push(Intent::Rule(RuleAction::QueueOrder { unit: unit as usize, kind, x: i64::from(fixed(x)), y: i64::from(fixed(y)), target: enemy.map(|e| e as usize) }));
-            } else if let Some(enemy) = enemy {
-                out.push(Intent::Give(Order { player: facts.seat, unit, kind: ACT_ATTACK, x: 0, y: 0, aux: enemy as i32 }));
+                let kind = if victim.is_some() { QUEUE_ATTACK } else if attack { ORDER_ATTACK_MOVE } else { ORDER_MOVE };
+                out.push(Intent::Rule(RuleAction::QueueOrder { unit: unit as usize, kind, x: i64::from(fixed(x)), y: i64::from(fixed(y)), target: victim.map(|v| v as usize) }));
+            } else if let Some(victim) = victim {
+                out.push(Intent::Give(Order { player: facts.seat, unit, kind: ACT_ATTACK, x: 0, y: 0, aux: victim as i32 }));
             } else if attack {
                 out.push(Intent::Give(Order::new(facts.seat, unit, ORDER_ATTACK_MOVE, fixed(x), fixed(y))));
             } else {
@@ -404,6 +426,7 @@ impl Controls {
     }
 
     fn patrol(&mut self, facts: &Facts, selection: &Selection, at: Aimed, out: &mut Vec<Intent>) {
+        self.pending = None;
         out.push(Intent::Mark { x: at.x, y: at.y, attack: true });
         for unit in Self::mine(facts, selection) {
             out.push(Intent::Rule(RuleAction::Patrol { unit: unit as usize, x: i64::from(fixed(at.x)), y: i64::from(fixed(at.y)) }));
@@ -449,6 +472,7 @@ impl Controls {
         }
         match action {
             KeyAction::AttackMove => self.next = NextClick::AttackMove,
+            KeyAction::Move => self.next = NextClick::Move,
             KeyAction::Patrol => self.next = NextClick::Patrol,
             KeyAction::Stop => self.stop(facts, selection, out),
             KeyAction::Hold => self.hold(facts, selection, out),
@@ -512,14 +536,8 @@ impl Controls {
         if !Self::courier_selected(facts, selection) {
             return false;
         }
-        if key == KeyCode::KeyW {
-            if let Some(at) = facts.courier().and_then(|id| facts.unit(id)) {
-                out.push(Intent::Rule(RuleAction::Ping { kind: 0, x: i64::from(fixed(at.x)), y: i64::from(fixed(at.y)) }));
-            }
-            return true;
-        }
-        let Some(order) = courier_key(key) else { return false };
-        out.push(Intent::Rule(RuleAction::Courier(order)));
+        let Some(action) = courier_key(key) else { return false };
+        out.push(Intent::Rule(action));
         true
     }
 
@@ -640,20 +658,17 @@ impl Controls {
 
     fn walk_then_fire(&mut self, facts: &Facts, hero: &HeroHud, armed: Armed, hit: Option<u32>, at: Aimed, out: &mut Vec<Intent>) {
         let order = fire_order(facts.seat, hero.unit, armed, hit, at);
-        out.push(Intent::Give(order));
-        self.pending = Some(Pending {
-            order,
-            item: armed.item,
-            slot: armed.slot,
-            target: hit.filter(|_| armed.aim != Aim::Point),
-            x: at.x,
-            y: at.y,
-            walked_to: None,
-            mana: hero.mana,
-            held: held_count(hero, armed.slot),
-            retry: facts.tick + FIRST_RETRY_TICKS,
-            expires: facts.tick + WALK_TICKS,
-        });
+        let target = hit.filter(|_| armed.aim != Aim::Point);
+        let goal = target.and_then(|id| facts.unit(id)).map_or((at.x, at.y), |u| (u.x, u.y));
+        let mut pending = Pending { order, target, goal, reach: reach_of(hero, armed), walked_to: goal, walked_at: facts.tick, expires: facts.tick + WALK_TICKS };
+        self.pending = None;
+        match facts.unit(hero.unit).map(|u| (u.x, u.y)).filter(|&here| pending.is_beyond(here)) {
+            Some(here) => {
+                pending.walk_closer(here, facts.tick, out);
+                self.pending = Some(pending);
+            }
+            None => out.push(Intent::Give(order)),
+        }
     }
 
     pub fn has_pending(&self) -> bool {
@@ -664,34 +679,33 @@ impl Controls {
         self.pending = None;
     }
 
+    fn drop_dead_from_groups(&mut self, facts: &Facts) {
+        let hero = facts.hero().map(|hero| hero.unit);
+        for group in &mut self.groups {
+            group.retain(|&id| hero == Some(id) || facts.unit(id).is_some());
+        }
+    }
+
     pub fn step(&mut self, facts: &Facts, selection: &mut Selection, out: &mut Vec<Intent>) {
+        self.drop_dead_from_groups(facts);
         self.follow_respawn(facts, selection, out);
         let Some(mut pending) = self.pending.take() else { return };
-        let Some(hero) = facts.hero().filter(|h| h.alive) else { return };
-        if fired(hero, &pending) {
-            return;
-        }
-        pending.mana = hero.mana;
+        let Some(here) = facts.living_hero().filter(|u| u.id == pending.order.unit).map(|u| (u.x, u.y)) else { return };
         if let Some(target) = pending.target {
             let Some(at) = facts.unit(target) else { return };
-            (pending.x, pending.y) = (at.x, at.y);
+            pending.goal = (at.x, at.y);
         }
         if facts.tick > pending.expires {
             out.push(Intent::Refuse("range"));
             return;
         }
-        if facts.tick >= pending.retry {
-            let Some(here) = facts.unit(hero.unit) else { return };
-            if pending.walked_to.is_some() && apart((here.x, here.y), (pending.x, pending.y)) <= TOUCHING_CELLS {
-                return;
-            }
-            let goal = (pending.x, pending.y);
-            if pending.walked_to.is_none_or(|to| apart(to, goal) > RETARGET_CELLS) {
-                pending.walked_to = Some(goal);
-                out.push(Intent::Walk { unit: hero.unit, x: goal.0, y: goal.1 });
-            }
+        if !pending.is_beyond(here) {
+            out.push(Intent::EndWalk { unit: pending.order.unit });
             out.push(Intent::Give(pending.order));
-            pending.retry = facts.tick + RETRY_TICKS;
+            return;
+        }
+        if pending.has_lost_its_goal(facts.tick) {
+            pending.walk_closer(here, facts.tick, out);
         }
         self.pending = Some(pending);
     }
@@ -750,17 +764,12 @@ fn fire_order(player: PlayerId, unit: u32, armed: Armed, hit: Option<u32>, at: A
     }
 }
 
-fn held_count(hero: &HeroHud, slot: u8) -> i64 {
-    hero.items.iter().find(|i| i.slot == slot).map_or(0, |i| i.count)
-}
-
-fn fired(hero: &HeroHud, pending: &Pending) -> bool {
-    if pending.item {
-        let cooling = hero.items.iter().any(|i| i.slot == pending.slot && i.cooldown_s > 0.0);
-        return cooling || held_count(hero, pending.slot) < pending.held;
+fn reach_of(hero: &HeroHud, armed: Armed) -> f32 {
+    if armed.item {
+        hero.items.iter().find(|i| i.slot == armed.slot).map_or(0.0, |i| i.range)
+    } else {
+        hero.abilities.iter().find(|a| a.slot == armed.slot).map_or(0.0, |a| a.range)
     }
-    let cooling = hero.abilities.iter().any(|a| a.slot == pending.slot && a.cooldown_s > 0.0);
-    cooling || hero.mana < pending.mana
 }
 
 #[derive(Debug, Default)]
@@ -808,10 +817,10 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::seam::{AbilityHud, ItemHud};
+    use crate::shell::seam::{AbilityHud, CourierHud, ItemHud};
 
     fn unit(id: u32, x: f32, y: f32, owner: u8) -> Seen {
-        Seen { id, x, y, owner, hostile: owner >= 5, mobile: true, kind: 1, hp: 100, hp_max: 100 }
+        Seen { id, x, y, owner, hostile: owner >= 5, deniable: false, mobile: true, kind: 1, hp: 100, hp_max: 100 }
     }
 
     fn view() -> HudView {
@@ -872,6 +881,61 @@ mod tests {
     }
 
     #[test]
+    fn a_right_click_denies_a_worn_down_ally_and_walks_past_a_healthy_one() {
+        let hud = HudView { courier: Some(CourierHud { unit: 4, alive: true, ..Default::default() }), ..view() };
+        let worn = |id: u32, x: f32, owner: u8| Seen { deniable: true, ..unit(id, x, 10.0, owner) };
+        let seen = [unit(1, 10.0, 10.0, 0), worn(2, 20.0, 0), unit(3, 30.0, 10.0, 0), worn(4, 40.0, 0), worn(5, 50.0, 2)];
+        let facts = Facts { seat: 0, tick: 100, hud: &hud, seen: &seen };
+        let clicked = |selected: u32, x: f32, queued: bool| {
+            let mut out = Vec::new();
+            Controls::default().right_click(&facts, &Selection(BTreeSet::from([selected])), Aimed { x, y: 10.0, unit: None }, queued, &mut out);
+            out
+        };
+        for (x, victim) in [(20.0, 2), (50.0, 5)] {
+            assert_eq!(orders(&clicked(1, x, false)), vec![Order { player: 0, unit: 1, kind: ACT_ATTACK, x: 0, y: 0, aux: victim }]);
+            let queued = clicked(1, x, true);
+            assert!(queued.iter().any(|i| matches!(i, Intent::Rule(RuleAction::QueueOrder { kind: QUEUE_ATTACK, target: Some(target), .. }) if *target == victim as usize)));
+        }
+        for (selected, x) in [(1, 30.0), (1, 40.0), (2, 20.0)] {
+            let out = clicked(selected, x, false);
+            assert!(orders(&out).is_empty() && out.iter().any(|i| matches!(i, Intent::Walk { .. })), "unit {selected} walks to {x}");
+        }
+    }
+
+    #[test]
+    fn m_walks_past_the_enemy_under_the_next_click() {
+        let hud = view();
+        let seen = [unit(1, 10.0, 10.0, 0), unit(9, 20.0, 10.0, 5)];
+        let facts = Facts { seat: 0, tick: 100, hud: &hud, seen: &seen };
+        let mut selection = Selection(BTreeSet::from([1]));
+        let mut controls = Controls::default();
+        let mut out = Vec::new();
+        let action = resolve_key(KeyCode::KeyM, Mods::default(), hud.hero.as_ref()).expect("m is bound");
+        assert_eq!(resolve_key(KeyCode::KeyM, Mods { shift: true, ..Mods::default() }, hud.hero.as_ref()), None);
+        controls.press(action, KeyCode::KeyM, &facts, &mut selection, None, &mut out);
+        assert_eq!(controls.next, NextClick::Move);
+        controls.left_click(&facts, &mut selection, Aimed { x: 20.0, y: 10.0, unit: Some(9) }, false, |_| true, &mut out);
+        assert!(orders(&out).is_empty() && out.iter().any(|i| matches!(i, Intent::Walk { unit: 1, .. })));
+        assert_eq!(controls.next, NextClick::None);
+    }
+
+    #[test]
+    fn the_courier_keys_drop_ping_and_change_the_skin_only_while_it_is_selected() {
+        let hud = HudView { courier: Some(CourierHud { unit: 4, alive: true, ..Default::default() }), ..view() };
+        let seen = [unit(1, 10.0, 10.0, 0), unit(4, 12.0, 10.0, 0)];
+        let facts = Facts { seat: 0, tick: 100, hud: &hud, seen: &seen };
+        let pressed = |key: KeyCode, selected: u32| {
+            let mut out = Vec::new();
+            let taken = Controls::default().courier_press(key, &facts, &Selection(BTreeSet::from([selected])), &mut out);
+            (taken, out.pop())
+        };
+        assert!(matches!(pressed(KeyCode::KeyD, 4), (true, Some(Intent::Rule(RuleAction::Courier(CourierOrder::Drop))))));
+        assert!(matches!(pressed(KeyCode::KeyW, 4), (true, Some(Intent::Rule(RuleAction::CourierPing)))));
+        assert!(matches!(pressed(KeyCode::KeyG, 4), (true, Some(Intent::Rule(RuleAction::CourierSkin)))));
+        assert!(matches!(pressed(KeyCode::KeyD, 1), (false, None)));
+    }
+
+    #[test]
     fn a_unit_spell_arms_refuses_empty_ground_and_fires_on_a_unit() {
         let hud = view();
         let seen = [unit(1, 10.0, 10.0, 0), unit(9, 20.0, 10.0, 5)];
@@ -925,13 +989,27 @@ mod tests {
         assert_eq!(fire(0, aim(None, false)).1, vec!["noTarget"]);
         assert_eq!(fire(1, aim(Some(9), true)).0, point(14, 10));
         assert_eq!(fire(1, aim(None, true)).0, point(30, 12));
-        assert_eq!(fire(1, aim(None, false)), (point(18, 10), Vec::new(), false, true));
+        assert_eq!(fire(1, aim(None, false)), (point(18, 10), Vec::new(), false, false));
         assert!(fire(1, None).2, "before the engine knows the setting the spell is aimed by hand");
     }
 
     #[test]
-    fn a_cast_that_has_not_fired_walks_to_the_target_and_gives_up_after_ten_seconds() {
+    fn a_control_group_forgets_the_dead_but_keeps_the_own_hero() {
+        let hud = view();
+        let mut selection = Selection(BTreeSet::from([1, 7]));
+        let mut controls = Controls::default();
+        let mut out = Vec::new();
+        let both = [unit(1, 10.0, 10.0, 0), unit(7, 12.0, 10.0, 0)];
+        controls.press(KeyAction::SetGroup(1), KeyCode::Digit2, &Facts { seat: 0, tick: 100, hud: &hud, seen: &both }, &mut selection, None, &mut out);
+        controls.step(&Facts { seat: 0, tick: 101, hud: &hud, seen: &[] }, &mut selection, &mut out);
+        controls.press(KeyAction::RecallGroup(1), KeyCode::Digit2, &Facts { seat: 0, tick: 200, hud: &hud, seen: &both }, &mut selection, None, &mut out);
+        assert_eq!(selection.0, BTreeSet::from([1]), "a new unit with the id of a dead one is not in the group");
+    }
+
+    #[test]
+    fn a_cast_out_of_reach_walks_until_it_is_in_reach_and_gives_up_after_ten_seconds() {
         let mut hud = view();
+        hud.hero.as_mut().unwrap().abilities[1].range = 10.0;
         let seen = [unit(1, 10.0, 10.0, 0)];
         let mut selection = Selection(BTreeSet::from([1]));
         let mut controls = Controls::default();
@@ -941,23 +1019,68 @@ mod tests {
             controls.press(KeyAction::Cast(1), KeyCode::KeyT, &facts, &mut selection, None, &mut out);
             controls.left_click(&facts, &mut selection, Aimed { x: 40.0, y: 10.0, unit: None }, false, |_| true, &mut out);
         }
+        assert!(orders(&out).is_empty(), "nothing is cast from too far away");
+        assert!(out.iter().any(|i| matches!(i, Intent::Walk { unit: 1, x, .. } if (*x - 31.0).abs() < 0.01)), "it walks to nine tenths of the reach");
         out.clear();
         controls.step(&Facts { seat: 0, tick: 111, hud: &hud, seen: &seen }, &mut selection, &mut out);
-        assert!(out.iter().any(|i| matches!(i, Intent::Walk { unit: 1, .. })));
-        assert_eq!(orders(&out).len(), 1);
-        out.clear();
-        controls.step(&Facts { seat: 0, tick: 300, hud: &hud, seen: &seen }, &mut selection, &mut out);
-        assert_eq!(refusals(&out), vec!["range"]);
+        assert!(out.is_empty() && controls.has_pending());
+        let near = [unit(1, 30.5, 10.0, 0)];
+        controls.step(&Facts { seat: 0, tick: 130, hud: &hud, seen: &near }, &mut selection, &mut out);
+        assert_eq!(orders(&out), vec![Order { player: 0, unit: 1, kind: ACT_CAST_POINT, x: 40 << 16, y: 10 << 16, aux: 1 }]);
         assert!(!controls.has_pending());
         out.clear();
         {
             let facts = Facts { seat: 0, tick: 400, hud: &hud, seen: &seen };
             controls.press(KeyAction::Cast(1), KeyCode::KeyT, &facts, &mut selection, None, &mut out);
-            controls.left_click(&facts, &mut selection, Aimed { x: 12.0, y: 10.0, unit: None }, false, |_| true, &mut out);
+            controls.left_click(&facts, &mut selection, Aimed { x: 40.0, y: 10.0, unit: None }, false, |_| true, &mut out);
         }
-        hud.hero.as_mut().unwrap().mana = 150;
-        controls.step(&Facts { seat: 0, tick: 420, hud: &hud, seen: &seen }, &mut selection, &mut out);
-        assert!(!controls.has_pending(), "spent mana means the spell went off");
+        out.clear();
+        controls.step(&Facts { seat: 0, tick: 561, hud: &hud, seen: &seen }, &mut selection, &mut out);
+        assert_eq!(refusals(&out), vec!["range"]);
+        assert!(!controls.has_pending());
+    }
+
+    #[test]
+    fn a_cast_in_reach_is_ordered_once_even_when_the_match_refuses_it() {
+        let mut hud = view();
+        hud.hero.as_mut().unwrap().abilities[0].range = 12.0;
+        let seen = [unit(1, 10.0, 10.0, 0), unit(9, 20.0, 10.0, 5)];
+        let mut selection = Selection(BTreeSet::from([1]));
+        let mut controls = Controls::default();
+        let mut out = Vec::new();
+        {
+            let facts = Facts { seat: 0, tick: 100, hud: &hud, seen: &seen };
+            controls.press(KeyAction::Cast(0), KeyCode::KeyQ, &facts, &mut selection, None, &mut out);
+            controls.left_click(&facts, &mut selection, Aimed { x: 20.0, y: 10.0, unit: Some(9) }, false, |_| true, &mut out);
+        }
+        assert_eq!(orders(&out).len(), 1);
+        out.clear();
+        for tick in 101..300 {
+            controls.step(&Facts { seat: 0, tick, hud: &hud, seen: &seen }, &mut selection, &mut out);
+        }
+        assert!(out.is_empty(), "the hero neither walks to the target nor casts again");
+    }
+
+    #[test]
+    fn a_cast_follows_a_target_that_walks_away() {
+        let mut hud = view();
+        hud.hero.as_mut().unwrap().abilities[0].range = 5.0;
+        let seen = |x: f32| [unit(1, 10.0, 10.0, 0), unit(9, x, 10.0, 5)];
+        let mut selection = Selection(BTreeSet::from([1]));
+        let mut controls = Controls::default();
+        let mut out = Vec::new();
+        {
+            let units = seen(20.0);
+            let facts = Facts { seat: 0, tick: 100, hud: &hud, seen: &units };
+            controls.press(KeyAction::Cast(0), KeyCode::KeyQ, &facts, &mut selection, None, &mut out);
+            controls.left_click(&facts, &mut selection, Aimed { x: 20.0, y: 10.0, unit: Some(9) }, false, |_| true, &mut out);
+        }
+        out.clear();
+        controls.step(&Facts { seat: 0, tick: 101, hud: &hud, seen: &seen(20.5) }, &mut selection, &mut out);
+        assert!(out.is_empty(), "a short step waits");
+        controls.step(&Facts { seat: 0, tick: 104, hud: &hud, seen: &seen(20.5) }, &mut selection, &mut out);
+        assert!(out.iter().any(|i| matches!(i, Intent::Walk { unit: 1, x, .. } if (*x - 16.0).abs() < 0.01)));
+        assert!(orders(&out).is_empty());
     }
 
     #[test]

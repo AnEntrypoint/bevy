@@ -1,6 +1,6 @@
 use super::action::RuleAction;
 use super::game::Game;
-use super::{courier, units};
+use super::{courier, spells, units};
 
 const ORDER_PATROL: u8 = 3;
 
@@ -12,6 +12,7 @@ pub fn start(g: &mut Game, unit: usize, x: i64, y: i64) {
 pub fn on_action(g: &mut Game, player: u8, action: &RuleAction) {
     let RuleAction::Patrol { unit, x, y } = *action else { return };
     if units::own(g, unit, player) || courier::shared(g, unit, player) {
+        spells::forget_parked(g, player, unit);
         if g.holds_fire(unit) {
             g.set_hold_fire(unit, false);
         }

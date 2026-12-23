@@ -128,6 +128,17 @@ pub struct State {
     move_marks: BTreeMap<usize, MoveMark>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { revive: _, reported: _, spawned: _, seed: _, ready_at, pickups, stop_visit, errand, auto_delivery_off: _, move_marks } = self;
+        stop_visit.remove(&unit);
+        errand.remove(&unit);
+        move_marks.remove(&unit);
+        ready_at.retain(|&(courier, _), _| courier != unit);
+        pickups.retain(|job| job.unit != unit);
+    }
+}
+
 pub fn next_ground_id(g: &Game) -> u32 {
     let queued = g.r.queued.iter().filter(|cmd| matches!(cmd, Command::DropGround { .. } | Command::DropUnitItem { .. })).count();
     g.w.ground.next.wrapping_add(queued as u32)
@@ -502,6 +513,7 @@ fn run_order(g: &mut Game, who: u8, order: &CourierOrder) -> Result<(), &'static
         }
         CourierOrder::Secret => command(g, who, unit, Action::SecretShop),
         CourierOrder::TakeItems => command(g, who, unit, Action::Pickup),
+        CourierOrder::Drop => command(g, who, unit, Action::Drop),
         CourierOrder::Transfer => {
             let hero = live_hero_of(g, who).ok_or("noHero")?;
             cast(g, unit, DELIVER, Some(hero))
@@ -668,6 +680,17 @@ mod tests {
         assert_eq!(command(g, 0, unit, Action::Burst), Err("noAbility"), "a ground courier has no burst");
         let hero = fixture::hero(g, 0);
         assert_eq!(command(g, 0, hero, Action::Drop), Err("noCourier"));
+    }
+
+    #[test]
+    fn a_drop_order_drops_the_items_and_a_transfer_order_does_not() {
+        let (mut w, mut r) = fixture::world(&[0]);
+        let g = &mut Game { w: &mut w, r: &mut r };
+        let unit = courier_of(g, 0).or_else(|| g.spawn(0, COURIER, milli(55000), milli(269000))).expect("a courier");
+        on_action(g, 0, &RuleAction::Courier(CourierOrder::Transfer));
+        assert!(!cooling(g, unit, Action::Drop));
+        on_action(g, 0, &RuleAction::Courier(CourierOrder::Drop));
+        assert!(cooling(g, unit, Action::Drop));
     }
 
     #[test]

@@ -20,6 +20,13 @@ pub struct State {
     total_seen: Option<i64>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { carried, settled: _, total_seen: _ } = self;
+        carried.remove(&unit);
+    }
+}
+
 fn bit_of_used_item(ability: &str) -> Option<u32> {
     match ability {
         "item_ultimate_scepter_2" => Some(SCEPTER_BIT),

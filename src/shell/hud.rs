@@ -3,12 +3,14 @@ use bevy::prelude::*;
 use super::chat_view::{ChatViewPlugin, Notices, PLAIN_COLOUR};
 use super::controls::{Aim, KeyAction, NextClick};
 use super::match_view::BoardArea;
-use super::panels::{armed_item, clock, item_title, CourierButton, PanelsPlugin, Scene, TextFocus, Tree, UiAct, Window, ACTIVE_FILL, ARMED_EDGE, BAD, CELL_FILL, DIM, EDGE, GOLD, GOOD, NEUTRAL_SLOT, PANEL_FILL};
-use super::sound_view::SoundViewPlugin;
+use super::opening::{Opening, OpeningPlugin};
+use super::panels::{armed_item, clock, hero_label, item_title, CourierButton, PanelsPlugin, Scene, TextFocus, Tree, UiAct, Window, ACTIVE_FILL, ARMED_EDGE, BAD, CELL_FILL, DIM, EDGE, GOLD, GOOD, NEUTRAL_SLOT, PANEL_FILL};
+use super::sound_view::{SoundBank, SoundViewPlugin, CLICK};
 use super::lobby::{hero_at, Action, Lobby, CHAT_PHRASES, OFFERS};
 use super::plugin::LOCAL_PEER;
 use super::plugin::{AppState, HashCheck};
-use super::seam::{AbilityHud, EngineHandle, HeroHud, ItemHud, MAX_SEATS, SeatKind};
+use crate::games::moba::rules::Pack;
+use super::seam::{AbilityHud, EngineHandle, HeroHud, HudView, ItemHud, MAX_SEATS, SeatKind};
 
 pub const FILL_RECT: [f32; 4] = [16.0, 90.0, 200.0, 34.0];
 pub const START_RECT: [f32; 4] = [16.0, 132.0, 200.0, 34.0];
@@ -93,7 +95,7 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((PanelsPlugin, ChatViewPlugin, SoundViewPlugin))
+        app.add_plugins((PanelsPlugin, ChatViewPlugin, SoundViewPlugin, OpeningPlugin))
             .add_systems(OnEnter(AppState::Lobby), spawn_lobby)
             .add_systems(OnExit(AppState::Lobby), despawn_lobby)
             .add_systems(OnEnter(AppState::Match), spawn_match_hud)
@@ -101,6 +103,14 @@ impl Plugin for HudPlugin {
             .add_systems(Update, lobby_click.run_if(in_state(AppState::Lobby)))
             .add_systems(Update, (refresh_match_hud, show_board_column).run_if(super::plugin::playing));
     }
+}
+
+fn mode_text(mode: super::draft::Mode) -> String {
+    format!("Draft: {}", mode.label())
+}
+
+fn pick_text(pack: Pack, hero: &str) -> String {
+    format!("Pick {}", hero_label(pack, hero))
 }
 
 fn spawn_lobby(mut commands: Commands) {
@@ -126,7 +136,7 @@ fn spawn_lobby(mut commands: Commands) {
             panel
                 .spawn((Interaction::default(), ModeButton, absolute(MODE_RECT), BackgroundColor(Color::srgb(0.3, 0.25, 0.4))))
                 .with_children(|b| {
-                    b.spawn((Text::new(format!("Draft: {}", super::draft::Mode::Default.label())), ModeLabel));
+                    b.spawn((Text::new(mode_text(super::draft::Mode::Default)), TextFont { font_size: FontSize::Px(MODE_TEXT), ..default() }, ModeLabel));
                 });
             for (slot, phrase) in CHAT_PHRASES.iter().enumerate() {
                 panel
@@ -140,7 +150,7 @@ fn spawn_lobby(mut commands: Commands) {
                 panel
                     .spawn((Interaction::default(), PickButton(slot as u8), Node { display: Display::None, ..absolute(pick_rect(slot)) }, BackgroundColor(Color::srgb(0.25, 0.4, 0.3))))
                     .with_children(|b| {
-                        b.spawn((Text::new(""), PickLabel(slot as u8)));
+                        b.spawn((Text::new(""), TextFont { font_size: FontSize::Px(SMALL), ..default() }, PickLabel(slot as u8)));
                     });
             }
             for seat in 0..MAX_SEATS {
@@ -163,18 +173,17 @@ fn despawn_lobby(mut commands: Commands, roots: Query<Entity, With<LobbyRoot>>) 
 }
 
 fn lobby_click(
-    mut commands: Commands,
-    assets: Res<AssetServer>,
+    mut bank: ResMut<SoundBank>,
     buttons: Query<&Interaction, (Changed<Interaction>, Or<(With<FillButton>, With<StartButton>, With<ModeButton>, With<PickButton>, With<RemoveBotButton>, With<ChatButton>)>)>,
 ) {
     if buttons.iter().any(|interaction| *interaction == Interaction::Pressed) {
-        let click: Handle<bevy::audio::AudioSource> = assets.load("sounds/ui_click.ogg");
-        commands.spawn((AudioPlayer(click), PlaybackSettings::DESPAWN));
+        bank.play(CLICK);
     }
 }
 
 fn lobby_buttons(
     mut lobby: ResMut<Lobby>,
+    mut opening: ResMut<Opening>,
     fill: Query<&Interaction, (Changed<Interaction>, With<FillButton>)>,
     remove: Query<(&Interaction, &RemoveBotButton), Changed<Interaction>>,
     start: Query<&Interaction, (Changed<Interaction>, With<StartButton>)>,
@@ -220,7 +229,7 @@ fn lobby_buttons(
         }
     }
     for i in &start {
-        if *i == Interaction::Pressed {
+        if *i == Interaction::Pressed && (!lobby.start_opens_the_match() || opening.press()) {
             answer(lobby.act(LOCAL_PEER, Action::Start));
         }
     }
@@ -243,7 +252,7 @@ fn refresh_lobby(
         **text = if lobby.chat_phrase == 0 { String::new() } else { format!("seat {}: {}", lobby.chat_from, super::lobby::CHAT_PHRASES[usize::from(lobby.chat_phrase - 1)]) };
     }
     for mut text in &mut mode_label {
-        **text = format!("Draft: {}", super::draft::Mode::from_code(lobby.mode).label());
+        **text = mode_text(super::draft::Mode::from_code(lobby.mode));
     }
     for (label, mut text) in &mut labels {
         let seat = lobby.seats[usize::from(label.0)];
@@ -264,7 +273,7 @@ fn refresh_lobby(
         node.display = if lobby.drafting && offered(pick.0) != 0 { Display::Flex } else { Display::None };
     }
     for (label, mut text) in &mut pick_labels {
-        **text = hero_at(lobby.pack(), offered(label.0)).map_or_else(String::new, |hero| format!("Pick {}", super::draft::hero_title(lobby.pack(), hero)));
+        **text = hero_at(lobby.pack(), offered(label.0)).map_or_else(String::new, |hero| pick_text(lobby.pack(), hero));
     }
     let bots = lobby.seats.iter().filter(|s| s.kind == SeatKind::Bot).count();
     let players = lobby.seats.iter().filter(|s| s.kind == SeatKind::Human).count();
@@ -316,6 +325,7 @@ fn refresh_match_hud(check: Res<HashCheck>, engine: Res<EngineHandle>, mut text:
 }
 
 const SMALL: f32 = 11.0;
+const MODE_TEXT: f32 = 12.0;
 const BODY: f32 = 13.0;
 const RIGHT_COLUMN: f32 = 240.0;
 const HERO_BAR_WIDTH: f32 = 1032.0;
@@ -327,14 +337,17 @@ const HEALTH: Color = Color::srgb(0.2, 0.55, 0.22);
 const MANA: Color = Color::srgb(0.18, 0.32, 0.7);
 const EXPERIENCE: Color = Color::srgb(0.5, 0.38, 0.14);
 
-const COURIER_BUTTONS: [(CourierButton, &str, &str); 7] = [
+const COURIER_BUTTONS: [(CourierButton, &str, &str); 10] = [
     (CourierButton::Home, "Home", "Return to the fountain (E)"),
-    (CourierButton::Deliver, "Deliver", "Bring its items to your hero (D)"),
+    (CourierButton::Deliver, "Deliver", "Bring its items to your hero"),
     (CourierButton::DeliverAndReturn, "Deliver, home", "Bring its items to your hero, then return"),
+    (CourierButton::Drop, "Drop items", "Drop its items where it is (D)"),
     (CourierButton::TakeItems, "Take stash", "Take your items out of the stash (A)"),
     (CourierButton::Secret, "Secret shop", "Fly to the secret shop (F)"),
     (CourierButton::Burst, "Burst", "Speed burst (R)"),
     (CourierButton::Shield, "Shield", "Shield the courier"),
+    (CourierButton::Ping, "Ping", "Show your allies where it is (W)"),
+    (CourierButton::Skin, "Look", "Change how it looks (G)"),
 ];
 
 pub fn key_name(key: char) -> String {
@@ -371,7 +384,7 @@ pub fn top_bar(scene: &Scene) -> Tree {
             if scene.panels.is_open(window) { button.fill(ACTIVE_FILL) } else { button }
         })
         .collect();
-    buttons.push(Tree::button("Map", UiAct::Board).tip("Full map (M)"));
+    buttons.push(Tree::button("Map", UiAct::Board).tip("Full map (O)"));
     let mut parts = vec![score, Tree::row(4.0, buttons)];
     if !scene.panels.info.modes.title.is_empty() {
         let rules: Vec<String> = scene.panels.info.modes.rows.iter().map(|row| format!("{}: {}", row.get(1).map_or("", String::as_str), row.get(3).map_or("", String::as_str))).collect();
@@ -387,7 +400,7 @@ pub fn top_bar(scene: &Scene) -> Tree {
 }
 
 pub fn leave_map_button() -> Tree {
-    Tree::button("Close map", UiAct::Board).tip("Back to the battlefield (M)").placed(16.0, 684.0)
+    Tree::button("Close map", UiAct::Board).tip("Back to the battlefield (O)").placed(16.0, 684.0)
 }
 
 fn ability_cell(scene: &Scene, hero: &HeroHud, ability: &AbilityHud) -> Tree {
@@ -513,11 +526,16 @@ fn hero_block(hero: &HeroHud) -> Tree {
     .wide(184.0)
 }
 
+fn buyback_label(hud: &HudView) -> String {
+    let wait = if hud.buyback_wait_s > 0 { format!("  cooldown {}s", hud.buyback_wait_s) } else { String::new() };
+    format!("Buyback {}g{wait}", hud.buyback_cost)
+}
+
 fn buyback_button(scene: &Scene) -> Tree {
     let hud = scene.hud;
     let dead = hud.hero.as_ref().is_some_and(|h| !h.alive);
     let tip = if hud.buyback_ready { "Come back at once" } else if dead { "Not enough gold, or still on cooldown" } else { "Only while your hero is dead" };
-    Tree::button(format!("Buyback {}g", hud.buyback_cost), UiAct::Buyback).fill(if hud.buyback_ready { ACTIVE_FILL } else { CELL_FILL }).tip(tip)
+    Tree::button(buyback_label(hud), UiAct::Buyback).fill(if hud.buyback_ready { ACTIVE_FILL } else { CELL_FILL }).tip(tip)
 }
 
 pub fn hero_bar(scene: &Scene) -> Tree {
@@ -540,7 +558,7 @@ pub fn hero_bar(scene: &Scene) -> Tree {
         row.push(Tree::column(2.0, vec![line(0), line(3), line(6), item_cell(scene, &hero.items, NEUTRAL_SLOT)]));
     } else {
         row.push(Tree::text("No hero yet", BODY, DIM));
-        let orders = [("Attack-move", KeyAction::AttackMove), ("Stop", KeyAction::Stop), ("Hold", KeyAction::Hold), ("Patrol", KeyAction::Patrol)];
+        let orders = [("Move", KeyAction::Move), ("Attack-move", KeyAction::AttackMove), ("Stop", KeyAction::Stop), ("Hold", KeyAction::Hold), ("Patrol", KeyAction::Patrol)];
         row.push(Tree::row(4.0, orders.into_iter().map(|(label, action)| Tree::button(label, UiAct::Command(action))).collect()));
     }
     row.push(Tree::column(3.0, purse));
@@ -578,18 +596,22 @@ pub fn notice_lines(notices: &Notices, kept: usize) -> Vec<Tree> {
     notices.lines.iter().skip(skipped).map(|notice| Tree::spans(notice.spans.clone(), BODY)).collect()
 }
 
+pub fn raised_notices(notices: &Notices) -> Vec<Tree> {
+    notice_lines(notices, usize::MAX).into_iter().map(|line| line.fill(PANEL_FILL).node(|n| n.align_self = AlignSelf::FlexStart).above_windows()).collect()
+}
+
 pub fn typing_line(prompt: &str, draft: &str) -> Tree {
     Tree::row(0.0, vec![Tree::text(format!("[{prompt}] {draft}_"), BODY, PLAIN_COLOUR)]).padded(6.0, 3.0).fill(PANEL_FILL).edge(ARMED_EDGE)
 }
 
 pub fn notice_area(scene: &Scene) -> Tree {
-    let mut lines = notice_lines(scene.notices, usize::MAX);
+    let mut lines = raised_notices(scene.notices);
     if let Some(TextFocus::Chat(channel)) = scene.panels.focus {
         let to = match channel {
             super::chat_view::Channel::All => "All",
             super::chat_view::Channel::Allies => "Allies",
         };
-        lines.push(typing_line(to, &scene.panels.draft));
+        lines.push(typing_line(to, &scene.panels.draft).above_windows());
     } else {
         lines.push(Tree::row(0.0, vec![Tree::button("Chat", UiAct::Chat).tip("Enter: allies. Shift+Enter: everyone")]));
     }
@@ -600,13 +622,24 @@ pub fn notice_area(scene: &Scene) -> Tree {
     })
 }
 
+fn recap_lines(lines: &[String]) -> impl Iterator<Item = Tree> {
+    lines.iter().map(|line| Tree::text(line.clone(), SMALL, PLAIN_COLOUR))
+}
+
+fn fight_part(hud: &HudView, closed: Option<u32>) -> Vec<Tree> {
+    let Some(fight) = hud.fight.as_ref().filter(|fight| closed != Some(fight.id)) else { return Vec::new() };
+    let close = Tree::row(0.0, vec![Tree::button("Close", UiAct::CloseFight(fight.id))]);
+    recap_lines(&fight.lines).chain([close]).collect()
+}
+
 pub fn fallen_panel(scene: &Scene) -> Option<Tree> {
     let hud = scene.hud;
-    let dead = hud.hero.as_ref().filter(|hero| !hero.alive);
-    if dead.is_none() && hud.recap.is_empty() {
+    let dead = hud.hero.as_ref().filter(|hero| !hero.alive && !hero.hidden);
+    let mut lines = fight_part(hud, scene.panels.closed_fight);
+    if dead.is_none() && hud.recap.is_empty() && lines.is_empty() {
         return None;
     }
-    let mut lines: Vec<Tree> = hud.recap.iter().map(|line| Tree::text(line.clone(), SMALL, PLAIN_COLOUR)).collect();
+    lines.extend(recap_lines(&hud.recap));
     if let Some(hero) = dead {
         lines.push(Tree::text(format!("Respawn in {} s", hero.respawn_s), BODY, GOOD));
         lines.push(buyback_button(scene));
@@ -634,12 +667,46 @@ pub fn aim_hint(scene: &Scene) -> Option<Tree> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shell::seam::FightHud;
 
     #[test]
     fn long_waits_read_in_whole_seconds_and_short_ones_in_tenths() {
         assert_eq!(short_seconds(12.2), "13");
         assert_eq!(short_seconds(3.3), "3.3");
         assert_eq!(short_seconds(0.5), "0.5");
+    }
+
+    #[test]
+    fn the_buyback_button_counts_its_cooldown_down() {
+        let mut hud = HudView { buyback_cost: 300, buyback_wait_s: 41, ..Default::default() };
+        assert_eq!(buyback_label(&hud), "Buyback 300g  cooldown 41s");
+        hud.buyback_wait_s = 0;
+        assert_eq!(buyback_label(&hud), "Buyback 300g");
+    }
+
+    #[test]
+    fn a_closed_teamfight_stays_closed_and_the_next_one_opens() {
+        let hud = |id: u32| HudView { fight: Some(FightHud { id, lines: vec!["Teamfight".to_owned()] }), ..Default::default() };
+        let words = |parts: &[Tree]| format!("{parts:?}");
+        let open = fight_part(&hud(3), None);
+        assert!(words(&open).contains("Teamfight") && words(&open).contains("CloseFight(3)"));
+        assert!(fight_part(&hud(3), Some(3)).is_empty());
+        assert_eq!(fight_part(&hud(4), Some(3)).len(), 2);
+    }
+
+    #[test]
+    fn the_draft_mode_and_every_offered_hero_fit_their_buttons() {
+        use crate::shell::panels::{lines_of, LETTER_WIDTH_PER_SIZE};
+        let letters = |width: f32, size: f32| (width / (size * LETTER_WIDTH_PER_SIZE)) as usize;
+        for mode in crate::shell::draft::Mode::ALL {
+            assert!(mode_text(mode).chars().count() <= letters(MODE_RECT[2], MODE_TEXT), "{}", mode_text(mode));
+        }
+        for pack in [Pack::Moba, Pack::Bota] {
+            for hero in pack.roster().heroes {
+                let text = pick_text(pack, hero);
+                assert!(lines_of(&text, letters(pick_rect(0)[2], SMALL)).is_some_and(|lines| lines <= 2), "{text}");
+            }
+        }
     }
 
     #[test]

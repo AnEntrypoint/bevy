@@ -33,13 +33,15 @@ const WEATHER_RANDOM: i64 = 5;
 const CAMERA_DEFAULT: i64 = 1650;
 const CAMERA_RANGE: std::ops::RangeInclusive<i64> = 1_500_000..=3_000_000;
 const CAMERA_MULTIPLIER_LIMIT: i64 = 3000;
-const ROLL_DEFAULT: i64 = 100;
-const ROLL_MAX: i64 = 2000;
-const ROLL_USES: i64 = 20;
+pub const ROLL_DEFAULT: i64 = 100;
+pub const ROLL_MAX: i64 = 2000;
+pub const ROLL_USES: i64 = 20;
+pub const ROLLS_SPENT: &str = "You have used this too much!";
+pub const ROLL_RANGE: &str = "Roll value must be between 1 and 2000";
 const ROLL_GAP_TICKS: i64 = TICKS;
 const ROLL_MODULUS: i64 = 2_147_483_648;
 const LEFT: &str = "Left";
-const SPAM: &str = "Do not spam.";
+pub const SPAM: &str = "Do not spam.";
 
 pub const MUSIC_RANDOM: i32 = -1;
 pub const MUSIC_UNKNOWN: i32 = -2;
@@ -663,7 +665,7 @@ fn remove_share(g: &mut Game, player: u8, id: i32) {
 
 fn kick(g: &mut Game, target: u8) {
     mark_left(g, target);
-    leave::on_action(g, target, &RuleAction::PeerLeft { player: target });
+    leave::give_up(g, target);
 }
 
 fn vote_expired(g: &mut Game) {
@@ -910,11 +912,11 @@ fn roll(g: &mut Game, player: u8, wanted: i64) {
     held.count += 1;
     g.r.m.chat.rolls.insert(player, held);
     if held.count > ROLL_USES {
-        return tell(g, player, "You have used this too much!", 10.0);
+        return tell(g, player, ROLLS_SPENT, 10.0);
     }
     let top = if wanted == 0 { ROLL_DEFAULT } else { wanted };
     if !(1..=ROLL_MAX).contains(&top) {
-        return tell(g, player, "Roll value must be between 1 and 2000", 10.0);
+        return tell(g, player, ROLL_RANGE, 10.0);
     }
     let state = &mut g.r.m.chat;
     state.seed = (state.seed * 1_103_515_245 + 12_345 + now + i64::from(player)).rem_euclid(ROLL_MODULUS);

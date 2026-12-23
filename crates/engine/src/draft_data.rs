@@ -23,6 +23,10 @@ impl Roster {
         if cat.unit_index(BOTA_ONLY_HERO).is_some() { &BOTA_ROSTER } else { &MOBA_ROSTER }
     }
 
+    pub fn drafted(&self) -> &'static [&'static str] {
+        &self.heroes[..self.groups.len()]
+    }
+
     pub fn group_of(&self, index: usize) -> Option<u8> {
         self.groups.as_bytes().get(index).map(|digit| digit - b'0')
     }
@@ -35,8 +39,8 @@ impl Roster {
         self.techies.and_then(|index| self.heroes.get(index)).copied()
     }
 
-    pub fn find(&self, hero: &str) -> Option<&'static str> {
-        self.heroes.iter().copied().find(|&known| known == hero)
+    pub fn find_drafted(&self, hero: &str) -> Option<&'static str> {
+        self.drafted().iter().copied().find(|&known| known == hero)
     }
 }
 
@@ -67,7 +71,7 @@ pub const BOTA_HEROES: [&str; 24] = [
     "gothgirl",
 ];
 
-pub const HEROES: [&str; 112] = [
+pub const HEROES: [&str; 127] = [
     "vengefulspirit",
     "zuus",
     "enchantress",
@@ -180,6 +184,21 @@ pub const HEROES: [&str; 112] = [
     "arc_warden",
     "lycan",
     "broodmother",
+    "monkey_king",
+    "pangolier",
+    "dark_willow",
+    "grimstroke",
+    "mars",
+    "void_spirit",
+    "snapfire",
+    "hoodwink",
+    "dawnbreaker",
+    "marci",
+    "primal_beast",
+    "muerta",
+    "ringmaster",
+    "kez",
+    "largo",
 ];
 
 #[cfg(test)]
@@ -192,16 +211,40 @@ mod tests {
 
     #[test]
     fn each_pack_drafts_heroes_its_own_catalogue_holds() {
-        for (image, count) in [(MOBA, 112), (BOTA, 24)] {
+        for (image, count, drafted) in [(MOBA, 127, 112), (BOTA, 24, 24)] {
             let (cat, _) = parse(image).expect("the image parses");
             let roster = Roster::of(&cat);
             assert_eq!(roster.heroes.len(), count);
-            assert_eq!(roster.groups.len(), count, "one group digit per hero");
-            assert!(roster.sentinel_last < count);
+            assert_eq!(roster.drafted().len(), drafted, "one group digit per hero of the draft modes");
+            assert!(roster.sentinel_last < drafted);
             for hero in roster.heroes {
                 assert!(cat.unit_index(hero).is_some(), "{hero} is not a unit of its pack");
             }
         }
+    }
+
+    #[test]
+    fn every_playable_hero_of_the_moba_pack_is_offered_and_has_a_rigged_model() {
+        let (cat, _) = parse(MOBA).expect("the image parses");
+        assert_eq!(MOBA_ROSTER.heroes.iter().collect::<std::collections::BTreeSet<_>>().len(), HEROES.len(), "no hero is listed twice");
+        for hero in HEROES {
+            let unit = cat.unit_index(hero).expect("a unit of the pack");
+            assert!(cat.unit_ext[unit].player_controlled, "{hero} is not a hero");
+            assert!(cat.name(cat.units[unit].model).ends_with("-skinned"), "{hero} has no rigged model");
+        }
+        for (at, unit) in cat.units.iter().enumerate() {
+            let name = cat.name(unit.name);
+            if cat.unit_ext[at].player_controlled && !name.ends_with("_form") && !cat.name(unit.model).is_empty() {
+                assert!(HEROES.contains(&name), "{name} cannot be picked");
+            }
+        }
+    }
+
+    #[test]
+    fn the_draft_modes_deal_only_the_heroes_of_oscrafts_draft_list() {
+        assert_eq!(MOBA_ROSTER.drafted().last(), Some(&"broodmother"));
+        assert_eq!((MOBA_ROSTER.find_drafted("lycan"), MOBA_ROSTER.find_drafted("mars")), (Some("lycan"), None));
+        assert_eq!(BOTA_ROSTER.drafted(), BOTA_ROSTER.heroes);
     }
 
     #[test]

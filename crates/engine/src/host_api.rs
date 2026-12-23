@@ -1,9 +1,10 @@
+use super::aggro::Fired;
 use super::combat::strike::{dist2, is_structure, strike_ready};
 use super::combat::targeting::hostile;
 use super::data::types::NO_INDEX;
 use super::fixed;
 use super::inventory::{change_items, item_def, slot_active, smod_add, touch, ITEM_FLAG_NEUTRAL, INV_SLOTS, MAIN_SLOTS, NEUTRAL_SLOT, STASH_SLOTS};
-use super::native_hooks::{revive_unit_at, unit_detected, visible_to, NativeHooks};
+use super::native_hooks::{revive_unit_at, sight_of, NativeHooks};
 use super::orders::{dispatch, queue};
 use super::refusal::Refusal;
 use super::spell::STAT_COUNT;
@@ -38,6 +39,10 @@ impl EngineWorld {
 
     pub fn take_procs(&mut self) -> Vec<(usize, usize)> {
         std::mem::take(&mut self.spell.proc_log).into_iter().map(|(u, a)| (u as usize, a as usize)).collect()
+    }
+
+    pub fn take_fired(&mut self) -> Vec<Fired> {
+        std::mem::take(&mut self.aggro.fired)
     }
 
     pub fn recent_hitters(&self, unit: usize, window: u32) -> Vec<usize> {
@@ -84,7 +89,8 @@ impl EngineWorld {
             return false;
         }
         let player = self.player[unit];
-        strike_ready(self, unit, target, visible_to(self, player, target), unit_detected(self, player, target))
+        let (visible, detected) = sight_of(self, player, target);
+        strike_ready(self, unit, target, visible, detected)
     }
 
     pub fn taunter_of(&self, unit: usize) -> Option<usize> {

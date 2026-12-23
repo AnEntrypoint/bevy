@@ -27,6 +27,14 @@ pub struct State {
     published: BTreeMap<usize, [i64; 3]>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { applied, published } = self;
+        published.remove(&unit);
+        applied.retain(|&(held, _), _| held != unit);
+    }
+}
+
 fn unit_attributes(g: &Game, unit: usize) -> [i64; 3] {
     let level = g.level_of(unit);
     ATTRIBUTES.map(|attr| {

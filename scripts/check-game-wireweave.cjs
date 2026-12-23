@@ -5,7 +5,8 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { chromium } = require('playwright-core');
 const { serve } = require('./static-serve.cjs');
-const { SOFTWARE_ARGS, packOf, rendererOf, missingBuildFiles, withRenderer, readRenderer, rendererFault } = require('./lib/game-renderer.cjs');
+const { openBrowser } = require('./kaggle/browser.cjs');
+const { SOFTWARE_ARGS, packOf, rendererOf, missingBuildFiles, withRenderer, watchPage, readRenderer, rendererFault } = require('./lib/game-renderer.cjs');
 
 const root = path.join(__dirname, '..');
 const relayPort = Number(process.env.RELAY_PORT || 8137);
@@ -105,6 +106,7 @@ async function copyLink(page) {
 
 const openContext = async (browser, viewport, watched) => {
   const context = await browser.newContext({ viewport, permissions: ['clipboard-read', 'clipboard-write'] });
+  await watchPage(context);
   if (watched) await context.addInitScript(() => { window.__watchHud = true; });
   return context;
 };
@@ -188,7 +190,8 @@ setTimeout(() => {
   relay.stdout.on('data', (d) => log('relay', d));
   relay.stderr.on('data', (d) => log('relay err', d));
   const srv = await serve(root);
-  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: browserArgs });
+  const launch = () => chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: browserArgs });
+  const browser = Object.values(renderers).includes('webgpu') ? (await openBrowser(launch, { software: true })).browser : await launch();
   try {
     await waitPort(relayPort);
     const relayUrl = 'ws://127.0.0.1:' + relayPort;

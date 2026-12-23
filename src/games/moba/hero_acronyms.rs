@@ -1,3 +1,4 @@
+use super::forms;
 use super::rules::Pack;
 
 fn find(table: &'static [(&'static str, &'static str)], key: &str) -> Option<&'static str> {
@@ -16,10 +17,12 @@ pub fn of(pack: Pack, key: &str) -> Option<&'static str> {
 }
 
 pub fn shown(pack: Pack, kind: &str) -> String {
+    let kind = forms::own_kind(pack, kind);
     of(pack, kind).unwrap_or(kind).to_owned()
 }
 
 pub fn panel(pack: Pack, kind: &str) -> &'static str {
+    let kind = forms::own_kind(pack, kind);
     let (panel, base) = tables(pack);
     let name = super::ui_fill::base_name(pack, kind).unwrap_or("");
     find(panel, kind).or_else(|| find(base, kind)).or_else(|| find(panel, name)).or_else(|| find(base, name)).unwrap_or("?")

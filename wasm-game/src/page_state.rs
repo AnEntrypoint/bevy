@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use wasm_bindgen::JsValue;
 
 const REQUEST: &str = "__watchHud";
+const WATCHED: &str = "__watchPage";
 const REPORT: &str = "__hud";
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 const UNIT_LIFT: f32 = 0.6;
@@ -35,8 +36,16 @@ const PANELS: [(PanelWindow, &str); 6] = [
     (PanelWindow::Controls, "controls"),
 ];
 
+fn asked(flag: &str) -> bool {
+    web_sys::window().and_then(|window| js_sys::Reflect::get(&window, &JsValue::from_str(flag)).ok()).is_some_and(|flag| flag.is_truthy())
+}
+
 pub fn requested() -> bool {
-    web_sys::window().and_then(|window| js_sys::Reflect::get(&window, &JsValue::from_str(REQUEST)).ok()).is_some_and(|flag| flag.is_truthy())
+    asked(REQUEST)
+}
+
+pub fn watched() -> bool {
+    asked(REQUEST) || asked(WATCHED)
 }
 
 #[derive(Resource)]
@@ -173,10 +182,11 @@ fn report(serial: u32, board: &Board, game: &Match, buttons: &Buttons) -> Value 
         "night": hud.night,
         "gold": hud.gold,
         "reliable": hud.reliable,
-        "buyback": { "cost": hud.buyback_cost, "ready": hud.buyback_ready },
+        "buyback": { "cost": hud.buyback_cost, "ready": hud.buyback_ready, "wait": hud.buyback_wait_s },
         "glyphLeft": hud.glyph_left_s,
         "winner": hud.winner,
         "kills": hud.kills,
+        "fight": hud.fight.as_ref().map(|fight| &fight.lines),
         "recap": hud.recap,
         "hero": hud.hero.as_ref().map(|hero| hero_report(hero, &game.seen.units)),
         "courier": hud.courier.as_ref().map(|courier| courier_report(courier, &game.seen.units)),

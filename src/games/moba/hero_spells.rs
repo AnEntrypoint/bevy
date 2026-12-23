@@ -54,6 +54,15 @@ pub struct State {
     pub attending: BTreeSet<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { marked, ships, buffed, enchanted, attending } = self;
+        for units in [marked, ships, buffed, enchanted, attending] {
+            units.remove(&unit);
+        }
+    }
+}
+
 fn reference_units(count: i64) -> i64 {
     count * RAW_PER_REFERENCE_UNIT
 }

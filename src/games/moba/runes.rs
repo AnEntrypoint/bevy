@@ -31,6 +31,13 @@ pub struct State {
     held: BTreeMap<usize, Held>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { held } = self;
+        held.remove(&unit);
+    }
+}
+
 pub fn next_kind(previous: i64, roll_zero_to: &mut dyn FnMut(i64) -> i64) -> i64 {
     let mut kind = roll_zero_to(KINDS - 1) + 1;
     while kind == previous {

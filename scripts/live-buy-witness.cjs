@@ -5,7 +5,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { chromium } = (() => { try { return require('playwright-core'); } catch { return require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core'); } })();
 const { serve } = require('./static-serve.cjs');
-const { SOFTWARE_ARGS, rendererOf, missingBuildFiles, withRenderer, readRenderer, rendererFault } = require('./lib/game-renderer.cjs');
+const { SOFTWARE_ARGS, rendererOf, missingBuildFiles, withRenderer, watchPage, readRenderer, rendererFault } = require('./lib/game-renderer.cjs');
 
 const root = path.join(__dirname, '..');
 const expect = (process.env.EXPECT_GPU || '').toLowerCase();
@@ -39,6 +39,16 @@ const waitPort = (port) => new Promise((resolve, reject) => {
 });
 
 const readStatus = (page) => page.evaluate(() => document.body.dataset.status || '');
+const watchGold = (page) => page.evaluate(() => {
+  const gold = () => Number(/(?:^|;)gold=(-?\d+)/.exec(document.body.dataset.status || '')?.[1] ?? NaN);
+  const seen = { last: gold(), fall: 0 };
+  window.__goldSeen = seen;
+  new MutationObserver(() => {
+    const now = gold();
+    seen.fall = Math.max(seen.fall, seen.last - now || 0);
+    seen.last = now;
+  }).observe(document.body, { attributes: true, attributeFilter: ['data-status'] });
+});
 const waitFor = async (label, timeoutMs, fn) => {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
@@ -67,6 +77,7 @@ const waitFor = async (label, timeoutMs, fn) => {
       args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns', ],
     });
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    await watchPage(context);
     const warmPage = await context.newPage();
     await warmPage.goto(srv.url + '/web/gpu-probe.html', { waitUntil: 'load', timeout: 60000 });
     await warmPage.evaluate(async () => { const a = navigator.gpu && (await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); return !!a; }).catch(() => false);
@@ -159,6 +170,7 @@ const waitFor = async (label, timeoutMs, fn) => {
       const totalBefore = invTotal(priced.status.inv);
       const holdAt = point(priced.status.pos);
       if (holdAt) await page.evaluate((target) => { document.body.dataset.walkTo = target; }, holdAt.join(','));
+      await watchGold(page);
       let done = null;
       let attempts = 0;
       let chosen = priced.item;
@@ -178,9 +190,10 @@ const waitFor = async (label, timeoutMs, fn) => {
       if (!done) note(name + ' BUY_GAVE_UP status ' + JSON.stringify(parseStatus(await readStatus(page))).slice(0, 700));
       check(name + ' had an item in shop reach on each buy attempt', attempts > 0);
       const finalStatus = parseStatus(await readStatus(page));
-      bought[name] = { item: chosen, buyAttempts: attempts, goldBefore, goldAfter: Number(finalStatus.gold), totalBefore, totalAfter: invTotal(finalStatus.inv), store: finalStatus.store };
+      const goldFall = await page.evaluate(() => window.__goldSeen.fall);
+      bought[name] = { item: chosen, buyAttempts: attempts, goldBefore, goldFall, goldAfter: Number(finalStatus.gold), totalBefore, totalAfter: invTotal(finalStatus.inv), store: finalStatus.store };
       check(name + ' bought item ' + chosen.index + ' and it is in the hero inventory', !!done);
-      check(name + ' paid for it (gold fell over the purchase window)', !!done && bought[name].goldAfter < goldBefore);
+      check(name + ' paid for it (its gold fell by ' + goldFall + ' at once, the item costs ' + chosen.cost + ')', !!done && goldFall > chosen.cost / 2 && goldFall <= chosen.cost);
     }
     note('BOUGHT ' + JSON.stringify(bought));
     for (const [name, wanted] of Object.entries(renderers)) {

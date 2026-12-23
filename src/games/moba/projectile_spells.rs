@@ -116,6 +116,17 @@ pub struct State {
     launched: u64,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { flights, orbs, launched: _ } = self;
+        orbs.remove(&unit);
+        flights.retain(|flight| flight.caster != unit);
+        for flight in flights {
+            flight.hit.remove(&unit);
+        }
+    }
+}
+
 fn state<'g>(g: &'g mut Game<'_>) -> &'g mut State {
     &mut g.r.m.projectile_spells
 }

@@ -1,6 +1,6 @@
 const fs = require('fs');
 const [pageUrl, dbgPort, outDir] = process.argv.slice(2);
-const { withRenderer } = require('./lib/game-renderer.cjs');
+const { watchPage, withRenderer } = require('./lib/game-renderer.cjs');
 const wanted = process.env.GAME_RENDERER || '';
 const url = wanted ? withRenderer(pageUrl, wanted) : pageUrl;
 const { chromium } = require('/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
@@ -10,10 +10,11 @@ const parseBounds = (s) => (s || '').split(',').map(Number);
 const parseLabels = (s) => (s || '').split('|');
 const { execFileSync } = require('child_process');
 const MAP = [340, 16, 924, 688];
+const LONGEST_START_MS = 30000;
 const toScreen = (b, x, y) => { const r = board(b); return [r[0] + (x - b[0]) / Math.max(1, b[2] - b[0]) * r[2], r[1] + (y - b[1]) / Math.max(1, b[3] - b[1]) * r[3]]; };
 const board = (b) => { const aspect = Math.max(1, b[2] - b[0]) / Math.max(1, b[3] - b[1]); let w, h; if (aspect * MAP[3] > MAP[2]) { w = MAP[2]; h = MAP[2] / aspect; } else { h = MAP[3]; w = MAP[3] * aspect; } return [MAP[0] + (MAP[2] - w) / 2, MAP[1] + (MAP[3] - h) / 2, w, h]; };
 const openBoard = async (page) => {
-  await page.keyboard.press('KeyM');
+  await page.keyboard.press('KeyO');
   return page.waitForFunction((map) => JSON.stringify(JSON.parse(document.body.dataset.rects || '{}').map) === map, JSON.stringify(MAP), { timeout: 10000, polling: 100 }).then(() => true, () => false);
 };
 const ARRIVE_RADIUS = 3;
@@ -31,6 +32,7 @@ const snapCell = (flags, cx, cy) => {
   const context = browser.contexts()[0] ?? await browser.newContext();
   await require('./blank-pages.cjs').closeBlankPages(context);
   const page = await context.newPage();
+  await watchPage(page);
   const errors = [];
   page.on('pageerror', (e) => errors.push('pageerror ' + e.message));
   page.on('response', (r) => { if (r.status() >= 400) errors.push(`http ${r.status()} ${r.url()}`); });
@@ -66,6 +68,7 @@ const snapCell = (flags, cx, cy) => {
     if (!after.includes('seat 9: open')) failures.push('remove bot did not free seat 9');
     const start = center(rects.start);
     await page.mouse.click(start.x, start.y);
+    await page.waitForFunction(() => document.body.dataset.appState === 'Match', null, { timeout: LONGEST_START_MS, polling: 200 }).catch(() => {});
     await wait(3000);
     s = await read();
     steps.push({ name: 'started', shot: await shot('04-match'), appState: s.appState, tick: s.tick });

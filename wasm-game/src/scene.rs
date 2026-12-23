@@ -18,10 +18,14 @@ use bevy_jayzee::net::foretold::Foretold;
 use bevy_jayzee::shell::controls::Selection;
 use bevy_jayzee::shell::ground::GroundPlan;
 use bevy_jayzee::shell::ground_look::{GroundLookPlugin, GroundMaterial};
+use bevy_jayzee::shell::lobby::{hero_at, Lobby};
 use bevy_jayzee::shell::map_frame::MapFrame;
 use bevy_jayzee::shell::match_view::{LocalSeat, ShellSet};
+use bevy_jayzee::shell::model_queue::{creep_need, ModelQueue, Need};
+use bevy_jayzee::shell::opening::Opening;
 use bevy_jayzee::shell::panels::{PanelState, UiHover};
 use bevy_jayzee::shell::pick3d::{self, Ground, SceneCamera, ScenePick};
+use bevy_jayzee::shell::plots::{boxed, Plots, Sight};
 use bevy_jayzee::shell::plugin::{keep_match_terrain, playing, AppState, GameOut, MatchTerrain, TICKS_PER_SECOND};
 use bevy_jayzee::shell::scene_math::{self, CameraMove, Fit, ModelSizes, PropPose};
 use bevy_jayzee::shell::seam::{Engine, EngineHandle, OutEvent, SceneUnit};
@@ -33,9 +37,10 @@ use wasm_bindgen::JsValue;
 
 use crate::models::rig::{Rig as Bones, Timing};
 use crate::models::{GlbScene, GlbSkin};
-use crate::terrain;
+use crate::{page_state, terrain};
 use motion::{Eye, Motion, Scratch, Step};
 
+mod figures;
 mod motion;
 
 #[cfg(all(feature = "gpu", feature = "gl"))]
@@ -59,6 +64,7 @@ const WARM_SPECK_SCALE: f32 = 1e-4;
 const PROPS_PER_FRAME: usize = 400;
 const TREE_POLL_TICKS: u32 = 8;
 const PUBLISH_FRAMES: u32 = 10;
+const UNWATCHED_PUBLISH_FRAMES: u32 = 120;
 const BAR_WIDTH: f32 = 1.3;
 const BAR_HEIGHT: f32 = 0.14;
 const BAR_LIFT: f32 = 0.35;
@@ -73,6 +79,8 @@ const MISSILE_UNITS: f32 = 64.0;
 const NOMINAL_MODEL_SPAN: f32 = 2.0;
 const POSE_REACH: f32 = 0.8;
 const MAX_CORPSES: usize = 48;
+const VIEW_REACH: f32 = 1.3;
+const CLAY: [Color; 3] = [Color::srgb(0.33, 0.45, 0.62), Color::srgb(0.62, 0.38, 0.32), Color::srgb(0.52, 0.5, 0.45)];
 
 struct PropSpot {
     model: &'static str,
@@ -84,6 +92,8 @@ pub struct SceneSource {
     spots: Vec<PropSpot>,
     unknown_kinds: BTreeSet<String>,
     heroes: BTreeSet<String>,
+    hero_models: HashMap<String, String>,
+    first_needs: Vec<(String, Need)>,
 }
 
 impl SceneSource {
@@ -99,13 +109,57 @@ impl SceneSource {
                 }
             }
         }
-        let heroes = world.cat.units.iter().zip(&world.cat.unit_ext).filter(|(_, ext)| ext.player_controlled).map(|(unit, _)| world.cat.name(unit.model).to_owned()).collect();
-        SceneSource { spots, unknown_kinds, heroes }
+        let hero_models: HashMap<String, String> = world
+            .cat
+            .units
+            .iter()
+            .zip(&world.cat.unit_ext)
+            .filter(|(_, ext)| ext.player_controlled)
+            .map(|(unit, _)| (world.cat.name(unit.name).to_owned(), world.cat.name(unit.model).to_owned()))
+            .collect();
+        let heroes = hero_models.values().cloned().collect();
+        let first_needs = first_needs(world, &spots);
+        SceneSource { spots, unknown_kinds, heroes, hero_models, first_needs }
     }
+
+    fn picks(&self, lobby: &Lobby) -> BTreeMap<String, Need> {
+        let own = lobby.local_seat.map(usize::from);
+        let mut picks = BTreeMap::new();
+        for (seat, &code) in lobby.assigned.iter().enumerate() {
+            let Some(model) = hero_at(lobby.pack(), code).and_then(|hero| self.hero_models.get(hero)).filter(|model| !model.is_empty()) else { continue };
+            let need = if own == Some(seat) { Need::OwnHero } else { Need::Hero };
+            let held = picks.entry(model.clone()).or_insert(need);
+            *held = need.min(*held);
+        }
+        picks
+    }
+
+    fn drawn_size(&self, sizes: &ModelSizes, model: &str) -> f32 {
+        sizes.of(model) * if self.heroes.contains(model) { scene_math::HERO_DRAW_SCALE } else { 1.0 }
+    }
+}
+
+fn first_needs(world: &EngineWorld, spots: &[PropSpot]) -> Vec<(String, Need)> {
+    let model_of = |kind: usize| world.cat.units.get(kind).map_or("", |unit| world.cat.name(unit.model));
+    let buildings = (0..world.n)
+        .filter(|&unit| world.alive[unit] != 0 && Engine::is_structure(world, unit as u32))
+        .filter_map(|unit| usize::try_from(world.type_of[unit]).ok())
+        .map(|kind| (model_of(kind), Need::Building));
+    let creeps = world.cat.units.iter().filter_map(|unit| Some((world.cat.name(unit.model), creep_need(world.cat.name(unit.name))?)));
+    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
+    for spot in spots {
+        *uses.entry(spot.model).or_default() += 1;
+    }
+    let mut props: Vec<(&str, usize)> = uses.into_iter().collect();
+    props.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+    buildings.chain(creeps).chain(props.into_iter().map(|(model, _)| (model, Need::Prop))).filter(|(model, _)| !model.is_empty()).map(|(model, need)| (model.to_owned(), need)).collect()
 }
 
 #[derive(Component)]
 pub struct SceneItem;
+
+#[derive(Component)]
+pub struct Placed;
 
 #[derive(Component)]
 pub struct Skirt;
@@ -129,11 +183,19 @@ struct Paint {
     plain: Handle<StandardMaterial>,
     teams: [Handle<StandardMaterial>; 2],
     neutral: Handle<StandardMaterial>,
+    person: Handle<Mesh>,
+    building: Handle<Mesh>,
+    clay: [Handle<StandardMaterial>; 3],
 }
 
 impl Paint {
     fn of_team(&self, team: u8) -> Handle<StandardMaterial> {
         self.teams.get(usize::from(team)).unwrap_or(&self.neutral).clone()
+    }
+
+    fn clay_of(&self, team: u8) -> Handle<StandardMaterial> {
+        let [.., neutral] = &self.clay;
+        self.clay.get(usize::from(team)).unwrap_or(neutral).clone()
     }
 }
 
@@ -175,7 +237,7 @@ struct Limbs {
 }
 
 enum Shelf {
-    Loading(Handle<GlbScene>),
+    Loading(Handle<GlbScene>, Need),
     Ready(Model),
 }
 
@@ -185,20 +247,35 @@ pub struct Library {
     sizes: ModelSizes,
     missing: BTreeSet<String>,
     loading: usize,
+    queue: ModelQueue,
+    stirred: bool,
 }
 
 impl Library {
-    #[cfg(feature = "gpu")]
-    pub fn is_loaded(&self) -> bool {
-        self.loading == 0
+    fn new(sizes: ModelSizes) -> Library {
+        Library { shelves: HashMap::new(), sizes, missing: BTreeSet::new(), loading: 0, queue: ModelQueue::default(), stirred: false }
     }
 
-    fn request(&mut self, name: &str, server: &AssetServer) {
-        if self.shelves.contains_key(name) {
-            return;
+    #[cfg(feature = "gpu")]
+    pub fn is_loaded(&self) -> bool {
+        self.loading == 0 && self.queue.is_empty()
+    }
+
+    fn want(&mut self, name: &str, need: Need) {
+        if !self.shelves.contains_key(name) {
+            self.queue.want(name, need);
+            self.stirred = true;
         }
-        self.shelves.insert(name.to_owned(), Shelf::Loading(server.load(format!("rts/models/{name}.glb.zst"))));
-        self.loading += 1;
+    }
+
+    fn unfinished(&self) -> Vec<(&str, Need)> {
+        let loading = self.shelves.iter().filter_map(|(name, shelf)| match shelf {
+            Shelf::Loading(_, need) => Some((name.as_str(), *need)),
+            Shelf::Ready(_) => None,
+        });
+        let mut all: Vec<(&str, Need)> = loading.chain(self.queue.waiting()).collect();
+        all.sort_unstable_by_key(|&(name, need)| (need, name));
+        all
     }
 
     fn ready(&self, name: &str) -> Option<&Model> {
@@ -212,6 +289,7 @@ impl Library {
 struct Actor {
     holder: Entity,
     body: Entity,
+    figure: Option<Entity>,
     bar: Entity,
     fill: Entity,
     ring: Option<Entity>,
@@ -256,15 +334,22 @@ struct Cast {
     since: f32,
 }
 
+struct Prop {
+    parts: Vec<Entity>,
+    plot: usize,
+    standing: bool,
+}
+
 struct Tree {
     cell: usize,
-    parts: Vec<Entity>,
-    standing: bool,
+    prop: usize,
 }
 
 #[derive(Resource, Default)]
 struct Scenery {
     waiting: BTreeMap<&'static str, Vec<usize>>,
+    props: Vec<Prop>,
+    plots: Plots,
     trees: Vec<Tree>,
     placed: usize,
     polled: Option<u32>,
@@ -284,20 +369,21 @@ impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(ClearColor(SKY))
             .insert_resource(GlobalAmbientLight { color: AMBIENT_TINT, brightness: AMBIENT_BRIGHTNESS, ..default() })
-            .insert_resource(Library { shelves: HashMap::new(), sizes: ModelSizes::parse(SIZES).expect("the model sizes shipped with the game parse"), missing: BTreeSet::new(), loading: 0 })
+            .insert_resource(Library::new(ModelSizes::parse(SIZES).expect("the model sizes shipped with the game parse")))
+            .init_resource::<Opening>()
             .init_resource::<Cast>()
             .init_resource::<Scenery>()
             .init_resource::<Rig>()
             .init_resource::<ScenePick>()
             .init_resource::<SceneCamera>()
             .add_plugins(GroundLookPlugin)
-            .add_systems(Startup, (set_the_stage, make_ground_bed, preload_props))
+            .add_systems(Startup, (set_the_stage, make_ground_bed, want_first_models))
             .add_systems(OnEnter(AppState::Match), (clear_scene, lay_props).chain().after(keep_match_terrain))
             .add_systems(OnEnter(AppState::Lobby), clear_scene)
-            .add_systems(Update, (settle_models, shape_ground, paint_ground).chain())
+            .add_systems(Update, (want_picks.run_if(resource_changed::<Lobby>), settle_models, fetch_models, tell_opening, shape_ground, paint_ground).chain())
             .add_systems(
                 Update,
-                (raise_ground.run_if(not(resource_exists::<Ground>)), hear_cues, follow_engine, dress_units, place_props, fell_trees, steer_camera, pose_units, bury_dead, pose_joints, ring_units, pick_scene)
+                (raise_ground.run_if(not(resource_exists::<Ground>)), hear_cues, follow_engine, want_seen_models, dress_units, place_props, fell_trees, steer_camera, show_props, pose_units, bury_dead, pose_joints, ring_units, pick_scene)
                     .chain()
                     .after(paint_ground)
                     .in_set(SceneSet)
@@ -336,6 +422,9 @@ fn set_the_stage(mut commands: Commands, frame: Option<Res<MapFrame>>, mut meshe
         back: flat(Color::srgb(0.05, 0.05, 0.06)),
         teams: TEAM_COLORS.map(&mut flat),
         neutral: flat(NEUTRAL_COLOR),
+        person: meshes.add(figures::person()),
+        building: meshes.add(figures::building()),
+        clay: CLAY.map(|colour| materials.add(StandardMaterial { base_color: colour, perceptual_roughness: 0.9, ..default() })),
         select: materials.add(StandardMaterial { base_color: SELECT_COLOR, unlit: true, depth_bias: RING_DEPTH_BIAS, ..default() }),
         plain: materials.add(StandardMaterial { base_color: bare(1.0, 1.0, 1.0), ..default() }),
     };
@@ -346,9 +435,63 @@ fn bare(r: f32, g: f32, b: f32) -> Color {
     Color::srgb(BARE_MODEL[0] * r, BARE_MODEL[1] * g, BARE_MODEL[2] * b)
 }
 
-fn preload_props(source: Res<SceneSource>, server: Res<AssetServer>, mut library: ResMut<Library>) {
-    for spot in &source.spots {
-        library.request(spot.model, &server);
+
+fn want_first_models(source: Res<SceneSource>, mut library: ResMut<Library>) {
+    for (model, need) in &source.first_needs {
+        library.want(model, *need);
+    }
+}
+
+fn want_picks(lobby: Res<Lobby>, source: Res<SceneSource>, mut library: ResMut<Library>) {
+    let picks = source.picks(&lobby);
+    library.queue.repick(&picks);
+    library.stirred = true;
+    for (model, need) in &picks {
+        library.want(model, *need);
+    }
+}
+
+fn want_seen_models(source: Res<SceneSource>, camera: Res<SceneCamera>, cast: Res<Cast>, mut library: ResMut<Library>) {
+    for actor in cast.actors.values().filter(|actor| !actor.dressed && !actor.model.is_empty()) {
+        if library.shelves.contains_key(&actor.model) {
+            continue;
+        }
+        let need = if !actor.visible {
+            Need::Later
+        } else if actor.to.distance(camera.centre) < camera.distance * VIEW_REACH {
+            Need::InView
+        } else if source.heroes.contains(&actor.model) {
+            Need::Hero
+        } else if actor.structure {
+            Need::Building
+        } else {
+            Need::Creep
+        };
+        library.want(&actor.model, need);
+    }
+}
+
+fn fetch_models(server: Res<AssetServer>, mut library: ResMut<Library>) {
+    let library = &mut *library;
+    while let Some((name, need)) = library.queue.next(library.loading) {
+        let handle = server.load(format!("rts/models/{name}.glb.zst"));
+        library.shelves.insert(name, Shelf::Loading(handle, need));
+        library.loading += 1;
+        library.stirred = true;
+    }
+}
+
+fn tell_opening(mut library: ResMut<Library>, mut opening: ResMut<Opening>) {
+    if !library.stirred {
+        return;
+    }
+    library.stirred = false;
+    let unfinished = library.unfinished();
+    let needed: Vec<String> = unfinished.iter().filter(|(_, need)| need.opens_the_match()).map(|(name, _)| (*name).to_owned()).collect();
+    let others = unfinished.iter().filter(|(_, need)| *need == Need::Prop).count();
+    if opening.needed != needed || opening.others != others {
+        opening.needed = needed;
+        opening.others = others;
     }
 }
 
@@ -425,10 +568,10 @@ fn settle_models(mut library: ResMut<Library>, paint: Res<Paint>, source: Res<Sc
     if library.loading == 0 {
         return;
     }
-    let Library { shelves, sizes, missing, loading } = &mut *library;
+    let Library { shelves, sizes, missing, loading, stirred, .. } = &mut *library;
     for (name, shelf) in shelves.iter_mut() {
-        let Shelf::Loading(handle) = &*shelf else { continue };
-        let size = sizes.of(name) * if source.heroes.contains(name) { scene_math::HERO_DRAW_SCALE } else { 1.0 };
+        let Shelf::Loading(handle, _) = &*shelf else { continue };
+        let size = source.drawn_size(sizes, name);
         let model = if let Some(scene) = scenes.get(handle) {
             shelve(scene, size, &server, &mut materials)
         } else if matches!(server.load_state(handle), LoadState::Failed(_)) {
@@ -439,6 +582,7 @@ fn settle_models(mut library: ResMut<Library>, paint: Res<Paint>, source: Res<Sc
         };
         *shelf = Shelf::Ready(model);
         *loading -= 1;
+        *stirred = true;
     }
 }
 
@@ -480,7 +624,7 @@ fn lay_props(source: Res<SceneSource>, mut scenery: ResMut<Scenery>) {
     }
 }
 
-fn place_props(mut commands: Commands, source: Res<SceneSource>, library: Res<Library>, terrain: Res<MatchTerrain>, ground: Option<Res<Ground>>, mut scenery: ResMut<Scenery>) {
+fn place_props(mut commands: Commands, frame: Option<Res<MapFrame>>, source: Res<SceneSource>, library: Res<Library>, terrain: Res<MatchTerrain>, ground: Option<Res<Ground>>, mut scenery: ResMut<Scenery>) {
     let Some(ground) = ground else { return };
     if scenery.waiting.is_empty() {
         return;
@@ -496,14 +640,20 @@ fn place_props(mut commands: Commands, source: Res<SceneSource>, library: Res<Li
             let feet = Vec3::new(pose.at.x, ground.field.at(pose.at.x, pose.at.y), pose.at.y);
             let rotation = Quat::from_rotation_y(pose.yaw);
             let transform = Transform { translation: feet + rotation * (model.fit.offset * pose.scale), rotation, scale: Vec3::splat(model.fit.scale * pose.scale) };
+            let prop = scenery.props.len();
+            let (low, high) = boxed(&transform, model.bounds.0, model.bounds.1);
+            let plot = scenery.plots.put(prop, low, high);
+            let visibility = shown_as(scenery.plots.is_shown(plot));
+            let stands = frame.as_ref().map_or(transform, |frame| frame.place(transform));
             let parts: Vec<Entity> = model
                 .parts
                 .iter()
-                .map(|part| commands.spawn((SceneItem, Mesh3d(part.mesh.clone()), MeshMaterial3d(part_material(part, pose.tint)), transform, Visibility::default())).id())
+                .map(|part| commands.spawn((SceneItem, Placed, Mesh3d(part.mesh.clone()), MeshMaterial3d(part_material(part, pose.tint)), stands, visibility)).id())
                 .collect();
+            scenery.props.push(Prop { parts, plot, standing: true });
             scenery.placed += 1;
             if let Some(cell) = tree_cell(&terrain, pose.at) {
-                scenery.trees.push(Tree { cell, parts, standing: true });
+                scenery.trees.push(Tree { cell, prop });
             }
         }
     }
@@ -527,18 +677,39 @@ fn fell_trees(engine: Res<EngineHandle>, mut scenery: ResMut<Scenery>, mut shown
     }
     scenery.polled = Some(tick);
     let flags = engine.0.cell_flags();
-    for tree in &mut scenery.trees {
+    let Scenery { props, plots, trees, .. } = &mut *scenery;
+    for tree in trees {
         let standing = flags.get(tree.cell).is_some_and(|f| f & TREE != 0);
-        if standing == tree.standing {
-            continue;
-        }
-        tree.standing = standing;
-        for &part in &tree.parts {
-            if let Ok(mut visibility) = shown.get_mut(part) {
-                *visibility = if standing { Visibility::Inherited } else { Visibility::Hidden };
-            }
+        let prop = &mut props[tree.prop];
+        if standing != prop.standing {
+            prop.standing = standing;
+            show_parts(prop, plots.is_shown(prop.plot), &mut shown);
         }
     }
+}
+
+fn show_parts(prop: &Prop, in_sight: bool, shown: &mut Query<&mut Visibility>) {
+    for &part in &prop.parts {
+        if let Ok(mut visibility) = shown.get_mut(part) {
+            visibility.set_if_neq(shown_as(in_sight && prop.standing));
+        }
+    }
+}
+
+fn show_props(frame: Option<Res<MapFrame>>, views: Query<(&Transform, &Projection), With<SceneView>>, suns: Query<(&DirectionalLight, &GlobalTransform)>, mut scenery: ResMut<Scenery>, mut shown: Query<&mut Visibility>) {
+    let Ok((eye, projection)) = views.single() else { return };
+    let eye = frame.as_ref().map_or(*eye, |frame| frame.unplace(*eye));
+    let sun = suns.iter().find(|(light, _)| light.shadow_maps_enabled).map(|(_, at)| {
+        let falls = *at.forward();
+        frame.as_ref().map_or(falls, |frame| frame.transform().rotation.inverse() * falls)
+    });
+    let sight = Sight::new(&projection.compute_frustum(&GlobalTransform::from(eye)), sun);
+    let Scenery { props, plots, .. } = &mut *scenery;
+    plots.look(&sight, |turned, in_sight| {
+        for &prop in turned {
+            show_parts(&props[prop], in_sight, &mut shown);
+        }
+    });
 }
 
 fn shown_as(visible: bool) -> Visibility {
@@ -549,9 +720,20 @@ fn health(unit: &SceneUnit) -> f32 {
     (unit.hp as f32 / unit.hp_max.max(1) as f32).clamp(0.0, 1.0)
 }
 
-fn enter_actor(commands: &mut Commands, paint: &Paint, unit: &SceneUnit, team: u8, visible: bool, structure: bool, risen: bool) -> Actor {
+struct Entry {
+    team: u8,
+    visible: bool,
+    structure: bool,
+    risen: bool,
+    size: f32,
+}
+
+fn enter_actor(commands: &mut Commands, paint: &Paint, unit: &SceneUnit, entry: &Entry) -> Actor {
+    let &Entry { team, visible, structure, risen, size } = entry;
     let holder = commands.spawn((SceneItem, Transform::default(), shown_as(visible))).id();
     let body = commands.spawn((Transform::default(), Visibility::default(), ChildOf(holder))).id();
+    let shape = if structure { &paint.building } else { &paint.person };
+    let figure = commands.spawn((Mesh3d(shape.clone()), MeshMaterial3d(paint.clay_of(team)), Transform::from_scale(Vec3::splat(size)), ChildOf(body))).id();
     let bar = commands.spawn((Mesh3d(paint.bar.clone()), MeshMaterial3d(paint.back.clone()), Transform::from_rotation(scene_math::camera_rotation()), NotShadowCaster, ChildOf(holder))).id();
     let fill = commands.spawn((Mesh3d(paint.bar.clone()), MeshMaterial3d(paint.of_team(team)), Transform::default(), NotShadowCaster, ChildOf(bar))).id();
     let at = Vec2::new(unit.x, unit.y);
@@ -559,6 +741,7 @@ fn enter_actor(commands: &mut Commands, paint: &Paint, unit: &SceneUnit, team: u
     Actor {
         holder,
         body,
+        figure: Some(figure),
         bar,
         fill,
         ring: None,
@@ -571,8 +754,8 @@ fn enter_actor(commands: &mut Commands, paint: &Paint, unit: &SceneUnit, team: u
         yaw,
         goal: yaw,
         scale: unit.scale,
-        size: scene_math::MODEL_FALLBACK_SIZE,
-        height: scene_math::MODEL_FALLBACK_SIZE,
+        size,
+        height: size * if structure { figures::BUILDING_HEIGHT } else { 1.0 },
         team,
         share: health(unit),
         feet: Vec3::ZERO,
@@ -613,8 +796,8 @@ fn follow_engine(
     seat: Res<LocalSeat>,
     clock: (Res<Time>, Res<Time<Fixed>>),
     paint: Res<Paint>,
-    server: Res<AssetServer>,
-    mut library: ResMut<Library>,
+    source: Res<SceneSource>,
+    library: Res<Library>,
     mut cast: ResMut<Cast>,
     mut shown: Query<&mut Visibility>,
     mut looks: Query<&mut MeshMaterial3d<StandardMaterial>>,
@@ -639,7 +822,6 @@ fn follow_engine(
             }
         }
         let actor = actors.entry(unit.id).or_insert_with(|| {
-            library.request(unit.model, &server);
             corpses.retain(|corpse| {
                 let other = corpse.id != unit.id;
                 if !other {
@@ -647,7 +829,8 @@ fn follow_engine(
                 }
                 other
             });
-            enter_actor(&mut commands, &paint, &unit, team, visible, engine.0.is_structure(unit.id), opening)
+            let entry = Entry { team, visible, structure: engine.0.is_structure(unit.id), risen: opening, size: source.drawn_size(&library.sizes, unit.model) };
+            enter_actor(&mut commands, &paint, &unit, &entry)
         });
         actor.stamp = tick;
         actor.from = actor.to;
@@ -671,10 +854,15 @@ fn follow_engine(
             if let Ok(mut look) = looks.get_mut(actor.fill) {
                 look.0 = paint.of_team(team);
             }
+            if let Some(figure) = actor.figure {
+                if let Ok(mut look) = looks.get_mut(figure) {
+                    look.0 = paint.clay_of(team);
+                }
+            }
         }
     }
     for (id, mut actor) in actors.extract_if(|_, actor| actor.stamp != tick) {
-        if actor.visible && actor.dressed && fallen.contains(&id) {
+        if actor.visible && fallen.contains(&id) {
             lay_out(&mut commands, &mut actor);
             corpses.push(Corpse { id, actor, age: 0.0 });
         } else {
@@ -705,6 +893,13 @@ fn pose_reach((min, max): (Vec3, Vec3), fit: &Fit) -> f32 {
 fn dress_units(mut commands: Commands, library: Res<Library>, mut cast: ResMut<Cast>) {
     for actor in cast.actors.values_mut().filter(|actor| !actor.dressed) {
         let Some(model) = library.ready(&actor.model) else { continue };
+        if library.missing.contains(&actor.model) {
+            actor.dressed = true;
+            continue;
+        }
+        if let Some(figure) = actor.figure.take() {
+            commands.entity(figure).despawn();
+        }
         let fitted = Transform { translation: model.fit.offset, rotation: Quat::IDENTITY, scale: Vec3::splat(model.fit.scale) };
         let bounds = pose_bounds(model.bounds);
         let joints: Vec<Entity> = model.skin.iter().flat_map(|skin| &skin.rig.slots).map(|_| commands.spawn((Limb, GlobalTransform::default(), ChildOf(actor.holder))).id()).collect();
@@ -957,7 +1152,7 @@ fn pick_scene(frame: Option<Res<MapFrame>>, windows: Query<&Window, With<Primary
 
 fn publish_scene(mut frames: Local<u32>, source: Res<SceneSource>, library: Res<Library>, cast: Res<Cast>, scenery: Res<Scenery>, camera: Res<SceneCamera>, pick: Res<ScenePick>, ground: Option<Res<GroundPaint>>, bed: Res<GroundBed>, adapter: Option<Res<RenderAdapterInfo>>) {
     *frames = frames.wrapping_add(1);
-    if *frames % PUBLISH_FRAMES != 0 {
+    if *frames % PUBLISH_FRAMES != 0 || (*frames % UNWATCHED_PUBLISH_FRAMES != 0 && !page_state::watched()) {
         return;
     }
     let Some(window) = web_sys::window() else { return };
@@ -966,16 +1161,18 @@ fn publish_scene(mut frames: Local<u32>, source: Res<SceneSource>, library: Res<
     let report = serde_json::json!({
         "units": cast.actors.len(),
         "unitsDrawn": actors.clone().filter(|actor| actor.dressed && actor.visible).count(),
+        "unitsStandingIn": actors.clone().filter(|actor| actor.figure.is_some() && actor.visible).count(),
         "unitsHidden": actors.clone().filter(|actor| !actor.visible).count(),
         "unitsAnimated": cast.animated,
         "corpses": cast.corpses.len(),
         "rings": actors.filter(|actor| actor.ring.is_some()).count(),
         "modelsLoaded": library.shelves.len() - library.loading - library.missing.len(),
-        "modelsPending": library.loading,
+        "modelsPending": library.loading + library.queue.len(),
+        "modelsWaitedFor": library.unfinished().into_iter().map(|(name, _)| name).collect::<Vec<_>>(),
         "missingModels": missing,
         "props": scenery.placed,
         "propsTotal": source.spots.len(),
-        "treesFelled": scenery.trees.iter().filter(|tree| !tree.standing).count(),
+        "treesFelled": scenery.props.iter().filter(|prop| !prop.standing).count(),
         "groundPainted": ground.is_some() && bed.painted,
         "camera": [camera.centre.x, camera.centre.y, camera.distance],
         "pickGround": pick.ground.map(|(x, y)| [x, y]),
@@ -984,5 +1181,135 @@ fn publish_scene(mut frames: Local<u32>, source: Res<SceneSource>, library: Res<
     });
     if let Ok(value) = js_sys::JSON::parse(&report.to_string()) {
         let _ = js_sys::Reflect::set(&window, &JsValue::from_str("__scene"), &value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy_jayzee::shell::lobby::Action;
+    use bevy_jayzee::shell::plugin::LOCAL_PEER;
+    use jayzee_engine::adapter::load_native;
+
+    const HERO: &str = "axe-skinned";
+
+    fn world_of_the_game() -> EngineWorld {
+        load_native(include_bytes!("../../testdata/moba/moba.osdt"), include_str!("../../testdata/moba/attr_rules.txt"), 1024).expect("the pack loads")
+    }
+
+    fn library() -> Library {
+        Library::new(ModelSizes::parse(SIZES).expect("the sizes parse"))
+    }
+
+    fn order_of(mut library: Library) -> Vec<String> {
+        std::iter::from_fn(|| library.queue.next(0)).map(|(name, _)| name).collect()
+    }
+
+    #[test]
+    fn the_lobby_fetches_picked_heroes_then_buildings_and_creeps_then_the_commonest_props() {
+        let source = SceneSource::of(&world_of_the_game());
+        let mut lobby = Lobby::server();
+        lobby.act(LOCAL_PEER, Action::Claim(4)).expect("a free seat");
+        lobby.local_seat = Some(4);
+        lobby.act(LOCAL_PEER, Action::FillBots).expect("bots sit down");
+        let own = lobby.pack().roster().heroes.iter().position(|hero| *hero == "largo").expect("a hero of the list");
+        lobby.act(LOCAL_PEER, Action::Pick(own as u8)).expect("a free hero");
+        let mut world = World::new();
+        world.insert_resource(source);
+        world.insert_resource(lobby);
+        world.insert_resource(library());
+        world.run_system_once(want_first_models).expect("the first models are asked for");
+        world.run_system_once(want_picks).expect("the picks are asked for");
+        let source = world.remove_resource::<SceneSource>().expect("the source");
+        let order = order_of(world.remove_resource::<Library>().expect("the library"));
+        let at = |name: &str| order.iter().position(|held| held == name).unwrap_or_else(|| panic!("{name} is not fetched: {order:?}"));
+        assert_eq!(order[0], "largo-skinned");
+        assert!(order[1..10].iter().all(|name| source.heroes.contains(name)), "{order:?}");
+        assert!(at("tower-skinned") < at("melee-creep-skinned") && at("melee-creep-skinned") < at("tall-tree-skinned"));
+        let props: Vec<usize> = order.iter().map(|name| source.spots.iter().filter(|spot| spot.model == name).count()).filter(|&count| count > 0).collect();
+        assert!(props.len() > 3 && props.windows(2).all(|pair| pair[0] >= pair[1]), "{props:?}");
+        assert_eq!(order.iter().collect::<BTreeSet<_>>().len(), order.len(), "no model is fetched twice");
+    }
+
+    fn paint() -> Paint {
+        Paint {
+            bar: Handle::default(),
+            ring: Handle::default(),
+            shape: Handle::default(),
+            back: Handle::default(),
+            select: Handle::default(),
+            plain: Handle::default(),
+            teams: [Handle::default(), Handle::default()],
+            neutral: Handle::default(),
+            person: Handle::default(),
+            building: Handle::default(),
+            clay: [Handle::default(), Handle::default(), Handle::default()],
+        }
+    }
+
+    fn stage() -> World {
+        let mut world = World::new();
+        let paint = paint();
+        let unit = SceneUnit { id: 7, x: 3.0, y: 4.0, heading: None, owner: 0, hp: 5, hp_max: 10, scale: 1.0, model: HERO, swinging: None, casting: None };
+        let entry = Entry { team: 0, visible: true, structure: false, risen: true, size: 2.0 };
+        let actor = enter_actor(&mut world.commands(), &paint, &unit, &entry);
+        world.flush();
+        world.insert_resource(Cast { actors: HashMap::from([(unit.id, actor)]), ..Cast::default() });
+        world.insert_resource(library());
+        world
+    }
+
+    fn drawn_under(world: &World, entity: Entity) -> usize {
+        world.get::<Children>(entity).map_or(0, |children| children[..].iter().filter(|&&child| world.get::<Mesh3d>(child).is_some()).count())
+    }
+
+    #[test]
+    fn a_unit_whose_model_is_still_loading_stands_as_a_figure_until_the_model_takes_its_place() {
+        let mut world = stage();
+        let (body, figure) = {
+            let actor = &world.resource::<Cast>().actors[&7];
+            (actor.body, actor.figure.expect("a figure stands in"))
+        };
+        world.run_system_once(dress_units).expect("dressing runs");
+        assert_eq!(drawn_under(&world, body), 1, "the unit is more than a health bar");
+        assert!(!world.resource::<Cast>().actors[&7].dressed);
+
+        let part = || Part { mesh: Handle::default(), tints: vec![Handle::default()] };
+        let half = Vec3::splat(0.5);
+        let model = Model { parts: vec![part(), part()], fit: scene_math::fit(-half, half, 2.0), size: 2.0, skin: None, bounds: (-half, half) };
+        world.resource_mut::<Library>().shelves.insert(HERO.to_owned(), Shelf::Ready(model));
+        world.run_system_once(dress_units).expect("dressing runs");
+        assert!(world.get_entity(figure).is_err(), "the figure leaves when the model comes");
+        assert_eq!(drawn_under(&world, body), 2);
+        let actor = &world.resource::<Cast>().actors[&7];
+        assert!(actor.dressed && actor.figure.is_none());
+    }
+
+    #[test]
+    fn a_unit_whose_model_cannot_be_had_keeps_its_figure() {
+        let mut world = stage();
+        let body = world.resource::<Cast>().actors[&7].body;
+        let model = stand_in(2.0, &paint());
+        let mut library = world.resource_mut::<Library>();
+        library.missing.insert(HERO.to_owned());
+        library.shelves.insert(HERO.to_owned(), Shelf::Ready(model));
+        world.run_system_once(dress_units).expect("dressing runs");
+        assert_eq!(drawn_under(&world, body), 1);
+        assert!(world.resource::<Cast>().actors[&7].dressed);
+    }
+
+    #[test]
+    fn a_model_in_view_is_asked_for_before_one_that_is_far_or_hidden() {
+        let mut world = stage();
+        world.insert_resource(SceneSource::of(&world_of_the_game()));
+        world.insert_resource(SceneCamera { centre: Vec2::new(3.0, 4.0), distance: scene_math::CAMERA_DISTANCE });
+        world.run_system_once(want_seen_models).expect("asking runs");
+        assert_eq!(world.resource::<Library>().queue.waiting().collect::<Vec<_>>(), [(HERO, Need::InView)]);
+
+        world.insert_resource(library());
+        world.insert_resource(SceneCamera { centre: Vec2::new(200.0, 200.0), distance: scene_math::CAMERA_DISTANCE });
+        world.run_system_once(want_seen_models).expect("asking runs");
+        assert_eq!(world.resource::<Library>().queue.waiting().collect::<Vec<_>>(), [(HERO, Need::Hero)]);
     }
 }
