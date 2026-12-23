@@ -140,6 +140,7 @@ fn main() {
         Some("mapexport") => std::process::exit(bevy_jayzee::osdt_data::cli(args.get(1..).unwrap_or(&[]))),
         Some("moba-witness") => std::process::exit(bevy_jayzee::games::moba::witness::run_all()),
         Some("bota-witness") => std::process::exit(bevy_jayzee::games::moba::witness::run_bota_all()),
+        Some("pack-carry") => std::process::exit(bevy_jayzee::games::moba::witness::carry_over_files(&args[1..])),
         Some("mapgen") => {
             if let Err(error) = osdt_gen::cli(&args[1..]) {
                 eprintln!("{error:#}");

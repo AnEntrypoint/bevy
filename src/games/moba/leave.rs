@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::action::RuleAction;
+use super::forms;
 use super::game::{Game, PLAYERS};
 use super::match_stats;
 
@@ -19,7 +20,7 @@ fn is_human_seat(g: &Game, player: u8) -> bool {
 }
 
 fn hero_kind(g: &Game, player: u8) -> Option<String> {
-    g.units(Some(player)).into_iter().find(|&unit| g.is_hero(unit)).map(|unit| g.unit_kind(unit))
+    g.units(Some(player)).into_iter().find(|&unit| g.is_hero(unit)).map(|unit| forms::own_kind(g.r.pack, &g.unit_kind(unit)).to_owned())
 }
 
 fn mates(g: &Game, player: u8) -> Vec<u8> {

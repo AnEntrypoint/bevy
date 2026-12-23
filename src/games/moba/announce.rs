@@ -4,6 +4,7 @@ use jayzee_engine::hits::HitRecord;
 
 use super::announce_sounds as sounds;
 use super::bounty;
+use super::forms;
 use super::game::{milli, Death, Game, NEUTRAL, PLAYERS, TICKS};
 use super::pings::{self, Note};
 use super::stats;
@@ -303,7 +304,7 @@ pub fn aegis_reminder(g: &mut Game, holder: Option<usize>) {
 pub fn rune(g: &mut Game, hero: usize, kind: i64) {
     let Some((colour, name)) = usize::try_from(kind - 1).ok().and_then(|i| RUNES.get(i)) else { return };
     let p = g.owner(hero);
-    let text = format!("{}{}|r has acquired a |r {colour}{name}|r rune", seat_colour(g, p), g.unit_kind(hero));
+    let text = format!("{}{}|r has acquired a |r {colour}{name}|r rune", seat_colour(g, p), forms::own_kind(g.r.pack, &g.unit_kind(hero)));
     say_allies(g, p, &text, 2.0);
     sound_allies(g, p, "rune");
 }

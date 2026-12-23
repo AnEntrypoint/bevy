@@ -10,6 +10,7 @@ use jayzee_engine::status::STATUS_NAMES;
 
 use super::commend;
 use super::courier;
+use super::forms;
 use super::game::{Game, ItemRow, NEUTRAL, PLAYERS, TICKS, WHOLE};
 use super::glyph;
 use super::heroes;
@@ -745,7 +746,7 @@ fn score_rows(g: &Game, by_player: &BTreeMap<u8, usize>) -> Vec<ScoreRow> {
             seat: player,
             team: u8::try_from(g.team(player)).unwrap_or(0),
             name: seat_colours::name_of(player),
-            hero: hero.map_or_else(|| NOTHING.to_owned(), |hero| g.unit_kind(hero)),
+            hero: hero.map_or_else(|| NOTHING.to_owned(), |hero| forms::own_kind(g.r.pack, &g.unit_kind(hero)).to_owned()),
             level: hero.map_or(0, |hero| g.character_level(hero)),
             kills: hero.map_or(0, |hero| stats::hero_kills(g, hero)),
             deaths: hero.map_or(0, |hero| g.deaths_of(hero)),
