@@ -43,6 +43,8 @@ pub mod hero_stats;
 pub mod heroes;
 pub mod hud;
 pub mod item_forms;
+#[cfg(test)]
+mod item_speed_tests;
 pub mod kill_gold;
 pub mod leave;
 pub mod levelup;

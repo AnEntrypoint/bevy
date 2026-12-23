@@ -17,6 +17,7 @@ pub const FILTER_MASSIVE: u32 = 1 << 8;
 use super::data::types::Item;
 use super::fixed;
 use super::refusal::Refusal;
+use super::shared_speed::{self, BestPerFamily};
 use super::spell::{self, S_ARMOR_X100, S_ATTACK_SPEED, S_CDR, S_CLEAVE, S_CLEAVE_RADIUS, S_CLEAVE_W0, S_CLEAVE_W1, S_BASH_CHANCE, S_BASH_TICKS, S_SPEED_PCT, S_CRIT_CHANCE, S_CRIT_MULT, S_DAMAGE, S_EVASION, S_HEALTH, S_HEALTH_REGEN, S_LIFESTEAL, S_MAGIC_RESIST, S_SPEED, S_SPELL_AMP, S_SPELL_LIFESTEAL, S_STATUS_RESIST, S_SLOT_13, S_SLOT_15};
 use super::world::EngineWorld;
 
@@ -136,23 +137,39 @@ pub fn item_totals(w: &EngineWorld, unit: usize) -> ItemTotals {
         return sum;
     }
     let base = unit * INV_SLOTS;
+    let mut shared = BestPerFamily::default();
     for slot in (0..INV_SLOTS).filter(|&s| slot_active(s)) {
         if w.inv_count[base + slot] == 0 {
             continue;
         }
-        if let Some(def) = item_def(w, w.inv_kind[base + slot]) {
+        if let Some(mut def) = item_def(w, w.inv_kind[base + slot]) {
+            if let Some(family) = speed_family(w, &def) {
+                shared.offer(family, def.stats[STAT_MOVE_SPEED], def.stats[STAT_SPEED_PCT]);
+                def.stats[STAT_MOVE_SPEED] = 0;
+                def.stats[STAT_SPEED_PCT] = 0;
+            }
             for (k, (total, stat)) in sum.iter_mut().zip(def.stats).enumerate() {
                 let best = k < 64 && (w.cat.tune.best_only >> k) & 1 != 0;
                 *total = if best { (*total).max(stat) } else { total.saturating_add(stat) };
             }
         }
     }
+    sum[STAT_MOVE_SPEED] = sum[STAT_MOVE_SPEED].saturating_add(shared.flat());
+    sum[STAT_SPEED_PCT] = sum[STAT_SPEED_PCT].saturating_add(shared.percent());
     sum
+}
+
+fn speed_family(w: &EngineWorld, def: &Item) -> Option<usize> {
+    let gives_speed = def.stats[STAT_MOVE_SPEED] != 0 || def.stats[STAT_SPEED_PCT] != 0;
+    if gives_speed { shared_speed::family_of(w.cat.name(def.name)) } else { None }
 }
 
 pub fn item_stat(w: &EngineWorld, unit: usize, stat: usize) -> i32 {
     if unit >= w.cap {
         return 0;
+    }
+    if shared_speed::is_speed(stat) {
+        return item_totals(w, unit)[stat];
     }
     let best = (w.cat.tune.best_only >> stat) & 1 != 0;
     let base = unit * INV_SLOTS;

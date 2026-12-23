@@ -18,6 +18,7 @@ pub mod hash;
 pub mod ground;
 pub mod groups;
 pub mod inventory;
+pub mod shared_speed;
 pub mod production;
 pub mod props;
 pub mod refusal;
