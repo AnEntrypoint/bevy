@@ -9,19 +9,24 @@ const TOOLS = ['scripts/game-full-match-witness.cjs', 'scripts/static-serve.cjs'
 const RENDERER = process.env.GAME_RENDERER ?? 'webgpu'
 const GAME = process.env.GAME_PACK ?? 'moba'
 const PLANET = process.env.GAME_PLANET ?? '1'
+const ENDING = process.env.GAME_ENDING ?? ''
 const PACKED = ['packs/' + GAME + '/' + GAME + '.osdt', 'packs/' + GAME + '/attr_rules.txt', 'index.html', 'renderer.mjs', 'bevy-game-wasm.js', 'bevy-game-wasm_bg.wasm', 'bevy-game-gl.js', 'bevy-game-gl_bg.wasm', 'site.mjs', 'bevy-game-bare.js', 'bevy-game-bare_bg.wasm', 'planet-host.mjs', 'pump-worker.js', 'planet-terrain.gz.bin', 'assets/rts/models']
 const READY_MS = 1800000
 const SCRIPTS = TOOLS.filter((name) => name.endsWith('.cjs')).concat('scripts/profile-systems.cjs', 'scripts/wasm-strip.cjs', 'scripts/lib/wasm-names.cjs')
 
 const [buildArg, outArg] = process.argv.slice(2)
 const minutes = Number(process.env.FULL_MATCH_MINUTES ?? 12)
-if (!buildArg || !(minutes > 0) || !['webgpu', 'webgl2'].includes(RENDERER) || !['moba', 'bota'].includes(GAME) || !['0', '1'].includes(PLANET)) {
-  console.error('usage: [FULL_MATCH_MINUTES=12] [GAME_RENDERER=webgpu|webgl2] [GAME_PACK=moba|bota] [GAME_PLANET=1|0] game.mjs <game build dir | release:commit | best:commit> [out dir]')
+if (!buildArg || !(minutes > 0) || !['webgpu', 'webgl2'].includes(RENDERER) || !['moba', 'bota'].includes(GAME) || !['0', '1'].includes(PLANET) || !['', 'leave', 'ancient'].includes(ENDING)) {
+  console.error('usage: [FULL_MATCH_MINUTES=12] [GAME_RENDERER=webgpu|webgl2] [GAME_PACK=moba|bota] [GAME_PLANET=1|0] [GAME_ENDING=leave|ancient] game.mjs <game build dir | release:commit | best:commit> [out dir]')
   process.exit(2)
 }
 const [, kind, released] = /^(release|best):([0-9a-f]{40})$/.exec(buildArg) ?? []
 const asset = kind === 'best' ? 'game-release-' + released : 'game-' + released
 const build = resolve(buildArg)
+if (ENDING === 'leave' && !released) {
+  console.error('GAME_ENDING=leave needs the checkout of a released build, for its web/shell and web/vendor')
+  process.exit(2)
+}
 const missing = released ? [] : PACKED.filter((name) => !existsSync(join(build, name)))
 if (missing.length) {
   console.error(build + ' is not a packed game build, missing: ' + missing.join(', '))
@@ -52,7 +57,7 @@ const built = released ?? (existsSync(join(build, 'built')) ? readFileSync(join(
 if (!/^[\w.-]+$/.test(built)) throw new Error('the built file of ' + build + ' is not a commit')
 if (!released) await upload(stage())
 const packedScripts = () => execFileSync('tar', ['-cz', '--owner=0', '--group=0', '--numeric-owner', ...SCRIPTS], { cwd: root }).toString('base64')
-const code = fill('game.py.tmpl', { BUILT: built, RELEASED: released ? asset : '', SCRIPTS: released ? packedScripts() : '', MINUTES: String(minutes), RENDERER, GAME, PLANET })
+const code = fill('game.py.tmpl', { BUILT: built, RELEASED: released ? asset : '', SCRIPTS: released ? packedScripts() : '', MINUTES: String(minutes), RENDERER, GAME, PLANET, ENDING })
 const version = pushKernel(KERNEL, code, released ? [] : [DATASET])
 console.log('GAME-KERNEL ' + KERNEL + ' version ' + version)
 const out = resolve(outArg ?? join(root, 'target/kaggle/game-' + GAME + '-' + RENDERER + (PLANET === '0' ? '-bare' : '') + '-v' + version))

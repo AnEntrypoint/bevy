@@ -39,6 +39,41 @@ test('a working WebGPU device loads the WebGPU build and nothing else', async ()
   assert.deepEqual(report, { renderer: 'webgpu', rendererReason: '', game: 'moba' });
 });
 
+const badLine = (options, spoil) => {
+  const { get } = options;
+  const modes = [];
+  options.get = async (address, asked) => {
+    const answer = await get(address, asked);
+    const whole = new Uint8Array(await answer.arrayBuffer());
+    modes.push(asked.cache);
+    return { ...answer, arrayBuffer: async () => spoil(whole, modes.length).slice().buffer };
+  };
+  return modes;
+};
+
+test('a pack that comes empty is asked for again until it is there', async () => {
+  const { packs, told, options } = page();
+  const modes = badLine(options, (whole, asked) => (asked <= 6 ? whole.subarray(0, 0) : whole));
+  await loadGame(options);
+  assert.deepEqual(packs, [['webgpu', 'moba', [...new TextEncoder().encode('image')], 'rules']]);
+  assert.equal(modes.length, 8);
+  assert.deepEqual(told, []);
+});
+
+test('a pack that comes cut is refused by the game and fetched anew past the cache', async () => {
+  const { packs, told, options } = page();
+  const modes = badLine(options, (whole, asked) => (asked <= 2 ? whole.subarray(0, 3) : whole));
+  const { webgpu } = options.builds;
+  options.builds.webgpu = async () => {
+    const game = await webgpu();
+    return { ...game, load_pack: (name, image, rules) => { if (image.length < 5) throw 'the MOBA files do not belong to this version of the page'; game.load_pack(name, image, rules); } };
+  };
+  await loadGame(options);
+  assert.equal(packs.length, 1);
+  assert.deepEqual(modes, ['no-cache', 'no-cache', 'reload', 'reload']);
+  assert.deepEqual(told, []);
+});
+
 test('no WebGPU, no adapter or a refused device loads only the WebGL2 build', async () => {
   const refused = adapterOf({ requestDevice: async () => { throw new Error('limit too high'); } });
   for (const gpu of [undefined, gpuOf(null), gpuOf(refused)]) {

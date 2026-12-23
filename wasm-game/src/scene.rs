@@ -241,6 +241,7 @@ struct Limbs {
 
 enum Shelf {
     Loading(Handle<GlbScene>, Need),
+    Broken(Handle<GlbScene>, Model),
     Ready(Model),
 }
 
@@ -274,7 +275,7 @@ impl Library {
     fn unfinished(&self) -> Vec<(&str, Need)> {
         let loading = self.shelves.iter().filter_map(|(name, shelf)| match shelf {
             Shelf::Loading(_, need) => Some((name.as_str(), *need)),
-            Shelf::Ready(_) => None,
+            Shelf::Broken(..) | Shelf::Ready(_) => None,
         });
         let mut all: Vec<(&str, Need)> = loading.chain(self.queue.waiting()).collect();
         all.sort_unstable_by_key(|&(name, need)| (need, name));
@@ -285,6 +286,14 @@ impl Library {
         match self.shelves.get(name) {
             Some(Shelf::Ready(model)) => Some(model),
             _ => None,
+        }
+    }
+
+    fn for_a_prop(&self, name: &str) -> Option<(&Model, bool)> {
+        match self.shelves.get(name)? {
+            Shelf::Ready(model) => Some((model, true)),
+            Shelf::Broken(_, model) => Some((model, false)),
+            Shelf::Loading(..) => None,
         }
     }
 }
@@ -351,6 +360,7 @@ struct Tree {
 #[derive(Resource, Default)]
 struct Scenery {
     waiting: BTreeMap<&'static str, Vec<usize>>,
+    standing_in: BTreeMap<&'static str, Vec<(usize, usize)>>,
     props: Vec<Prop>,
     plots: Plots,
     trees: Vec<Tree>,
@@ -386,7 +396,7 @@ impl Plugin for ScenePlugin {
             .add_systems(Update, (want_picks.run_if(resource_changed::<Lobby>), settle_models, fetch_models, tell_opening, shape_ground, paint_ground).chain())
             .add_systems(
                 Update,
-                (raise_ground.run_if(not(resource_exists::<Ground>)), hear_cues, follow_engine, want_seen_models, dress_units, place_props, fell_trees, steer_camera, show_props, pose_units, bury_dead, pose_joints, ring_units, pick_scene)
+                (raise_ground.run_if(not(resource_exists::<Ground>)), hear_cues, follow_engine, want_seen_models, dress_units, (place_props, replace_stand_ins).chain(), fell_trees, steer_camera, show_props, pose_units, bury_dead, pose_joints, ring_units, pick_scene)
                     .chain()
                     .after(paint_ground)
                     .in_set(SceneSet)
@@ -594,24 +604,31 @@ fn raise_ground(mut commands: Commands, plan: Res<GroundPlan>, mut bed: ResMut<G
 }
 
 fn settle_models(mut library: ResMut<Library>, paint: Res<Paint>, source: Res<SceneSource>, scenes: Res<Assets<GlbScene>>, server: Res<AssetServer>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    if library.loading == 0 {
+    if library.loading == 0 && library.missing.is_empty() {
         return;
     }
     let Library { shelves, sizes, missing, loading, stirred, .. } = &mut *library;
     for (name, shelf) in shelves.iter_mut() {
-        let Shelf::Loading(handle, _) = &*shelf else { continue };
+        let (handle, awaited) = match &*shelf {
+            Shelf::Loading(handle, _) => (handle, true),
+            Shelf::Broken(handle, _) => (handle, false),
+            Shelf::Ready(_) => continue,
+        };
         let size = source.drawn_size(sizes, name);
-        let model = if let Some(scene) = scenes.get(handle) {
-            shelve(scene, size, &server, &mut materials)
-        } else if matches!(server.load_state(handle), LoadState::Failed(_)) {
+        let next = if let Some(scene) = scenes.get(handle) {
+            missing.remove(name);
+            Shelf::Ready(shelve(scene, size, &server, &mut materials))
+        } else if awaited && matches!(server.load_state(handle), LoadState::Failed(_)) {
             missing.insert(name.clone());
-            stand_in(size, &paint)
+            Shelf::Broken(handle.clone(), stand_in(size, &paint))
         } else {
             continue;
         };
-        *shelf = Shelf::Ready(model);
-        *loading -= 1;
-        *stirred = true;
+        if awaited {
+            *loading -= 1;
+            *stirred = true;
+        }
+        *shelf = next;
     }
 }
 
@@ -653,6 +670,43 @@ fn lay_props(source: Res<SceneSource>, mut scenery: ResMut<Scenery>) {
     }
 }
 
+fn spot_transform(pose: &PropPose, model: &Model, ground: &Ground) -> Transform {
+    let feet = Vec3::new(pose.at.x, ground.field.at(pose.at.x, pose.at.y), pose.at.y);
+    let rotation = Quat::from_rotation_y(pose.yaw);
+    Transform { translation: feet + rotation * (model.fit.offset * pose.scale), rotation, scale: Vec3::splat(model.fit.scale * pose.scale) }
+}
+
+fn raise_parts(commands: &mut Commands, frame: Option<&MapFrame>, model: &Model, tint: usize, transform: Transform, visibility: Visibility) -> Vec<Entity> {
+    let stands = frame.map_or(transform, |frame| frame.place(transform));
+    model.parts.iter().map(|part| commands.spawn((SceneItem, Placed, Mesh3d(part.mesh.clone()), MeshMaterial3d(part_material(part, tint)), stands, visibility)).id()).collect()
+}
+
+fn replace_stand_ins(mut commands: Commands, frame: Option<Res<MapFrame>>, source: Res<SceneSource>, library: Res<Library>, ground: Option<Res<Ground>>, mut scenery: ResMut<Scenery>) {
+    let Some(ground) = ground else { return };
+    if scenery.standing_in.is_empty() {
+        return;
+    }
+    let Scenery { standing_in, props, plots, .. } = &mut *scenery;
+    let mut budget = PROPS_PER_FRAME;
+    for (name, spots) in standing_in.iter_mut() {
+        let Some(model) = library.ready(name) else { continue };
+        while budget > 0 {
+            let Some((spot, at)) = spots.pop() else { break };
+            budget -= 1;
+            let pose = &source.spots[spot].pose;
+            let prop = &mut props[at];
+            let transform = spot_transform(pose, model, &ground);
+            let (low, high) = boxed(&transform, model.bounds.0, model.bounds.1);
+            plots.grow(prop.plot, low, high);
+            for part in prop.parts.drain(..) {
+                commands.entity(part).despawn();
+            }
+            prop.parts = raise_parts(&mut commands, frame.as_deref(), model, pose.tint, transform, shown_as(prop.standing && plots.is_shown(prop.plot)));
+        }
+    }
+    standing_in.retain(|_, spots| !spots.is_empty());
+}
+
 fn place_props(mut commands: Commands, frame: Option<Res<MapFrame>>, source: Res<SceneSource>, library: Res<Library>, terrain: Res<MatchTerrain>, ground: Option<Res<Ground>>, mut scenery: ResMut<Scenery>) {
     let Some(ground) = ground else { return };
     if scenery.waiting.is_empty() {
@@ -661,24 +715,20 @@ fn place_props(mut commands: Commands, frame: Option<Res<MapFrame>>, source: Res
     let scenery = &mut *scenery;
     let mut budget = PROPS_PER_FRAME;
     for (name, waiting) in &mut scenery.waiting {
-        let Some(model) = library.ready(name) else { continue };
+        let Some((model, real)) = library.for_a_prop(name) else { continue };
         while budget > 0 {
             let Some(at) = waiting.pop() else { break };
             budget -= 1;
             let pose = source.spots[at].pose;
-            let feet = Vec3::new(pose.at.x, ground.field.at(pose.at.x, pose.at.y), pose.at.y);
-            let rotation = Quat::from_rotation_y(pose.yaw);
-            let transform = Transform { translation: feet + rotation * (model.fit.offset * pose.scale), rotation, scale: Vec3::splat(model.fit.scale * pose.scale) };
+            let transform = spot_transform(&pose, model, &ground);
             let prop = scenery.props.len();
             let (low, high) = boxed(&transform, model.bounds.0, model.bounds.1);
             let plot = scenery.plots.put(prop, low, high);
             let visibility = shown_as(scenery.plots.is_shown(plot));
-            let stands = frame.as_ref().map_or(transform, |frame| frame.place(transform));
-            let parts: Vec<Entity> = model
-                .parts
-                .iter()
-                .map(|part| commands.spawn((SceneItem, Placed, Mesh3d(part.mesh.clone()), MeshMaterial3d(part_material(part, pose.tint)), stands, visibility)).id())
-                .collect();
+            let parts = raise_parts(&mut commands, frame.as_deref(), model, pose.tint, transform, visibility);
+            if !real {
+                scenery.standing_in.entry(*name).or_default().push((at, prop));
+            }
             scenery.props.push(Prop { parts, plot, standing: true });
             scenery.placed += 1;
             if let Some(cell) = tree_cell(&terrain, pose.at) {
@@ -926,10 +976,6 @@ fn pose_reach((min, max): (Vec3, Vec3), fit: &Fit) -> f32 {
 fn dress_units(mut commands: Commands, library: Res<Library>, mut cast: ResMut<Cast>) {
     for actor in cast.actors.values_mut().filter(|actor| !actor.dressed) {
         let Some(model) = library.ready(&actor.model) else { continue };
-        if library.missing.contains(&actor.model) {
-            actor.dressed = true;
-            continue;
-        }
         if let Some(figure) = actor.figure.take() {
             commands.entity(figure).despawn();
         }
@@ -1401,16 +1447,90 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_whose_model_cannot_be_had_keeps_its_figure() {
+    fn a_model_that_failed_leaves_the_figure_holds_nothing_up_and_takes_its_place_when_it_arrives() {
         let mut world = stage();
-        let body = world.resource::<Cast>().actors[&7].body;
-        let model = stand_in(2.0, &paint());
-        let mut library = world.resource_mut::<Library>();
-        library.missing.insert(HERO.to_owned());
-        library.shelves.insert(HERO.to_owned(), Shelf::Ready(model));
-        world.run_system_once(dress_units).expect("dressing runs");
+        world.insert_resource(SceneSource::of(&world_of_the_game()));
+        world.insert_resource(paint());
+        world.init_resource::<Assets<StandardMaterial>>();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin { file_path: "no-such-folder".to_owned(), ..default() })).init_asset::<GlbScene>().init_asset_loader::<crate::models::GlbLoader>();
+        let handle: Handle<GlbScene> = app.world().resource::<AssetServer>().load("rts/models/axe-skinned.glb.zst");
+        for _ in 0..2000 {
+            app.update();
+            if app.world().resource::<AssetServer>().load_state(&handle).is_failed() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(app.world().resource::<AssetServer>().load_state(&handle).is_failed());
+        world.insert_resource(app.world().resource::<AssetServer>().clone());
+        let scenes = app.world_mut().remove_resource::<Assets<GlbScene>>().expect("the scenes");
+        world.insert_resource(scenes);
+        {
+            let mut library = world.resource_mut::<Library>();
+            library.shelves.insert(HERO.to_owned(), Shelf::Loading(handle.clone(), Need::Hero));
+            library.loading = 1;
+        }
+        let (body, figure) = {
+            let actor = &world.resource::<Cast>().actors[&7];
+            (actor.body, actor.figure.expect("a figure stands in"))
+        };
+        let settle = |world: &mut World| {
+            world.run_system_once(settle_models).expect("settling runs");
+            world.run_system_once(dress_units).expect("dressing runs");
+        };
+        settle(&mut world);
         assert_eq!(drawn_under(&world, body), 1);
-        assert!(world.resource::<Cast>().actors[&7].dressed);
+        assert!(world.get_entity(figure).is_ok(), "the figure stays while the file is asked for again");
+        let library = world.resource::<Library>();
+        assert!(library.missing.contains(HERO) && library.loading == 0 && library.unfinished().is_empty(), "a broken file does not hold the match up");
+
+        let part = || crate::models::GlbPart { mesh: Handle::default(), material: StandardMaterial::default(), external_texture: None };
+        let scene = GlbScene { parts: vec![part(), part()], min: Vec3::splat(-0.5), max: Vec3::splat(0.5), skin: None };
+        world.resource_mut::<Assets<GlbScene>>().insert(handle.id(), scene).expect("the handle lives");
+        settle(&mut world);
+        assert!(world.get_entity(figure).is_err(), "the figure leaves when the model arrives");
+        assert_eq!(drawn_under(&world, body), 2);
+        let library = world.resource::<Library>();
+        assert!(library.missing.is_empty() && library.loading == 0);
+    }
+
+    #[test]
+    fn a_prop_that_stands_in_is_replaced_where_it_stands_and_a_felled_tree_stays_felled() {
+        const TREE_MODEL: &str = "tall-tree-skinned";
+        let mut world = World::new();
+        let spot = |x: f32| PropSpot { model: TREE_MODEL, pose: PropPose { at: Vec2::new(x, 5.0), yaw: 0.0, scale: 1.0, tint: 0 } };
+        world.insert_resource(SceneSource { spots: vec![spot(5.0), spot(9.0)], unknown_kinds: BTreeSet::new(), heroes: BTreeSet::new(), hero_models: HashMap::new(), first_needs: Vec::new() });
+        world.insert_resource(MatchTerrain::default());
+        world.insert_resource(Ground::new(Heightfield { w: 32, h: 32, corners: vec![0.0; 33 * 33] }));
+        world.insert_resource(library());
+        world.init_resource::<Scenery>();
+        let broken = Shelf::Broken(Handle::default(), stand_in(2.0, &paint()));
+        world.resource_mut::<Library>().shelves.insert(TREE_MODEL.to_owned(), broken);
+        let place = |world: &mut World| {
+            world.run_system_once(place_props).expect("placing runs");
+            world.run_system_once(replace_stand_ins).expect("replacing runs");
+        };
+        world.run_system_once(lay_props).expect("the spots are laid out");
+        place(&mut world);
+        let stood = |world: &World| world.resource::<Scenery>().props.iter().map(|prop| prop.parts.clone()).collect::<Vec<_>>();
+        let before = stood(&world);
+        assert_eq!(before.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
+        place(&mut world);
+        assert_eq!(stood(&world), before, "nothing changes while the model is away");
+
+        world.resource_mut::<Scenery>().props[0].standing = false;
+        let part = || Part { mesh: Handle::default(), tints: vec![Handle::default()] };
+        let half = Vec3::splat(0.5);
+        let model = Model { parts: vec![part(), part()], fit: scene_math::fit(-half, half, 2.0), size: 2.0, skin: None, bounds: (-half, half) };
+        world.resource_mut::<Library>().shelves.insert(TREE_MODEL.to_owned(), Shelf::Ready(model));
+        place(&mut world);
+        let after = stood(&world);
+        assert_eq!(after.iter().map(Vec::len).collect::<Vec<_>>(), [2, 2]);
+        assert!(before.iter().flatten().all(|&part| world.get_entity(part).is_err()), "no stand-in is left under the model");
+        assert_eq!(world.get::<Visibility>(after[0][0]), Some(&Visibility::Hidden));
+        let scenery = world.resource::<Scenery>();
+        assert!(scenery.standing_in.is_empty() && scenery.placed == 2);
     }
 
     #[test]

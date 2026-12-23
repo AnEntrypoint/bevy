@@ -26,6 +26,7 @@ pub mod scene_math;
 pub mod sound_view;
 pub mod ui_idle;
 pub mod ui_layer;
+pub mod whole_files;
 #[cfg(test)]
 mod ui_test;
 pub use jayzee_engine::seam;

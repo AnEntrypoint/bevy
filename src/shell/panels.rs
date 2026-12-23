@@ -4,10 +4,10 @@ use bevy::ecs::message::MessageReader;
 use bevy::ecs::system::SystemParam;
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
-use bevy::ui::{ComputedNode, FocusPolicy, UiGlobalTransform};
+use bevy::ui::{ComputedNode, FocusPolicy, IgnoreScroll, RelativeCursorPosition, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 
-use super::chat_view::{coloured, readable, rgb, Channel, Notices, SeatNames, PLAIN_COLOUR};
+use super::chat_view::{coloured, readable, readable_on, rgb, Channel, Notices, SeatNames, PLAIN_COLOUR};
 use super::controls::{skill_up, Controls, Intent, KeyAction, NextClick, Selection};
 use super::match_view::{BoardArea, Intents, LocalSeat, Outcome, ShellSet, Sight};
 use super::draft::hero_title;
@@ -39,6 +39,9 @@ const REFUSED_COLOUR: Color = Color::srgb(1.0, 0.55, 0.45);
 const ALL_ITEMS: &str = "all";
 const REFUSED_SECONDS: f32 = 3.0;
 const GRAPH_HEIGHT: f32 = 60.0;
+const GRAPH_NAME_WIDTH: f32 = 120.0;
+const GRAPH_BAR_GAP: f32 = 1.0;
+const GRAPH_BAR_MAX: f32 = 24.0;
 const LOBBY_LEFT: f32 = 340.0;
 const TILE_WIDTH: f32 = 96.0;
 const TILE_HEIGHT: f32 = 19.0;
@@ -56,7 +59,15 @@ const SHOWN_PADDING: f32 = 10.0;
 const SCORE_HEAD_WIDTH: f32 = 260.0;
 const SCORE_NOTICES: usize = 3;
 const SCORE_NOTICES_HEIGHT: f32 = 54.0;
-const SIDE_COLOURS: [Color; 2] = [Color::srgb(0.55, 0.75, 1.0), Color::srgb(1.0, 0.6, 0.5)];
+const OWN_ROW_FILL: Color = Color::srgb(0.1, 0.14, 0.2);
+const RESULT_TOP: f32 = 16.0;
+const RESULT_AROUND_THE_PAGE: f32 = 190.0;
+const GRAPH_GAP: f32 = 14.0;
+const SCROLL_BAR_WIDTH: f32 = 8.0;
+const SCROLL_BAR_ROOM: f32 = 12.0;
+const LEAST_THUMB: f32 = 24.0;
+const TRACK_FILL: Color = Color::srgb(0.16, 0.18, 0.22);
+const THUMB_FILL: Color = Color::srgb(0.62, 0.66, 0.74);
 
 pub const DIM: Color = Color::srgb(0.6, 0.62, 0.65);
 pub const GOLD: Color = Color::srgb(0.95, 0.77, 0.24);
@@ -393,6 +404,15 @@ struct Edge(Color);
 struct Scrolls;
 
 #[derive(Component)]
+struct ScrollBar {
+    track: Entity,
+    thumb: Entity,
+}
+
+#[derive(Component)]
+struct ScrollTrack(Entity);
+
+#[derive(Component)]
 struct TipBox;
 
 #[derive(Component)]
@@ -526,6 +546,9 @@ impl Tree {
         self.node(|n| {
             n.max_height = Val::Px(height);
             n.overflow = Overflow::scroll_y();
+            if !matches!(n.padding.right, Val::Px(room) if room >= SCROLL_BAR_ROOM) {
+                n.padding.right = Val::Px(SCROLL_BAR_ROOM);
+            }
         })
     }
 
@@ -751,7 +774,7 @@ impl Plugin for PanelsPlugin {
             .add_systems(Update, watch_invite.before(ShellSet::Watch))
             .add_systems(Update, watch_hover.before(ShellSet::Watch).run_if(playing))
             .add_systems(Update, (panel_keys, do_acts).chain().after(ShellSet::Watch).before(ShellSet::Input).run_if(playing))
-            .add_systems(Update, scroll_panels.after(ShellSet::Watch).before(ShellSet::Input))
+            .add_systems(Update, (scroll_panels, drag_scroll_bars, show_scroll_bars).chain().after(ShellSet::Watch).before(ShellSet::Input))
             .add_systems(Update, draw_panels.in_set(ShellSet::Draw).run_if(playing))
             .add_systems(Update, lobby_acts.before(ShellSet::Watch).run_if(in_state(AppState::Lobby)))
             .add_systems(Update, draw_lobby.in_set(ShellSet::Draw).run_if(in_state(AppState::Lobby)))
@@ -1295,9 +1318,76 @@ fn scroll_panels(mut wheel: MessageReader<MouseWheel>, mut boxes: Query<(&mut Sc
     }
     for (mut position, node, interaction) in &mut boxes {
         if *interaction != Interaction::None {
-            let room = ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
-            position.0.y = (position.0.y - moved).clamp(0.0, room);
+            position.0.y = (position.0.y - moved).clamp(0.0, scroll_room(node));
         }
+    }
+}
+
+fn scroll_room(node: &ComputedNode) -> f32 {
+    ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0)
+}
+
+fn thumb_share(shown: f32, room: f32) -> f32 {
+    (shown / (shown + room)).max(LEAST_THUMB / shown).min(1.0)
+}
+
+fn drag_scroll_bars(tracks: Query<(&Interaction, &RelativeCursorPosition, &ScrollTrack)>, mut boxes: Query<(&mut ScrollPosition, &ComputedNode)>) {
+    for (interaction, cursor, track) in &tracks {
+        let (Interaction::Pressed, Some(at), Ok((mut position, node))) = (*interaction, cursor.normalized, boxes.get_mut(track.0)) else { continue };
+        let room = scroll_room(node);
+        let share = thumb_share(node.size().y * node.inverse_scale_factor(), room);
+        let along = ((at.y + 0.5 - share / 2.0) / (1.0 - share).max(f32::EPSILON)).clamp(0.0, 1.0);
+        let wanted = along * room;
+        if position.0.y != wanted {
+            position.0.y = wanted;
+        }
+    }
+}
+
+type ScrollBox = (Entity, &'static mut ScrollPosition, &'static ComputedNode, Option<&'static ScrollBar>);
+
+fn show_scroll_bars(mut commands: Commands, mut boxes: Query<ScrollBox, With<Scrolls>>, stale: Query<(Entity, &ScrollBar), Without<Scrolls>>, mut nodes: Query<&mut Node>) {
+    for (entity, bar) in &stale {
+        commands.entity(bar.track).despawn();
+        commands.entity(entity).remove::<ScrollBar>();
+    }
+    for (entity, mut position, node, bar) in &mut boxes {
+        let shown = node.size().y * node.inverse_scale_factor();
+        let room = scroll_room(node);
+        if shown < 1.0 {
+            continue;
+        }
+        if position.0.y > room {
+            position.0.y = room;
+        }
+        if room < 1.0 {
+            if let Some(bar) = bar {
+                commands.entity(bar.track).despawn();
+                commands.entity(entity).remove::<ScrollBar>();
+            }
+            continue;
+        }
+        let share = thumb_share(shown, room);
+        let thumb = Node {
+            position_type: PositionType::Absolute,
+            top: Val::Percent(100.0 * (1.0 - share) * position.0.y / room),
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0 * share),
+            border_radius: BorderRadius::all(Val::Px(SCROLL_BAR_WIDTH / 2.0)),
+            ..default()
+        };
+        if let Some(bar) = bar {
+            if let Ok(mut held) = nodes.get_mut(bar.thumb) {
+                held.set_if_neq(thumb);
+            }
+            continue;
+        }
+        let track = Node { position_type: PositionType::Absolute, top: Val::Px(0.0), right: Val::Px(1.0), width: Val::Px(SCROLL_BAR_WIDTH), height: Val::Percent(100.0), ..default() };
+        let track = commands
+            .spawn((ScrollTrack(entity), track, BackgroundColor(TRACK_FILL), Interaction::default(), RelativeCursorPosition::default(), IgnoreScroll(BVec2::TRUE), ZIndex(1), ChildOf(entity)))
+            .id();
+        let thumb = commands.spawn((thumb, BackgroundColor(THUMB_FILL), ChildOf(track))).id();
+        commands.entity(entity).insert(ScrollBar { track, thumb });
     }
 }
 
@@ -1410,7 +1500,7 @@ fn draw_panels(mut commands: Commands, windows: Query<&bevy::window::Window, Wit
         (PanelId::Top, (!scene.over).then(|| if scene.full { super::hud::leave_map_button() } else { super::hud::top_bar(&scene) })),
         (PanelId::Hero, own_bars.then(|| super::hud::hero_bar(&scene))),
         (PanelId::Courier, own_bars.then(|| super::hud::courier_box(&scene))),
-        (PanelId::Notices, Some(super::hud::notice_area(&scene, scoreboard.is_some()))),
+        (PanelId::Notices, Some(super::hud::notice_area(&scene, scoreboard.is_some() || results))),
         (PanelId::Fallen, bars.then(|| super::hud::fallen_panel(&scene)).flatten()),
         (PanelId::Aim, super::hud::aim_hint(&scene)),
         (PanelId::Wheel, drawn.wheel.0.as_ref().map(wheel_tree)),
@@ -1662,8 +1752,8 @@ fn cell(text: impl Into<String>, width: f32, colour: Color) -> Tree {
     Tree::small(text, colour).wide(width)
 }
 
-fn side_colour(side: i64) -> Color {
-    usize::try_from(side).ok().and_then(|side| SIDE_COLOURS.get(side)).copied().unwrap_or(PLAIN_COLOUR)
+pub fn side_colour(side: i64) -> Color {
+    usize::try_from(side).ok().and_then(|side| seat_colours::SIDE_COLOURS.get(side)).map_or(PLAIN_COLOUR, |&colour| rgb(colour))
 }
 
 fn score_table(scene: &Scene) -> Vec<Tree> {
@@ -1674,7 +1764,7 @@ fn score_table(scene: &Scene) -> Vec<Tree> {
         1 => 140.0,
         _ => 54.0,
     };
-    let line = |cells: Vec<Tree>| Tree::row(4.0, cells);
+    let line = |cells: Vec<Tree>| Tree::row(4.0, cells).edge(Color::NONE);
     let mut out = Vec::new();
     let mut headers: Vec<Tree> = table.columns.iter().enumerate().map(|(at, name)| cell(name.clone(), widths(at), DIM)).collect();
     headers.push(cell("items", 220.0, DIM));
@@ -1696,7 +1786,9 @@ fn score_table(scene: &Scene) -> Vec<Tree> {
             Some(row) if row.respawn_s > 0 => format!(" ({}s)", row.respawn_s),
             _ => String::new(),
         };
-        let colour = row.map_or(PLAIN_COLOUR, |row| scene.names.colour(row.seat));
+        let mine = row.is_some_and(|row| row.seat == scene.seat);
+        let behind = if mine { OWN_ROW_FILL } else { WINDOW_FILL };
+        let colour = row.map_or(PLAIN_COLOUR, |row| readable_on(scene.names.colour(row.seat), behind));
         let mut drawn: Vec<Tree> = cells
             .iter()
             .enumerate()
@@ -1704,20 +1796,23 @@ fn score_table(scene: &Scene) -> Vec<Tree> {
             .collect();
         let items: Vec<String> = row.iter().flat_map(|row| &row.items).map(|name| item_title(name)).collect();
         drawn.push(cell(items.join(", "), 220.0, DIM));
-        let mine = row.is_some_and(|row| row.seat == scene.seat);
-        out.push(if mine { line(drawn).fill(Color::srgba(1.0, 1.0, 1.0, 0.07)) } else { line(drawn) });
+        out.push(if mine { line(drawn).fill(OWN_ROW_FILL).edge(HOVER_EDGE) } else { line(drawn) });
     }
     out
 }
 
-fn scoreboard_panel(scene: &Scene) -> Tree {
+fn said_in_the_window(scene: &Scene) -> Tree {
     let mut said = super::hud::notice_lines(scene.notices, SCORE_NOTICES, BODY);
     said.extend(super::hud::chat_line(scene));
+    super::hud::whole_lines(said, SCORE_NOTICES_HEIGHT)
+}
+
+fn scoreboard_panel(scene: &Scene) -> Tree {
     let title = Tree::column(4.0, vec![Tree::title("Scoreboard"), Tree::small(scene.panels.info.scores.text.clone(), DIM)]).node(|n| {
         n.width = Val::Px(SCORE_HEAD_WIDTH);
         n.flex_shrink = 0.0;
     });
-    let mut head = vec![title, super::hud::whole_lines(said, SCORE_NOTICES_HEIGHT)];
+    let mut head = vec![title, said_in_the_window(scene)];
     if scene.panels.open.contains(&Window::Scoreboard) {
         head.push(Tree::button("Close", UiAct::Toggle(Window::Scoreboard)));
     }
@@ -1849,7 +1944,9 @@ fn commend_button(player: u8, name: &str, commend: Commend) -> Option<Tree> {
     Some(Tree::button(label, UiAct::Commend(player)).fill(colour).tip(commend.tip(name)).solid())
 }
 
-fn graph(title: &str, series: &[(String, i64, Vec<i64>); 2], peak: i64) -> Tree {
+fn graph(title: &str, series: &[(String, i64, Vec<i64>); 2], peak: i64, width: f32) -> Tree {
+    let count = series.iter().map(|(.., values)| values.len()).max().unwrap_or(0).max(1) as f32;
+    let bar = ((width - GRAPH_NAME_WIDTH - 8.0) / count - GRAPH_BAR_GAP).clamp(1.0, GRAPH_BAR_MAX);
     let lines = series
         .iter()
         .map(|(name, side, values)| {
@@ -1857,14 +1954,14 @@ fn graph(title: &str, series: &[(String, i64, Vec<i64>); 2], peak: i64) -> Tree 
                 .iter()
                 .map(|&value| {
                     let height = (value.max(0) as f32 / peak.max(1) as f32 * GRAPH_HEIGHT).max(1.0);
-                    Tree::new(Node { width: Val::Px(5.0), height: Val::Px(height), ..default() }, Vec::new()).fill(side_colour(*side))
+                    Tree::new(Node { width: Val::Px(bar), height: Val::Px(height), ..default() }, Vec::new()).fill(side_colour(*side))
                 })
                 .collect();
-            let plot = Tree::row(1.0, bars).node(|n| {
+            let plot = Tree::row(GRAPH_BAR_GAP, bars).node(|n| {
                 n.height = Val::Px(GRAPH_HEIGHT);
                 n.align_items = AlignItems::FlexEnd;
             });
-            Tree::row(8.0, vec![cell(name.clone(), 120.0, side_colour(*side)), plot])
+            Tree::row(8.0, vec![cell(name.clone(), GRAPH_NAME_WIDTH, side_colour(*side)), plot])
         })
         .collect();
     Tree::column(4.0, vec![Tree::text(format!("{title}   highest {peak}"), BODY, GOLD), Tree::column(4.0, lines)])
@@ -1882,7 +1979,7 @@ fn section_tree(section: &Section, width: f32) -> Tree {
                     Tree::column(2.0, lines).padded(6.0, 4.0).wide(150.0).fill(CELL_FILL).edge(EDGE).act(UiAct::Compare { side: *side, player: hero.player })
                 })
                 .collect();
-            Tree::column(4.0, vec![Tree::text(title.clone(), BODY, side_colour(*side)), Tree::wrapped(5.0, tiles)])
+            Tree::column(4.0, vec![Tree::text(title.clone(), BODY, side_colour(*side)), Tree::wrapped(5.0, tiles).node(|n| n.align_items = AlignItems::Stretch)])
         }
         Section::Grid { columns, first, cells } => {
             let (columns, first) = ((*columns).max(1), (*first).max(1));
@@ -1891,7 +1988,7 @@ fn section_tree(section: &Section, width: f32) -> Tree {
             let line = |row: &[Cell]| Tree::row(CELL_GAP, row.iter().enumerate().map(|(at, shown)| section_cell(shown, wide(at))).collect());
             Tree::column(2.0, cells.chunks(columns).map(line).collect())
         }
-        Section::Graph { title, series, peak } => graph(title, series, *peak),
+        Section::Graph { title, series, peak } => graph(title, series, *peak, width),
         Section::TeamViewButton => Tree::button(TEAM_VIEW, UiAct::TeamView).node(|n| n.align_self = AlignSelf::FlexStart),
     }
 }
@@ -1907,7 +2004,7 @@ fn verdict(won: Option<bool>) -> (&'static str, Color) {
 fn post_panel(scene: &Scene) -> Tree {
     let width = 980.0f32.min(scene.width - 16.0);
     let left = ((scene.width - width) / 2.0).max(0.0);
-    let top = 64.0;
+    let top = RESULT_TOP;
     if scene.panels.post_hidden {
         return Tree::row(0.0, vec![Tree::button("Results", UiAct::ShowPost(true))]).placed(left, top).solid();
     }
@@ -1915,6 +2012,8 @@ fn post_panel(scene: &Scene) -> Tree {
     let (word, colour) = verdict(scene.won);
     let mut head = vec![Tree::text(word, VERDICT, colour)];
     head.extend(winner.map(|side| Tree::text(format!("{} wins", post_view::team_name(side)), TITLE, side_colour(side))));
+    let mut head: Vec<Tree> = head.into_iter().map(|part| part.node(|n| n.flex_shrink = 0.0)).collect();
+    head.push(said_in_the_window(scene));
     let head = Tree::row(14.0, head);
     let buttons = Tree::row(
         6.0,
@@ -1931,8 +2030,14 @@ fn post_panel(scene: &Scene) -> Tree {
     };
     let choice = &scene.panels.choice;
     let tabs = TABS.iter().map(|&(tab, label)| Tree::button(label, UiAct::Post(tab)).fill(if tab == choice.tab { ACTIVE_FILL } else { BUTTON_FILL })).collect();
-    let sections = post_view::page(report, choice).iter().map(|section| section_tree(section, width)).collect();
-    let scrolled = Tree::column(6.0, sections).scrolling((scene.height - 280.0).max(200.0));
+    let (graphs, sections): (Vec<Section>, Vec<Section>) = post_view::page(report, choice).into_iter().partition(|section| matches!(section, Section::Graph { .. }));
+    let mut page: Vec<Tree> = sections.iter().map(|section| section_tree(section, width)).collect();
+    if !graphs.is_empty() {
+        let half = (width - 34.0 - GRAPH_GAP) / 2.0;
+        page.push(Tree::wrapped(GRAPH_GAP, graphs.iter().map(|section| section_tree(section, half).wide(half)).collect()));
+    }
+    let page_height = (scene.height - RESULT_AROUND_THE_PAGE).max(200.0);
+    let scrolled = Tree::column(6.0, page).scrolling(page_height).node(|n| n.height = Val::Px(page_height));
     window_box(head, left, top, width, vec![Tree::label(post_view::match_length(report)), Tree::row(4.0, tabs), scrolled, buttons])
 }
 
@@ -1958,11 +2063,13 @@ pub fn lines_of(text: &str, letters: usize) -> Option<usize> {
 mod tests {
     use super::*;
     use crate::games::moba::ability_text::{BOTA_ROWS, ROWS};
-    use crate::games::moba::match_stats::Entry;
+    use crate::games::moba::match_stats::{Entry, PLAY_STYLE};
+    use crate::shell::chat_view::contrast;
     use crate::games::moba::post_view::Line;
     use crate::shell::match_view::{LatestHud, SeenUnits};
     use crate::shell::seam::{AbilityHud, EngineHandle};
     use crate::shell::ui_test::{drawn_rect, settle, ui_app, StillEngine};
+    use bevy::ecs::system::RunSystemOnce;
     use bevy::ecs::world::CommandQueue;
 
     fn apply(world: &mut World, work: impl FnOnce(&mut Commands)) {
@@ -2096,10 +2203,12 @@ mod tests {
         names
     }
 
+    const SIX_ITEMS: [&str; 6] = ["Boots Of Travel", "Black King Bar", "Monkey King Bar", "Scythe Of Vyse", "Heart Of Tarrasque", "Assault Cuirass"];
+
     fn ended_match(pack: Pack, tab: Tab) -> App {
         let line = |(at, name): (usize, String)| {
-            let entry = Entry { player: at as u8, team: at as i64 % 2, name, kills: 28, deaths: 19, assists: 31, last_hits: 412, denies: 38, gold: 31_250, experience: 32_400, damage_dealt: 128_400, damage_taken: 96_310, healing: 21_005, items: 6, rating: 10, grade: "A+", ..Default::default() };
-            Line { entry, ..Default::default() }
+            let entry = Entry { player: at as u8, team: at as i64 % 2, name, kills: 28, deaths: 19, assists: 31, last_hits: 412, denies: 38, gold: 31_250, experience: 32_400, damage_dealt: 128_400, damage_taken: 96_310, healing: 21_005, items: 6, item_names: SIX_ITEMS.map(str::to_owned).to_vec(), rating: 10, grade: "A", style: PLAY_STYLE.map(|(key, _)| (key, 60)).to_vec(), ..Default::default() };
+            Line { entry, graphs: [0; 4].map(|_| (0..60).collect()), ..Default::default() }
         };
         let mut panels = PanelState::default();
         panels.info.report = Some(Report { winner: 1, seconds: 3000, lines: longest_names(pack, 10).into_iter().enumerate().map(line).collect(), ..Default::default() });
@@ -2125,7 +2234,7 @@ mod tests {
             .init_resource::<SeatNames>()
             .init_resource::<BoardArea>()
             .init_resource::<Mounts>()
-            .add_systems(Update, draw_panels);
+            .add_systems(Update, (draw_panels, show_scroll_bars).chain());
         settle(&mut app);
         app
     }
@@ -2133,7 +2242,7 @@ mod tests {
     #[test]
     fn the_result_is_the_only_window_until_it_is_closed_and_its_lines_never_cross() {
         for pack in [Pack::Moba, Pack::Bota] {
-            for tab in [Tab::Scoreboard, Tab::Mvp] {
+            for tab in TABS.map(|tab| tab.0) {
                 let mut app = ended_match(pack, tab);
                 let mounts = app.world().resource::<Mounts>();
                 assert_eq!(mounts.0.keys().copied().collect::<Vec<_>>(), [PanelId::Notices, PanelId::Post], "{pack:?}");
@@ -2149,6 +2258,114 @@ mod tests {
                 settle(&mut app);
                 let mounts = app.world().resource::<Mounts>();
                 assert!(mounts.0.contains_key(&PanelId::Shown) && mounts.0.contains_key(&PanelId::Scoreboard), "a closed result gives the other windows back");
+            }
+        }
+    }
+
+    fn parts<'a>(mounted: &'a Mounted, wanted: &dyn Fn(&UiAct) -> bool) -> Vec<&'a Mounted> {
+        let own = mounted.own.act.as_ref().is_some_and(wanted).then_some(mounted);
+        own.into_iter().chain(mounted.kids.iter().flat_map(|kid| parts(kid, wanted))).collect()
+    }
+
+    fn scroll_boxes(app: &mut App) -> Vec<(Entity, f32)> {
+        let world = app.world_mut();
+        world.query_filtered::<(Entity, &ComputedNode), With<Scrolls>>().iter(world).map(|(entity, node)| (entity, scroll_room(node))).collect()
+    }
+
+    #[test]
+    fn every_page_of_the_result_of_a_full_long_match_fits_a_window_of_1280_by_720() {
+        for pack in [Pack::Moba, Pack::Bota] {
+            for (tab, label) in TABS {
+                let mut app = ended_match(pack, tab);
+                let boxes = scroll_boxes(&mut app);
+                assert_eq!(boxes.len(), 1);
+                assert!(boxes[0].1 < 1.0, "{pack:?}: {label} hides {} pixels", boxes[0].1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_that_holds_more_than_it_shows_has_a_bar_beside_its_lines_that_follows_the_wheel_and_the_hand() {
+        let list = |lines: usize| Tree::column(2.0, (0..lines).map(|at| Tree::label(format!("line {at}")).fill(CELL_FILL)).collect()).wide(200.0).scrolling(150.0);
+        let mut app = ui_app();
+        let mut mounts = Mounts::default();
+        apply(app.world_mut(), |c| mounts.show(c, PanelId::Shown, Some(Tree::row(10.0, vec![list(40), list(3)]))));
+        app.add_systems(Update, (drag_scroll_bars, show_scroll_bars).chain());
+        settle(&mut app);
+        let [long, short] = [0, 1].map(|at| mounts.0[&PanelId::Shown].kids[at].entity);
+        assert!(app.world().get::<ScrollBar>(short).is_none(), "a box that shows all it holds has no bar");
+        let bar = app.world().get::<ScrollBar>(long).expect("a bar tells that there is more");
+        let (track, thumb) = (bar.track, bar.thumb);
+        let rect = |app: &App, entity: Entity| drawn_rect(app.world(), entity);
+        let (frame, line) = (rect(&app, long), rect(&app, mounts.0[&PanelId::Shown].kids[0].kids[0].entity));
+        let start = rect(&app, thumb);
+        assert!(frame.inflate(0.5).contains(start.min) && frame.inflate(0.5).contains(start.max) && line.max.x <= start.min.x, "{start:?} in {frame:?} beside {line:?}");
+        assert!(start.height() < frame.height() / 2.0 && (start.min.y - frame.min.y).abs() < 1.0);
+        app.world_mut().get_mut::<ScrollPosition>(long).expect("it scrolls").0.y = 1.0e6;
+        settle(&mut app);
+        assert!((rect(&app, thumb).max.y - frame.max.y).abs() < 1.0 && (rect(&app, track).max.y - frame.max.y).abs() < 1.0, "at the end the thumb stands at the end");
+        app.world_mut().entity_mut(track).insert((Interaction::Pressed, RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::new(0.0, -0.5)) }));
+        app.world_mut().run_system_once(drag_scroll_bars).expect("the drag runs");
+        assert_eq!(app.world().get::<ScrollPosition>(long).map(|position| position.0.y), Some(0.0));
+        apply(app.world_mut(), |c| mounts.show(c, PanelId::Shown, Some(Tree::row(10.0, vec![list(4), list(3)]))));
+        settle(&mut app);
+        assert!(app.world().get::<ScrollBar>(long).is_none() && app.world().get_entity(track).is_err());
+    }
+
+    #[test]
+    fn messages_are_drawn_in_the_head_of_the_result_and_never_over_its_page() {
+        let mut app = ended_match(Pack::Moba, Tab::Overview);
+        for at in 0..12 {
+            app.world_mut().resource_mut::<Notices>().say(coloured(&format!("Player 1 pwned Player 2's head! line {at}"), PLAIN_COLOUR), 60.0);
+        }
+        settle(&mut app);
+        let mounts = app.world().resource::<Mounts>();
+        assert!(!words_of_mounted(&mounts.0[&PanelId::Notices]).contains("line"));
+        let head = &mounts.0[&PanelId::Post].kids[0];
+        let strip = head.kids.last().expect("the messages");
+        assert!(words_of_mounted(strip).contains("line 11"));
+        assert_eq!(whole_ones(&app, strip), SCORE_NOTICES);
+        let said = drawn_rect(app.world(), strip.entity);
+        for (entity, _, text) in head.kids[..2].iter().chain(&mounts.0[&PanelId::Post].kids[1..]).flat_map(texts).filter(|line| !line.2.is_empty()) {
+            assert!(drawn_rect(app.world(), entity).intersect(said).is_empty(), "{text} under the messages");
+        }
+        app.world_mut().resource_mut::<PanelState>().post_hidden = true;
+        app.world_mut().resource_mut::<PanelState>().open.clear();
+        settle(&mut app);
+        assert!(words_of_mounted(&app.world().resource::<Mounts>().0[&PanelId::Notices]).contains("line 11"), "a closed result gives the messages back");
+    }
+
+    #[test]
+    fn the_buttons_of_the_result_stay_in_place_on_every_tab_and_the_portraits_of_a_side_are_alike() {
+        let mut places = Vec::new();
+        for (tab, _) in TABS {
+            let app = ended_match(Pack::Moba, tab);
+            let post = &app.world().resource::<Mounts>().0[&PanelId::Post];
+            let close = parts(post, &|act| matches!(act, UiAct::ShowPost(false)));
+            places.push(drawn_rect(app.world(), close[0].entity));
+            let tiles = parts(post, &|act| matches!(act, UiAct::Compare { side: 0, .. }));
+            assert_eq!(tiles.len(), if tab == Tab::Overview { 5 } else { 0 });
+            let first = tiles.first().map(|tile| drawn_rect(app.world(), tile.entity));
+            for tile in &tiles {
+                let (own, first) = (drawn_rect(app.world(), tile.entity), first.expect("a first tile"));
+                assert!((own.min.y - first.min.y).abs() < 0.5 && (own.max.y - first.max.y).abs() < 0.5, "{own:?} beside {first:?}");
+            }
+        }
+        assert!(places.iter().all(|place| (place.min - places[0].min).length() < 0.5 && place.max.y <= 720.0), "{places:?}");
+    }
+
+    #[test]
+    fn the_bars_of_a_graph_fill_a_short_match_and_fit_a_long_one() {
+        for (minutes, least) in [(5usize, 120.0f32), (60, 600.0)] {
+            let series = [0, 1].map(|side| ("Keeper of the Light".to_owned(), side, vec![7; minutes]));
+            let (app, mounts) = laid_out(vec![(PanelId::Post, graph("Gold over time", &series, 7, 932.0))]);
+            let lines = &mounts.0[&PanelId::Post].kids[1].kids;
+            assert_eq!(lines.len(), 2);
+            for line in lines {
+                let bars: Vec<Rect> = line.kids[1].kids.iter().map(|bar| drawn_rect(app.world(), bar.entity)).collect();
+                let (first, last) = (bars[0], bars[minutes - 1]);
+                assert!(last.max.x - first.min.x >= least, "{minutes} minutes take {} pixels", last.max.x - first.min.x);
+                assert!(last.max.x - drawn_rect(app.world(), line.entity).min.x <= 932.5, "{minutes} minutes end at {last:?}");
             }
         }
     }
@@ -2203,7 +2420,7 @@ mod tests {
     #[test]
     fn no_line_of_the_chat_covers_the_scoreboard() {
         let names = longest_names(Pack::Moba, 10);
-        let items = ["Boots Of Travel", "Black King Bar", "Monkey King Bar", "Scythe Of Vyse", "Heart Of Tarrasque", "Assault Cuirass"].map(str::to_owned).to_vec();
+        let items = SIX_ITEMS.map(str::to_owned).to_vec();
         for held in [Vec::new(), items] {
             let mut rows = Vec::new();
             for side in 0..2i64 {
@@ -2266,6 +2483,51 @@ mod tests {
             assert!(key.0.max.y <= title.0.min.y + 0.5, "{} covers its key", title.1);
             assert!(title.0.max.y <= state.0.min.y + 0.5, "{} at {:?} runs into {} at {:?}", title.1, title.0, state.1, state.0);
             assert!(state.0.height() < SMALL * 1.6 && state.0.max.y <= marks.min.y + 0.5, "{} at {:?} runs into the rank marks at {marks:?}", state.1, state.0);
+        }
+    }
+
+    fn rows_with_a_fill<'a>(mounted: &'a Mounted, fill: Color, out: &mut Vec<&'a Mounted>) {
+        if mounted.own.fill == fill {
+            out.push(mounted);
+        }
+        mounted.kids.iter().for_each(|kid| rows_with_a_fill(kid, fill, out));
+    }
+
+    fn colours(mounted: &Mounted) -> Vec<Color> {
+        mounted.own.spans.iter().flatten().filter(|span| !span.text.is_empty()).map(|span| span.colour).chain(mounted.kids.iter().flat_map(colours)).collect()
+    }
+
+    #[test]
+    fn every_players_own_row_of_the_scoreboard_reads_on_its_own_fill() {
+        assert_eq!(OWN_ROW_FILL.alpha(), 1.0, "a see-through fill is lighter on the screen than its colour");
+        for seat in 0..MAX_SEATS as u8 {
+            let side = i64::from(seat % 2);
+            let rows = vec![vec![post_view::team_name(side)], [format!("Player {}", seat + 1), "Axe".to_owned()].into_iter().chain((0..13).map(|_| "12".to_owned())).collect()];
+            let mut panels = PanelState::default();
+            panels.info.scores = Panel { id: "scores".to_owned(), columns: vec!["player".to_owned()], rows, ..Default::default() };
+            panels.open.insert(Window::Scoreboard);
+            let scoreboard = vec![ScoreRow { seat, team: seat % 2, name: format!("Player {}", seat + 1), items: SIX_ITEMS.map(str::to_owned).to_vec(), ..Default::default() }];
+            let mut app = page_of(AppState::Match, panels, HudView { scoreboard, ..Default::default() }, Notices::default());
+            app.insert_resource(LocalSeat(seat));
+            app.world_mut().resource_mut::<PanelState>().set_changed();
+            settle(&mut app);
+            let mounts = app.world().resource::<Mounts>();
+            let mut own = Vec::new();
+            rows_with_a_fill(&mounts.0[&PanelId::Scoreboard], OWN_ROW_FILL, &mut own);
+            assert_eq!(own.len(), 1, "player {}", seat + 1);
+            let colours = colours(own[0]);
+            assert!(colours.len() > 10);
+            for colour in colours {
+                assert!(contrast(colour, OWN_ROW_FILL) >= 4.5, "player {}: {colour:?} has a contrast of {}", seat + 1, contrast(colour, OWN_ROW_FILL));
+            }
+        }
+    }
+
+    #[test]
+    fn a_side_has_the_same_colour_in_a_message_and_on_a_panel() {
+        for side in 0..2 {
+            let said = coloured(&format!("{}{}|r", seat_colours::SIDE_OPEN[side], post_view::team_name(side as i64)), PLAIN_COLOUR);
+            assert_eq!(said[0].colour, side_colour(side as i64));
         }
     }
 

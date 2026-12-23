@@ -4,7 +4,7 @@ use super::chat_view::{ChatViewPlugin, Notices, PLAIN_COLOUR};
 use super::controls::{Aim, KeyAction, NextClick};
 use super::match_view::BoardArea;
 use super::opening::{Opening, OpeningPlugin};
-use super::panels::{armed_item, clock, hero_label, item_title, lines_of, CourierButton, PanelsPlugin, Scene, TextFocus, Tree, UiAct, Window, ACTIVE_FILL, ARMED_EDGE, BAD, CELL_FILL, DIM, EDGE, GOLD, GOOD, LETTER_WIDTH_PER_SIZE, NEUTRAL_SLOT, PANEL_FILL};
+use super::panels::{armed_item, clock, hero_label, item_title, lines_of, side_colour, CourierButton, PanelsPlugin, Scene, TextFocus, Tree, UiAct, Window, ACTIVE_FILL, ARMED_EDGE, BAD, CELL_FILL, DIM, EDGE, GOLD, GOOD, LETTER_WIDTH_PER_SIZE, NEUTRAL_SLOT, PANEL_FILL};
 use super::sound_view::{SoundBank, SoundViewPlugin, CLICK};
 use super::ui_idle::UiIdlePlugin;
 use super::lobby::{hero_at, Action, Lobby, CHAT_PHRASES, OFFERS};
@@ -375,9 +375,9 @@ pub fn top_bar(scene: &Scene) -> Tree {
     let score = Tree::row(
         14.0,
         vec![
-            Tree::text(hud.kills[0].to_string(), 20.0, Color::srgb(0.55, 0.75, 1.0)),
+            Tree::text(hud.kills[0].to_string(), 20.0, side_colour(0)),
             Tree::text(time, 17.0, PLAIN_COLOUR),
-            Tree::text(hud.kills[1].to_string(), 20.0, Color::srgb(1.0, 0.6, 0.5)),
+            Tree::text(hud.kills[1].to_string(), 20.0, side_colour(1)),
         ],
     );
     let windows = [
