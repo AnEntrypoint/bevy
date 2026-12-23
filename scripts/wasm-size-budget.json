@@ -20,6 +20,15 @@
       "host-room.mjs": 2000,
       "net.js": 20000
     },
+    "webgpu without the planet": {
+      "bevy-game-bare_bg.wasm": 19000000,
+      "bevy-game-bare.js": 45000,
+      "site.mjs": 200,
+      "renderer.mjs": 4000,
+      "invite.mjs": 1500,
+      "host-room.mjs": 2000,
+      "net.js": 20000
+    },
     "webgl2": {
       "bevy-game-gl_bg.wasm": 17000000,
       "bevy-game-gl.js": 40000,

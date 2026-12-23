@@ -9,7 +9,7 @@ const TOOLS = ['scripts/game-full-match-witness.cjs', 'scripts/static-serve.cjs'
 const RENDERER = process.env.GAME_RENDERER ?? 'webgpu'
 const GAME = process.env.GAME_PACK ?? 'moba'
 const PLANET = process.env.GAME_PLANET ?? '1'
-const PACKED = ['packs/' + GAME + '/' + GAME + '.osdt', 'packs/' + GAME + '/attr_rules.txt', 'index.html', 'renderer.mjs', 'bevy-game-wasm.js', 'bevy-game-wasm_bg.wasm', 'bevy-game-gl.js', 'bevy-game-gl_bg.wasm', 'planet-host.mjs', 'pump-worker.js', 'planet-terrain.gz.bin', 'assets/rts/models']
+const PACKED = ['packs/' + GAME + '/' + GAME + '.osdt', 'packs/' + GAME + '/attr_rules.txt', 'index.html', 'renderer.mjs', 'bevy-game-wasm.js', 'bevy-game-wasm_bg.wasm', 'bevy-game-gl.js', 'bevy-game-gl_bg.wasm', 'site.mjs', 'bevy-game-bare.js', 'bevy-game-bare_bg.wasm', 'planet-host.mjs', 'pump-worker.js', 'planet-terrain.gz.bin', 'assets/rts/models']
 const READY_MS = 1800000
 const SCRIPTS = TOOLS.filter((name) => name.endsWith('.cjs')).concat('scripts/profile-systems.cjs', 'scripts/wasm-strip.cjs', 'scripts/lib/wasm-names.cjs')
 

@@ -239,7 +239,14 @@ jobs:
         env:
           CHROME_PATH: /usr/bin/google-chrome
           HEARTBEAT_LIMIT_S: "3600"
+          PLANET_OFF_SHOTS: ${{ runner.temp }}/planet-off
         run: bash scripts/game-wire.sh
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: planet-off-shots
+          path: ${{ runner.temp }}/planet-off
+          if-no-files-found: warn
 
   avian-web:
     runs-on: ubuntu-latest

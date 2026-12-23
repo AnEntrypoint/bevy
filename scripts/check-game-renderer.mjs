@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import { hostAddress, hostChoices, offerOnline, ONLINE_RECT, onlineAddress } from '../web/game/host-room.mjs';
 import { claimSlot } from '../web/shell/seat-key.mjs';
 import zlib from 'node:zlib';
-import { gameAddress, hostPlanet, inviteAddress, loadGame, wakeSoundOnInput, watchDevices, webgl2Address, whyNoWebGpu } from '../web/game/renderer.mjs';
+import { allowsPlanet, gameAddress, hostPlanet, inviteAddress, loadGame, wakeSoundOnInput, watchDevices, webgl2Address, whyNoWebGpu } from '../web/game/renderer.mjs';
 import { fetchPaced, hostGamePlanet, pumpPool, unpacked, workersWanted } from '../web/planet-host.mjs';
 
 const adapterOf = (extra = {}) => ({ requestDevice: async () => ({ destroy() {} }), ...extra });
@@ -29,7 +29,7 @@ const page = ({ search = '', ...extra } = {}) => {
   };
   const tell = (message, links = []) => told.push([message, links]);
   const report = {};
-  return { loaded, asked, packs, told, started, report, options: { compile: async () => 'module', href: PAGE + search, get, tell, retryMs: 0, gpu: gpuOf(adapterOf()), Adapter: undefined, report, builds: { webgpu: build('webgpu'), webgl2: build('webgl2') }, ...extra } };
+  return { loaded, asked, packs, told, started, report, options: { compile: async () => 'module', href: PAGE + search, get, tell, retryMs: 0, gpu: gpuOf(adapterOf()), Adapter: undefined, report, builds: { webgpu: build('webgpu'), bare: build('bare'), webgl2: build('webgl2') }, ...extra } };
 };
 
 test('a working WebGPU device loads the WebGPU build and nothing else', async () => {
@@ -361,6 +361,23 @@ test('only a WebGPU page that wants the planet loads its host', async () => {
   assert.deepEqual([loads, told], [1, { planetError: 'no worker' }]);
   await (await hostPlanet({ game, renderer: 'webgpu', href: PAGE, load: async () => { throw new Error('404'); }, told }))();
   assert.equal(told.planetError, '404');
+});
+
+test('a site without the planet loads the build that has none, whatever the address asks', async () => {
+  for (const search of ['', '?planet=1', '?planet=1&renderer=webgpu&workers=4']) {
+    const { loaded, started, options } = page({ search, planet: false, compile: async () => assert.fail('the full build was compiled') });
+    const held = await loadGame(options);
+    assert.deepEqual([loaded, started, held.renderer, held.planet], [['bare'], [['bare', undefined]], 'webgpu', false]);
+    await (await hostPlanet({ ...held, game: { planet_playable: () => true }, href: PAGE + search, load: async () => assert.fail('the planet was loaded'), told: {} }))();
+  }
+  const old = page({ planet: false, search: '?planet=1&renderer=webgl2' });
+  await loadGame(old.options);
+  assert.deepEqual(old.loaded, ['webgl2']);
+});
+
+test('only a plain true in the site file lets the planet in', () => {
+  assert.equal(allowsPlanet({ planet: true }), true);
+  for (const settings of [{ planet: false }, { planet: 'off' }, { planet: 'false' }, { planet: 0 }, {}, null]) assert.equal(allowsPlanet(settings), false);
 });
 
 const FILE = Uint8Array.from({ length: 300001 }, (_, at) => (at * 31) % 251);

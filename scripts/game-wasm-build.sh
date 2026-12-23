@@ -3,7 +3,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 out=${RTS_OUT:-/workspace/tmp/bevy/next/game}
 profile=${GAME_PROFILE:-iterate}
-renderers=${GAME_RENDERERS:-webgpu webgl2}
+renderers=${GAME_RENDERERS:-webgpu bare webgl2}
 cli=target/tools-wasm/bin/wasm-bindgen
 binaryen=target/tools-wasm/binaryen
 if [ "$profile" = release ]; then opt_level=${GAME_OPT_LEVEL:-O3}; else opt_level=${GAME_OPT_LEVEL:-none}; fi
@@ -22,10 +22,11 @@ shrink() {
 }
 
 build() {
-  local renderer=$1 feature name drawn rc
+  local renderer=$1 feature name draws drawn rc
   case "$renderer" in
-    webgpu) feature=gpu; name=bevy-game-wasm ;;
-    webgl2) feature=gl; name=bevy-game-gl ;;
+    webgpu) feature=planet; name=bevy-game-wasm; draws=webgpu ;;
+    bare) feature=gpu; name=bevy-game-bare; draws=webgpu ;;
+    webgl2) feature=gl; name=bevy-game-gl; draws=webgl2 ;;
     *) echo "GAME_RENDERER_UNKNOWN $renderer"; return 2 ;;
   esac
   rm -f "$built/bevy_game_wasm.wasm" "$built"/deps/bevy_game_wasm*.wasm
@@ -38,8 +39,8 @@ build() {
   echo "GAME_BINDGEN_RC $renderer $rc"
   [ "$rc" = 0 ] || { tail -30 "$out/game-bindgen-$renderer.log"; return $rc; }
   if grep -q requestAdapter "web/game/$name.js"; then drawn=webgpu; else drawn=webgl2; fi
-  [ "$drawn" = "$renderer" ] || { echo "GAME_RENDERER_WRONG $name.js was built for $drawn, not $renderer"; return 1; }
-  if [ "$renderer" = webgpu ]; then node scripts/wasm-glue-labels.cjs "web/game/$name.js" || return 1; fi
+  [ "$drawn" = "$draws" ] || { echo "GAME_RENDERER_WRONG $name.js was built for $drawn, not $draws"; return 1; }
+  if [ "$draws" = webgpu ]; then node scripts/wasm-glue-labels.cjs "web/game/$name.js" || return 1; fi
   if [ "$opt_level" != none ]; then
     shrink "web/game/${name}_bg.wasm" "$out/$name.names" || { echo "GAME_SHRINK_FAILED $renderer"; return 1; }
   fi

@@ -6,6 +6,7 @@ pub mod ground;
 pub mod ground_look;
 pub mod hud;
 pub mod lobby;
+pub mod map_edge;
 pub mod map_frame;
 pub mod map_marks;
 pub mod match_view;

@@ -1,10 +1,10 @@
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
+const { buildFaults, markOf } = require('./lib/planet-files.cjs');
 const dir = process.argv[2] || 'web/wasm';
 const section = process.argv[3] || 'viewer';
 const budget = JSON.parse(fs.readFileSync(path.join(__dirname, 'wasm-size-budget.json'), 'utf8'));
-const MARK_BYTES = 64;
 const pages = { viewer: { viewer: budget.gzippedBytes }, game: budget.gameGzippedBytes }[section];
 if (!pages) {
   console.error('usage: check-wasm-size.cjs <dir> [viewer|game]');
@@ -30,14 +30,6 @@ const weigh = (label, files) => {
   console.log(`WASM-SIZE TOTAL ${label} gzipped ${total}`);
   return total;
 };
-const markOf = (image) => {
-  for (let at = 0; at + MARK_BYTES <= image.length; at += 1) {
-    const mark = image.subarray(at, at + MARK_BYTES);
-    const zeroRun = mark.some((byte, i) => i > 0 && byte === 0 && mark[i - 1] === 0);
-    if (!zeroRun && new Set(mark).size >= MARK_BYTES / 2 && mark.some((byte) => byte >= 128)) return mark;
-  }
-  throw new Error('the image has no stretch that would show it inside another file');
-};
 const totals = Object.fromEntries(Object.entries(pages).map(([page, files]) => [page, weigh(page, files)]));
 if (section === 'game') {
   const builds = Object.values(pages).flatMap((files) => Object.keys(files)).filter((name) => name.endsWith('.wasm') && fs.existsSync(path.join(dir, name)));
@@ -49,6 +41,10 @@ if (section === 'game') {
       console.log(`WASM-SIZE FAIL ${name} carries the ${game} image, which every player would download`);
       failed = true;
     }
+  }
+  for (const fault of buildFaults(dir)) {
+    console.log('WASM-SIZE FAIL ' + fault);
+    failed = true;
   }
 }
 process.exit(failed ? 1 : 0);
