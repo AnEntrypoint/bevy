@@ -3,6 +3,8 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 use bevy::asset::LoadState;
+#[cfg(feature = "gpu")]
+use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
 use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -11,6 +13,8 @@ use bevy::light::NotShadowCaster;
 use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
 use bevy::math::Affine3A;
 use bevy::mesh::skinning::SkinnedMesh;
+#[cfg(feature = "gpu")]
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues, skinning::SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::window::PrimaryWindow;
@@ -395,6 +399,8 @@ impl Plugin for ScenePlugin {
     }
 
     fn finish(&self, app: &mut App) {
+        #[cfg(feature = "gpu")]
+        app.add_systems(Startup, warm_the_models.after(make_ground_bed));
         if let Some(mut clusters) = app.world_mut().get_resource_mut::<GlobalClusterSettings>() {
             clusters.gpu_clustering = None;
         }
@@ -517,6 +523,37 @@ fn make_ground_bed(mut commands: Commands, frame: Option<Res<MapFrame>>, mut mes
     let place = frame.map_or(place, |frame| frame.place(place));
     let warm = commands.spawn((Mesh3d(meshes.add(speck)), MeshMaterial3d(material.clone()), place, NoFrustumCulling)).id();
     commands.insert_resource(GroundBed { material, skirt, shape: None, warm: Some(warm), painted: false });
+}
+
+#[cfg(feature = "gpu")]
+fn model_look() -> StandardMaterial {
+    StandardMaterial { double_sided: true, cull_mode: None, ..default() }
+}
+
+#[cfg(feature = "gpu")]
+fn still_looks() -> [StandardMaterial; 3] {
+    [model_look(), StandardMaterial::default(), StandardMaterial { unlit: true, depth_bias: RING_DEPTH_BIAS, ..default() }]
+}
+
+#[cfg(feature = "gpu")]
+fn warm_the_models(mut commands: Commands, bed: Res<GroundBed>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut poses: ResMut<Assets<SkinnedMeshInverseBindposes>>) {
+    let Some(warm) = bed.warm else { return };
+    let still = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 1.0, 0.0]; 3])
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.0]; 3])
+        .with_inserted_indices(Indices::U32(vec![0, 1, 2]));
+    let bent = still
+        .clone()
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(vec![[0; 4]; 3]))
+        .with_inserted_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1.0, 0.0, 0.0, 0.0]; 3]);
+    let [still, bent] = [still, bent].map(|mesh| meshes.add(mesh));
+    let joint = commands.spawn((Transform::default(), Visibility::default(), ChildOf(warm))).id();
+    let skin = SkinnedMesh { inverse_bindposes: poses.add(SkinnedMeshInverseBindposes::from(vec![Mat4::IDENTITY])), joints: vec![joint] };
+    for look in still_looks() {
+        commands.spawn((Mesh3d(still.clone()), MeshMaterial3d(materials.add(look)), Transform::default(), NoFrustumCulling, ChildOf(warm)));
+    }
+    commands.spawn((Mesh3d(bent), MeshMaterial3d(materials.add(model_look())), skin, Transform::default(), NoFrustumCulling, ChildOf(warm)));
 }
 
 fn shape_ground(plan: Res<GroundPlan>, mut bed: ResMut<GroundBed>, mut meshes: ResMut<Assets<Mesh>>) {

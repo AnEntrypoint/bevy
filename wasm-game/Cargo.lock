@@ -572,6 +572,7 @@ dependencies = [
  "serde_json",
  "wasm-bindgen",
  "web-sys",
+ "wgpu",
 ]
 
 [[package]]
@@ -1677,6 +1678,7 @@ dependencies = [
  "wasm-bindgen",
  "weak-table",
  "web-sys",
+ "wesl",
  "wgpu",
  "wgpu-types",
 ]
