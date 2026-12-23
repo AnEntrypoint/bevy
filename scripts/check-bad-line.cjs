@@ -5,7 +5,7 @@ const { chromium } = (() => { try { return require('playwright-core'); } catch {
 const { serve } = require('./static-serve.cjs');
 const { mirrorFrames, openBrowser } = require('./kaggle/browser.cjs');
 const { packOf, watchPage, withRenderer } = require('./lib/game-renderer.cjs');
-const { browserOf } = require('./lib/gate-browser.cjs');
+const { browserOf, connectTo } = require('./lib/gate-browser.cjs');
 
 const [buildArg, outArg] = process.argv.slice(2);
 if (!buildArg || !outArg) {
@@ -32,6 +32,11 @@ const check = (ok, text) => {
 const scene = (page) => page.evaluate(() => window.__scene || null);
 const modelOf = (file) => path.basename(file, '.glb.zst');
 
+const press = async (page, button) => {
+  const [left, top, width, height] = await page.waitForFunction((name) => window.__hud?.lobby?.[name], button, { timeout: 60000, polling: 250 }).then((held) => held.jsonValue());
+  await page.mouse.click(left + width / 2, top + height / 2, { delay: 150 });
+};
+
 const swapped = new Map();
 const asked = new Map();
 const spoil = () => {
@@ -52,19 +57,20 @@ const count = (rel) => {
   spoil();
   const server = await serve(build, { asked: count, swapped });
   const gate = browserOf(process.env.GAME_GATE);
-  const { browser, adapter } = await openBrowser(() => chromium.connectOverCDP(gate.address));
+  const { browser, adapter } = await openBrowser(() => connectTo(chromium, process.env.GAME_GATE));
   console.log('BROWSER ' + browser.version() + ' ' + gate.program + ', adapter ' + adapter.name);
   try {
     const context = await browser.newContext({ viewport: SIZE });
     await watchPage(context);
+    await context.addInitScript(() => { window.__watchHud = true; });
     await mirrorFrames(context);
     const page = await context.newPage();
     await page.goto(withRenderer(server.url + '/index.html?planet=0&game=' + pack, 'webgpu'), { waitUntil: 'load', timeout: LOAD_MS });
     await page.waitForFunction(() => document.body.dataset.appState === 'Lobby', null, { timeout: LOAD_MS, polling: 250 });
     check(asked.get('/' + EMPTY_PACK).length === 2, 'the empty pack was asked for again and the lobby opened');
-    await page.evaluate(() => window.__game.lobbyAction(2, 0));
+    await press(page, 'fill');
     await page.waitForFunction(() => /^HB{9}$/.test(document.body.dataset.lobbySeats || ''), null, { timeout: 60000, polling: 250 });
-    await page.evaluate(() => window.__game.lobbyAction(4, 0));
+    await press(page, 'start');
     await page.waitForFunction(() => document.body.dataset.appState === 'Match', null, { timeout: LOAD_MS, polling: 250 });
     await page.waitForFunction(() => window.__scene && window.__scene.modelsPending === 0 && window.__scene.groundPainted && window.__scene.props === window.__scene.propsTotal, null, { timeout: LOAD_MS, polling: 500 });
     await page.waitForTimeout(BAD_FOR_MS);
@@ -80,6 +86,10 @@ const count = (rel) => {
     await page.waitForTimeout(1000);
     const good = await scene(page);
     await page.screenshot({ path: path.join(out, 'healed.png') });
+    await page.keyboard.down('Tab');
+    await page.waitForTimeout(1500);
+    await page.screenshot({ path: path.join(out, 'scoreboard.png') });
+    await page.keyboard.up('Tab');
     check(whole, 'every model is there ' + seconds + ' s after the line healed, missing ' + good.missingModels.join(', ') + ', figures ' + good.unitsStandingIn);
     check(good.props === good.propsTotal && good.props === bad.props, 'the props stay ' + good.props + ' of ' + good.propsTotal);
     for (const file of [...EMPTY, ...CUT]) {

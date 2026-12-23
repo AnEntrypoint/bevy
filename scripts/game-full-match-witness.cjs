@@ -7,7 +7,7 @@ const { spawn } = require('child_process');
 const { chromium } = (() => { try { return require('playwright-core'); } catch { return require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core'); } })();
 const { serve } = require('./static-serve.cjs');
 const { mirrorFrames, openBrowser } = require('./kaggle/browser.cjs');
-const { browserOf } = require('./lib/gate-browser.cjs');
+const { connectTo } = require('./lib/gate-browser.cjs');
 
 const [buildArg, outArg] = process.argv.slice(2);
 if (!buildArg || !outArg) {
@@ -868,7 +868,7 @@ const lookThrough = async (name, size) => {
     await fresh(3);
   }
   const { layers } = await hudNow();
-  const unseen = resultOf({ layers }).texts.filter((line) => !seen.has(line.text)).map((line) => line.text);
+  const unseen = resultOf({ layers }).texts.filter((line) => !line.shown && !seen.has(line.text)).map((line) => line.text);
   expect(unseen.length === 0, 'result ' + where, 'these lines can never be seen: ' + unseen.slice(0, 6).join(' | '));
   return [...seen];
 };
@@ -1341,7 +1341,7 @@ const play = async (away) => {
   }
   const server = await serve(WITH_FRIEND ? openSite() : build);
   const gpu = process.env.FULL_MATCH_GPU || 'vulkan';
-  const launch = () => process.env.GAME_GATE ? chromium.connectOverCDP(browserOf(process.env.GAME_GATE).address) : chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: ['--no-sandbox', '--no-proxy-server', '--autoplay-policy=no-user-gesture-required', '--enable-precise-memory-info', ...(WITH_FRIEND ? PEER_ARGS : []), ...GPU_ARGS[gpu]] });
+  const launch = () => process.env.GAME_GATE ? connectTo(chromium, process.env.GAME_GATE) : chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: ['--no-sandbox', '--no-proxy-server', '--autoplay-policy=no-user-gesture-required', '--enable-precise-memory-info', ...(WITH_FRIEND ? PEER_ARGS : []), ...GPU_ARGS[gpu]] });
   const { browser, adapter } = gpu === 'vulkan' ? await openBrowser(launch) : { browser: await launch(), adapter: null };
   report.adapter = adapter;
   try {

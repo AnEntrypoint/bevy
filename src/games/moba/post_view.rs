@@ -30,6 +30,7 @@ const STYLES: [(&str, &str, &str); 4] = [
     ("farming", "Farming", "Last hits per minute, % of the best hero this match"),
 ];
 const GRAPHS: [&str; 4] = ["Gold over time", "Seconds with a buff per minute", "XP per minute", "Kills per minute"];
+const BUFF_GRAPH: usize = 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -405,6 +406,9 @@ fn graphs(report: &Report, choice: &Choice) -> Vec<Section> {
             out.push(text(NO_SAMPLES, Tone::Muted));
             continue;
         }
+        if at == BUFF_GRAPH && report.lines.iter().all(|line| line.graphs[at].iter().all(|&seconds| seconds == 0)) {
+            continue;
+        }
         let peak = left.iter().chain(right).copied().max().unwrap_or(0).max(0);
         let series = |line: &Line, values: &[i64]| (line.entry.name.clone(), line.entry.team, values.to_vec());
         out.push(Section::Graph { title, series: [series(a, left), series(b, right)], peak });
@@ -558,5 +562,21 @@ mod tests {
         let shown = texts(&page(&report(), &choice));
         assert_eq!(shown.iter().filter(|line| *line == NO_SAMPLES).count(), GRAPHS.len());
         assert_eq!(match_length(&report()), "Match length 2:05");
+    }
+
+    #[test]
+    fn a_match_in_which_no_hero_had_a_buff_draws_no_buff_graph() {
+        let choice = Choice { tab: Tab::Graphs, ..Choice::default() };
+        let mut report = report();
+        for line in &mut report.lines {
+            line.graphs = [0; GRAPHS.len()].map(|_| vec![0, 0]);
+        }
+        let titles = |report: &Report| {
+            let titled = |section: &Section| if let Section::Graph { title, .. } = section { Some(*title) } else { None };
+            page(report, &choice).iter().filter_map(titled).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(&report), [GRAPHS[0], GRAPHS[2], GRAPHS[3]]);
+        report.lines[0].graphs[BUFF_GRAPH][1] = 7;
+        assert_eq!(titles(&report), GRAPHS);
     }
 }
