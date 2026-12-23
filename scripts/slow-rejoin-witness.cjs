@@ -2,9 +2,9 @@
 const fs = require('fs');
 const { spawn } = require('child_process');
 const path = require('path');
-const { chromium } = require('playwright-core');
 const { serve } = require('./static-serve.cjs');
-const { SOFTWARE_ARGS, packOf, rendererOf, withRenderer, watchPage } = require('./lib/game-renderer.cjs');
+const { packOf, rendererOf, withRenderer } = require('./lib/game-renderer.cjs');
+const { openPlayer } = require('./lib/two-players.cjs');
 
 const root = path.join(__dirname, '..');
 const relayPort = Number(process.env.RELAY_PORT || 9891);
@@ -69,21 +69,89 @@ const observe = () => {
   }, 1000);
 };
 
+const watchLink = () => {
+  const told = (window.__link = []);
+  const tell = (...what) => told.push([Date.now(), ...what]);
+  const markOf = (sdp) => /a=fingerprint:\S+ (\S{8})/i.exec(sdp ?? '')?.[1] ?? '';
+  const hear = (way, raw) => {
+    if (typeof raw !== 'string' || !raw.includes('wireweave-data')) return;
+    const event = JSON.parse(raw).find((part) => part?.content);
+    if (!event) return;
+    const { type, action, data } = JSON.parse(event.content);
+    if (action !== 'heartbeat') tell(way, type ?? action, event.pubkey.slice(0, 6), markOf(data?.sdp));
+  };
+  const Socket = window.WebSocket;
+  window.WebSocket = class extends Socket {
+    constructor(...args) {
+      super(...args);
+      for (const name of ['open', 'close']) this.addEventListener(name, () => tell('relay', name));
+      this.addEventListener('message', ({ data }) => hear('heard', data));
+    }
+
+    send(data) {
+      hear('said', data);
+      super.send(data);
+    }
+  };
+  let count = 0;
+  const Peer = window.RTCPeerConnection;
+  window.RTCPeerConnection = class extends Peer {
+    constructor(...args) {
+      super(...args);
+      this.number = count += 1;
+      tell('link', this.number, 'new');
+      for (const [name, state] of [['signalingstatechange', 'signalingState'], ['iceconnectionstatechange', 'iceConnectionState'], ['icegatheringstatechange', 'iceGatheringState'], ['connectionstatechange', 'connectionState']]) {
+        this.addEventListener(name, () => tell('link', this.number, state, this[state]));
+      }
+      this.addEventListener('datachannel', ({ channel }) => this.follow(channel));
+    }
+
+    follow(channel) {
+      for (const name of ['open', 'close']) channel.addEventListener(name, () => tell('link', this.number, channel.label, name));
+      return channel;
+    }
+
+    createDataChannel(...args) {
+      return this.follow(super.createDataChannel(...args));
+    }
+
+    close() {
+      tell('link', this.number, 'closed by the page');
+      super.close();
+    }
+  };
+  for (const name of ['createOffer', 'createAnswer', 'setLocalDescription', 'setRemoteDescription', 'addIceCandidate']) {
+    const native = Peer.prototype[name];
+    window.RTCPeerConnection.prototype[name] = async function (...args) {
+      const began = Date.now();
+      const what = [name, args[0]?.type ?? '', markOf(args[0]?.sdp)];
+      try {
+        const answer = await native.apply(this, args);
+        tell('link', this.number, ...what, 'took', Date.now() - began);
+        return answer;
+      } catch (error) {
+        tell('link', this.number, ...what, 'failed', String(error).slice(0, 160));
+        throw error;
+      }
+    };
+  }
+};
+
 const waitFor = (page, what, test, arg = null, timeout = OPEN_MS) => page.waitForFunction(test, arg, { timeout, polling: 250 }).catch(() => {
   throw new Error(what + ' never came');
 });
 const act = (page, kind, arg = 0) => page.evaluate(([k, a]) => window.__game.lobbyAction(k, a), [kind, arg]);
 const tickOf = (page) => page.evaluate(() => Number(document.body.dataset.tick || 0));
 const rowsOf = (page) => page.evaluate(() => window.__slow.rows);
+const linkOf = (page) => page.evaluate(() => window.__link);
 
 (async () => {
   fs.mkdirSync(out, { recursive: true });
   const relay = spawn(process.execPath, [path.join(__dirname, 'nostr-relay.cjs'), String(relayPort)], { stdio: 'ignore' });
   await sleep(1500);
   const server = await serve(root);
-  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || process.env.CHROMIUM || undefined, headless: true, args: ['--no-proxy-server', '--no-sandbox', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns', ...SOFTWARE_ARGS] });
-  const contexts = await Promise.all([0, 1].map(() => browser.newContext({ viewport: { width: 640, height: 360 } })));
-  await Promise.all(contexts.flatMap((context) => [watchPage(context), context.addInitScript(observe)]));
+  const contexts = (await Promise.all([openPlayer(), openPlayer()])).map(({ context }) => context);
+  await Promise.all(contexts.flatMap((context) => [context.addInitScript(observe), context.addInitScript(watchLink)]));
   const open = async (context, address) => {
     const page = await context.newPage();
     page.on('pageerror', (error) => console.log('PAGE ERROR ' + String(error).slice(0, 300)));
@@ -148,6 +216,10 @@ const rowsOf = (page) => page.evaluate(() => window.__slow.rows);
     const state = await joiner.evaluate(() => ({ ...document.body.dataset, status: '', allUnits: '' }));
     console.log('RETURN ' + JSON.stringify({ seconds: (Date.now() - began) / 1000, linkedAfter: linked && (linked - began) / 1000, playedSinceLink: linked && (Date.now() - linked) / 1000, firstTickSinceLink: linked && seen && (seen - linked) / 1000, left, tick: state.tick, checked: state.hashChecked, mismatches: state.hashMismatches, seat: state.localSeat, renderer: state.renderer }));
     fs.writeFileSync(path.join(out, 'rows.json'), JSON.stringify({ joiner: await rowsOf(joiner), host: await rowsOf(host) }));
+    const links = { joiner: await linkOf(joiner), host: (await linkOf(host)).filter(([at]) => at > began - LOOK_MS) };
+    fs.writeFileSync(path.join(out, 'links.json'), JSON.stringify(links));
+    const spoken = Object.entries(links).flatMap(([who, told]) => told.map(([at, ...what]) => [at, who, ...what])).sort(([one], [two]) => one - two);
+    for (const [at, ...what] of spoken) console.log('LINK ' + ((at - began) / 1000).toFixed(1) + ' ' + what.join(' '));
     check('the reloaded page is linked to the host again', linked !== null);
     check('a linked slow page reaches the match again (' + pack + ', ' + backRenderer + ', ' + (linked === null ? 'never' : Math.round((Date.now() - linked) / 1000) + ' s') + ')', follows);
     check('no hash differs and the page plays its own seat', state.hashMismatches === '0' && state.localSeat === '1');
@@ -156,7 +228,7 @@ const rowsOf = (page) => page.evaluate(() => window.__slow.rows);
     console.log(error.stack);
     results.push(false);
   }
-  await Promise.race([browser.close(), sleep(10000)]);
+  await Promise.race([Promise.all(contexts.map((context) => context.browser().close().catch(() => {}))), sleep(10000)]);
   await server.close();
   relay.kill();
   const failed = results.filter((ok) => !ok).length;

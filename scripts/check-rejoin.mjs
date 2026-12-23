@@ -58,3 +58,25 @@ test('an answer lost on the way is asked for again', async () => {
   } });
   assert.ok(seconds < 90, 'back after ' + seconds + ' s');
 });
+
+test('nothing the replaced link had brought is read as the new link\'s', async () => {
+  const table = new SlowTable(WireweaveTransport);
+  try {
+    const before = table.open('host');
+    const joiner = table.open('joiner');
+    assert.ok((await table.until(() => table.joined(before, joiner), LIMIT_MS)) < 30, 'the first page joins');
+    before.transport.sendAll(new Uint8Array([1]));
+    await table.run(1000);
+    assert.equal(joiner.transport.inbox.length, 1, 'the old word waits for a long frame to end');
+    before.transport.leave();
+    await table.run(500);
+    before.die();
+    const after = table.open('host');
+    assert.ok((await table.until(() => table.joined(after, joiner), LIMIT_MS)) < LIMIT_MS, 'the new page joins');
+    after.transport.sendAll(new Uint8Array([2]));
+    await table.run(1000);
+    assert.deepEqual(joiner.transport.drain().map(([, bytes]) => [...bytes]), [[2]]);
+  } finally {
+    table.end();
+  }
+});

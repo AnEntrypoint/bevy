@@ -3,11 +3,6 @@ name: slow-rejoin
 on:
   push:
     branches: [compile/rejoin]
-  workflow_dispatch:
-    inputs:
-      build:
-        description: A game build of the game-builds release, such as game-release-<commit>
-        required: true
 
 concurrency:
   group: slow-rejoin-${{ github.ref }}
@@ -17,31 +12,47 @@ permissions:
   contents: read
 
 jobs:
-  rejoin:
+  room:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      RUSTFLAGS: ""
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native
+          save-if: false
+      - run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - run: |
+          test() { cargo test -p bevy-jayzee --lib --config 'profile.dev.opt-level=0' --config 'profile.dev.debug=0' --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package."*".debug=0' "$@"; }
+          test net::
+          git show 08d27d3c05dc0cce39b64a4549e55feed26c6325:src/net/client.rs > src/net/client.rs
+          if test a_welcome_of_the_replaced_link; then echo "OLD CODE PASSES"; exit 1; else echo "OLD CODE FAILS AS IT SHOULD"; fi
+  pages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
-        pack: [moba, bota]
+        include:
+          - { witness: relay-reload, pack: moba, renderer: webgpu }
+          - { witness: relay-reload, pack: bota, renderer: webgl2 }
+          - { witness: slow-rejoin, pack: moba, renderer: webgpu }
+          - { witness: slow-rejoin, pack: bota, renderer: webgpu }
     env:
-      CHROMIUM: /usr/bin/google-chrome
+      CHROME_PATH: /usr/bin/google-chrome
       GAME_PACK: ${{ matrix.pack }}
+      GAME_RENDERER: ${{ matrix.renderer }}
     steps:
       - uses: actions/checkout@v4
       - run: npm ci
-      - name: Fetch the released game
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD: ${{ inputs.build || 'game-6f63d9cfdac767c0da8fb1b19d09c2a85a3afc5c' }}
-        run: |
-          curl -fsSL --retry 5 -o "$RUNNER_TEMP/game.tar.gz" "https://github.com/$GITHUB_REPOSITORY/releases/download/game-builds/$BUILD.tar.gz"
+      - run: |
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/game.tar.gz" "https://github.com/$GITHUB_REPOSITORY/releases/download/game-builds/game-08d27d3c05dc0cce39b64a4549e55feed26c6325.tar.gz"
           tar -xzf "$RUNNER_TEMP/game.tar.gz" -C web/game
-          ls -l web/game
-      - name: Reload a joiner on this slow machine
-        run: node scripts/slow-rejoin-witness.cjs "$RUNNER_TEMP/rejoin"
-      - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() }}
-        with:
-          name: rejoin-${{ matrix.pack }}
-          path: ${{ runner.temp }}/rejoin
+          git checkout -- web/game
+      - run: RELOAD_SHOTS="$RUNNER_TEMP/shots" node scripts/${{ matrix.witness }}-witness.cjs "$RUNNER_TEMP/shots"

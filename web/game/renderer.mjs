@@ -7,6 +7,7 @@ const BUILDS = {
 };
 const compileGame = async (get = (address) => globalThis.fetch(address)) => WebAssembly.compileStreaming(get(new URL('./bevy-game-wasm_bg.wasm', import.meta.url).href));
 const ANSWER_MS = 10000;
+const ASKED_ANSWER_MS = 60000;
 export const GAMES = { moba: 'MOBA', bota: 'BOTA' };
 const PACK_TRIES = 6;
 const PACK_REFUSALS = 2;
@@ -25,7 +26,7 @@ async function openDevice(gpu, softwareAllowed) {
   return null;
 }
 
-export async function whyNoWebGpu(gpu, softwareAllowed = false, answerMs = ANSWER_MS) {
+export async function whyNoWebGpu(gpu, softwareAllowed = false, answerMs = softwareAllowed ? ASKED_ANSWER_MS : ANSWER_MS) {
   if (!gpu) return 'the browser has no WebGPU';
   let timer;
   const late = new Promise((resolve) => {

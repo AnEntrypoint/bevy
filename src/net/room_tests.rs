@@ -584,6 +584,22 @@ fn a_link_that_breaks_and_heals_continues_without_a_lost_tick() {
 }
 
 #[test]
+fn a_welcome_of_the_replaced_link_does_not_silence_a_page_that_draws_seldom() {
+    let mut table = Table::started(29, GOOD, 1, toy);
+    table.play(200);
+    table.pages[1].steps_per_frame = 40;
+    table.pages[1].waited = 0;
+    table.room.cut(HOST, HOST + 1);
+    table.room.mend(HOST, HOST + 1);
+    table.pages[0].world.resource_mut::<Net>().send_frame_to(HOST + 1, &Frame::Welcome { peer: HOST + 1, session: u64::from(HOST) * 1000, live: true });
+    let cut = table.pages[0].engine().tick_number();
+    table.until("the page plays on", |pages| pages[1].engine().tick_number() > cut + 200);
+    table.pages[1].steps_per_frame = 1;
+    table.meet();
+    assert_eq!(table.pages[1].check().mismatches, 0);
+}
+
+#[test]
 fn a_page_that_computed_a_different_match_replays_the_hosts() {
     let mut table = Table::started(10, LOSSY, 1, toy);
     table.play(300);

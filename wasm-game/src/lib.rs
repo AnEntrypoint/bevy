@@ -157,6 +157,7 @@ fn publish_known_host(known: Res<KnownHost>) {
 
 #[wasm_bindgen]
 pub fn net_peer(peer: u32, open: bool) {
+    INCOMING.lock().expect("incoming queue").retain(|(from, _)| *from != peer);
     PEER_CHANGES.lock().expect("peer changes").push(if open { PeerChange::Open(peer) } else { PeerChange::Closed(peer) });
 }
 

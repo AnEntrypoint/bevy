@@ -254,6 +254,9 @@ impl ClientLink {
                 if *protocol != GAME_PROTOCOL {
                     heard.error = Some(format!("the host's page speaks protocol {protocol}, this one {GAME_PROTOCOL}"));
                 }
+                if self.welcomed {
+                    (self.welcomed, self.hello_at, self.want) = (false, None, None);
+                }
                 return;
             }
         }

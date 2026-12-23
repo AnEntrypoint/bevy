@@ -174,6 +174,10 @@ impl HostLink {
             if guest.life != seed {
                 (guest.life, guest.trip) = (seed, Trip::default());
                 guest.newest.clear();
+                guest.past = None;
+                if let Some(sender) = &mut self.sender {
+                    sender.leave(peer);
+                }
             }
             guest.greeted = true;
             net.send_frame_to(peer, &Frame::Welcome { peer, session: self.session, live: self.sender.is_some() });

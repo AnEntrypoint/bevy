@@ -52,8 +52,13 @@ export class WireweaveTransport {
     this.session.addEventListener('peer-closed', ({ detail }) => this.closed(detail.peerPubkey));
   }
 
+  forget(id) {
+    this.inbox = this.inbox.filter(([from]) => from !== id);
+  }
+
   opened(key) {
     const id = this.idFor(key);
+    this.forget(id);
     if (this.peerKeys.has(key)) this.changes.push([id, false]);
     this.peerKeys.set(key, id);
     this.changes.push([id, true]);
@@ -61,6 +66,7 @@ export class WireweaveTransport {
 
   closed(key) {
     if (!this.peerKeys.has(key) || this.session.peers.get(key)?.dc?.readyState === 'open') return;
+    this.forget(this.peerKeys.get(key));
     this.changes.push([this.peerKeys.get(key), false]);
     this.peerKeys.delete(key);
   }

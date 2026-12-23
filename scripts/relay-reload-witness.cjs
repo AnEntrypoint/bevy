@@ -2,9 +2,9 @@
 const fs = require('fs');
 const { spawn } = require('child_process');
 const path = require('path');
-const { chromium } = require('playwright-core');
 const { serve } = require('./static-serve.cjs');
-const { SOFTWARE_ARGS, packOf, rendererOf, withRenderer, watchPage } = require('./lib/game-renderer.cjs');
+const { packOf, rendererOf, withRenderer } = require('./lib/game-renderer.cjs');
+const { framesOf, holdFrames, openPlayer } = require('./lib/two-players.cjs');
 
 const root = path.join(__dirname, '..');
 const relayPort = Number(process.env.RELAY_PORT || 9890);
@@ -14,6 +14,7 @@ const renderer = rendererOf('GAME_RENDERER', 'webgpu');
 const pack = packOf();
 const shots = process.env.RELOAD_SHOTS;
 const OPEN_MS = 600000;
+const SLOW_FRAME_MS = 1500;
 const results = [];
 const check = (name, ok) => {
   results.push(ok);
@@ -29,6 +30,7 @@ const need = async (...args) => {
 };
 const act = (page, kind, arg = 0) => page.evaluate(([k, a]) => window.__game.lobbyAction(k, a), [kind, arg]);
 const inMatch = (hashes) => document.body?.dataset.appState === 'Match' && Number(document.body.dataset.hashChecked || 0) > hashes;
+const tickOf = (page) => page.evaluate(() => Number(document.body.dataset.tick || 0));
 const read = (page) => page.evaluate(() => {
   const { appState, tick, localSeat, hashChecked, hashMismatches, renderer: drawn, netError } = document.body.dataset;
   return { appState, tick, localSeat, hashChecked, hashMismatches, drawn, netError, events: (window.__game?.events || []).slice(-6), errors: window.__game?.errors };
@@ -38,17 +40,20 @@ const read = (page) => page.evaluate(() => {
   const relay = spawn(process.execPath, [path.join(__dirname, 'nostr-relay.cjs'), String(relayPort)], { stdio: 'ignore' });
   await new Promise((resolve) => setTimeout(resolve, 1500));
   const server = await serve(root);
-  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || process.env.CHROMIUM || undefined, headless: true, args: ['--no-proxy-server', '--no-sandbox', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns', ...SOFTWARE_ARGS] });
   const open = async (context, address, options = {}) => {
     const page = await context.newPage();
     page.on('pageerror', (error) => console.log('PAGE ERROR ' + String(error).slice(0, 300)));
     await page.goto(address, { waitUntil: 'commit', timeout: OPEN_MS, ...options });
     return page;
   };
-  const contexts = await Promise.all([0, 1, 2].map(() => browser.newContext({ viewport: { width: 640, height: 360 } })));
-  await Promise.all(contexts.map(watchPage));
-  const [hosts, joiners, alone] = contexts;
+  const players = [];
+  const player = async (...args) => {
+    const opened = await openPlayer(...args);
+    players.push(opened.browser);
+    return opened.context;
+  };
   try {
+    const alone = await player({ width: 640, height: 360 });
     const offline = await open(alone, withRenderer(server.url + '/web/game/index.html?planet=0&game=' + pack, renderer));
     const offered = await offline.waitForSelector('#play-online', { state: 'visible', timeout: OPEN_MS }).then(() => true, () => false);
     if (shots) {
@@ -58,7 +63,8 @@ const read = (page) => page.evaluate(() => {
     if (offered) await offline.click('#play-online', { noWaitAfter: true, timeout: 120000 });
     const moved = offered && await offline.waitForURL(/net\.html/, { waitUntil: 'commit', timeout: 120000 }).then(() => new URL(offline.url()), () => null);
     check('the offline lobby offers to host ' + pack + ' online', moved && moved.searchParams.get('role') === 'host' && moved.searchParams.get('game') === pack);
-    await alone.close();
+    await alone.browser().close();
+    const [hosts, joiners] = [await player(), await player()];
 
     const room = 'reload-' + Date.now();
     const query = '&planet=0&game=' + pack + '&room=' + room + '&relay=' + encodeURIComponent('ws://127.0.0.1:' + relayPort);
@@ -74,12 +80,14 @@ const read = (page) => page.evaluate(() => {
     await act(host, 4);
     await need(joiner, 'the match', inMatch, 20);
 
-    for (const way of ['reloads', 'vanishes']) {
+    for (const way of ['reloads', 'vanishes', 'reloads with frames of ' + SLOW_FRAME_MS / 1000 + ' s']) {
       let release;
       const held = new Promise((resolve) => { release = resolve; });
       await joiners.route(/_bg\.wasm$/, async (route) => { await held; await route.continue().catch(() => {}); });
+      const left = await tickOf(host);
       const began = Date.now();
-      if (way === 'reloads') {
+      if (way !== 'vanishes') {
+        await holdFrames(joiner, way === 'reloads' ? 0 : SLOW_FRAME_MS);
         await joiner.reload({ waitUntil: 'commit', timeout: OPEN_MS });
       } else {
         await joiner.evaluate(() => { WebSocket.prototype.send = () => {}; });
@@ -90,11 +98,12 @@ const read = (page) => page.evaluate(() => {
       check('a page that ' + way + ' is linked to the host before its game has loaded (' + (Date.now() - began) / 1000 + ' s)', linked);
       release();
       await joiners.unroute(/_bg\.wasm$/);
-      const back = await waitFor(joiner, 'the match of a page that ' + way, inMatch, 20, limitMs);
+      const back = await waitFor(joiner, 'the match of a page that ' + way, inMatch, Math.max(20, left), limitMs);
       const seated = back && await waitFor(joiner, 'the seat of a page that ' + way, () => document.body.dataset.localSeat === '1', null, 60000);
       const state = await read(joiner);
-      console.log('RETURN ' + way + ' ' + JSON.stringify({ seconds: (Date.now() - began) / 1000, ...state }));
-      check('a page that ' + way + ' plays its own seat again with no hash mismatch', seated && state.hashMismatches === '0');
+      const frames = { joiner: await framesOf(joiner), host: await framesOf(host) };
+      console.log('RETURN ' + way + ' ' + JSON.stringify({ seconds: (Date.now() - began) / 1000, left, ...state, frames }));
+      check('a page that ' + way + ' plays its own seat again past tick ' + left + ' with no hash mismatch (each player in a browser of its own, frames of ' + frames.joiner?.median + ' ms on the page, ' + frames.host?.median + ' ms on the host)', seated && state.hashMismatches === '0');
     }
     const last = await read(host);
     console.log('HOST ' + JSON.stringify(last));
@@ -103,7 +112,7 @@ const read = (page) => page.evaluate(() => {
     console.log(error.stack);
     results.push(false);
   }
-  await Promise.race([browser.close(), new Promise((resolve) => setTimeout(resolve, 10000))]);
+  await Promise.race([Promise.all(players.map((browser) => browser.close().catch(() => {}))), new Promise((resolve) => setTimeout(resolve, 10000))]);
   await server.close();
   relay.kill();
   const failed = results.filter((ok) => !ok).length;
