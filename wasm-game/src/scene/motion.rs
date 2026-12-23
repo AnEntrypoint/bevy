@@ -67,10 +67,11 @@ pub struct Eye {
 }
 
 impl Eye {
-    pub fn sees(&self, centre: Vec3, radius: f32) -> bool {
-        let at = self.view.rotation.inverse() * (centre - self.view.translation);
-        let inside = |side: f32, half: f32| side.abs() * half.cos() + at.z * half.sin() <= radius;
-        at.z <= radius && inside(at.x, self.half.0) && inside(at.y, self.half.1)
+    pub fn sees(&self, centre: Vec3, radius: f32, shadow: Vec3) -> bool {
+        let turn = self.view.rotation.inverse();
+        let (at, end) = (turn * (centre - self.view.translation), turn * (centre + shadow - self.view.translation));
+        let ((across, along), (rise, dip)) = (self.half.0.sin_cos(), self.half.1.sin_cos());
+        [Vec3::Z, Vec3::new(along, 0.0, across), Vec3::new(-along, 0.0, across), Vec3::new(0.0, dip, rise), Vec3::new(0.0, -dip, rise)].iter().all(|side| side.dot(at).min(side.dot(end)) <= radius)
     }
 
     pub fn pixels(&self, centre: Vec3, height: f32, screen: f32) -> f32 {
@@ -635,10 +636,19 @@ mod tests {
     #[test]
     fn the_eye_sees_what_is_before_it_and_what_leans_into_view() {
         let eye = Eye { view: Transform::from_xyz(0.0, 0.0, 10.0), half: (0.6, 0.6) };
-        assert!(eye.sees(Vec3::ZERO, 1.0));
-        assert!(!eye.sees(Vec3::new(0.0, 0.0, 20.0), 1.0));
-        assert!(!eye.sees(Vec3::new(12.0, 0.0, 0.0), 1.0));
-        assert!(eye.sees(Vec3::new(7.5, 0.0, 0.0), 1.0));
+        assert!(eye.sees(Vec3::ZERO, 1.0, Vec3::ZERO));
+        assert!(!eye.sees(Vec3::new(0.0, 0.0, 20.0), 1.0, Vec3::ZERO));
+        assert!(!eye.sees(Vec3::new(12.0, 0.0, 0.0), 1.0, Vec3::ZERO));
+        assert!(eye.sees(Vec3::new(7.5, 0.0, 0.0), 1.0, Vec3::ZERO));
+    }
+
+    #[test]
+    fn the_eye_sees_the_shadow_of_what_stands_beside_the_view() {
+        let eye = Eye { view: Transform::from_xyz(0.0, 0.0, 10.0), half: (0.6, 0.6) };
+        for beside in [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y] {
+            assert!(!eye.sees(beside * 12.0, 1.0, beside * 6.0), "the shadow of a unit at {beside} falls away from the view");
+            assert!(eye.sees(beside * 12.0, 1.0, beside * -6.0), "the shadow of a unit at {beside} falls into the view");
+        }
     }
 
     #[test]
