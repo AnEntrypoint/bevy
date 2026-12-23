@@ -30,6 +30,8 @@ const POLL_MS = 120;
 const TICKS_PER_SECOND = 16;
 const MIN_TICK_SHARE = Number(process.env.FULL_MATCH_MIN_TICK_SHARE || 0.9);
 const MAX_P99_MS = Number(process.env.FULL_MATCH_MAX_P99_MS || 0);
+const LONGEST_KEPT = 10;
+const NEAR_FRAME_MS = 1000;
 const SINGLE_DRAFT = 2;
 const DRAFT_MODES = 6;
 const DRAFT_TRIES = 6;
@@ -76,6 +78,9 @@ let matchEnds = started + RUN_MS;
 let shotAt = 0;
 let shooting = Promise.resolve();
 let revived = null;
+let openedAt = null;
+let completeAt = null;
+const toolSpans = [];
 
 const seconds = (ms) => Math.round(ms / 100) / 10;
 const broken = (rule, text) => {
@@ -96,15 +101,25 @@ const bounded = (work, ms, what) => {
   const late = new Promise((_, refuse) => { timer = setTimeout(() => refuse(new Error(what + ' took over ' + ms / 1000 + ' s')), ms); });
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 };
-const profiled = async (name, run) => {
-  const session = await context.newCDPSession(page);
-  await session.send('Profiler.enable');
-  await session.send('Profiler.setSamplingInterval', { interval: 500 });
-  await session.send('Profiler.start');
+const aside = async (run) => {
+  const from = Date.now();
   try {
     return await run();
   } finally {
-    const { profile } = await bounded(session.send('Profiler.stop'), 2 * MINUTE, 'stopping the profiler');
+    toolSpans.push([from, Date.now()]);
+  }
+};
+const profiled = async (name, run) => {
+  const session = await context.newCDPSession(page);
+  await aside(async () => {
+    await session.send('Profiler.enable');
+    await session.send('Profiler.setSamplingInterval', { interval: 500 });
+    await session.send('Profiler.start');
+  });
+  try {
+    return await run();
+  } finally {
+    const { profile } = await aside(() => bounded(session.send('Profiler.stop'), 2 * MINUTE, 'stopping the profiler'));
     fs.writeFileSync(path.join(out, name + '.cpuprofile'), JSON.stringify(profile));
     await session.detach().catch(() => {});
   }
@@ -112,7 +127,7 @@ const profiled = async (name, run) => {
 const save = () => fs.writeFileSync(path.join(out, 'full-match.json'), JSON.stringify(report, null, 1));
 
 const hooks = () => {
-  const watch = { frames: [], blurs: 0, focuses: 0, memory: null, away: [] };
+  const watch = { frames: [], tasks: [], gpu: [], blurs: 0, focuses: 0, memory: null, away: [] };
   window.__watch = watch;
   window.__watchHud = true;
   let marked = false;
@@ -124,7 +139,44 @@ const hooks = () => {
       if (!document.hidden) watch.frames.push(performance.now());
     });
   };
+  try {
+    new PerformanceObserver((list) => {
+      for (const task of list.getEntries()) watch.tasks.push({ at: task.startTime, ms: task.duration });
+    }).observe({ type: 'longtask', buffered: true });
+  } catch {
+    watch.tasks = null;
+  }
+  const entries = new WeakMap();
+  const entryOf = (stage) => (stage && stage.module && (stage.entryPoint || entries.get(stage.module))) || null;
+  const namers = {
+    createShaderModule: ({ code }) => [...String(code).matchAll(/@(?:vertex|fragment|compute)[^;{}]*?fn\s+(\w+)/g)].map((found) => found[1]).join('+') + ' ' + String(code).length + ' chars',
+    createRenderPipeline: ({ vertex, fragment }) => [entryOf(vertex), entryOf(fragment)].filter(Boolean).join('+') + ' ' + ((fragment && fragment.targets) || []).filter(Boolean).map((target) => target.format).join(','),
+    createComputePipeline: ({ compute }) => String(entryOf(compute)),
+  };
+  if (window.GPUDevice) {
+    for (const [base, name] of Object.entries(namers)) {
+      for (const kind of [base, base + 'Async']) {
+        const make = GPUDevice.prototype[kind];
+        if (!make) continue;
+        GPUDevice.prototype[kind] = function (descriptor) {
+          const at = performance.now();
+          const made = make.call(this, descriptor);
+          const call = { kind, at, ms: performance.now() - at, name: name(descriptor) };
+          watch.gpu.push(call);
+          if (kind === 'createShaderModule') entries.set(made, call.name);
+          if (made instanceof Promise) made.then(() => { call.readyMs = performance.now() - at; }, (error) => { call.failed = String(error); });
+          return made;
+        };
+      }
+    }
+  }
   if (window.WebGL2RenderingContext) {
+    const link = WebGL2RenderingContext.prototype.linkProgram;
+    WebGL2RenderingContext.prototype.linkProgram = function (program) {
+      const at = performance.now();
+      link.call(this, program);
+      watch.gpu.push({ kind: 'linkProgram', at, ms: performance.now() - at, name: 'program' });
+    };
     const bind = WebGL2RenderingContext.prototype.bindFramebuffer;
     WebGL2RenderingContext.prototype.bindFramebuffer = function (target, buffer) {
       if (buffer === null && target !== this.READ_FRAMEBUFFER) mark();
@@ -192,7 +244,7 @@ const shoot = (name) => {
 
 const step = async (name, ms, run) => {
   const began = Date.now();
-  const entry = { name, at: seconds(began - started) };
+  const entry = { name, at: seconds(began - started), from: began, to: null };
   report.steps.push(entry);
   const before = report.failures.length;
   if (began >= matchEnds) {
@@ -208,7 +260,8 @@ const step = async (name, ms, run) => {
     await settleInput().catch((error) => broken(name, 'input did not settle: ' + error.message));
     await shoot(name);
   }
-  entry.seconds = seconds(Date.now() - began);
+  entry.to = Date.now();
+  entry.seconds = seconds(entry.to - began);
   entry.ok = report.failures.length === before;
   console.log('FULL_MATCH STEP ' + (entry.ok ? 'ok ' : 'BROKEN ') + name + ' ' + entry.seconds + 's ' + JSON.stringify(entry.detail ?? null).slice(0, 300));
   save();
@@ -549,10 +602,54 @@ const intervals = (frames, from, skip) => {
   return { frames: sorted.length, p50: quantile(sorted, 0.5), p99: quantile(sorted, 0.99), worst: quantile(sorted, 1), over50: sorted.filter((gap) => gap > 50).length };
 };
 
+const tenth = (value) => Math.round(value * 10) / 10;
+const stepAt = (epoch) => {
+  const held = report.steps.find((entry) => entry.from <= epoch && (entry.to === null || epoch <= entry.to));
+  return held ? held.name : 'between steps';
+};
+const longestFrames = ({ frames, tasks, gpu, origin }, from, to, skip, within = null) => {
+  const touches = (spans, a, b) => spans.some(([low, high]) => b >= low && a <= high);
+  const gaps = [];
+  for (let i = 1; i < frames.length; i += 1) {
+    const [a, b] = [frames[i - 1], frames[i]];
+    if (a >= from && b <= to && !touches(skip, a, b) && (within === null || touches(within, a, b))) gaps.push([a, b]);
+  }
+  return gaps.sort((one, other) => (other[1] - other[0]) - (one[1] - one[0])).slice(0, LONGEST_KEPT).map(([a, b]) => ({
+    at: tenth(a),
+    ms: tenth(b - a),
+    step: stepAt(origin + (a + b) / 2),
+    longTasks: tasks ? tasks.filter((task) => task.at < b && task.at + task.ms > a).map((task) => ({ after: tenth(task.at - a), ms: tenth(task.ms) })) : null,
+    gpuCalls: gpu.filter((call) => call.at < b && call.at + call.ms >= a - NEAR_FRAME_MS).map((call) => ({ after: tenth(call.at - a), ms: tenth(call.ms), kind: call.kind, name: call.name, ...(call.readyMs === undefined ? {} : { readyMs: tenth(call.readyMs) }) })),
+  }));
+};
+const judgeCompiles = (gpu) => {
+  const kinds = gpu.reduce((held, call) => ({ ...held, [call.kind]: (held[call.kind] || 0) + 1 }), {});
+  const late = gpu.filter((call) => call.at >= completeAt).map((call) => ({ at: tenth(call.at), ms: tenth(call.ms), kind: call.kind, name: call.name }));
+  report.compiles = { sceneCompleteAt: tenth(completeAt), kinds, late };
+  if (RENDERER !== 'webgpu') return;
+  const shaders = late.filter((call) => call.kind === 'createShaderModule');
+  expect(shaders.length === 0, 'late shaders', shaders.length + ' shaders were compiled after the scene was complete: ' + shaders.slice(0, 8).map((call) => call.name).join('; '));
+  const pipelines = late.filter((call) => /Pipeline$/.test(call.kind));
+  expect(pipelines.length === 0, 'late pipelines', pipelines.length + ' pipelines were made after the scene was complete without waiting for the driver: ' + pipelines.slice(0, 8).map((call) => call.name).join('; '));
+};
+const keepShaderKeys = async () => {
+  const held = await evaluate(() => ({ keys: window.__shaderKeys || '', unlisted: window.__unlistedShaderKeys || '', events: window.__shaderCacheEvents || '' }));
+  for (const [name, text] of Object.entries(held)) fs.writeFileSync(path.join(out, 'shader-' + name + '.txt'), text);
+  if (RENDERER !== 'webgpu') return;
+  const lines = (text) => text.split('\n').filter(Boolean);
+  expect(lines(held.keys).length > 0, 'shader keys', 'the page publishes no shader keys');
+  expect(lines(held.unlisted).length === 0, 'unlisted shaders', lines(held.unlisted).length + ' shader variants are missing from the lists the game warms, see shader-unlisted.txt: ' + [...new Set(lines(held.unlisted).map((line) => line.split('\t')[0]))].join(', '));
+};
+
 const judge = async (matchFrom, away) => {
-  const watch = await evaluate(() => ({ frames: window.__watch.frames, blurs: window.__watch.blurs, focuses: window.__watch.focuses }));
+  const watch = await evaluate(() => ({ frames: window.__watch.frames, tasks: window.__watch.tasks, gpu: window.__watch.gpu, origin: performance.timeOrigin, blurs: window.__watch.blurs, focuses: window.__watch.focuses }));
   const shots = report.shots.filter((shot) => shot.from !== null && shot.to !== null).map((shot) => [shot.from, shot.to]);
-  report.frames = { all: intervals(watch.frames, matchFrom, away), outsideScreenshots: intervals(watch.frames, matchFrom, [...away, ...shots]) };
+  const tools = toolSpans.map(([from, to]) => [from - watch.origin, to - watch.origin]);
+  const skipped = [...away, ...shots, ...tools];
+  report.frames = { all: intervals(watch.frames, matchFrom, away), outsideScreenshots: intervals(watch.frames, matchFrom, skipped) };
+  report.longestFrames = { opening: longestFrames(watch, openedAt - watch.origin, matchFrom, skipped), match: longestFrames(watch, matchFrom, Infinity, skipped), notCounted: longestFrames(watch, matchFrom, Infinity, away, [...shots, ...tools]) };
+  judgeCompiles(watch.gpu);
+  await keepShaderKeys();
   expect(report.frames.all.frames > 0, 'frames', 'no presented frame was seen during the match');
   if (MAX_P99_MS > 0) expect(report.frames.outsideScreenshots.p99 <= MAX_P99_MS, 'frames', 'p99 is ' + report.frames.outsideScreenshots.p99 + ' ms, over ' + MAX_P99_MS);
 
@@ -620,6 +717,7 @@ const finish = async (browser, server) => {
   if (browser) await bounded(browser.close(), ANSWER_MS, 'closing the browser').catch(() => {});
   if (server) await bounded(server.close(), 5000, 'closing the server').catch(() => {});
   console.log('FULL_MATCH FIGURES ' + JSON.stringify({ drawn: report.drawn, tickRate: report.tickRate, frames: report.frames, memory: report.memory, hash: report.hash, shots: report.shots.length, seconds: report.seconds }));
+  for (const [when, frames] of Object.entries(report.longestFrames || {})) for (const frame of frames) console.log('FULL_MATCH LONG ' + when + ' ' + JSON.stringify({ ...frame, gpuCalls: frame.gpuCalls.length }));
   console.log('FULL_MATCH SPLIT ' + JSON.stringify(report.split || null));
   for (const failure of report.failures) console.log('FULL_MATCH RULE ' + failure.rule + ': ' + failure.text);
   console.log('FULL_MATCH ' + (report.failures.length ? 'FAIL ' + report.failures.length + ' rules broken' : 'PASS ' + report.steps.length + ' steps'));
@@ -632,7 +730,7 @@ const enterMatch = async (url) => {
       const held = /\/packs\/(.+)$/.exec(new URL(request.url()).pathname);
       if (held) report.packFiles.push(held[1]);
     });
-    await page.goto(url + '/index.html?renderer=' + RENDERER + (GAME === GAMES[0] ? '' : '&game=' + GAME) + (PLANET === '0' ? '&planet=0' : ''), { waitUntil: 'load', timeout: 2 * MINUTE });
+    await page.goto(url + '/index.html?renderer=' + RENDERER + (GAME === GAMES[0] ? '' : '&game=' + GAME) + (PLANET === '0' ? '&planet=0' : '') + (RENDERER === 'webgpu' ? '&recordshaders=1' : ''), { waitUntil: 'load', timeout: 2 * MINUTE });
     const hud = await must('the lobby', LOAD_MS, (now) => (now.state === 'Lobby' && now.serial > 5 ? now : null));
     expect(hud.lobby.pack === GAME.toUpperCase(), 'game', 'asked for ' + GAME + ', the lobby plays ' + hud.lobby.pack);
     const wanted = [GAME + '/attr_rules.txt', GAME + '/' + GAME + '.osdt'];
@@ -664,6 +762,7 @@ const enterMatch = async (url) => {
   await step('the second press of Start opens the match', START_MS, () => profiled('start', async () => {
     const { lobby } = await hudNow();
     need(!lobby.drafting, 'the draft is still running');
+    openedAt = Date.now();
     await clickAt(middle(lobby.start));
     const hud = await must('the match with a living hero', START_MS, (now) => (now.state === 'Match' && now.hero && now.hero.alive && unitOf(now, now.hero.unit) ? now : null));
     expect(hud.hero.name === lobby.assignedTitle, 'the second press of Start opens the match', 'the draft gave ' + lobby.assignedTitle + ' but the hero is ' + hud.hero.name);
@@ -674,6 +773,7 @@ const enterMatch = async (url) => {
       const s = state.scene;
       return s && s.modelsPending === 0 && s.unitsDrawn > 0 && s.propsTotal > 0 && s.props === s.propsTotal && s.groundPainted ? s : null;
     });
+    completeAt = await evaluate(() => performance.now());
     return { units: scene.units, models: scene.modelsLoaded, props: scene.props };
   });
 };

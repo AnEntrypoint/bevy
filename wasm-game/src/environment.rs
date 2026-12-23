@@ -1,9 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bevy::app::MainScheduleOrder;
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::core_pipeline::fullscreen_material::WRITE_OUTPUT_DIRECTLY;
-use bevy::ecs::schedule::ScheduleLabel;
 use bevy::prelude::*;
 use bevy_jayzee::shell::lobby::Lobby;
 use bevy_jayzee::shell::map_frame::MapFrame;
@@ -11,11 +9,10 @@ use bevy_jayzee::shell::plugin::AppState;
 use bevy_jayzee::shell::seam::EngineHandle;
 use jayzee_planet::globe::{GlobeFocus, align_lights_with_focus, equip_camera};
 use jayzee_planet::map_sky::{self, ShownClock};
-use jayzee_planet::pipeline_budget::{GAME_SHADER_KEYS, PipelineBudgetPlugin, warm_after_hold};
+use jayzee_planet::pipeline_budget::{GAME_SHADER_KEYS, warm_in_play};
 use jayzee_planet::planet_lod::atlas::{AtlasEnabled, InstanceTable};
 use jayzee_planet::planet_lod::origin::{FloatingOrigin, PinnedOrigin, StreamHold};
 use jayzee_planet::planet_lod::stream::{LeafSelection, PlanetLodStats};
-use jayzee_planet::planet_lod::yield_slice;
 use jayzee_planet::planet_scene::{add_planet, unsettled};
 use jayzee_planet::planet_shore::{ShorePlugin, ShoreState, ShoreTier};
 use jayzee_planet::planet_sky::air;
@@ -29,10 +26,9 @@ use wasm_bindgen::prelude::wasm_bindgen;
 
 use crate::page_state;
 use crate::scene::{GroundPaint, Library, Placed, SceneItem, SceneSet, Skirt};
+use crate::shader_warm::asked;
 
 const SPAWN_BUDGET_MS: f64 = 2.0;
-const PUMP_FLOOR_MS: f64 = 1.0;
-const FIRST_VIEW_PUMP_FLOOR_MS: f64 = 3.0;
 const PLAYABLE_FRAMES: u32 = 30;
 const PUBLISH_FRAMES: u32 = 30;
 const UNWATCHED_PUBLISH_FRAMES: u32 = 120;
@@ -50,9 +46,6 @@ pub fn release_planet() {
     RELEASED.store(true, Ordering::Relaxed);
 }
 
-#[derive(ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-struct PumpFrame;
-
 #[derive(Resource)]
 struct MapSide([f32; 2]);
 
@@ -67,8 +60,7 @@ pub struct EnvironmentPlugin {
 }
 
 fn asked_off() -> bool {
-    let search = web_sys::window().and_then(|window| window.location().search().ok()).unwrap_or_default();
-    web_sys::UrlSearchParams::new_with_str(&search).ok().and_then(|query| query.get("planet")).as_deref() == Some("0")
+    asked("planet").as_deref() == Some("0")
 }
 
 impl EnvironmentPlugin {
@@ -84,10 +76,6 @@ impl Plugin for EnvironmentPlugin {
         air::enable();
         WRITE_OUTPUT_DIRECTLY.store(false, Ordering::Relaxed);
         frame_clock::set_budget_ms(SPAWN_BUDGET_MS);
-        yield_slice::configure_pump(false, PUMP_FLOOR_MS, false);
-        yield_slice::set_first_view_floor(FIRST_VIEW_PUMP_FLOOR_MS);
-        app.world_mut().resource_mut::<MainScheduleOrder>().insert_before(First, PumpFrame);
-        app.add_systems(PumpFrame, yield_slice::pump_frame_begin);
 
         let globe = map_place::globe();
         let origin = FloatingOrigin { position: map_place::origin(&globe) };
@@ -102,9 +90,8 @@ impl Plugin for EnvironmentPlugin {
             .insert_resource(TimeOfDayClock { fraction: map_sky::light_fraction(0.0), paused: true, ..default() })
             .insert_resource(SkyLightGain(WHOLE_SKY_LIGHT))
             .insert_resource(frame)
-            .insert_resource(MapSide(self.map_side))
-            .add_plugins(PipelineBudgetPlugin { prewarm_keys: "" });
-        warm_after_hold(app, GAME_SHADER_KEYS);
+            .insert_resource(MapSide(self.map_side));
+        warm_in_play(app, GAME_SHADER_KEYS);
         app.world_mut().spawn((MapRoot, frame.transform(), Visibility::default()));
 
         add_planet(app, &globe);

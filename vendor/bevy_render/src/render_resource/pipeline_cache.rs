@@ -21,8 +21,7 @@ use bevy_ecs::{
 use bevy_log::error;
 use bevy_platform::collections::{hash_map::RawEntryMut, HashMap};
 use bevy_shader::{
-    CachedPipelineId, Shader, ShaderCache, ShaderCacheError, ShaderCacheSource, ShaderDefVal,
-    ValidateShader,
+    CachedPipelineId, Shader, ShaderCacheError, ShaderCacheSource, ShaderDefVal, ValidateShader,
 };
 use bevy_utils::default;
 use core::future::Future;
@@ -110,7 +109,7 @@ impl LayoutCache {
 static SHADER_CACHE_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static MODULE_SOURCES: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static CACHE_CLOCK: std::sync::OnceLock<bevy_platform::time::Instant> = std::sync::OnceLock::new();
-const SHADER_CACHE_EVENT_LIMIT: usize = 256;
+const SHADER_CACHE_EVENT_LIMIT: usize = 1024;
 
 fn note_shader_cache_event(event: impl FnOnce(u128) -> String) {
     let elapsed = CACHE_CLOCK.get_or_init(bevy_platform::time::Instant::now).elapsed().as_millis();
@@ -276,7 +275,47 @@ impl PipelineQueuePolicy {
     };
 }
 
-type SharedShaderCache = Arc<Mutex<ShaderCache<WgpuShaderModule, RenderDevice>>>;
+type SharedShaderCache = Arc<Mutex<SlicedShaderCache<WgpuShaderModule, RenderDevice>>>;
+
+async fn compile_in_slices<F: Future<Output = ()>>(cache: &SharedShaderCache, pipeline: CachedPipelineId, shader: AssetId<Shader>, defs: &[ShaderDefVal], rest: &impl Fn() -> F) -> Result<(), ShaderCacheError> {
+    let found = cache.lock().unwrap_or_else(PoisonError::into_inner).look_up(pipeline, shader, defs)?;
+    if let ShaderLookup::Compose(job) = found {
+        let composed = job.compose_in_slices(rest).await;
+        cache.lock().unwrap_or_else(PoisonError::into_inner).settle(pipeline, &job, composed)?;
+        rest().await;
+    }
+    Ok(())
+}
+
+pub type MadeRenderPipeline = core::pin::Pin<Box<dyn Future<Output = Result<wgpu::RenderPipeline, String>>>>;
+pub type MadeComputePipeline = core::pin::Pin<Box<dyn Future<Output = Result<wgpu::ComputePipeline, String>>>>;
+
+#[derive(Clone, Copy)]
+pub struct PipelineMakers {
+    pub render: fn(&wgpu::Device, &RawRenderPipelineDescriptor) -> MadeRenderPipeline,
+    pub compute: fn(&wgpu::Device, &RawComputePipelineDescriptor) -> MadeComputePipeline,
+}
+
+type Outcome = Arc<Mutex<Option<Result<Pipeline, String>>>>;
+
+enum Started {
+    Now(Pipeline),
+    Later(Outcome),
+}
+
+fn outcome_of(made: impl Future<Output = Result<Pipeline, String>> + 'static) -> Outcome {
+    let outcome = Outcome::default();
+    let kept = outcome.clone();
+    let work = async move {
+        let result = made.await;
+        *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+    };
+    #[cfg(target_arch = "wasm32")]
+    bevy_tasks::IoTaskPool::get().spawn(work).detach();
+    #[cfg(not(target_arch = "wasm32"))]
+    bevy_tasks::block_on(work);
+    outcome
+}
 
 #[derive(Default)]
 struct PreparationState {
@@ -301,6 +340,21 @@ impl ShaderPreparation {
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             self.shaders.iter().try_for_each(|(shader, defs)| cache.get(self.pipeline, *shader, defs).map(drop))
         };
+        self.note(outcome);
+    }
+
+    pub async fn run_in_slices<F: Future<Output = ()>>(self, rest: impl Fn() -> F) {
+        let mut outcome = Ok(());
+        for (shader, defs) in &self.shaders {
+            outcome = compile_in_slices(&self.cache, self.pipeline, *shader, defs, &rest).await;
+            if outcome.is_err() {
+                break;
+            }
+        }
+        self.note(outcome);
+    }
+
+    fn note(self, outcome: Result<(), ShaderCacheError>) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match outcome {
             Err(ShaderCacheError::ShaderNotLoaded(_) | ShaderCacheError::ShaderImportNotYetAvailable) => {
@@ -342,6 +396,19 @@ impl ShaderWarm {
                 }
             }
         }
+        self.note(retry);
+    }
+
+    pub async fn run_in_slices<F: Future<Output = ()>>(self, rest: impl Fn() -> F) {
+        let mut retry = false;
+        for shader in &self.shaders {
+            let outcome = compile_in_slices(&self.cache, PREWARM_PIPELINE, *shader, &self.key.1, &rest).await;
+            retry |= matches!(outcome, Err(ShaderCacheError::ShaderNotLoaded(_) | ShaderCacheError::ShaderImportNotYetAvailable));
+        }
+        self.note(retry);
+    }
+
+    fn note(self, retry: bool) {
         let mut prewarm = self.prewarm.lock().unwrap_or_else(PoisonError::into_inner);
         prewarm.running -= 1;
         if retry {
@@ -375,7 +442,7 @@ fn fits(budget: Option<Duration>, started: Instant, next_ms: f64) -> bool {
 pub struct PipelineCache {
     layout_cache: Arc<Mutex<LayoutCache>>,
     bindgroup_layout_cache: Arc<Mutex<BindGroupLayoutCache>>,
-    shader_cache: Arc<Mutex<ShaderCache<WgpuShaderModule, RenderDevice>>>,
+    shader_cache: SharedShaderCache,
     device: RenderDevice,
     pipelines: Vec<CachedPipeline>,
     pending: VecDeque<CachedPipelineId>,
@@ -389,6 +456,8 @@ pub struct PipelineCache {
     prewarm: Arc<Mutex<Prewarm>>,
     listed: bevy_platform::collections::HashSet<ShaderKey>,
     shader_fingerprints: HashMap<AssetId<Shader>, u64>,
+    makers: Option<PipelineMakers>,
+    making: Vec<(CachedPipelineId, Outcome)>,
 }
 
 impl PipelineCache {
@@ -429,7 +498,7 @@ impl PipelineCache {
         ));
 
         Self {
-            shader_cache: Arc::new(Mutex::new(ShaderCache::new(device.clone(), load_module))),
+            shader_cache: Arc::new(Mutex::new(SlicedShaderCache::new(device.clone(), load_module))),
             device,
             layout_cache: default(),
             bindgroup_layout_cache: default(),
@@ -445,6 +514,27 @@ impl PipelineCache {
             prewarm: default(),
             listed: default(),
             shader_fingerprints: default(),
+            makers: None,
+            making: Vec::new(),
+        }
+    }
+
+    pub fn make_pipelines_with(&mut self, makers: PipelineMakers) {
+        self.makers = Some(makers);
+    }
+
+    fn take_made(&mut self) {
+        let mut index = 0;
+        while index < self.making.len() {
+            let Some(made) = self.making[index].1.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+                index += 1;
+                continue;
+            };
+            let (id, _) = self.making.swap_remove(index);
+            match made {
+                Ok(pipeline) => self.pipelines[id].state = CachedPipelineState::Ok(pipeline),
+                Err(why) => self.settle_failed(id, ShaderCacheError::CreateShaderModule(why)),
+            }
         }
     }
 
@@ -489,7 +579,7 @@ impl PipelineCache {
     }
 
     pub fn pending_count(&self) -> usize {
-        self.pending.len() + self.new_pipelines.lock().unwrap_or_else(PoisonError::into_inner).len()
+        self.pending.len() + self.making.len() + self.new_pipelines.lock().unwrap_or_else(PoisonError::into_inner).len()
     }
 
     pub fn compiled_shader_keys(&self) -> Vec<ShaderKey> {
@@ -684,8 +774,9 @@ impl PipelineCache {
         &mut self,
         id: CachedPipelineId,
         descriptor: RenderPipelineDescriptor,
-    ) -> CachedPipelineState {
+    ) -> Result<Started, ShaderCacheError> {
         let device = self.device.clone();
+        let makers = self.makers;
         let shader_cache = self.shader_cache.clone();
         let layout_cache = self.layout_cache.clone();
         let mut bindgroup_layout_cache = self.bindgroup_layout_cache.lock().unwrap();
@@ -794,9 +885,13 @@ impl PipelineCache {
                     cache: None,
                 };
 
-                Ok(Pipeline::RenderPipeline(
-                    device.create_render_pipeline(&descriptor),
-                ))
+                Ok(match makers {
+                    Some(makers) => {
+                        let made = (makers.render)(device.wgpu_device(), &descriptor);
+                        Started::Later(outcome_of(async move { made.await.map(|pipeline| Pipeline::RenderPipeline(pipeline.into())) }))
+                    }
+                    None => Started::Now(Pipeline::RenderPipeline(device.create_render_pipeline(&descriptor))),
+                })
             },
         )
     }
@@ -805,8 +900,9 @@ impl PipelineCache {
         &mut self,
         id: CachedPipelineId,
         descriptor: ComputePipelineDescriptor,
-    ) -> CachedPipelineState {
+    ) -> Result<Started, ShaderCacheError> {
         let device = self.device.clone();
+        let makers = self.makers;
         let shader_cache = self.shader_cache.clone();
         let layout_cache = self.layout_cache.clone();
         let mut bindgroup_layout_cache = self.bindgroup_layout_cache.lock().unwrap();
@@ -855,9 +951,13 @@ impl PipelineCache {
                     cache: None,
                 };
 
-                Ok(Pipeline::ComputePipeline(
-                    device.create_compute_pipeline(&descriptor),
-                ))
+                Ok(match makers {
+                    Some(makers) => {
+                        let made = (makers.compute)(device.wgpu_device(), &descriptor);
+                        Started::Later(outcome_of(async move { made.await.map(|pipeline| Pipeline::ComputePipeline(pipeline.into())) }))
+                    }
+                    None => Started::Now(Pipeline::ComputePipeline(device.create_compute_pipeline(&descriptor))),
+                })
             },
         )
     }
@@ -866,7 +966,7 @@ impl PipelineCache {
         &mut self,
         id: CachedPipelineId,
         descriptor: MeshPipelineDescriptor,
-    ) -> CachedPipelineState {
+    ) -> Result<Started, ShaderCacheError> {
         let device = self.device.clone();
         let shader_cache = self.shader_cache.clone();
         let layout_cache = self.layout_cache.clone();
@@ -992,14 +1092,15 @@ impl PipelineCache {
                     cache: None,
                 };
 
-                Ok(Pipeline::MeshPipeline(
+                Ok(Started::Now(Pipeline::MeshPipeline(
                     device.create_mesh_pipeline(&descriptor),
-                ))
+                )))
             },
         )
     }
     pub fn process_queue_under(&mut self, policy: PipelineQueuePolicy) {
         self.admit_new_pipelines();
+        self.take_made();
         if !policy.open {
             return;
         }
@@ -1085,6 +1186,7 @@ impl PipelineCache {
 
     fn enqueue(&mut self, id: CachedPipelineId) {
         self.forget_preparation(id);
+        self.making.retain(|(making, _)| *making != id);
         if !self.pending.contains(&id) {
             self.pending.push_back(id);
         }
@@ -1124,7 +1226,7 @@ impl PipelineCache {
     }
 
     fn create_pipeline(&mut self, id: CachedPipelineId) {
-        let state = match &self.pipelines[id].descriptor {
+        let started = match &self.pipelines[id].descriptor {
             PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
                 let descriptor = descriptor.clone();
                 self.start_create_render_pipeline(id, *descriptor)
@@ -1138,9 +1240,10 @@ impl PipelineCache {
                 self.start_create_mesh_pipeline(id, *descriptor)
             }
         };
-        match state {
-            CachedPipelineState::Err(err) => self.settle_failed(id, err),
-            state => self.pipelines[id].state = state,
+        match started {
+            Err(err) => self.settle_failed(id, err),
+            Ok(Started::Now(pipeline)) => self.pipelines[id].state = CachedPipelineState::Ok(pipeline),
+            Ok(Started::Later(outcome)) => self.making.push((id, outcome)),
         }
     }
 
@@ -1283,11 +1386,8 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
     }
 }
 
-fn create_pipeline_task(task: impl Future<Output = Result<Pipeline, ShaderCacheError>>) -> CachedPipelineState {
-    match bevy_tasks::block_on(task) {
-        Ok(pipeline) => CachedPipelineState::Ok(pipeline),
-        Err(err) => CachedPipelineState::Err(err),
-    }
+fn create_pipeline_task(task: impl Future<Output = Result<Started, ShaderCacheError>>) -> Result<Started, ShaderCacheError> {
+    bevy_tasks::block_on(task)
 }
 
 #[cfg(test)]
