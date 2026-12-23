@@ -359,7 +359,7 @@ export async function openReal(table, name, { game, tick = () => {}, room = null
     return Object.assign(Object.create(page.net), { runs: authority.runs, get self() { return players.me; } });
   };
   seat(memory);
-  await start.lay({ name: 'test', tools: [], parts: {}, types: {}, places: {}, media: {}, order: [], load: {}, ...game }, { net: { create }, device: { fault: (error) => page.faults.push(error), beat() {}, settle() {} } });
+  await start.lay({ name: 'test', tools: [], parts: {}, types: {}, places: {}, media: {}, order: [], load: {}, ...game }, { net: { create }, device: { fault: (error) => page.faults.push(error), beat() {}, still() {}, settle() {} } });
   share();
   await start.fill();
   world.on('tick', () => tick(page));

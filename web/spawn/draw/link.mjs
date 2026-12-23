@@ -512,7 +512,7 @@ class Program {
       const n = "v" + i + "_", parts = s.n === 1 ? [scalar + "(" + n + ")"] : [..."xyzw"].slice(0, s.n).map((x) => scalar + "(" + n + "." + x + ")");
       while (parts.length < 4) parts.push(parts.length === 3 ? scalar + "(1)" : scalar + "(0)");
       fields.push("@location(" + i + ") c" + i + ": " + as); lines.push("o_.c" + i + " = " + as + "(" + parts.join(", ") + ");");
-      if (encode) lines.push("o_.c" + i + " = vec4f(displayColor(o_.c" + i + ".rgb), o_.c" + i + ".a);");
+      if (encode) lines.push("o_.c" + i + " = vec4f(glassColor_(o_.c" + i + ".rgb), o_.c" + i + ".a);");
     }
     return { lines, fields, needs: c.need && targets.length ? [c.need] : [] };
   }
@@ -527,7 +527,7 @@ class Program {
     if (frag && w.entry === "fragment" && !part.items.has("fragment") && w.model) { this.modelWords(); frag = this.extra.get("modelFace_"); }
     if (keep && keep.params[0]?.type !== this.out) keep = null;
     const type = frag?.returns ?? "", drops = type === "bool" && !(w.targets?.length), store = w.store ?? 0;
-    const out = w.pick ? { lines: ["o_.c0 = vec4u(drawnRow_, bitcast<u32>(i_.place_.z), camera.slot_);"], fields: ["@location(0) c0: vec4u"], needs: [] } : store ? this.stored(type, store, "fragment(c_)") : type === "bool" || !frag ? { lines: [], fields: [], needs: [] } : this.written(type, frag.name + "(" + (frag.params.length ? "c_" : "") + ")", w.encode);
+    const out = w.pick ? { lines: ["o_.c0 = vec4u(drawnRow_, bitcast<u32>(i_.place_.z), camera.slot_);"], fields: ["@location(0) c0: vec4u"], needs: [] } : store ? this.stored(type, store, frag.name + "(c_)") : type === "bool" || !frag ? { lines: [], fields: [], needs: [] } : this.written(type, frag.name + "(" + (frag.params.length ? "c_" : "") + ")", w.encode);
     const roots = [frag, keep, ...out.needs.map((n) => this.need(n))].filter(Boolean);
     this.say("var<private> it_: Thing;"); this.usesIt = false;
     const seen = this.reach(roots, 2), used = this.typed(seen, this.out), pixelIt = this.usesIt;

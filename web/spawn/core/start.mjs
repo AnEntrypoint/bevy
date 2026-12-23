@@ -19,6 +19,7 @@ let stepsAt = -1;
 let debt = 0;
 let lastMs = 0;
 let begun = false;
+let isHeld = false;
 
 const say = (error, where) => {
   const key = `${where}\n${error?.message ?? error}`;
@@ -86,9 +87,11 @@ export function tick() {
   state.now += dt;
   world.world.ticking = true;
   run.dt = dt;
+  const wasHeld = isHeld || net.waits?.() === true;
   net.before();
   memory.look();
-  if (!net.waits?.()) {
+  isHeld = net.waits?.() === true;
+  if (!wasHeld && !isHeld) {
     for (const its of steps) stepOne(its, dt);
     rest();
     world.emit('tick', state.tick, dt);
@@ -98,7 +101,7 @@ export function tick() {
   }
   world.world.ticking = false;
   memory.hearEngine();
-  net.after();
+  if (isHeld || !wasHeld) net.after();
   memory.rest();
 }
 
@@ -106,23 +109,35 @@ export function frame(ms) {
   const seconds = ms / 1000;
   const since = Math.min(0.25, Math.max(0, (ms - lastMs) / 1000));
   lastMs = ms;
-  device?.beat(seconds);
   memory.look();
   debt = Math.min(debt + since, MOST_TICKS * TICK);
+  const isBetween = debt < TICK - 1e-6;
+  if (isBetween || debt >= 2 * TICK - 1e-6) device?.still(seconds);
+  let isFirst = false;
   while (debt >= TICK - 1e-6) {
     debt -= TICK;
+    if (debt < TICK - 1e-6) device?.beat(seconds);
+    const wasHeld = isHeld || net.waits?.() === true;
     tick();
+    if (wasHeld && !isHeld) {
+      isFirst = true;
+      debt = 0;
+    }
   }
-  if (net.waits?.()) {
+  if (isHeld || net.waits?.()) {
     device?.settle();
     return;
   }
   const dt = since * state.scale;
-  world.zone.ours = true;
-  world.emit('frame', seconds, dt);
-  world.zone.ours = false;
-  world.emit('draw', seconds, dt);
-  world.tellWatchers();
+  if (!isFirst) {
+    if (isBetween) memory.coverEdges();
+    world.zone.ours = true;
+    world.emit('frame', seconds, dt);
+    world.zone.ours = false;
+    world.emit('draw', seconds, dt);
+    world.tellWatchers();
+    if (isBetween) memory.uncoverEdges();
+  }
   rest();
   memory.settleLists();
   try {
@@ -145,6 +160,7 @@ function playerChanged(number) {
 export async function lay(given, parts) {
   ({ device = null, net, draw = null } = parts);
   told.clear();
+  isHeld = false;
   world.forget();
   world.world.fault = say;
   world.world.given = given;

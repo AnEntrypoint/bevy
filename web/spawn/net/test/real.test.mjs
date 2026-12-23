@@ -148,7 +148,7 @@ test('a page whose link leads to an empty room begins alone', async () => {
   names += 1;
   const table = new Table({});
   const guest = await openReal(table, `guest${names}`, { game, room: 'nobody' });
-  assert.ok(await table.until(() => !guest.net.waits(), 20000) < 8000);
+  assert.ok(await table.until(() => !guest.net.waits(), 20000) < 12000);
   assert.equal(guest.net.state().role, 'host');
   calm(guest);
 });

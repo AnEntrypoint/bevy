@@ -1,0 +1,5 @@
+name: Water
+description: Waters of each kind and models packed in each way.
+places: { shore: { at: [1, 0, 0, 0], size: [60, 12, 60], is: start } }
+engine:
+  core: 2

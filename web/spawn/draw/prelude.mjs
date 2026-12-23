@@ -44,8 +44,9 @@ fn pixels(long: f32, at: vec3f) -> f32 { if (camera.fov == 0.0) { return long * 
 fn along_(uv: vec2f, cam: Camera_) -> f32 { if (cam.fov == 0.0) { return 1.0; } return length(vec3f((2.0 * uv.x - 1.0) * cam.lens_.z, (1.0 - 2.0 * uv.y) * cam.lens_.w, 1.0)); }
 fn redrawRect() -> vec4f { let a = (vec2f(-1.0, 1.0) - camera.crop_.zw) / camera.crop_.xy; let b = (vec2f(1.0, -1.0) - camera.crop_.zw) / camera.crop_.xy; return vec4f(a.x * 0.5 + 0.5, 0.5 - a.y * 0.5, b.x * 0.5 + 0.5, 0.5 - b.y * 0.5); }
 fn sharp(uv: vec2f, size: vec2f) -> vec2f { let p = uv * size; let w = max(fwidth(p), vec2f(1e-5)); let f = floor(p - 0.5) + 0.5; return (f + clamp((p - f - 0.5) / min(w, vec2f(1.0)) + 0.5, vec2f(0.0), vec2f(1.0))) / size; }
-fn displayColor(light: vec3f) -> vec3f { let c = saturate(light); return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308)); }
-fn shows_(c: vec4f) -> vec4f { return vec4f(displayColor(c.rgb), c.a); }
+fn displayColor(light: vec3f) -> vec3f { return max(light, vec3f(0.0)); }
+fn glassColor_(light: vec3f) -> vec3f { let c = saturate(light); return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308)); }
+fn shows_(c: vec4f) -> vec4f { return vec4f(glassColor_(c.rgb), c.a); }
 fn finite_(v: vec4f, most: f32) -> vec4f { return clamp(select(vec4f(0.0), v, v == v), vec4f(-most), vec4f(most)); }
 fn faced_way_(way: vec3f) -> vec3f { return select(way, normalize(way), dot(way, way) > 0.0); }
 fn lens_way_(uv: vec2f) -> vec3f { return camera.forward + camera.right * ((2.0 * uv.x - 1.0) * camera.lens_.z) + camera.up * ((1.0 - 2.0 * uv.y) * camera.lens_.w); }

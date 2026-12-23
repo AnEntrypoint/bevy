@@ -35,8 +35,8 @@ const properties = () => Object.fromEntries(Object.entries(PROPERTIES).map(([nam
 
 const solo = () => ({ runs: () => 1, before() {}, after() {}, grow() {} });
 
-async function begin(game = {}, net = solo()) {
-  await lay({ name: 'test', tools: [], parts: {}, properties: properties(), types: TYPES, blocks: [], places: {}, media: {}, order: [], load: {}, ...game }, { net });
+async function begin(game = {}, net = solo(), draw = null, device = null) {
+  await lay({ name: 'test', tools: [], parts: {}, properties: properties(), types: TYPES, blocks: [], places: {}, media: {}, order: [], load: {}, ...game }, { net, draw, device });
   await fill();
   run.rule = 1;
 }
@@ -121,6 +121,25 @@ test('composite fields, their starts and typed()', async () => {
   assert.equal(button.thing, t);
   assert.equal(button.name, 'jump');
   assert.equal(button, t.steer.jump);
+});
+
+test('a schema that says only is has a field of that name, and one with options beside it is one value', async () => {
+  await begin({ properties: {
+    ...properties(),
+    'deep/hull': facts({ is: 'bool' }, { path: 'deep/hull.js', starts: { is: true } }),
+    'deep/shape': facts({ is: ['ring', 'box'], fade: 'f32' }, { path: 'deep/shape.js' }),
+    'deep/span': facts({ is: 'f32', min: 'f32' }, { path: 'deep/span.js' }),
+    'deep/pace': facts({ is: 'f32', min: 0, max: 4, starts: 2 }, { path: 'deep/pace.js' }),
+  } });
+  const t = spawnAt(here(), { 'deep/hull': {}, 'deep/shape': { is: 'box' }, 'deep/span': { is: 3, min: 1 }, 'deep/pace': 9 });
+  assert.equal(t.deep.hull.is, true);
+  t.deep.hull.is = false;
+  assert.equal(t.deep.hull.is, false);
+  assert.deepEqual([t.deep.shape.is, t.deep.shape.fade], ['box', 0]);
+  assert.deepEqual([t.deep.span.is, t.deep.span.min], [3, 1]);
+  assert.equal(t.deep.pace, 4);
+  assert.equal(memory.byName.get('deep/pace').leaf.starts, 2);
+  for (const name of ['deep_hull_is', 'deep_shape_is', 'deep_span_min', 'deep_pace']) assert.match(world.wgslOf(name) ?? '', new RegExp(`fn ${name}\\(`));
 });
 
 test('giving, taking and asking for a property', async () => {
@@ -464,20 +483,107 @@ test('blocks, tools, steps and the clock', async () => {
   assert.equal(again.tally, 2);
 });
 
-test('nothing of the game runs before the room of an invited page is there', async () => {
-  let waits = true;
-  const calls = [];
-  const load = { 'walker.js': async () => { world.module('walker.js', { step() { calls.push('step'); } }, {}); } };
-  const net = { ...solo(), waits: () => waits, before() { calls.push('before'); }, after() { calls.push('after'); } };
-  await begin({ tools: [{ path: 'walker.js' }], order: ['walker.js'], load }, net);
-  for (const name of ['tick', 'flush', 'frame', 'draw']) world.on(name, () => { calls.push(name); });
+for (const [when, ends] of [['as a tick hears the room', 'before'], ['between two frames', 'outside']]) {
+  test(`an invited page draws the room once ahead of its first step: told ${when}`, async () => {
+    let waits = true;
+    let isTold = false;
+    const calls = [];
+    const load = { 'walker.js': async () => { world.module('walker.js', { step() { calls.push('step'); } }, {}); } };
+    const net = { ...solo(), waits: () => waits, before() { calls.push('before'); if (isTold) waits = false; }, after() { calls.push('after'); } };
+    await begin({ tools: [{ path: 'walker.js' }], order: ['walker.js'], load }, net, { frame() { calls.push('picture'); } });
+    for (const name of ['tick', 'flush', 'frame', 'draw']) world.on(name, () => { calls.push(name); });
+    frame(1e6);
+    frame(1e6 + 17);
+    assert.deepEqual([...new Set(calls)], ['before', 'after']);
+    calls.length = 0;
+    if (ends === 'before') isTold = true;
+    else waits = false;
+    frame(1e6 + 67);
+    assert.deepEqual(calls, ['before', 'picture']);
+    calls.length = 0;
+    frame(1e6 + 84);
+    assert.deepEqual(calls, ['before', 'step', 'tick', 'flush', 'after', 'frame', 'draw', 'picture']);
+  });
+}
+
+const edging = async () => {
+  const hand = { queue: [], down: 0, was: 0, dx: 0, next: 0, calls: [] };
+  const device = {
+    beat() { hand.calls.push('beat'); hand.was = hand.down; hand.down = hand.queue.shift() ?? hand.down; hand.dx = hand.next; hand.next = 0; },
+    still() { hand.calls.push('still'); hand.was = hand.down; hand.dx = 0; },
+    settle() {},
+    fault(error) { throw error; },
+  };
+  const s = here();
+  const load = {
+    'input/input.js': async () => {
+      world.module('input/input.js', { step() {
+        hand.calls.push('tick');
+        hand.turned = (hand.turned ?? 0) + hand.dx;
+        for (const button of typedAt(s, 'button')) {
+          const { held } = button;
+          button.held = hand.down;
+          button.pressed = hand.down > held ? 1 : 0;
+          button.released = hand.down < held ? 1 : 0;
+        }
+      } }, {});
+    },
+  };
+  await begin({ order: ['input/input.js'], load, properties: { ...properties(), steer: facts(PROPERTIES.steer, { path: 'steer.js' }), 'input/input': facts('bool', { path: 'input/input.js' }) } }, solo(), null, device);
+  const t = spawnAt(here(), { steer: {} });
+  return { hand, t };
+};
+
+for (const [name, apart, rest] of [['30 pictures a second', 1000 / 30, 2], ['60 pictures a second', 1000 / 60, 1], ['144 pictures a second', 1000 / 144, 1], ['12 pictures a second', 1000 / 12, 5]]) {
+  test(`a press, its release and the hand's way are seen once at ${name}`, async () => {
+    const { hand, t } = await edging();
+    const seen = { pressed: 0, released: 0, ticked: 0, moved: 0 };
+    world.on('frame', () => { seen.pressed += t.steer.jump.pressed; seen.released += t.steer.jump.released; seen.moved += hand.dx; });
+    world.on('tick', () => { seen.ticked += t.steer.jump.pressed; });
+    let ms = 1e6;
+    frame(ms);
+    for (let i = 0; i < 12; i += 1) frame((ms += apart));
+    Object.assign(seen, { pressed: 0, released: 0, ticked: 0, moved: 0 });
+    hand.turned = 0;
+    for (let turn = 1; turn <= 3; turn += 1) {
+      hand.queue.push(1);
+      hand.next += 5;
+      for (let i = 0; i < 12; i += 1) frame((ms += apart));
+      hand.queue.push(0);
+      for (let i = 0; i < 12; i += 1) frame((ms += apart));
+      assert.deepEqual(seen, { pressed: turn, released: turn, ticked: turn, moved: 5 * turn });
+      assert.equal(hand.turned, 5 * turn);
+    }
+    hand.calls.length = 0;
+    for (let i = 0; i < 12; i += 1) {
+      hand.calls.length = 0;
+      frame((ms += apart));
+      const ticks = hand.calls.filter((call) => call === 'tick').length;
+      assert.ok(ticks <= rest);
+      const expected = ticks === 0 ? ['still'] : ticks === 1 ? ['beat', 'tick'] : ['still', ...Array(ticks - 1).fill('tick'), 'beat', 'tick'];
+      assert.deepEqual(hand.calls, expected);
+    }
+  });
+}
+
+test('an edge covered in a frame without a tick is there again after it, and what a hearer writes stays', async () => {
+  const { t } = await edging();
   frame(1e6);
   frame(1e6 + 17);
-  assert.deepEqual([...new Set(calls)], ['before', 'after']);
-  calls.length = 0;
-  waits = false;
-  frame(1e6 + 34);
-  assert.deepEqual(calls, ['before', 'step', 'tick', 'flush', 'after', 'frame', 'draw']);
+  const seen = [];
+  let writes = false;
+  world.on('frame', () => { seen.push(t.steer.jump.pressed); if (writes) t.steer.jump.released = 1; });
+  t.steer.jump.pressed = 1;
+  frame(1e6 + 18);
+  assert.deepEqual(seen, [0]);
+  assert.equal(t.steer.jump.pressed, 1);
+  writes = true;
+  frame(1e6 + 19);
+  assert.deepEqual(seen, [0, 0]);
+  assert.deepEqual([t.steer.jump.pressed, t.steer.jump.released], [1, 1]);
+  world.on('frame', () => { destroy(t); });
+  frame(1e6 + 20);
+  assert.equal(memory.rowOf(t), 0);
 });
 
 test('hearers rest until a loop of theirs is owed a thing', async () => {

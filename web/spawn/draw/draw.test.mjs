@@ -4,7 +4,7 @@ import * as start from "../core/start.mjs";
 import * as world from "../core/world.mjs";
 import * as memory from "../core/memory.mjs";
 import { glass, picks } from "../device/device.mjs";
-import { desk } from "./desk.mjs";
+import { desk, Budget } from "./desk.mjs";
 import { Registry } from "./parts.mjs";
 import { mend } from "./mend.mjs";
 import { comings, pack, textures } from "./textures.mjs";
@@ -40,6 +40,7 @@ let cubesMade = 0;
 const cube = { schema: "bool", mesh(m) { cubesMade++; m.vertex(0, 0, 0); m.vertex(1, 0, 0); m.vertex(0, 1, 0); }, shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(tint(c.thing), 1.0); }" };
 const properties = Object.fromEntries(Object.entries({ at: "position", rotation: "rotation", size: "vec3f", color: "color", camera: "f32", player: "player", cube: "bool", wide: { n: "f32" }, sways: "bool", tree: { tall: "f32", by: "thing" } }).map(([name, schema]) => [name, { path: name + ".js", schema }]));
 const load = { "cube.js": async () => { world.module("cube.js", cube, { game: true }); } };
+Budget.prototype.has = () => true;
 let clock = 0;
 const step = (n = 1) => { for (let i = 0; i < n; i++) start.frame((clock += 40)); };
 
@@ -47,7 +48,7 @@ test("a world with one mesh and no passes of its own is drawn and shown", async 
   desk.engine = engine; learn(engine); desk.registry = new Registry({ accessor: world.wgslOf, isHaving: world.isHaving }); desk.registry.stored = new Set(); desk.part = draw.part; desk.benchmark = 1; desk.ready = true;
   glass.element = { clientWidth: 640, clientHeight: 360, style: {} };
   const blocks = [{ file: "a.yml", name: "eye", line: 1, props: { camera: 1, at: [1, 0, 0, 5] } }, { file: "a.yml", name: "box", line: 2, props: { cube: true, at: [1, 0, 0, 0] } }];
-  await start.lay({ name: "test", tools: [], parts: {}, properties, types: {}, blocks, order: ["cube.js"], load }, { device: { fault: (error, where) => faults.push(where + ": " + (error.stack ?? error)), beat() {}, settle() {}, parses() {} }, draw, net: { runs: () => 1, before() {}, after() {}, me: 1, self: null } });
+  await start.lay({ name: "test", tools: [], parts: {}, properties, types: {}, blocks, order: ["cube.js"], load }, { device: { fault: (error, where) => faults.push(where + ": " + (error.stack ?? error)), beat() {}, still() {}, settle() {}, parses() {} }, draw, net: { runs: () => 1, before() {}, after() {}, me: 1, self: null } });
   await start.fill(); step(8);
   assert.deepEqual(faults, []); assert.ok(parts.has("cube.js")); assert.equal(cubesMade, 1); assert.ok(glass.drawn); assert.ok(shown > 0); assert.ok(frames.at(-1).passes.length >= 2);
 });
@@ -156,7 +157,7 @@ test("a name that a later file says is no fault and one that no file says is tol
 });
 test("a thing whose program waits for its turn still follows a replaced picture", () => {
   const exports = { textures: { swaps_in: { source: new Uint8Array(4), size: [1, 1], format: "rgba8unorm" }, swaps_out: { size: [4, 4], format: "rgba8unorm" } }, passes: [{ label: "swaps", target: "swaps_out", shader: "fn swaps(p: Pixel) -> vec4f { return textureLoad(swaps_in, vec2i(0), 0); }" }] };
-  draw.part("swaps.js", exports, { game: true }); step(4); assert.deepEqual(faults, []); const unit = [...units].find((u) => u.p.label === "swaps"), was = unit.now.held; desk.gen++; const t = textures.get("swaps_in"); t.gen++; unit.key = "old";
+  draw.part("swaps.js", exports, { game: true }); const its = () => [...units].find((u) => u.p.label === "swaps"); for (let i = 0; i < 50 && !its()?.now?.held; i++) step(1); assert.deepEqual(faults, []); const unit = its(), was = unit.now.held; desk.gen++; const t = textures.get("swaps_in"); t.gen++; unit.key = "old";
   settleUnit(unit, { has: () => false }); assert.notEqual(unit.now.held, was); step(4); assert.deepEqual(faults, []);
 });
 test("a function that ends in a discard still returns", () => {
@@ -182,4 +183,76 @@ test("a swaying part is drawn again over what rests in a still view", () => {
   draw.part("sways.js", { schema: "bool", mesh: cube.mesh, shader: "fn vertex(v: VertexInput, k: Thing) -> VertexOutput { var c: VertexOutput; c.at = toWorld(v.at + vec3f(sin(camera.time), 0.0, 0.0), k); return c; }\nfn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }, { game: true });
   const leaf = world.spawn({ sways: true, at: [1, 0, 0, 0] }); const was = engine.draw_see; engine.draw_see = (view, ids) => (ids.length > 0 ? 1 : 0); step(200); assert.deepEqual(faults, []);
   assert.equal(frameNow.kept, 1); assert.equal(frames.at(-1).copies, 1); const its = [...textures.values()].find((t) => /^what rests in still\.js/.test(t.name)); assert.ok(its); step(1); assert.equal(frameNow.kept, 1); engine.draw_see = was; world.destroy(leaf); step(1);
+});
+
+test("a library's own displayColor does not take the glass's encoding away", () => {
+  draw.part("toned.js", { textures: { toned: { format: "rgba8unorm", size: [8, 8] } }, passes: [{ shader: "tones", target: "surface" }], shader: "fn displayColor(light: vec3f) -> vec3f { return light / (light + 1.0); }\nfn tones(p: Pixel) -> vec4f { return vec4f(displayColor(vec3f(0.5)), 1.0); }" }, { game: true });
+  const its = () => [...live[2].values()].find((one) => /fn tones/.test(one.wgsl)); for (let i = 0; i < 50 && !its(); i++) step(1); assert.deepEqual(faults, []);
+  assert.match(its().wgsl, /1\.055/); assert.match(its().wgsl, /vec4f\(glassColor_\(/); assert.match(its().wgsl, /light \/\s*\(light \+ 1\.0\)/); desk.registry.drop("toned.js"); step(2);
+});
+
+test("a count that runs out is asked only once its program is made and what ran is said on the pass and the part", () => {
+  const state = engine.draw_program_state; engine.draw_program_state = () => 0;
+  let left = 2; const pass = { shader: "once", count: () => (left > 0 ? (left--, 3) : 0) }, pipeline = { cullMode: "back" }; draw.part("once.js", { buffers: { kept: new Float32Array(16) }, passes: [pass], shader: "var<storage, read_write> kept: array<vec4f>;\nfn once(i: u32) { kept[i].x += 1.0; }" }, { game: true });
+  draw.part("cube.js", { ...cube, pipeline }, { game: true }); step(6); assert.equal(left, 2); assert.ok(!pass.ran);
+  engine.draw_program_state = state; for (let i = 0; i < 50 && left > 0; i++) step(1); step(2); assert.deepEqual(faults, []); assert.equal(left, 0); assert.equal(pass.ran, true); assert.equal(pipeline.ran, true);
+});
+
+test("a model packed by meshopt, draco or basis comes out as the plain one", async () => {
+  const { createRequire } = await import("node:module"), { readFileSync } = await import("node:fs"), { prepared } = await import("./models.mjs"), { reads, unpackPicture } = await import("./unpack.mjs");
+  globalThis.require ??= createRequire(import.meta.url); globalThis.__dirname ??= ""; globalThis.__filename ??= ""; reads.bytes = async (url) => new Uint8Array(readFileSync(url));
+  const take = (name) => prepared(name, new Uint8Array(readFileSync(new URL("../../../scripts/spawn/fixtures/water/models/" + name + ".glb", import.meta.url)))), plain = await take("plain");
+  for (const name of ["meshopt", "draco", "basis"]) {
+    const its = await take(name); assert.equal(its.count, plain.count, name); its.reach.forEach((v, i) => assert.ok(Math.abs(v - plain.reach[i]) < 0.002, name + " reaches " + its.reach));
+    const spots = (m) => { const v = new DataView(m.bytes.buffer, m.bytes.byteOffset, m.bytes.byteLength), stride = m.bytes.byteLength / m.count, sum = [0, 0, 0, 0, 0, 0]; for (let n = 0; n < m.count; n++) for (let k = 0; k < 6; k++) sum[k] += Math.abs(v.getFloat32(n * stride + 4 * k, true)); return sum.map((x) => x / m.count); };
+    const a = spots(plain); spots(its).forEach((v, k) => assert.ok(Math.abs(v - a[k]) < 0.004, name + " number " + k + ": " + v + " for " + a[k]));
+  }
+  const basis = await take("basis"), picture = [...basis.pictures.values()][0]; assert.equal(picture.format, "rgba8unorm-srgb"); assert.equal(picture.levels.length, 9); assert.equal(picture.levels[0].length, 256 * 256 * 4); assert.ok(picture.mean[3] > 0);
+  await assert.rejects(unpackPicture(new Uint8Array(200), true, false)); desk.features.add("texture-compression-bc"); const packed = [...(await take("basis")).pictures.values()][0]; desk.features.delete("texture-compression-bc"); assert.equal(packed.format, "bc7-rgba-unorm-srgb"); assert.equal(packed.levels[0].length, 256 * 256);
+});
+
+test("a lost graphics device loads the page again once and is then told", async () => {
+  const { onLoss } = await import("./loss.mjs"), kept = new Map(), shown = []; let loads = 0;
+  const page = { sessionStorage: { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) }, location: { reload() { loads++; } } };
+  const { loading } = await import("../device/shell.mjs"), was = loading.fail; loading.fail = (title) => shown.push(title);
+  try {
+    assert.equal(onLoss({ reason: "destroyed" }, page), "ended"); assert.equal(onLoss({ reason: "unknown", message: "reset" }, page), "reloaded"); assert.equal(onLoss({ reason: "unknown", message: "reset" }, page), "told");
+    assert.deepEqual([loads, shown.length], [1, 1]); assert.equal(onLoss({ reason: "unknown" }, { get sessionStorage() { throw new Error("blocked"); }, location: page.location }), "told"); assert.equal(loads, 1);
+  } finally { loading.fail = was; }
+});
+
+test("a picture that no shader reads in its smaller copies is found by how it is read", async () => {
+  const { deepNames } = await import("./parts.mjs");
+  const deep = (text) => [...deepNames([text])].filter((n) => /^[a-h]Pic$/.test(n)).sort();
+  assert.deepEqual(deep("let x = aPic(uv) + textureLoad(bPic, vec2i(p.xy), 0) + textureSampleLevel(cPic, linearSampler, f(uv, 2), 0.0); // dPic\nlet n = textureDimensions(ePic); let g = textureGather(1, fPic, linearSampler, uv);"), []);
+  assert.deepEqual(deep("textureSample(aPic, s, uv) + textureSampleLevel(bPic, s, uv, 1.5) + textureLoad(cPic, p, lod) + textureNumLevels(dPic) + triplanar(ePic, c, 2.0) + max(aPic(uv), textureSampleLevel(fPic, s, uv, 0))"), ["aPic", "bPic", "cPic", "dPic", "ePic"]);
+});
+
+test("a picture pressed for a device with little memory stays close to itself", async () => {
+  const { squeezed } = await import("./squeeze.mjs"), W = [0, 4, 9, 13, 17, 21, 26, 30, 34, 38, 43, 47, 51, 55, 60, 64];
+  const opened = (blocks, w, h) => { const out = new Uint8Array(4 * w * h); for (let b = 0; b < blocks.length / 16; b++) { let bit = 0; const take = (n) => { let v = 0; for (let i = 0; i < n; i++, bit++) v |= ((blocks[16 * b + (bit >> 3)] >> (bit & 7)) & 1) << i; return v; }; assert.equal(take(7), 64); const e = Array.from({ length: 8 }, () => take(7)), p = [take(1), take(1)]; for (let i = 0; i < 16; i++) { const k = W[take(i ? 4 : 3)], x = 4 * (b % (w / 4)) + (i & 3), y = 4 * Math.floor(b / (w / 4)) + (i >> 2); for (let c = 0; c < 4; c++) out[4 * (y * w + x) + c] = ((64 - k) * (2 * e[2 * c] + p[0]) + k * (2 * e[2 * c + 1] + p[1]) + 32) >> 6; } } return out; };
+  const w = 64, h = 32, from = new Uint8Array(4 * w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) from.set([x * 4, 255 - y * 7, x < 32 ? 40 : 90 + ((x + y) & 1) * 60, x > 48 && y > 16 ? 0 : 255], 4 * (y * w + x));
+  const levels = squeezed(from, w, h, true); assert.equal(levels.length, 7); assert.equal(levels[0].length, w * h); assert.equal(levels[6].length, 16); assert.equal(squeezed(from, w, h, false).length, 1);
+  const back = opened(levels[0], w, h); let sum = 0; for (let i = 0; i < back.length; i++) sum += (back[i] - from[i]) ** 2; assert.ok(Math.sqrt(sum / back.length) < 9, "off by " + Math.sqrt(sum / back.length)); for (let i = 3; i < back.length; i += 4) if (from[i] === 255 && !(((i >> 2) % w) > 47 && i >= 16 * w * 16)) assert.equal(back[i], 255);
+  const flat = opened(squeezed(new Uint8Array(4 * 64).fill(200), 8, 8, false)[0], 8, 8); assert.ok(flat.every((v) => Math.abs(v - 200) <= 1));
+  const many = new Uint8Array(4 * 1024 * 1024).map((_, i) => (i * 7919) >> 5); const t = performance.now(); squeezed(many, 1024, 1024, false); console.log("1 Mpx pressed in", Math.round(performance.now() - t), "ms");
+});
+
+test("a pass that shares a buffer with an earlier one waits until that one's program is made too", () => {
+  const state = engine.draw_program_state; let isHeld = true; engine.draw_program_state = (id) => (isHeld && /77\.0/.test(live[2].get(id).wgsl) ? 0 : 1);
+  const first = { shader: "welds", count: 4 }, second = { shader: "tags", count: 4 }, apart = { shader: "alone", count: 4 };
+  draw.part("weld.js", { buffers: { welded: new Float32Array(16), lonely: new Float32Array(16) }, passes: [first, second, apart], shader: "var<storage, read_write> welded: array<vec4f>;\nvar<storage, read_write> lonely: array<vec4f>;\nfn welds(i: u32) { welded[i].x = 77.0; }\nfn tags(i: u32) { welded[i].y = 1.0; }\nfn alone(i: u32) { lonely[i].x = 2.0; }" }, { game: true });
+  step(30); assert.deepEqual(faults, []); assert.deepEqual([first.ran, second.ran, apart.ran].map(Boolean), [false, false, true]);
+  isHeld = false; step(3); engine.draw_program_state = state; assert.deepEqual([first.ran, second.ran], [true, true]);
+});
+
+test("a picture whose size a shader asks for shows no preview and comes with the ones beside it", async () => {
+  const { files } = await import("../device/device.mjs"), was = { ...files }, arrive = {}, before = globalThis.createImageBitmap, wait = () => new Promise((done) => setTimeout(done, 5));
+  globalThis.createImageBitmap = async (from, how) => ({ width: how?.resizeWidth ?? 512, height: how?.resizeHeight ?? 256, close() {} });
+  Object.assign(files, { url: (path) => path, preview: () => ({ path: "media/small.webp", wide: 512, high: 256 }), bytes: async () => new Uint8Array(4), full: (path) => new Promise((done) => { arrive[path] = () => done(new Uint8Array(9)); }), nears() {} });
+  try {
+    draw.part("sized.js", { textures: { sizedOne: { source: "one.png" }, sizedTwo: { source: "two.png" } }, passes: [{ label: "sizes", shader: "sizes", target: "surface" }], shader: "fn sizes(p: Pixel) -> vec4f { if (textureDimensions(sizedOne, 0).x != 512u) { return vec4f(); } return sizedOne(p.uv) + sizedTwo(p.uv); }" }, { game: true });
+    for (let i = 0; i < 20 && textures.get("sizedTwo")?.w !== 512; i++) { step(1); await wait(); } const one = textures.get("sizedOne"), two = textures.get("sizedTwo"); assert.equal(two.w, 512); assert.equal(one.w, 1);
+    const full = (name) => arrive[Object.keys(arrive).find((path) => path.endsWith(name))](); full("one.png"); await wait(); step(2); assert.equal(one.w, 1); full("two.png"); await wait(); step(2); assert.equal(one.w, 512); assert.equal(one.h, 256); assert.deepEqual(faults, []);
+  } finally { Object.assign(files, was); globalThis.createImageBitmap = before; }
 });

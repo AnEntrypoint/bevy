@@ -1408,6 +1408,32 @@ export const planned = () => plan;
 export const groupsOf = (type) => typedLeaves.get(type) ?? [];
 export const isType = (type) => typedLeaves.has(type);
 
+const EDGES = ['pressed', 'released'];
+const covered = [];
+
+export function coverEdges() {
+  covered.length = 0;
+  for (const { prop, leaves } of groupsOf('button')) {
+    for (const leaf of leaves) {
+      if (!EDGES.includes(leaf.part)) continue;
+      eachRow(prop, (row) => {
+        const at = address(prop.id, row) + leaf.offset;
+        if (views.u[at] === 0) return;
+        covered.push({ prop, leaf, thing: things[row], word: views.u[at] });
+        views.u[at] = 0;
+      });
+    }
+  }
+}
+
+export function uncoverEdges() {
+  for (const { prop, leaf, thing, word } of covered) {
+    const from = address(prop.id, thing & ROW_MASK);
+    if (from !== 0 && things[thing & ROW_MASK] === thing && views.u[from + leaf.offset] === 0) views.u[from + leaf.offset] = word;
+  }
+  covered.length = 0;
+}
+
 function place(prop, row) {
   const entry = prop.table + (row >> prop.shift);
   let page = views.u[entry];

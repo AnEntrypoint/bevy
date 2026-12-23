@@ -1,0 +1,40 @@
+name: junkers-live
+
+on:
+  push:
+    branches: ['live/**']
+  workflow_dispatch:
+    inputs:
+      address:
+        description: The https address of the site to open
+        required: true
+        default: https://lanmower.github.io/junkers/
+
+concurrency:
+  group: junkers-live-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  open:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+      - name: Open the site once with everything allowed
+        env:
+          CHROMIUM: /usr/bin/google-chrome
+          ADDRESS: ${{ inputs.address || 'https://lanmower.github.io/junkers/' }}
+        run: |
+          code=0
+          node scripts/spawn-live-check.cjs "$ADDRESS" "$RUNNER_TEMP/live" || code=$?
+          if [ "$code" = 4 ]; then echo "::warning::every file came, but this machine could not draw the game"; code=0; fi
+          exit "$code"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: live
+          path: ${{ runner.temp }}/live

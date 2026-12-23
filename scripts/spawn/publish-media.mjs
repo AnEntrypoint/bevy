@@ -207,7 +207,8 @@ export async function publish(root, about) {
   writeFileSync(join(root, "game/previews.mjs"), `export default ${JSON.stringify(Object.fromEntries(Object.entries(previews).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1)};\n`);
   const laid = new Set(moved.values());
   for (const at of moved.keys()) if (!laid.has(at)) rmSync(join(root, at), { force: true });
-  const now = (at) => moved.get(at) ?? at, all = [...new Set([...Object.values({ ...media, ...added }), ...said.sets.flatMap((set) => Object.values(JSON.parse(readFileSync(join(root, set), "utf8")).maps ?? {}))].map(now))], first = said.first.media.map(now);
+  const now = (at) => moved.get(at) ?? at, all = [...new Set([...Object.values({ ...media, ...added }), ...said.sets.flatMap((set) => Object.values(JSON.parse(readFileSync(join(root, set), "utf8")).maps ?? {}))].map(now))], first = [...new Set(said.first.media.map(now))];
+  writeFileSync(join(root, "media.json"), JSON.stringify({ ...said, first: { ...said.first, media: first } }, null, 1) + "\n");
   const start = weigh(root, { code: said.first.code, media: first.map((at) => previews[at]?.at ?? at) }), whole = weigh(root, { code: said.first.code, media: [...all, ...Object.values(previews).map((one) => one.at)] }), used = weigh(root, { code: [], media: first });
   const text = `## Files fetched when this was published\n\n${lines.length} files, ${mb(bytesThen)} at their source, ${mb(bytesNow)} here.\n\nA player loads ${mb(start.code + start.media)} before the first frame: ${mb(start.code)} of code and engine (compressed) and ${mb(start.media)} of pictures and previews that files loaded at the start name. The full pictures behind those previews are ${mb(used.media)}. With every medium of the site it is ${mb(whole.code + whole.media)}.\n\n${lines.sort().join("\n")}\n`;
   console.log(text.split("\n")[4]);

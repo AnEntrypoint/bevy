@@ -1,0 +1,70 @@
+sun:
+  light/sun: { intensity: 3, angle: .0093 }
+  at: [1, 0, 20, 0]
+  rotation: [-.7, .6, 0]
+
+eye:
+  camera: .9
+  at: [1, 0, 4.2, 13]
+  rotation: [-.3, 0, 0]
+
+bed:
+  shape/box: true
+  physics/body: { kinematic: true }
+  at: [1, 0, -3, 0]
+  size: [60, 1, 60]
+  color: [.7, .07, 80]
+
+bank:
+  shape/box: true
+  physics/body: { kinematic: true }
+  at: [1, -9, -1, -6]
+  size: [10, 4.4, 12]
+  color: [.55, .09, 130]
+
+lake:
+  water/body: { waves: [.18, .6], clear: 5 }
+  at: [1, 0, -1.25, 0]
+  size: [60, 2.5, 60]
+
+fall:
+  water/fall: {}
+  at: [1, -2.5, .6, -6]
+  size: [3, 1.4, 1.6]
+  rotation: [0, 1.5708, 0]
+
+boat:
+  shape/box: true
+  water/hull: {}
+  at: [1, 5, .1, 2]
+  size: [1.6, .8, 3]
+  color: [.5, .12, 40]
+
+float:
+  shape/box: true
+  physics/body: {}
+  matter: wood
+  water/wake: {}
+  at: [1, 2.4, 2, 5]
+  size: [.9, .9, .9]
+  color: [.72, .09, 70]
+
+plain:
+  knot: {}
+  at: [1, -4.5, .3, 5]
+  size: [1.6, 1.6, 1.6]
+
+by meshopt:
+  knotMeshopt: {}
+  at: [1, -2.3, .3, 5]
+  size: [1.6, 1.6, 1.6]
+
+by draco:
+  knotDraco: {}
+  at: [1, -.1, .3, 5]
+  size: [1.6, 1.6, 1.6]
+
+by basis:
+  knotBasis: {}
+  at: [1, 4.3, .9, 6]
+  size: [1.6, 1.6, 1.6]

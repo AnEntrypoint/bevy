@@ -37,6 +37,30 @@ The core is written from the public reference and from how the library and the g
 8. No game token, key or account name reaches the output.
 9. No comments in source. Facts go here once checked.
 
+## Two generations of games
+
+The converter reads the generation from the tree and picks the front end; the command, the output, the engine (`spawn_bg.wasm`), avian and wireweave are the same.
+
+| Generation | Sign | Front end |
+|---|---|---|
+| Spawn 7 | `world.yml`, `engine.core` in `world.config.yaml`, or things in YAML with properties | `scripts/spawn/`, `web/spawn/` |
+| Spawn 6 | `.spawn/engine.yaml` semver 6, `places/<place>/cells/*.scene`, `templates/`, `scripts/` with `ctx` | `scripts/spawn6/`, `web/spawn6/` |
+
+Spawn 6 parts:
+
+| Part | Files | Does |
+|---|---|---|
+| Reader | `scripts/spawn6/` | config, places, scene cells, templates with overrides, mods, `builtin/*` imports, `/cdn/` assets; writes the site with the same Pages workflow and report |
+| World | `web/spawn6/world/` | rows, the scopes `ctx.world/place/self/session` with their layering, the verbs, behaviours and hooks, `sleep`/`after`/`emit`/`on`, `sim.js` with the changed cursor, places, queries, `builtin/math`, `vec3`, `spline`, `tween`, `nav` |
+| Drawing | `web/spawn6/draw/` | three.js (MIT, vendored) is the scene description and the TSL compiler only: its node builder gives WGSL and bindings, and the bevy engine of `wasm-spawn` draws them. No three.js renderer owns a device |
+| Page | `web/spawn6/page/` | `scripts/ui.js` HTML in a sandboxed frame, name tags, actions and axes, touch, pointer lock, audio, worklets, storage; shares `web/spawn/device/` |
+| Physics | `web/spawn6/physics/` | the `physics` field, `builtin/physics`, joints, ragdolls and the character on `crates/spawn/src/physics/` |
+| Rooms | `web/spawn6/net/` | the host runs the shared behaviours and `sim.js` and sends row changes; a player's own row is predicted on its page. Uses `web/spawn/net/` |
+
+The reference is `/workspace/extra/site/docs/*.html` (67 articles) and each game's AGENTS.md; `src/script/prelude.js` and `testdata/spec-world` are this repository's own native implementation and fixture of the same API. The engine's source is not copied or read.
+
+Corpus: game-25, game-28, bush-doof (Spawn 6); game-68, game-70, game-71, wild-walkers (Spawn 7). bush-synth is a web synthesizer without a Spawn tree and not an input. `docs/SPAWN_CAPABILITIES.md` lists each feature, the games that use it, its state here and its witness.
+
 ## Checks
 
 Node tests beside each JS part (`node --test 'web/spawn/**/*.test.mjs' 'scripts/spawn/**/*.test.mjs'`; the folder form finds nothing), `cargo test -p jayzee-spawn` in CI, WGSL of both games through naga, then the converted games in Chromium on this host's GPUs: host and joiner in one room, pictures from start, play and a reload. `spawn preview` of the same commit is the reference picture.
@@ -57,3 +81,10 @@ Inputs: `/data/workspace/game-70` (output `/data/workspace/junkers`) and `/data/
 - Not covered: headsets, voice, parties, server jobs, clips kept by Spawn, names of assets that only exist while the game runs, a growing list of positions shared between players, the builder's tools. Each use is in the report.
 - A room that a player keeps is dropped when the build changes. A player's id is not proven cryptographically.
 - Workers are started through the device's `Worker`, because their address has to be made from the site's root.
+- Order in a frame: no tick due, `device.still(seconds)`; one tick, `beat` and the tick; more ticks, `still`, the earlier ticks, `beat`, the last tick. So a press, a release and the hand's motion are seen exactly once at any frame rate, and a `frame` handler reads `.pressed` and `.released` as 0 in a frame without a tick. Any stand-in device given to `lay()` needs `still()`.
+- An invited page runs nothing of the game until the room has arrived (8 s without an answer, 15 s at most), then draws one picture before its first step, because library parts read the main camera there.
+- A schema of `{ is: "bool" }` alone is a property with a field named `is`; `isOneValue` in `web/spawn/core/layout.mjs` is the one rule for core and converter.
+- Decoded sounds must carry `peak`, `loudest`, `mean` and `first`. `canvas.faces()` returns the same row object for a font each time. `mainCamera` is the thing itself; its angle is `mainCamera.camera`. Chrome refuses a WGSL function that ends in `discard` without a `return`, so the linker adds one.
+- Pages serves the engine gzipped (28 MB, 5.6 MB on the wire). `files[].at` in `media.json` keeps the original names for matching; `first.media` lists the stored ones.
+- `scripts/spawn-room-witness.cjs <site dir or address> <pictures>` plays two pages in one room; `scripts/lib/site-mirror.cjs <address> <cache>` fills the local copy first, so a live site is fetched once over one slow connection. The `junkers-live` workflow opens a live site with everything allowed; its software renderer loses the device before the first picture, so it proves files, not looks.
+- No STUN or TURN server is used (the owner's rule), so two players behind different home routers may not reach each other directly. Both pages of the witness run on one computer and cannot show this.

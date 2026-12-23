@@ -3,11 +3,12 @@ import { files } from "../device/device.mjs";
 import { ownBuffer } from "./buffers.mjs";
 import { buildMips, fly } from "./textures.mjs";
 import { shapeOf, Bytes } from "./writer.mjs";
+import { kitOf, packedView, unpackView, unpackFaces, unpackPicture, PACKED_VIEWS, PACKED_FACES } from "./unpack.mjs";
 
-const USE = 1 | 2 | 4 | 16, EMPTY = 6;
+const USE = 1 | 2 | 4 | 16, READ_ONLY = 2 | 4, EMPTY = 6;
 export const models = new Map();
 export const MODEL = { normal: "float32x3", uv: "float32x2", slot: "uint32", color: "float32x4", weights: "unorm8x4", joints: "uint16x4" };
-const KNOWN = new Set(["KHR_materials_emissive_strength", "KHR_mesh_quantization", "KHR_materials_unlit", "KHR_texture_basisu", "KHR_materials_specular", "KHR_materials_ior", "KHR_materials_clearcoat", "KHR_materials_sheen", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_pbrSpecularGlossiness", "EXT_texture_webp"]);
+const KNOWN = new Set(["KHR_materials_emissive_strength", "KHR_mesh_quantization", "KHR_materials_unlit", "KHR_texture_basisu", "KHR_materials_specular", "KHR_materials_ior", "KHR_materials_clearcoat", "KHR_materials_sheen", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_pbrSpecularGlossiness", "EXT_texture_webp", PACKED_FACES, ...PACKED_VIEWS]);
 
 let came = () => {};
 export const onModel = (fn) => { came = fn; };
@@ -22,12 +23,14 @@ const KINDS = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint1
 const WIDE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
 const FULL = { 5120: 127, 5121: 255, 5122: 32767, 5123: 65535 };
 
-export function parse(path, bytes) {
+export async function parse(path, bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); if (view.getUint32(0, true) !== 0x46546c67) throw new Error("it is no .glb file");
   const long = view.getUint32(12, true), json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + long))), bin = 20 + long < bytes.length ? bytes.subarray(28 + long, 28 + long + view.getUint32(20 + long, true)) : new Uint8Array(0);
   for (const name of json.extensionsRequired ?? []) if (!KNOWN.has(name)) throw new Error("it needs " + name + ", which is not read here");
   if ((json.buffers ?? []).some((b) => b.uri !== undefined)) throw new Error("it keeps its bytes in another file; a .glb holds them itself");
-  const part = (i) => { const v = json.bufferViews[i]; return bin.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength); };
+  const kit = await kitOf(json), taken = new Map(), cut = (v) => { if ((v.buffer ?? 0) !== 0) throw new Error("it asks for bytes of a buffer it does not hold"); return bin.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength); };
+  const part = (i) => { const v = json.bufferViews[i], its = packedView(v); if (!its) return cut(v); if (!taken.has(i)) taken.set(i, unpackView(kit.meshopt, its, cut(its))); return taken.get(i); };
+  const faces = (p) => { const its = p.extensions?.[PACKED_FACES]; if (!its) return null; const wanted = {}; for (const [name, id] of Object.entries(its.attributes)) { const a = json.accessors[p.attributes[name]]; wanted[name] = { id, full: a?.normalized ? FULL[a.componentType] : 0 }; } return unpackFaces(kit.draco, part(its.bufferView), wanted); };
   const accessor = (i) => {
     const a = json.accessors[i], Kind = KINDS[a.componentType], wide = WIDE[a.type], out = new Float32Array(a.count * wide), size = Kind.BYTES_PER_ELEMENT, full = a.normalized ? FULL[a.componentType] : 0;
     const fill = (from, base, stride, count, to) => { const cells = new DataView(from.buffer, from.byteOffset, from.byteLength), get = cells["get" + Kind.name.replace("Array", "")].bind(cells); for (let n = 0; n < count; n++) for (let k = 0; k < wide; k++) { const x = get(base + n * stride + k * size, true); out[to(n) * wide + k] = full ? Math.max(-1, x / full) : x; } };
@@ -35,7 +38,7 @@ export function parse(path, bytes) {
     if (a.sparse) { const { indices, values, count } = a.sparse, at = part(indices.bufferView), cells = new DataView(at.buffer, at.byteOffset, at.byteLength), name = "get" + KINDS[indices.componentType].name.replace("Array", ""), step = KINDS[indices.componentType].BYTES_PER_ELEMENT; fill(part(values.bufferView), values.byteOffset ?? 0, wide * size, count, (n) => cells[name]((indices.byteOffset ?? 0) + n * step, true)); }
     return out;
   };
-  return { json, part, accessor };
+  return { json, part, accessor, faces };
 }
 
 const ONE = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -46,7 +49,7 @@ const local = (n) => {
 };
 
 export async function prepared(path, bytes) {
-  const { json, part, accessor } = parse(path, bytes), nodes = json.nodes ?? [], worlds = nodes.map(() => null);
+  const { json, part, accessor, faces } = await parse(path, bytes), nodes = json.nodes ?? [], worlds = nodes.map(() => null);
   const scene = json.scenes?.[json.scene ?? 0]?.nodes ?? nodes.map((_, i) => i).filter((i) => !nodes.some((n) => n.children?.includes(i)));
   const walk = (i, above) => { worlds[i] = times(above, local(nodes[i])); for (const child of nodes[i].children ?? []) walk(child, worlds[i]); };
   for (const i of scene) walk(i, ONE);
@@ -55,11 +58,11 @@ export async function prepared(path, bytes) {
     if (node.mesh === undefined || !worlds[i]) return; const skin = node.skin === undefined ? null : json.skins[node.skin], inverse = skin?.inverseBindMatrices === undefined ? null : accessor(skin.inverseBindMatrices);
     const bones = skin?.joints.map((j, k) => times(worlds[j] ?? ONE, inverse ? inverse.subarray(16 * k, 16 * k + 16) : ONE));
     for (const p of json.meshes[node.mesh].primitives) {
-      if (p.extensions?.KHR_draco_mesh_compression) throw new Error("its triangles are packed by draco, which is not read here"); const mode = p.mode ?? 4; if (mode < 4) continue;
-      const a = p.attributes, at = accessor(a.POSITION), n = at.length / 3, index = p.indices === undefined ? Float32Array.from({ length: n }, (_, k) => k) : accessor(p.indices);
-      let corners = index; if (mode === 5) { corners = []; for (let k = 2; k < index.length; k++) corners.push(index[k - 2 + (k & 1)], index[k - 1 - (k & 1)], index[k]); } else if (mode === 6) { corners = []; for (let k = 2; k < index.length; k++) corners.push(index[0], index[k - 1], index[k]); }
-      const normal = a.NORMAL === undefined ? null : accessor(a.NORMAL), uv = a.TEXCOORD_0 === undefined ? null : accessor(a.TEXCOORD_0), color = a.COLOR_0 === undefined ? null : accessor(a.COLOR_0), wide = color ? color.length / n : 0;
-      const joints = skin && a.JOINTS_0 !== undefined ? accessor(a.JOINTS_0) : null, weights = joints && a.WEIGHTS_0 !== undefined ? accessor(a.WEIGHTS_0) : null, places = new Float32Array(3 * n), ways = new Float32Array(3 * n);
+      const mode = p.mode ?? 4; if (mode < 4) continue; const packed = faces(p), read = (name) => (p.attributes[name] === undefined ? null : packed?.attributes[name] ?? accessor(p.attributes[name]));
+      const at = read("POSITION"), n = at.length / 3, index = packed ? packed.index : p.indices === undefined ? Float32Array.from({ length: n }, (_, k) => k) : accessor(p.indices);
+      let corners = index; if (packed === null && mode === 5) { corners = []; for (let k = 2; k < index.length; k++) corners.push(index[k - 2 + (k & 1)], index[k - 1 - (k & 1)], index[k]); } else if (packed === null && mode === 6) { corners = []; for (let k = 2; k < index.length; k++) corners.push(index[0], index[k - 1], index[k]); }
+      const normal = read("NORMAL"), uv = read("TEXCOORD_0"), color = read("COLOR_0"), wide = color ? color.length / n : 0;
+      const joints = skin ? read("JOINTS_0") : null, weights = joints ? read("WEIGHTS_0") : null, places = new Float32Array(3 * n), ways = new Float32Array(3 * n);
       for (let v = 0; v < n; v++) {
         let m = worlds[i]; if (weights) { m = new Array(16).fill(0); let sum = 0; for (let k = 0; k < 4; k++) { const w = weights[4 * v + k]; if (w === 0) continue; sum += w; const bone = bones[joints[4 * v + k]]; for (let e = 0; e < 16; e++) m[e] += w * bone[e]; } if (sum > 0) for (let e = 0; e < 16; e++) m[e] /= sum; }
         const x = at[3 * v], y = at[3 * v + 1], z = at[3 * v + 2]; for (let k = 0; k < 3; k++) places[3 * v + k] = m[k] * x + m[4 + k] * y + m[8 + k] * z + m[12 + k];
@@ -97,7 +100,8 @@ async function readPicture(image, part, isColor) {
   if (image.bufferView === undefined) throw new Error("one of its pictures lies in another file; a .glb holds them itself"); const bytes = part(image.bufferView), format = isColor ? "rgba8unorm-srgb" : "rgba8unorm";
   if (!KTX.every((b, i) => bytes[i] === b)) { const bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType ?? "" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" }); return { format, w: bitmap.width, h: bitmap.height, bitmap }; }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), kind = view.getUint32(12, true), w = view.getUint32(20, true), h = view.getUint32(24, true), count = Math.max(1, view.getUint32(40, true)), packed = view.getUint32(44, true);
-  if ((kind !== 37 && kind !== 43) || packed !== 0) throw new Error("its picture '" + (image.name ?? "") + "' is KTX2 of format " + kind + (packed ? " packed by scheme " + packed : "") + "; plain rgba8 is read here");
+  if (kind === 0) { const got = await unpackPicture(bytes, isColor, desk.features.has("texture-compression-bc")); if (got.levels.length > 1 || (w === 1 && h === 1)) return got; const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(got.levels[0].buffer), w, h), { premultiplyAlpha: "none", colorSpaceConversion: "none" }); return { format, w, h, bitmap }; }
+  if ((kind !== 37 && kind !== 43) || packed !== 0) throw new Error("its picture '" + (image.name ?? "") + "' is KTX2 of format " + kind + (packed ? " packed by scheme " + packed : "") + "; plain rgba8 and basis are read here");
   const levels = []; for (let k = 0; k < count; k++) { const from = Number(view.getBigUint64(80 + 24 * k, true)); levels.push(bytes.slice(from, from + Number(view.getBigUint64(88 + 24 * k, true)))); }
   return { format, w, h, levels };
 }
@@ -109,8 +113,8 @@ function upload(is) {
   is.buffer = ownBuffer(is.bytes); is.none = EMPTY; const laid = new Map(), means = new Map();
   for (const [key, p] of is.pictures) {
     const mips = p.levels ? p.levels.length : 1 + Math.floor(Math.log2(Math.max(p.w, p.h))), t = { name: is.path, path: is.path, said: { source: p }, id: newId("texture"), gen: ++desk.gen, d: 1, mips, format: p.format }; laid.set(key, t);
-    desk.engine.draw_texture(t.id, new Uint32Array([p.w, p.h, 1]), mips, p.format, false, USE);
-    if (p.levels) { p.levels.forEach((bytes, k) => { const w = Math.max(1, p.w >> k), h = Math.max(1, p.h >> k); desk.engine.draw_write_texture(t.id, k, new Uint32Array([0, 0, 0, w, h, 1]), 4 * w, h, bytes); }); means.set(key, p.levels.at(-1)); }
+    desk.engine.draw_texture(t.id, new Uint32Array([p.w, p.h, 1]), mips, p.format, false, p.isBlocks ? READ_ONLY : USE);
+    if (p.levels) { p.levels.forEach((bytes, k) => { const w = Math.max(1, p.w >> k), h = Math.max(1, p.h >> k), across = Math.ceil(w / 4), down = Math.ceil(h / 4); if (p.isBlocks) desk.engine.draw_write_texture(t.id, k, new Uint32Array([0, 0, 0, 4 * across, 4 * down, 1]), 16 * across, down, bytes); else desk.engine.draw_write_texture(t.id, k, new Uint32Array([0, 0, 0, w, h, 1]), 4 * w, h, bytes); }); means.set(key, p.mean ?? p.levels.at(-1)); }
     else { desk.engine.draw_image(t.id, 0, p.bitmap, 0, 0, p.w, p.h); p.bitmap.close(); owed.push(t); }
   }
   is.pictures = null;

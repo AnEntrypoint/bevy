@@ -168,6 +168,8 @@ test("the published site fetches once, keeps it in its release, and never deploy
   assert.ok(readFileSync(join(one.root, "index.html"), "utf8").includes(media["cdn/a.png"]) && readFileSync(join(one.root, one.set), "utf8").includes(media["cdn/a.png"]));
   assert.match(readFileSync(join(one.root, "CONVERSION.md"), "utf8"), /lossless WebP/);
   assert.equal(assets.size, 5); assert.equal(counts.source, 4);
+  const start = JSON.parse(readFileSync(join(one.root, "media.json"), "utf8")).first.media;
+  assert.deepEqual(start, [media["cdn/a.png"], one.set]); for (const at of start) assert.ok(existsSync(join(one.root, at)), at);
   const previews = (root) => JSON.parse(readFileSync(join(root, "game/previews.mjs"), "utf8").replace(/^export default |;\s*$/g, "")), shown = previews(one.root)[media["cdn/a.png"]];
   assert.deepEqual([Object.keys(previews(one.root)).length, shown.wide, shown.high], [1, 600, 400]);
   assert.ok(statSync(join(one.root, shown.at)).size < statSync(join(one.root, media["cdn/a.png"])).size / 3);

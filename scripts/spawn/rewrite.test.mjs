@@ -8,6 +8,7 @@ import * as contract from "../../web/spawn/core/contract.mjs";
 import { build } from "./build.mjs";
 import { Library } from "./library.mjs";
 import { readGame } from "./read.mjs";
+import { Rules } from "./rules.mjs";
 import { World } from "./world.mjs";
 
 const CORE = {
@@ -129,6 +130,20 @@ const g = globalThis.keeping = {};
   g.authority.mine.delete(b); g.world.log.length = 0; rule.quiet(); rule.ends();
   assert.deepEqual(g.world.log, [["a.piece.hp", 0, 0, null], ["a.piece.hp", 1, 0, null]]);
   assert.equal(g.run.rule, 1);
+  g.done();
+});
+
+test("a schema of is alone is a property with a field is, and one of is beside its options is one value", async () => {
+  const types = { stick: { input: true, fields: { right: "f32" } } }, of = (schema) => new Rules(null, [], { "water/hull": { schema } }, types);
+  assert.ok(of({ is: "bool" }).fields.has("is") && !of({ is: "bool" }).fields.has("hull"));
+  assert.deepEqual([...of({ is: "stick" }).inputs.keys()], ["is"]);
+  for (const one of [{ is: "f32", min: 0, max: 1 }, { is: "f32", has: "at" }, "f32", ["a", "b"]]) { const { fields } = of(one); assert.ok(fields.has("hull") && !fields.has("is"), JSON.stringify(one)); }
+  assert.ok(of({ is: "bool", starts: "f32" }).fields.has("starts"));
+  const g = await made(base('export function step() { for (const t of having("wet")) { const w = t.wet; w.is = 1; } }\n', { "wet.js": 'export const schema = { is: "bool" };\n' }));
+  const a = g.world.thing("a", { wet: { is: 0 } }), b = g.world.thing("b", { wet: { is: 0 } });
+  g.authority.mine.add(b); g.run.rule = 1;
+  (await g.load("game/world/rule.js")).step();
+  assert.deepEqual(g.world.log, [["a.wet.is", 0, 0, "a"], ["b.wet.is", 1, 0, "b"]]);
   g.done();
 });
 

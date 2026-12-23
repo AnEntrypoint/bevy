@@ -1,3 +1,4 @@
+import { isOneValue } from "../../web/spawn/core/layout.mjs";
 import { children, isFunction, patternIds, walk } from "./ast.mjs";
 
 export const DEVICE = new Set(["me", "pointer", "pointers", "canvas", "mainCamera", "pad", "storage"]);
@@ -25,7 +26,7 @@ export class Rules {
     for (const [name, p] of Object.entries(properties)) {
       const schema = p.schema, last = name.split("/").at(-1);
       const see = (key, of) => { const is = typeof of === "string" ? of.replace(/\[.*$/, "") : of?.is, parts = inputTypes.get(is); this.fields.add(key); if (parts) this.inputs.set(key, new Set([...(this.inputs.get(key) ?? []), ...parts])); const own = types[is]; if (own) for (const k of Object.keys(own.fields)) this.fields.add(k); if (/^(vec|quat)/.test(is ?? "")) for (const k of "xyzw") this.fields.add(k); };
-      if (schema && typeof schema === "object" && !Array.isArray(schema) && !("is" in schema && Object.keys(schema).every((k) => ["is", "starts", "min", "max"].includes(k)))) for (const [k, t] of Object.entries(schema)) see(k, t); else see(last, schema);
+      if (schema && !isOneValue(schema, types)) for (const [k, t] of Object.entries(schema)) see(k, t); else see(last, schema);
     }
     for (const k of ["x", "y", "z", "l", "c", "h", "space"]) this.fields.add(k);
   }

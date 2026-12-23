@@ -18,7 +18,7 @@ export class Unit {
 }
 const letGo = (made) => { if (made.group) dropId("group", made.group); made.group = 0; };
 
-export const formatsNow = () => { const out = {}; for (const [name, t] of textures) if (!t.own && formatOf(t) !== t.said.format) out[name] = formatOf(t); return out; };
+export const formatsNow = () => { const out = {}; for (const [name, t] of textures) if (!t.own && !t.packed && formatOf(t) !== t.said.format) out[name] = formatOf(t); return out; };
 export const depthOf = (p) => p.targets.find((name) => !SCREENS.has(name) && sampledAs(textures.get(name) ? formatOf(textures.get(name)) : "") === "depth") ?? null;
 
 function wantOf(unit) {

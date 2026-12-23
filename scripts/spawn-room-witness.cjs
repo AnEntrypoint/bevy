@@ -4,13 +4,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
 const { serve } = require('./static-serve.cjs');
+const { SiteMirror } = require('./lib/site-mirror.cjs');
 const { CHROME_ARGS, mirrorFrames } = require('./kaggle/browser.cjs');
 
-const USAGE = 'usage: spawn-room-witness.cjs <site folder or https address> <out folder> [--host-gpu=nvidia|amd] [--joiner-gpu=nvidia|amd] [--walks=keys|mover] [--person=<property that only the bodies of players have>] [--host-way=x,z] [--joiner-way=x,z] [--pushes=<block name or property@joiner>] [--from=x,z] [--press=KeyE] [--push-way=x,z] [--push-seconds=n] [--shares=property.field,...]';
+const USAGE = 'usage: spawn-room-witness.cjs <site folder or https address> <out folder> [--host-gpu=nvidia|amd] [--joiner-gpu=nvidia|amd] [--walks=keys|mover] [--person=<property that only the bodies of players have>] [--host-way=x,z] [--joiner-way=x,z] [--pushes=<block name or property@joiner>] [--from=x,z] [--press=KeyE] [--push-way=x,z] [--push-seconds=n] [--shares=property.field,...] [--cache=<folder that keeps the files of an https address>]';
 const ICDS = { nvidia: '/usr/share/vulkan/icd.d/nvidia_icd.json', amd: '/usr/share/vulkan/icd.d/radeon_icd.json' };
 const ROOM_ARGS = ['--no-proxy-server', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns', '--autoplay-policy=no-user-gesture-required', '--mute-audio'];
 const VIEWPORT = { width: 960, height: 540 };
-const DRAWN_WITHIN_MS = 240000;
+const DRAWN_WITHIN_MS = Number(process.env.DRAWN_WITHIN_MS || 240000);
 const MEETS_WITHIN_MS = 60000;
 const AGREES_WITHIN_MS = 15000;
 const RETURNS_WITHIN_MS = 90000;
@@ -22,9 +23,16 @@ const SAME_PLACE_M = 0.35;
 const STOOD_M = 0.1;
 const RETURNS_NEAR_M = 2;
 const ARRIVED_M = 0.5;
+const REACHES_M = 1.2;
+const DRIVEN_M = 4;
+const LEFT_BEHIND_M = 9;
 const PRESS_EVERY_MS = 2500;
-const PRESSES = 3;
+const PRESSES = 4;
+const STANDS_MS = 700;
+const DRIVES_WITHIN_MS = 15000;
+const DRIVE_KEYS = ['KeyW', 'KeyS'];
 const PROBLEMS_SHOWN = 12;
+const REFUSED_BY_MIRROR = /status of 403|the site answered 403/;
 const HARMLESS = /^warning (Compilation log for .*warning\(s\) generated|A valid external Instance reference no longer exists)/s;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -40,7 +48,7 @@ const place = (at) => (at ? [at.x, at.y, at.z].map(round).join(' ') : 'nowhere')
 function readArguments(args) {
   const [site, out, ...rest] = args;
   if (!site || !out) throw new Error(USAGE);
-  const options = { 'host-gpu': 'nvidia', 'joiner-gpu': 'nvidia', walks: 'keys', person: 'motion/move', 'host-way': '-1,0', 'joiner-way': '1,0', 'push-way': '0,-1', 'push-seconds': '4', shares: '', pushes: '', from: '', press: '' };
+  const options = { 'host-gpu': 'nvidia', 'joiner-gpu': 'nvidia', walks: 'keys', person: 'motion/move', 'host-way': '-1,0', 'joiner-way': '1,0', 'push-way': '0,-1', 'push-seconds': '4', cache: '', shares: '', pushes: '', from: '', press: '' };
   for (const word of rest) {
     const [, name, value] = /^--([\w-]+)=(.*)$/.exec(word) ?? [];
     if (!(name in options)) throw new Error(word + ' is unknown. ' + USAGE);
@@ -108,12 +116,12 @@ class Seat {
     this.held = new Set();
   }
 
-  async open(address) {
+  async open(address, more = []) {
     fs.rmSync(this.profile, { recursive: true, force: true });
     const icd = ICDS[this.gpu];
     if (!icd) throw new Error(this.gpu + ' is not nvidia or amd');
     this.context = await chromium.launchPersistentContext(this.profile, {
-      executablePath: process.env.GPU_CHROME_BIN || '/usr/bin/chromium', headless: true, viewport: VIEWPORT, args: [...CHROME_ARGS, ...ROOM_ARGS],
+      executablePath: process.env.GPU_CHROME_BIN || '/usr/bin/chromium', headless: true, viewport: VIEWPORT, args: [...CHROME_ARGS, ...ROOM_ARGS, ...more],
       env: { ...process.env, VK_ICD_FILENAMES: icd, VK_DRIVER_FILES: icd, GPU_CHROME_ICD: icd },
     });
     await mirrorFrames(this.context);
@@ -202,8 +210,10 @@ async function until(ask, holds, withinMs) {
 
 async function witness({ site, out, options }) {
   fs.mkdirSync(out, { recursive: true });
-  const served = /^https:/.test(site) ? null : await serve(path.resolve(site));
-  const address = served ? served.url + '/index.html' : site;
+  const isLive = /^https:/.test(site);
+  const served = isLive ? new SiteMirror(site, options.cache || path.join(out, 'site-cache')) : await serve(path.resolve(site));
+  const address = isLive ? served.site.href : served.url + '/index.html';
+  const more = isLive ? await served.open() : [];
   const host = new Seat('host', options['host-gpu'], out, options.person), joiner = new Seat('joiner', options['joiner-gpu'], out, options.person);
   const results = [], pictures = [];
   const check = (name, is, said) => {
@@ -229,11 +239,12 @@ async function witness({ site, out, options }) {
   };
 
   try {
-    await host.open(address);
+    if (isLive) await served.plan();
+    await host.open(address, more);
     const alone = await until(() => host.ask('net'), (net) => net.wire !== 'opening', MEETS_WITHIN_MS);
     check('the host page opens a room over the relay', alone.is && alone.last.wire === 'open' && alone.last.role === 'host', JSON.stringify(alone.last) + ' drawn after ' + host.drawnMs + ' ms');
     const invite = await host.ask('invite');
-    await joiner.open(invite);
+    await joiner.open(invite, more);
     const met = await until(() => both('net'), ([a, b]) => a.players === 2 && b.players === 2 && b.role === 'guest', MEETS_WITHIN_MS);
     const [hostNet, joinerNet] = met.last;
     check('the joiner comes in by the invite link', met.is && hostNet.room === joinerNet.room && hostNet.me !== joinerNet.me, met.ms + ' ms after its page drew: ' + JSON.stringify(hostNet) + ' ' + JSON.stringify(joinerNet));
@@ -247,6 +258,16 @@ async function witness({ site, out, options }) {
     await shoot('2-moved', host, joiner);
 
     const pushedOn = (seat) => seat.ask('pushed', options.pushes, joinerNet.me);
+    const drives = async (from) => {
+      const own = (await joiner.ask('people'))[joinerNet.me];
+      for (const key of DRIVE_KEYS) {
+        await joiner.hold([key]);
+        const gone = await until(async () => [await pushedOn(joiner), (await joiner.ask('people'))[joinerNet.me]], ([thing, me]) => apart(from, thing) > DRIVEN_M || (apart(own, me) > DRIVEN_M && Math.hypot(thing.x - me.x, thing.z - me.z) > LEFT_BEHIND_M), DRIVES_WITHIN_MS);
+        await joiner.let(walks);
+        if (gone.is) break;
+      }
+      await pause(STANDS_MS);
+    };
     if (options.pushes) {
       const began = await pushedOn(host);
       const start = options.from ? pair(options.from) : [0, 0];
@@ -255,27 +276,38 @@ async function witness({ site, out, options }) {
         const thing = await pushedOn(joiner), me = (await joiner.ask('people'))[joinerNet.me];
         return [thing.x + start[0] - me.x, thing.z + start[1] - me.z];
       };
-      const steering = Date.now();
       let left = await goal();
-      while (Math.hypot(...left) > ARRIVED_M && Date.now() - steering < STEER_WITHIN_MS) {
-        await joiner.go(left, walks);
-        await pause(STEER_MS);
-        left = await goal();
-        if (!options.press && apart(began, await pushedOn(host)) > MOVED_M) break;
-      }
-      await joiner.let(walks);
+      const steer = async () => {
+        const steering = Date.now();
+        while (Date.now() - steering < STEER_WITHIN_MS) {
+          left = await goal();
+          while (Math.hypot(...left) > ARRIVED_M && Date.now() - steering < STEER_WITHIN_MS) {
+            await joiner.go(left, walks);
+            await pause(STEER_MS);
+            left = await goal();
+            if (!options.press && apart(began, await pushedOn(host)) > MOVED_M) return;
+          }
+          await joiner.let(walks);
+          if (!options.press) return;
+          await pause(STANDS_MS);
+          left = await goal();
+          if (Math.hypot(...left) <= REACHES_M) return;
+        }
+      };
       for (let press = 0; press < (options.press ? PRESSES : 1); press += 1) {
+        await steer();
         if (options.press) {
           await joiner.page.keyboard.press(options.press, { delay: 120 });
           await pause(PRESS_EVERY_MS);
+          await drives(began);
+        } else {
+          await joiner.go(pair(options['push-way']), walks);
+          await pause(Number(options['push-seconds']) * 1000);
+          await joiner.let(walks);
         }
-        if (options.press) await joiner.hold(['KeyW']);
-        else await joiner.go(pair(options['push-way']), walks);
-        await pause(Number(options['push-seconds']) * 1000);
-        await joiner.let(walks);
-        await shoot('3-pushed', host, joiner);
         if (apart(began, await pushedOn(host)) > MOVED_M) break;
       }
+      await shoot('3-pushed', host, joiner);
       const at = await until(() => Promise.all([pushedOn(host), pushedOn(joiner)]), ([a, b]) => apart(a, b) < SAME_PLACE_M, AGREES_WITHIN_MS);
       check('what the joiner pushes moves on the host', at.is && apart(began, at.last[0]) > MOVED_M, options.pushes + ' went from ' + place(began) + ' to ' + place(at.last[0]) + ' on the host and ' + place(at.last[1]) + ' on the joiner; the joiner stopped ' + round(Math.hypot(...left)) + ' m from its mark');
       if (paths.length) {
@@ -291,9 +323,7 @@ async function witness({ site, out, options }) {
     check('the joiner reloads and is the same player', back.is && placed.is && back.last[1].me === joinerNet.me && back.last[1].number === joinerNet.number && apart(beforeReload, placed.last[0][joinerNet.me]) < RETURNS_NEAR_M, back.ms + ' ms; ' + JSON.stringify(back.last[1]) + '; it was at ' + place(beforeReload) + ' and is at ' + place(placed.last[0][joinerNet.me]) + ' on the host, ' + place(placed.last[1][joinerNet.me]) + ' at home');
     if (options.press) {
       const stood = await pushedOn(host);
-      await joiner.hold(['KeyW']);
-      await pause(Number(options['push-seconds']) * 1000);
-      await joiner.let(walks);
+      await drives(stood);
       const on = await until(() => Promise.all([pushedOn(host), pushedOn(joiner)]), ([a, b]) => apart(a, b) < SAME_PLACE_M, AGREES_WITHIN_MS);
       check('the joiner still has what it took and moves it after its reload', on.is && apart(stood, on.last[0]) > MOVED_M, options.pushes + ' went from ' + place(stood) + ' to ' + place(on.last[0]) + ' on the host and ' + place(on.last[1]) + ' on the joiner');
     } else await seesMove(joiner, host, pair(options['host-way']), 'the joiner still moves after its reload');
@@ -328,12 +358,13 @@ async function witness({ site, out, options }) {
   } finally {
     for (const seat of [host, joiner]) {
       const kinds = new Map();
-      for (const said of seat.problems.filter((text) => !HARMLESS.test(text)).sort()) kinds.set(said, (kinds.get(said) ?? 0) + 1);
+      for (const said of seat.problems.filter((text) => !HARMLESS.test(text) && !(isLive && REFUSED_BY_MIRROR.test(text))).sort()) kinds.set(said, (kinds.get(said) ?? 0) + 1);
       for (const [said, count] of [...kinds].slice(0, PROBLEMS_SHOWN)) console.log('SAID ' + seat.name + ' x' + count + ' ' + said.replace(/\s+/g, ' '));
       await seat.close();
     }
     await served?.close();
   }
+  if (isLive) console.log('MIRROR ' + served.report());
   console.log('PICTURES ' + pictures.join(' '));
   const failed = results.filter((is) => !is).length;
   console.log('RESULT ' + (failed === 0 ? 'PASS ' : 'FAIL ') + (results.length - failed) + ' of ' + results.length);

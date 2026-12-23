@@ -101,12 +101,21 @@ export function spreadGroup(entry, value, visit) {
   } else visit(leaves[0], value);
 }
 
+const OPTIONS = new Set(['starts', 'min', 'max', 'has', 'required']);
+
+export function isOneValue(schema, types) {
+  if (typeof schema === 'string' || Array.isArray(schema)) return true;
+  if (typeof schema.is !== 'string' && !Array.isArray(schema.is)) return false;
+  const beside = Object.entries(schema).filter(([key]) => key !== 'is');
+  return beside.length > 0 && beside.every(([key, value]) => OPTIONS.has(key) && !(typeof value === 'string' && (value in TYPES || value in types)));
+}
+
 export function propOf(name, facts, types, id) {
   const prop = { id, name, path: facts.path ?? name, local: facts.local === true, requires: facts.requires ?? [], server: facts.server === true, moment: facts.moment, facts };
   const { schema } = facts;
   if (schema === undefined || schema === null) throw fault(prop, '', 'is missing');
   const locals = new Set(Array.isArray(facts.local) ? facts.local : []);
-  prop.single = typeof schema === 'string' || Array.isArray(schema) || (typeof schema.is === 'string' || Array.isArray(schema.is));
+  prop.single = isOneValue(schema, types);
   prop.entries = new Map();
   if (prop.single) prop.entries.set('', entryOf(prop, '', schema, types, prop.local || locals.delete('it')));
   else for (const [field, given] of Object.entries(schema)) prop.entries.set(field, entryOf(prop, field, given, types, prop.local || locals.has(field)));

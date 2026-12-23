@@ -138,11 +138,12 @@ export function begin(element) {
 }
 
 let shown = false;
-export function beat(now) {
+function measured(now) {
   seconds = now;
   if (inPage && (canvas.width === 0 || canvas.height === 0)) measure();
-  hand.beat(now);
 }
+export function beat(now) { measured(now); hand.beat(now); }
+export function still(now) { measured(now); hand.still(now); }
 export function settle() {
   try { typing.settle(globalThis.performance.now()); } catch (error) { fault(error); }
   const whole = looksWhole(seconds, wired.now(), fault);

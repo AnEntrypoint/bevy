@@ -21,7 +21,7 @@ struct Lit { color: vec3f, at: vec3f, normal: vec3f }
 fn lit(s: Lit) -> vec4f { return vec4f(s.color, 1.0); }
 fn fragment(c: VertexOutput) -> vec4f { return vec4f(tint(c.thing), 1.0); }
 fn overlay(c: VertexOutput) -> vec4f { return vec4f(tint(c.thing), 1.0); }
-fn restShown_(p: Pixel) -> vec4f { let c = textureLoad(restScene_, vec2i(p.px), 0); return vec4f(displayColor(c.rgb + clearColor * saturate(1.0 - c.a)), 1.0); }`;
+fn restShown_(p: Pixel) -> vec4f { let c = textureLoad(restScene_, vec2i(p.px), 0); return vec4f(glassColor_(displayColor(c.rgb + clearColor * saturate(1.0 - c.a))), 1.0); }`;
 
 function fallback() {
   const { registry } = desk, own = registry.passes.filter((p) => p.file !== REST), has = (name) => own.some((p) => p.targets.includes(name)), needs = (has("surface") ? 0 : 1) + (has("display") ? 0 : 2);
@@ -141,7 +141,7 @@ function drawingOf(p, storing, budget) {
     s.solids = new Uint32Array(s.solids); s.overs = new Uint32Array(s.overs); s.backs = new Uint32Array(s.backs); s.hasLive = s.entries.some((e) => hasLiveCount(e.part.e));
   }
   let ready = s.entries.length === 0, whole = true;
-  for (const e of s.entries) { const is = settleUnit(e.unit, budget); if (e.alone) settleUnit(e.alone, budget); if (is) ready = true; if (!e.unit.isDone) whole = false; if (is) e.part.isReady = true; else if (e.unit.lost !== "" && e.unit.now === null) e.part.isLost = true; }
+  for (const e of s.entries) { const is = settleUnit(e.unit, budget); if (e.alone) settleUnit(e.alone, budget); if (is) ready = true; if (!e.unit.isDone) whole = false; const isLost = !is && e.unit.lost !== "" && e.unit.now === null, pipeline = e.part.e.pipeline; if (is) e.part.isReady = true; else if (isLost) e.part.isLost = true; if (pipeline && !isLost) running.set(pipeline, is && running.get(pipeline) !== false); }
   const tableKey = desk.stirred + " " + (s.hasLive ? desk.frame : 0) + " " + desk.gen + " " + desk.detail;
   if (s.tableKey !== tableKey) {
     s.tableKey = tableKey; s.table ||= nextTable++; const rows = []; s.fed = [];
@@ -193,8 +193,9 @@ function plan(p, main, eye, screen, storing, budget) {
   if (isDisplay ? eye !== null : eye === null) return null;
   if (eye > 0 && (kind === "compute" || pass.camera !== undefined) && !(s.one?.now?.usesCamera && pass.mainCamera)) return null;
   if (live.covered && glass.drawn && kind !== "compute" && !isDisplay && pass.camera === undefined) return say(p, false);
-  const turns = Math.max(0, Math.floor(numberOf(pass.times ?? 1, desk.detail) || 0));
-  const its = kind === "draw" ? drawingOf(p, storing, budget) : singleOf(p, budget);
+  const its = kind === "draw" ? drawingOf(p, storing, budget) : singleOf(p, budget); if (kind !== "draw" && !its.isReady) { if (kind === "compute") foretell(p, its.one); return say(p, false); }
+  if (kind === "compute" && making.size > 0 && pass.ran !== true && (making.has(p.file) || its.one.now.rows.some((row) => making.has(row.buffer)))) { foretell(p, its.one); return say(p, false); }
+  const turns = its.isReady ? Math.max(0, Math.floor(numberOf(pass.times ?? 1, desk.detail) || 0)) : 1;
   if (turns === 0 || rests(p)) { return say(p, false); }
   const step = { p, s: its, kind, turns, into: null, views: null, count: 0, lists: null, keys: null };
   if (kind === "compute") {
@@ -219,6 +220,8 @@ function plan(p, main, eye, screen, storing, budget) {
   if (its.isReady && pass.moving !== false) { for (const name of p.targets) wroteAt.set(name, desk.frame); for (const name of its.one?.now?.writes ?? []) wroteAt.set(name, desk.frame); for (const e of its.entries ?? []) for (const name of e.unit.now?.writes ?? []) wroteAt.set(name, desk.frame); }
   say(p, its.isReady); return its.isReady ? step : null;
 }
+const making = new Set();
+function foretell(p, unit) { const made = unit?.next ?? unit?.now; if (made) { for (const row of made.rows) if (row.access === "read_write") making.add(row.buffer); } else if (!unit || unit.lost === "") making.add(p.file); }
 const wroteAt = new Map(), keeps = new Map();
 const wiping = new Map();
 function wiped(into) {
@@ -243,7 +246,9 @@ function settleRest(s) {
 }
 let drawsBegun = 0;
 const strideOf = (row, file) => { const size = desk.registry.rowSize(row.type, file); return Math.max(4, size[2] ?? size[0]); };
-function say(p, ran) { const s = stateOf(p); s.ran = ran; if (p.pass.ran !== ran) try { p.pass.ran = ran; } catch { s.frozen = true; } return null; }
+const running = new Map();
+function marks(object, ran) { if (object.ran !== ran && Object.isExtensible(object)) object.ran = ran; }
+function say(p, ran) { stateOf(p).ran = ran; if (ran) marks(p.pass, true); return null; }
 
 function feed(made) { for (const [from, to] of made.copies) desk.engine.draw_copy(false, from, to); for (const [from, to] of made.olds) desk.engine.draw_copy(true, from, to); }
 const first = (t, layer) => { const key = t.id + ":" + layer; keeps.delete(key); if (written.has(key)) return false; written.add(key); return true; };
@@ -380,7 +385,7 @@ export function draw(seconds, dt) {
   if (desk.engine.draw_fields()) desk.gen++;
   desk.engine.draw_begin(true); drawsBegun = 0; looked.length = 0; written.clear(); live.kept = 0;
   const display = ownTexture("the display", desk.screenWide, desk.screenHigh, 1, "rgba8unorm"), apart = alike || desk.wide !== desk.screenWide || desk.high !== desk.screenHigh || desk.capturing === "bare", surface = apart ? ownTexture("the surface", desk.wide, desk.high, 1, "rgba8unorm") : display, screen = { display, surface };
-  order(); noteWrites(); const storing = stores(), linking = new Budget(glass.drawn ? 8 : 40); let shown = false, whole = true;
+  running.clear(); making.clear(); order(); noteWrites(); const storing = stores(), linking = new Budget(glass.drawn ? 8 : 40); let shown = false, whole = true;
   for (let i = 0; i < count; i++) {
     const main = mains[i], steps = []; if (i > 0) written.clear(), written.add(display.id + ":0"); desk.glassWide = css[0] * rects[i][2]; desk.glassHigh = css[1] * rects[i][3];
     for (const p of passOrder) { let step = null; try { step = plan(p, main, i, screen, storing, linking); } catch (error) { tell(error, p.file + " in the pass '" + p.label + "'"); } if (step) { steps.push(step); if (p.targets.includes("surface") || p.targets.includes("display")) shown = true; } }
@@ -389,6 +394,7 @@ export function draw(seconds, dt) {
   }
   desk.glassWide = css[0]; desk.glassHigh = css[1]; glassView(overGlass); { const steps = []; for (const p of passOrder) { let step = null; try { step = plan(p, mains[0], null, screen, storing, linking); } catch (error) { tell(error, p.file + " in the pass '" + p.label + "'"); } if (step) { steps.push(step); shown = true; } } desk.engine.draw_rows(); camera(FIXED.glass, overGlass); for (const step of steps) encode(step, screen); }
   for (const p of desk.registry.passes) { const s = states.get(p.pass); if (s && s.isWhole === false) whole = false; }
+  for (const [pipeline, ran] of running) marks(pipeline, ran);
   afterSee(); for (const take of desk.afterFrame.splice(0)) take(); desk.calls = flush(); dropLoose(); pointed(screen); remember(count, eyes);
   const isLate = seconds - begunAt > FIRST_WAIT; if (shown && (glass.drawn || (whole && desk.owed === 0) || isLate)) { desk.engine.draw_show(display.id); glass.drawn = true; }
   const owes = work.owed + pendingPrograms() + pendingPictures() + (desk.owed ?? 0); glass.making = owes > 0; glass.holding = false; if (pendingPictures() < laidWas) glass.laid++; laidWas = pendingPictures(); desk.most = Math.max(desk.most ?? 0, owes); glass.share = desk.most === 0 ? 1 : 1 - owes / desk.most; if (owes === 0) desk.most = 0;

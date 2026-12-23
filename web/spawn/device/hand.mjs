@@ -246,6 +246,11 @@ export function makeHand(device) {
     }
   }
 
+  function still(now) {
+    seconds = now; tap = null;
+    for (const s of pointers) { s.dx = s.dy = 0; s.was = s.raw; }
+    wheel.shown = 0;
+  }
   function beat(now) {
     seconds = now; tap = null;
     freed = false;
@@ -279,5 +284,5 @@ export function makeHand(device) {
     picked,
     wheel() { const by = wheel.last; wheel.next -= by; wheel.last = 0; return by; },
   };
-  return { pointers, pointer, keys, pad, page, picks, hears, beat, release, get padded() { return held.subarray(PAD0, PAD2).includes(1); } };
+  return { pointers, pointer, keys, pad, page, picks, hears, beat, still, release, get padded() { return held.subarray(PAD0, PAD2).includes(1); } };
 }

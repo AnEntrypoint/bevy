@@ -61,7 +61,7 @@ export async function open(name, { site, engine, room = null }) {
     page.net = await index.createNet(raw, { game: "test", build: "b", browser, viewer: () => null, emit: world.emit, ...more });
     return Object.assign(Object.create(page.net), { runs: authority.runs, get self() { return players.me; } });
   };
-  const device = { fault: (error, where) => page.faults.push(where + ": " + (error?.stack ?? error)), beat() {}, settle() {}, parses() {} };
+  const device = { fault: (error, where) => page.faults.push(where + ": " + (error?.stack ?? error)), beat() {}, still() {}, settle() {}, parses() {} };
   desk.engine = UNDRAWN;
   desk.registry = Object.assign(new Registry({ accessor: world.wgslOf, isHaving: world.isHaving, filters32: false }), { stored: new Set(), clips: false });
   const draw = { part, frame() { settleMeshes(new Budget(MESH_MS)); } };

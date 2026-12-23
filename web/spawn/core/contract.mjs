@@ -92,7 +92,7 @@ export const signatures = {
   isHaving: "core/world.mjs: isHaving(value) -> bool: what having() answered",
   rowOf: "core/world.mjs: rowOf(thing) -> number, 0 when it has ended",
   thingOf: "core/world.mjs: thingAt(row) -> thing or null",
-  deviceFrame: "device/device.mjs: wire({ having, worldPosition, camera, now, filed, ray }) once, begin(canvasElement) by the page, beat(seconds) at the head of each frame ahead of the hand's step, settle() at its end, hidden(fn) each 40 ms while the tab is hidden, fault(error, where) says an error on the page",
+  deviceFrame: "device/device.mjs: wire({ having, worldPosition, camera, now, filed, ray }) once, begin(canvasElement) by the page, beat(seconds) just before the last tick of a frame, still(seconds) in a frame without a tick and ahead of catch-up ticks (motion, press and wheel show nought, what is queued stays), settle() at its end, hidden(fn) each 40 ms while the tab is hidden, fault(error, where) says an error on the page",
   deviceDraw: "device/device.mjs: Drawing writes glass.{ drawn, making, laid, holding, share, capture } and answers picks.answer(serial, thing, instanceIndex, space, x, y, z) for picks.{ wanted, serial, x, y }",
   physicsRoom: "crates/spawn/src/physics/page.rs: engine.physics_room(numbers) -> the address of that many f64, asked anew after each call; engine.physics_solve() -> bool. Only web/spawn/lib/physics/core.js calls them",
   deviceKeys: "device/keys.mjs: KEYS, keyIndex(code), keyWord(code | [codes]) -> the u32 of a key field; a plain node module",

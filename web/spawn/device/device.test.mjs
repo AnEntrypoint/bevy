@@ -12,7 +12,7 @@ function setup(more = {}) {
   const hand = makeHand({ size: () => ({ width: 800, height: 400 }), inShell: (e) => e.shell === true, typing: () => typing, camera: () => cam, place: (_, out) => { out.set(eye); return true; }, ray: null, pads: () => pads, coarse: () => more.coarse ?? false });
   const event = (o) => ({ prevented: 0, cancelable: true, preventDefault() { this.prevented++; }, button: 0, buttons: 0, movementX: 0, movementY: 0, pointerType: "mouse", pointerId: 1, clientX: 0, clientY: 0, key: "", code: "", ...o });
   let now = 0;
-  return { hand, event, fire: (type, o) => { const e = event(o); hand.hears[type](e); return e; }, beat: (dt = 0.016) => hand.beat((now += dt)), set typing(is) { typing = is; }, set pads(is) { pads = is; }, look(c, at) { cam = c; eye = at; } };
+  return { hand, event, fire: (type, o) => { const e = event(o); hand.hears[type](e); return e; }, beat: (dt = 0.016) => hand.beat((now += dt)), still: (dt = 0.016) => hand.still((now += dt)), set typing(is) { typing = is; }, set pads(is) { pads = is; }, look(c, at) { cam = c; eye = at; } };
 }
 
 test("the key table is contiguous where the hand counts on it", () => {
@@ -58,6 +58,29 @@ test("a quick click is seen down, then up, and lands as a mouse", () => {
   assert.deepEqual([p.down, p.released, p.dx, s.hand.pointers[0].buttons], [false, true, 0, 0]);
   s.beat();
   assert.equal(p.released, false);
+});
+
+test("a frame without a beat shows no motion or press again, and what came meanwhile arrives whole at the next beat", () => {
+  const s = setup(), p = s.hand.pointer, { keys, picks } = s.hand;
+  const move = (x, dx) => s.fire("pointermove", { clientX: x, clientY: 40, movementX: dx, movementY: 1, button: -1 });
+  move(90, 5);
+  s.fire("pointerdown", { clientX: 90, clientY: 40, buttons: 1 }); s.fire("keydown", { code: "KeyW", key: "w" }); s.fire("wheel", { deltaY: 9, deltaMode: 0 });
+  s.beat();
+  assert.deepEqual([p.dx, p.pressed, p.down, p.wheel, keys.held("KeyW")], [5, true, true, 9, true]);
+  const serial = picks.serial, landed = s.hand.pointers[0].buttons;
+  s.still();
+  assert.deepEqual([p.x, p.dx, p.dy, p.pressed, p.down, p.wheel, keys.held("KeyW"), picks.serial, s.hand.pointers[0].buttons], [90, 0, 0, false, true, 0, true, serial, landed]);
+  move(93, 3); s.fire("wheel", { deltaY: 4, deltaMode: 0 }); s.still();
+  move(97, 4); s.fire("wheel", { deltaY: 6, deltaMode: 0 }); s.fire("keyup", { code: "KeyW", key: "w" }); s.fire("pointerup", { clientX: 97, clientY: 40, buttons: 0 }); s.still();
+  assert.deepEqual([p.x, p.dx, p.wheel, p.down, p.released, keys.held("KeyW")], [90, 0, 0, true, false, true]);
+  s.beat();
+  assert.deepEqual([p.x, p.dx, p.dy, p.wheel, p.down, p.released, keys.held("KeyW")], [97, 7, 2, 10, false, true, false]);
+  s.still();
+  assert.deepEqual([p.dx, p.wheel, p.released], [0, 0, false]);
+  p.buttons = 1;
+  assert.equal(p.pressed, true);
+  s.still();
+  assert.equal(p.pressed, false);
 });
 
 test("a press waits for its pick and keeps its lift until it is told", () => {

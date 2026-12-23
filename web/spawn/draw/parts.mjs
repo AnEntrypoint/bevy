@@ -15,6 +15,28 @@ export function prefixedOf(exports) {
 }
 const isPart = (e) => typeof e.mesh === "function" || typeof e.model === "string" || typeof e.model === "function" || e.vertexCount !== undefined;
 
+const ZERO = /^\s*(?:0[ui]?|0?\.0*f?|0\.0*f?)\s*$/, SHALLOW = { textureDimensions: () => true, textureLoad: (rest) => ZERO.test(rest.at(-1)), textureSampleLevel: (rest) => ZERO.test(rest.at(-1)), textureGather: () => true };
+function restOf(text, from) {
+  const out = []; let deep = 0, start = from;
+  for (let i = from; i < text.length; i++) { const c = text[i]; if (c === "(" || c === "[") deep++; else if (c === ")" || c === "]") { if (deep-- === 0) { out.push(text.slice(start, i)); return out; } } else if (c === "," && deep === 0) { out.push(text.slice(start, i)); start = i + 1; } }
+  return out.length ? out : [""];
+}
+export function deepNames(texts) {
+  const out = new Set();
+  for (const said of texts) {
+    if (typeof said !== "string") continue; const text = said.replace(/\/\/[^\n]*/g, "");
+    for (const met of text.matchAll(/(?:\b(\w+)\s*\(\s*(?:[0-3]\s*,\s*)?)?\b([A-Za-z_]\w*)\b(?!\s*\()/g)) { const [whole, fn, name] = met; if (fn !== undefined && Object.hasOwn(SHALLOW, fn) && SHALLOW[fn](restOf(text, met.index + whole.length).slice(1))) continue; out.add(name); }
+  }
+  return out;
+}
+
+export function sizesAsked(texts) {
+  const asked = new Set(), names = new Set();
+  for (const said of texts) if (typeof said === "string") { const text = said.replace(/\/\/[^\n]*/g, ""); for (const met of text.matchAll(/\btextureDimensions\s*\(\s*(\w+)/g)) asked.add(met[1]); if (asked.size > 0) for (const [word] of text.matchAll(/\b[A-Za-z_]\w*/g)) names.add(word); }
+  return { asked, names };
+}
+const textsOf = (f) => [f.exports.shader, ...f.passes.map((p) => p.shader), ...[...prefixedOf(f.exports)].map(([, one]) => one.shader)];
+
 export class Registry {
   constructor({ accessor, isHaving = () => false, filters32 = false } = {}) {
     this.world = new World({ accessor }); this.isHaving = isHaving; this.filters32 = filters32;
@@ -46,6 +68,16 @@ export class Registry {
     }
     this.restack(); this.version++;
     return file;
+  }
+
+  isDeep(name) {
+    for (const f of this.files.values()) { f.deep ??= deepNames(textsOf(f)); if (f.deep.has(name)) return true; }
+    return false;
+  }
+
+  readBeside(name) {
+    let out = null; for (const f of this.files.values()) { f.sized ??= sizesAsked(textsOf(f)); if (f.sized.asked.has(name)) { out ??= new Set(); for (const other of f.sized.names) out.add(other); } }
+    return out;
   }
 
   surfaceLayers() { let n = 0; for (const s of this.surfaceList) n = Math.max(n, s.layer + 1); return n; }
