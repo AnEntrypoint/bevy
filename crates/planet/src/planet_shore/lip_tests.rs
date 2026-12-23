@@ -1,0 +1,262 @@
+use super::chart::HALF_M;
+use super::coast::tests::{RADIUS, Spot, beach, read};
+use super::gpu::{ShoreParams, ShoreTier, shore_params_bytes};
+use super::material::sheet_mesh;
+use super::source::{FRAME_WGSL, SHEET_WGSL, SIM_WGSL};
+use super::tests::constant;
+use crate::offscreen::{headless_app, render_lock};
+use crate::planet_water::world_clock::WorldClockNow;
+use bevy::math::{DVec2, DVec3};
+use bevy::mesh::VertexAttributeValues;
+use bevy::prelude::*;
+use bevy::render::RenderApp;
+use bevy::render::render_resource::{
+    BindGroupDescriptor, BindGroupEntry, BufferDescriptor, BufferInitDescriptor, BufferUsages, CommandEncoderDescriptor, ComputePassDescriptor, MapMode, PipelineCompilationOptions, PollType, RawComputePipelineDescriptor,
+    ShaderModuleDescriptor, ShaderSource,
+};
+use bevy::render::renderer::{RenderDevice, RenderQueue};
+use jayzee_world::clock::WorldClock;
+use jayzee_world::surf::{self, Form};
+
+const SLOPE: f64 = 0.1;
+const PLACES: [(DVec3, DVec2); 3] = [(DVec3::new(0.2, 0.9, 0.3), DVec2::new(0.8, 0.6)), (DVec3::new(-0.7, 0.2, 0.55), DVec2::new(-0.28, 0.96)), (DVec3::new(0.1, -0.3, 0.9), DVec2::new(0.9393727, -0.3428978))];
+
+struct Beach {
+    params: ShoreParams,
+    heading: DVec2,
+}
+
+#[derive(Clone, Copy)]
+struct Found {
+    spot: Spot,
+    form: Form,
+    behind: f64,
+}
+
+impl Beach {
+    fn new((centre, heading): (DVec3, DVec2), breaker: f64, thrown_for: f64) -> Beach {
+        let (coast, frame) = beach(centre, SLOPE, heading, 0.0);
+        let (coast_at, coast_turn) = coast.placed(&frame, RADIUS);
+        let slope = read(&coast.nodes, coast_at, coast_turn, 0.0, DVec2::ZERO).slope;
+        let due = surf::arrival(breaker / surf::BREAK_SHARE, slope) - thrown_for * surf::hang(breaker);
+        let mut waves = [Vec2::ZERO; surf::HELD];
+        waves[0] = Vec2::new(due as f32, breaker as f32);
+        Beach { params: ShoreParams { half_m: HALF_M as f32, coast_at, coast_turn, coast_low: coast.low, coast: coast.nodes, waves, ..default() }, heading }
+    }
+
+    fn found(&self, across: DVec2) -> Found {
+        let spot = read(&self.params.coast, self.params.coast_at, self.params.coast_turn, 0.0, across);
+        let [due, breaker] = self.params.waves[0].to_array().map(f64::from);
+        let behind = (spot.arrival - due) / spot.pace;
+        Found { spot, behind, form: surf::form(behind, spot.depth, spot.slope, due, breaker) }
+    }
+
+    fn uneven(&self, across: DVec2) -> f64 {
+        let (at, turn) = (self.params.coast_at.as_dvec2(), self.params.coast_turn.as_dvec4());
+        let node = at + DVec2::new(turn.x * across.x + turn.y * across.y, turn.z * across.x + turn.w * across.y);
+        surf::uneven(self.params.coast_low.to_array(), node.to_array(), f64::from(self.params.waves[0].y))
+    }
+
+    fn drawn(&self, rest: DVec2, gathers: bool) -> Vec3 {
+        self.placed(rest, gathers, false)
+    }
+
+    fn placed(&self, rest: DVec2, gathers: bool, runs: bool) -> Vec3 {
+        let loose = self.found(rest);
+        let shift = if gathers { surf::gathering(loose.behind, loose.form.gathered) } else { 0.0 };
+        let across = rest + loose.spot.toward * shift;
+        let held = self.found(across);
+        let [due, breaker] = self.params.waves[0].to_array().map(f64::from);
+        let run = if runs { self.uneven(across + held.spot.toward * (held.behind - surf::ride(held.spot.slope, due, breaker))) } else { 0.0 };
+        let out = across + held.spot.toward * (held.form.forward + held.form.tossed * run);
+        Vec3::new(out.dot(self.heading) as f32, out.dot(DVec2::new(-self.heading.y, self.heading.x)) as f32, (held.form.rise - held.form.drop) as f32)
+    }
+}
+
+fn tips(beach: &Beach, tier: ShoreTier, breaker: f32, gathers: bool, runs: bool) -> Vec<Vec2> {
+    let mesh = sheet_mesh(tier.sheet_quads());
+    let Some(VertexAttributeValues::Float32x3(rests)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("positions") };
+    let drawn: Vec<Vec3> = rests.iter().map(|[x, y, _]| beach.placed(DVec2::new(f64::from(*x), f64::from(*y)) * HALF_M, gathers, runs)).collect();
+    let indices: Vec<usize> = mesh.indices().unwrap().iter().collect();
+    let mut found = vec![Vec2::new(f32::MIN, 0.0); 201];
+    for triangle in indices.chunks_exact(3) {
+        let points = [drawn[triangle[0]], drawn[triangle[1]], drawn[triangle[2]]];
+        if points.iter().any(|point| point.z < 0.12 * breaker) {
+            continue;
+        }
+        for (a, b) in [(points[0], points[1]), (points[1], points[2]), (points[2], points[0])] {
+            let (low, high) = if a.y < b.y { (a, b) } else { (b, a) };
+            for n in ((low.y + 10.0) * 10.0).ceil().max(0.0) as usize..=((high.y + 10.0) * 10.0).floor().clamp(-1.0, 200.0).max(0.0) as usize {
+                let at = n as f32 / 10.0 - 10.0;
+                if low.y > at || high.y < at || high.y - low.y < 1e-6 {
+                    continue;
+                }
+                let on = low.lerp(high, (at - low.y) / (high.y - low.y));
+                if on.x > found[n].x {
+                    found[n] = Vec2::new(on.x, on.z);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn waviness(tips: &[Vec2]) -> Vec2 {
+    tips.windows(21).map(|run| (run[0] - 2.0 * run[10] + run[20]).abs()).fold(Vec2::ZERO, Vec2::max)
+}
+
+#[test]
+fn the_edge_of_the_lip_is_drawn_even_along_a_straight_crest_whatever_way_the_grid_lies() {
+    for place in PLACES {
+        for thrown_for in [0.4, 0.7, 1.0] {
+            let beach = Beach::new(place, 1.0, thrown_for);
+            for (tier, most) in [(ShoreTier::High, 0.05), (ShoreTier::Medium, 0.08)] {
+                let even = waviness(&tips(&beach, tier, 1.0, true, false));
+                assert!(even.x < most && even.y < 0.03, "{tier:?} {thrown_for}: the tip wanders {even} m");
+            }
+        }
+        let beach = Beach::new(place, 1.0, 1.0);
+        let loose = waviness(&tips(&beach, ShoreTier::Medium, 1.0, false, false));
+        assert!(loose.x > 0.16, "a sheet that does not gather at the crest wanders only {loose} m, so this test shows nothing");
+    }
+}
+
+#[test]
+fn the_edge_of_the_lip_runs_ahead_and_behind_but_never_up_and_down() {
+    let mut widest = 0.0f32;
+    for place in PLACES {
+        let beach = Beach::new(place, 1.0, 1.0);
+        let (level, run) = (tips(&beach, ShoreTier::High, 1.0, true, false), tips(&beach, ShoreTier::High, 1.0, true, true));
+        assert!(waviness(&run).y < 0.04, "the tip rises and falls by {} m", waviness(&run).y);
+        let ahead: Vec<f32> = level.iter().zip(&run).map(|(level, run)| run.x - level.x).collect();
+        assert!(ahead.iter().all(|by| by.abs() < 0.7), "{ahead:?}");
+        assert!(ahead.windows(2).all(|pair| (pair[1] - pair[0]).abs() < 0.12));
+        widest = widest.max(ahead.iter().copied().fold(f32::MIN, f32::max) - ahead.iter().copied().fold(f32::MAX, f32::min));
+    }
+    assert!(widest > 0.25, "the edge stays a straight line within {widest} m");
+}
+
+#[test]
+fn two_peers_standing_apart_see_the_same_edge() {
+    let (coast, here) = beach(PLACES[0].0, SLOPE, PLACES[0].1, 0.0);
+    let there = here.moved(DVec2::new(7.0, -4.0), RADIUS);
+    let [host, guest] = [here, there].map(|frame| {
+        let (coast_at, coast_turn) = coast.placed(&frame, RADIUS);
+        Beach { params: ShoreParams { coast_at, coast_turn, coast_low: coast.low, waves: [Vec2::new(0.0, 1.1); surf::HELD], ..default() }, heading: PLACES[0].1 }
+    });
+    for n in 0..100 {
+        let across = DVec2::new(f64::from(n % 10) * 3.1 - 14.0, f64::from(n / 10) * 2.7 - 12.0);
+        let same = there.metres(here.dir(across, RADIUS), RADIUS).unwrap();
+        assert!((host.uneven(across) - guest.uneven(same)).abs() < 0.01);
+    }
+}
+
+#[test]
+fn the_side_of_the_water_is_told_by_the_winding_and_every_triangle_winds_the_same_way() {
+    assert!(SHEET_WGSL.contains("@builtin(front_facing) from_air") && !SHEET_WGSL.contains("dpdx(in.rel)"));
+    let mesh = sheet_mesh(ShoreTier::High.sheet_quads());
+    let Some(VertexAttributeValues::Float32x3(rests)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!("positions") };
+    let indices: Vec<usize> = mesh.indices().unwrap().iter().collect();
+    assert!(indices.chunks_exact(3).all(|t| {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|n| Vec2::new(rests[n][0], rests[n][1]));
+        (b - a).perp_dot(c - a) > 0.0
+    }));
+    for (centre, _) in PLACES {
+        let frame = super::chart::Anchor::at(centre);
+        assert!(frame.east.cross(frame.north).dot(frame.up) > 0.999);
+    }
+}
+
+#[test]
+fn drifting_foam_is_renewed_at_the_same_moments_it_is_blended() {
+    assert_eq!(constant(SHEET_WGSL, "FOAM_CYCLE_S"), constant(SIM_WGSL, "DRIFT_CYCLE_S"));
+}
+
+#[test]
+fn the_sheet_never_folds_where_it_gathers() {
+    for gathered in [0.3, 1.0] {
+        let at = |n: i32| {
+            let behind = f64::from(n) * 0.01;
+            behind - surf::gathering(behind, gathered)
+        };
+        assert!((-500..500).all(|n| at(n + 1) > at(n) + 0.001));
+    }
+}
+
+#[test]
+fn two_peers_with_one_clock_and_seed_draw_the_same_breakers() {
+    let now = WorldClockNow { clock: WorldClock { seed: 77, tick: 123_457 }, fraction: 0.25, ..default() };
+    let waves = |now: &WorldClockNow| surf::breakers(now.clock.seed, now.seconds(), now.front.climate(now.clock, now.fraction).sea);
+    assert_eq!(waves(&now), waves(&now.clone()));
+    let [host, guest] = [Beach::new(PLACES[0], 1.0, 0.5), Beach::new(PLACES[0], 1.0, 0.5)];
+    assert_eq!(shore_params_bytes(&host.params), shore_params_bytes(&guest.params));
+    for n in 0..200 {
+        let rest = DVec2::new(f64::from(n % 20) - 10.0, f64::from(n / 20) - 5.0);
+        assert_eq!(host.drawn(rest, true), guest.drawn(rest, true));
+    }
+}
+
+const PROBE: &str = "
+@group(0) @binding(0) var<storage, read> shore: Shore;
+@group(0) @binding(1) var<storage, read> asked: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read_write> told: array<array<f32, 14>>;
+
+@compute @workgroup_size(1)
+fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
+  let surf = shore_surf(asked[id.x], 0.0);
+  let form = surf.form;
+  told[id.x] = array<f32, 14>(form.rise, form.forward, form.drop, form.thrown, form.foam, form.near, form.gathered, form.height, surf.behind, surf.coast.toward.x, surf.coast.toward.y, surf_ride(surf.coast.slope, surf.due, max(surf.breaker, 0.01)), form.tossed, surf_uneven(shore.coast_low, shore.coast_at + vec2<f32>(dot(shore.coast_turn.xy, asked[id.x]), dot(shore.coast_turn.zw, asked[id.x])), 1.1));
+}
+";
+
+#[test]
+fn the_shader_and_the_cpu_draw_the_same_breaker() {
+    let _serial = render_lock();
+    let mut app = headless_app();
+    app.finish();
+    app.cleanup();
+    app.update();
+    let world = app.sub_app(RenderApp).world();
+    let (device, queue) = (world.resource::<RenderDevice>(), world.resource::<RenderQueue>());
+    let module = device.wgpu_device().create_shader_module(ShaderModuleDescriptor { label: None, source: ShaderSource::Wgsl([FRAME_WGSL, PROBE].concat().into()) });
+    let pipeline = device.create_compute_pipeline(&RawComputePipelineDescriptor { label: None, layout: None, module: &module, entry_point: Some("probe"), compilation_options: PipelineCompilationOptions::default(), cache: None });
+    for place in PLACES {
+        let beach = Beach::new(place, 1.1, 0.6);
+        let asked: Vec<Vec2> = (0..900).map(|n| Vec2::new((n % 30) as f32 * 1.3 - 19.0, (n / 30) as f32 * 1.1 - 16.0)).collect();
+        let held = [shore_params_bytes(&beach.params), bytemuck::cast_slice(&asked).to_vec()].map(|bytes| device.create_buffer_with_data(&BufferInitDescriptor { label: None, contents: &bytes, usage: BufferUsages::STORAGE }));
+        let size = asked.len() as u64 * 56;
+        let told = device.create_buffer(&BufferDescriptor { label: None, size, usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC, mapped_at_creation: false });
+        let staging = device.create_buffer(&BufferDescriptor { label: None, size, usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST, mapped_at_creation: false });
+        let entries = [&held[0], &held[1], &told].into_iter().enumerate().map(|(binding, buffer)| BindGroupEntry { binding: binding as u32, resource: buffer.as_entire_binding() }).collect::<Vec<_>>();
+        let group = device.wgpu_device().create_bind_group(&BindGroupDescriptor { label: None, layout: &pipeline.get_bind_group_layout(0), entries: &entries });
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor { label: None, timestamp_writes: None });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(asked.len() as u32, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&told, 0, &staging, 0, size);
+        queue.submit(std::iter::once(encoder.finish()));
+        staging.slice(..).map_async(MapMode::Read, |result| result.unwrap());
+        device.wgpu_device().poll(PollType::Wait { submission_index: None, timeout: None }).unwrap();
+        let bytes = staging.slice(..).get_mapped_range().unwrap().to_vec();
+        staging.unmap();
+        let rows: Vec<f32> = bytes.chunks_exact(4).map(|word| f32::from_le_bytes(word.try_into().unwrap())).collect();
+        let [due, breaker] = beach.params.waves[0].to_array().map(f64::from);
+        let mut compared = 0;
+        for (across, got) in asked.iter().zip(rows.chunks_exact(14)) {
+            let found = beach.found(across.as_dvec2());
+            if found.behind.abs() > 23.9 || found.spot.depth < 0.05 || across.length() > 0.69 * HALF_M as f32 {
+                continue;
+            }
+            let Form { rise, forward, tossed, drop, thrown, foam, near, gathered, height, .. } = found.form;
+            let want = [rise, forward, drop, thrown, foam, near, gathered, height, found.behind, found.spot.toward.x, found.spot.toward.y, surf::ride(found.spot.slope, due, breaker), tossed, beach.uneven(across.as_dvec2())];
+            for (index, (want, got)) in want.iter().zip(got).enumerate() {
+                assert!((want - f64::from(*got)).abs() < 5e-3, "value {index} at {across}: the cpu says {want}, the shader {got}");
+            }
+            compared += 1;
+        }
+        assert!(compared > 300, "only {compared} places were compared");
+    }
+}

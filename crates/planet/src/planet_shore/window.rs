@@ -1,5 +1,6 @@
 use super::bed::{BedFill, BedJob, BedOutcome, Disturbed, ShoreObstacles, ShoreSand, Texel, build_bed, disturbed_cells};
 use super::chart::{CellRect, HALF_M, Seat, exposed};
+use super::coast::Coast;
 use super::gpu::{BedWrite, ShoreAssets, ShoreFrame, ShoreParams, ShoreReport, ShoreTier, ShoreUploads};
 use super::material::{CutSea, CutSeaProbe, ShoreDrawn, cut_the_sea};
 use super::pace::Pace;
@@ -15,7 +16,7 @@ use crate::planet_water::world_clock::WorldClockNow;
 use bevy::math::{DVec2, DVec3, IVec2};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
-use jayzee_world::{tide, wind};
+use jayzee_world::{surf, tide, wind};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -59,6 +60,7 @@ struct Seated {
     seat: Seat,
     previous_origin: IVec2,
     inward: DVec2,
+    coast: Coast,
     strength: f64,
     steps: u32,
     frames: u32,
@@ -69,6 +71,7 @@ struct Seated {
 struct Arriving {
     seat: Seat,
     inward: DVec2,
+    coast: Coast,
     writes: VecDeque<BedWrite>,
 }
 
@@ -151,13 +154,13 @@ pub fn bed_writes(fill: &BedFill, size: i32) -> Vec<BedWrite> {
 }
 
 impl Seated {
-    fn new(seat: Seat, inward: DVec2) -> Seated {
-        Seated { seat, previous_origin: nowhere(seat.origin, seat.size), inward, strength: 0.0, steps: 0, frames: 0, due: true, leaving: false }
+    fn new(seat: Seat, inward: DVec2, coast: Coast) -> Seated {
+        Seated { seat, previous_origin: nowhere(seat.origin, seat.size), inward, coast, strength: 0.0, steps: 0, frames: 0, due: true, leaving: false }
     }
 
     fn start_over(&mut self) {
-        let Seated { seat, inward, frames, leaving, .. } = *self;
-        *self = Seated { frames, leaving, ..Seated::new(seat, inward) };
+        let Seated { seat, inward, coast, frames, leaving, .. } = *self;
+        *self = Seated { frames, leaving, ..Seated::new(seat, inward, coast) };
     }
 
     fn covers(&self) -> bool {
@@ -241,7 +244,7 @@ impl ShoreWindow {
     }
 
     fn settle(&mut self, purpose: Purpose, outcome: BedOutcome, eye: Eye, tide_m: f64) -> Vec<BedWrite> {
-        let (fills, inward) = match outcome {
+        let (fills, inward, coast) = match outcome {
             BedOutcome::Inland => {
                 self.inland = Some((eye.dir, tide_m));
                 if let Some(seated) = self.seated.as_mut() {
@@ -249,7 +252,7 @@ impl ShoreWindow {
                 }
                 return Vec::new();
             }
-            BedOutcome::Filled { fills, inward } => (fills, inward),
+            BedOutcome::Filled { fills, inward, coast } => (fills, inward, coast),
         };
         let size = self.tier.cells() as i32;
         for fill in &fills {
@@ -259,12 +262,13 @@ impl ShoreWindow {
         match (purpose, self.seated.as_mut()) {
             (Purpose::Seat(seat), _) => {
                 self.idle_s = 0.0;
-                self.arriving = Some(Arriving { seat, inward, writes: writes.collect() });
+                self.arriving = Some(Arriving { seat, inward, coast, writes: writes.collect() });
                 return Vec::new();
             }
             (Purpose::Shift(origin), Some(seated)) => {
                 seated.seat.origin = origin;
                 seated.inward = inward;
+                seated.coast = coast;
                 seated.due = true;
             }
             (Purpose::Refill, Some(_)) => {}
@@ -294,7 +298,7 @@ impl ShoreWindow {
             bytes += more;
             sent.push(write);
         }
-        self.seated = Some(Seated::new(arriving.seat, arriving.inward));
+        self.seated = Some(Seated::new(arriving.seat, arriving.inward, arriving.coast));
         self.pace.forget();
         self.arriving = None;
         self.unseen_s = f64::INFINITY;
@@ -408,11 +412,15 @@ impl ShoreWindow {
         steps
     }
 
-    fn params(&self, steps: u32, ground: &ShoreGround, origin: &FloatingOrigin, now: &WorldClockNow, tide_m: f64, touches: usize) -> ShoreParams {
+    fn params(&self, steps: u32, ground: &ShoreGround, origin: &FloatingOrigin, now: &WorldClockNow, tide_m: f64, touches: usize, passed_s: f64) -> ShoreParams {
         let Some(seated) = &self.seated else { return ShoreParams { size: self.tier.cells() as i32, half_m: HALF_M as f32, cell_m: self.tier.cell_m() as f32, ..default() } };
         let seat = &seated.seat;
         let frame = seat.anchor.moved(seat.centre_m(), ground.radius);
         let blown = wind_over(frame.up, now);
+        let (coast_at, coast_turn) = seated.coast.placed(&frame, ground.radius);
+        let sea_s = now.seconds() - self.pace.behind_s();
+        let waves = surf::breakers(now.clock.seed, sea_s, now.front.climate(now.clock, now.fraction).sea);
+        let height = |wave: surf::Breaker| if super::draws_the_earlier_sea() { 0.0 } else { wave.height_m() as f32 };
         ShoreParams {
             centre_in_render: origin.to_local(ground.centre + frame.up * ground.radius),
             half_m: HALF_M as f32,
@@ -436,6 +444,12 @@ impl ShoreWindow {
             spray_gain: self.tier.spray_gain(),
             seed: self.serial as u32,
             touches: touches as u32,
+            surf_passed: passed_s as f32,
+            coast_turn,
+            coast_at,
+            coast_low: seated.coast.low,
+            waves: waves.map(|wave| Vec2::new(wave.due_s(sea_s) as f32, height(wave))),
+            coast: seated.coast.nodes,
         }
     }
 
@@ -524,7 +538,7 @@ pub fn drive_window(
     let given = window.touched(&mut inbox, steps, radius);
     let mut touches = [Touch::default(); TOUCHES_PER_FRAME];
     touches[..given.len()].copy_from_slice(&given);
-    let next = ShoreFrame { params: window.params(steps, &ground, &origin, &now, tide_m, given.len()), steps, serial: window.serial, behind_s, passed_s, touches };
+    let next = ShoreFrame { params: window.params(steps, &ground, &origin, &now, tide_m, given.len(), passed_s), steps, serial: window.serial, behind_s, passed_s, touches };
     window.stepped(steps);
     frame.set_if_neq(next);
 }
@@ -567,7 +581,7 @@ mod tests {
 
     fn filled(rects: &[CellRect]) -> BedOutcome {
         let fills = rects.iter().map(|rect| BedFill { rect: *rect, texels: rect.cells().map(|cell| [cell.x as f32, cell.y as f32, 0.0, 0.0]).collect() }).collect();
-        BedOutcome::Filled { fills, inward: DVec2::X }
+        BedOutcome::Filled { fills, inward: DVec2::X, coast: Coast::default() }
     }
 
     fn stamp(texture: &mut [[f32; 4]], writes: &[BedWrite]) {
@@ -737,7 +751,7 @@ mod tests {
     fn coast(rects: &[CellRect]) -> BedOutcome {
         let bed = |cell: IVec2| if (f64::from(cell.x) + 0.5) * TIER.cell_m() > COAST_EAST_M { -3.0 } else { 8.0 };
         let fills = rects.iter().map(|rect| BedFill { rect: *rect, texels: rect.cells().map(|cell| [bed(cell), bed(cell), bed(cell), 0.0]).collect() }).collect();
-        BedOutcome::Filled { fills, inward: DVec2::NEG_X }
+        BedOutcome::Filled { fills, inward: DVec2::NEG_X, coast: Coast::default() }
     }
 
     fn glance(window: &mut ShoreWindow, north_m: f64, eastward: f64, tide_m: f64) -> u32 {
@@ -821,7 +835,7 @@ mod tests {
 
     fn seated(tier: ShoreTier) -> ShoreWindow {
         let mut window = ShoreWindow::new(tier);
-        window.seated = Some(Seated::new(Seat::at(DVec3::Z, tier.cells() as i32), DVec2::X));
+        window.seated = Some(Seated::new(Seat::at(DVec3::Z, tier.cells() as i32), DVec2::X, Coast::default()));
         window.stepped(1);
         window
     }

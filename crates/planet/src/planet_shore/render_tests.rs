@@ -103,7 +103,7 @@ fn opened_share(far: &Image, shore: &Image) -> f64 {
 
 fn shallow_fill(seat: Seat) -> (BedFill, DVec2) {
     let job = BedJob { seat, rects: vec![CellRect::window(seat.origin, seat.size)], radius: RADIUS, tide_m: 0.0, sand: SandChunks::default(), obstacles: Arc::default() };
-    let BedOutcome::Filled { mut fills, inward } = block_on(build_bed(planet(), job, LandCache::default())).0 else { panic!("the seat is on the waterline") };
+    let BedOutcome::Filled { mut fills, inward, .. } = block_on(build_bed(planet(), job, LandCache::default())).0 else { panic!("the seat is on the waterline") };
     let mut fill = fills.remove(0);
     for texel in &mut fill.texels {
         texel[0] = texel[0].min(0.5);
