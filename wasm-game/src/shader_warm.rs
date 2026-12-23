@@ -6,8 +6,9 @@ use bevy::render::render_resource::PipelineMakers;
 use jayzee_planet::pipeline_budget::{PipelineBudgetPlugin, RecordShaderKeys, warm_in_play};
 use jayzee_planet::planet_lod::yield_slice;
 
-const PLANET_MAP_KEYS: &str = include_str!("shader_keys.txt");
-const BARE_MAP_KEYS: &str = include_str!("shader_keys_bare.txt");
+#[cfg(feature = "planet")]
+pub const PLANET_MAP_KEYS: &str = include_str!("shader_keys.txt");
+pub const BARE_MAP_KEYS: &str = include_str!("shader_keys_bare.txt");
 const PUMP_FLOOR_MS: f64 = 1.0;
 const FIRST_VIEW_PUMP_FLOOR_MS: f64 = 3.0;
 
@@ -20,7 +21,7 @@ pub fn asked(name: &str) -> Option<String> {
 }
 
 pub struct ShaderWarmPlugin {
-    pub planet: bool,
+    pub keys: &'static str,
 }
 
 impl Plugin for ShaderWarmPlugin {
@@ -34,7 +35,7 @@ impl Plugin for ShaderWarmPlugin {
             publish_misses: recording,
             makers: Some(PipelineMakers { render: wgpu::create_render_pipeline_elsewhere, compute: wgpu::create_compute_pipeline_elsewhere }),
         });
-        warm_in_play(app, if self.planet { PLANET_MAP_KEYS } else { BARE_MAP_KEYS });
+        warm_in_play(app, self.keys);
         if recording {
             app.sub_app_mut(RenderApp).insert_resource(RecordShaderKeys);
         }

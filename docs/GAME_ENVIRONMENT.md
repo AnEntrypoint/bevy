@@ -17,6 +17,12 @@ The game's WebGPU build (`gpu` feature of `wasm-game`) draws the planet of `crat
 - Weather and time of day come from `crates/planet/src/map_sky.rs`, a function of the match seed and tick; it is drawn only.
 - The game's page is a scenario of `scripts/check-terrain-holes.sh` when `TERRAIN_GAME_DIR` names the built `web` directory.
 
+## A site without the planet
+
+`web/game/site.mjs` holds one setting, `export const site = { planet: true };`. A site that writes `false` there (anything but a plain `true` counts as false) gets the third build, `bevy-game-bare`, which is the WebGPU game compiled without this environment (`gpu` feature without `planet`). No address can bring the planet back, because its code is not in that build. The bundle's `manifest.json` names the file, both texts and the files only the planet needs (`planetSwitch`, `planetFiles`), so a deploy can write the switch and leave those files out. The address `?planet=0` still turns the planet off for one page of the full build.
+
+`scripts/check-planet-off.cjs` (part of `scripts/game-wire.sh`) plays a match both ways and records every request.
+
 ## What blocked it before the move
 
 | Fact | Consequence |

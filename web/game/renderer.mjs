@@ -1,5 +1,8 @@
+import { site } from './site.mjs';
+
 const BUILDS = {
   webgpu: () => import('./bevy-game-wasm.js'),
+  bare: () => import('./bevy-game-bare.js'),
   webgl2: () => import('./bevy-game-gl.js'),
 };
 const compileGame = async (get = (address) => globalThis.fetch(address)) => WebAssembly.compileStreaming(get(new URL('./bevy-game-wasm_bg.wasm', import.meta.url).href));
@@ -136,9 +139,11 @@ async function open(build, compile = async () => null) {
   return { game, module };
 }
 
-export async function hostPlanet({ game, module, renderer, href = globalThis.location.href, busy = null, load = () => import('./planet-host.mjs'), told = globalThis.document.body.dataset }) {
+export const allowsPlanet = (settings = site) => settings?.planet === true;
+
+export async function hostPlanet({ game, module, renderer, planet = allowsPlanet(), href = globalThis.location.href, busy = null, load = () => import('./planet-host.mjs'), told = globalThis.document.body.dataset }) {
   const { searchParams: query } = new URL(href);
-  if (renderer !== 'webgpu' || query.get('planet') === '0' || !game.planet_playable) return () => {};
+  if (!planet || renderer !== 'webgpu' || query.get('planet') === '0' || !game.planet_playable) return () => {};
   try {
     const { hostGamePlanet } = await load();
     const open = hostGamePlanet({ app: game, module, glue: new URL('./bevy-game-wasm.js', import.meta.url), worker: new URL('./pump-worker.js', import.meta.url), base: import.meta.url, query, busy });
@@ -158,6 +163,7 @@ export async function loadGame({
   compile = compileGame,
   get = (address, options) => globalThis.fetch(address, options),
   retryMs = PACK_RETRY_MS,
+  planet = allowsPlanet(),
   tell = showGameNotice,
   onLost = () => {},
 } = {}) {
@@ -181,7 +187,7 @@ export async function loadGame({
   let module = null;
   if (reason === null) {
     try {
-      ({ game, module } = await open(builds.webgpu, compile));
+      ({ game, module } = await (planet ? open(builds.webgpu, compile) : open(builds.bare)));
     } catch (error) {
       reason = 'the WebGPU build did not load: ' + words(error);
     }
@@ -203,5 +209,5 @@ export async function loadGame({
   report.game = pack;
   report.renderer = renderer;
   report.rendererReason = reason ?? '';
-  return { game, module, renderer, reason, pack };
+  return { game, module, renderer, reason, pack, planet };
 }
