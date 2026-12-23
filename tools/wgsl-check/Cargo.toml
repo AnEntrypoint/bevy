@@ -1,0 +1,13 @@
+[package]
+name = "wgsl-check"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+naga = { version = "=30.0.2", features = ["wgsl-in"] }
+
+[profile.release]
+opt-level = 1

@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use super::frames::{decode, encode, put_orders, read_orders, Frame, WireOrder};
 
 const PART_BYTES: usize = 2048;
-const WINDOW_START: u32 = 8;
-const WINDOW_MAX: u32 = 64;
+const WINDOW_START: u32 = 64;
+const WINDOW_MAX: u32 = 512;
 const PARTS_PER_TURN: usize = 8;
 const PART_HEADER: usize = 28;
 const HASHED: u8 = 1;
@@ -190,6 +190,10 @@ impl TickLog {
 
     pub fn next(&self) -> u64 {
         self.next
+    }
+
+    pub fn heard_until(&self) -> u64 {
+        self.complete.max(self.run.end)
     }
 
     pub fn backlog(&self) -> u64 {

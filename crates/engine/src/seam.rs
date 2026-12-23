@@ -17,6 +17,8 @@ pub const ACT_ITEM_POINT: u8 = 13;
 pub const ACT_BUY: u8 = 14;
 pub const ACT_SKILL: u8 = 15;
 pub const ACT_RULE: u8 = 20;
+pub const RULE_TAG_BITS: u32 = 8;
+pub const RULE_SELL: i32 = 3;
 pub const ACT_CAST_POINT: u8 = 21;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -224,6 +226,7 @@ pub fn command_to_order(cmd: &BotCmd, player: PlayerId) -> Order {
         BotCmd::UseItem { unit, slot, target: Some(t), .. } => Order { player, unit: unit as u32, kind: ACT_ITEM, x: i32::from(slot), y: 0, aux: t as i32 },
         BotCmd::UseItem { unit, slot, target: None, x, y } => Order { player, unit: unit as u32, kind: ACT_ITEM_POINT, x, y, aux: i32::from(slot) },
         BotCmd::Buy { unit, item } => Order { player, unit: unit as u32, kind: ACT_BUY, x: 0, y: 0, aux: item as i32 },
+        BotCmd::Sell { unit, slot } => Order { player, unit: unit as u32, kind: ACT_RULE, x: 0, y: 0, aux: i32::from(slot) << RULE_TAG_BITS | RULE_SELL },
         BotCmd::SkillUp { unit, slot } => Order { player, unit: unit as u32, kind: ACT_SKILL, x: i32::from(slot), y: 0, aux: 0 },
     }
 }
@@ -233,7 +236,7 @@ pub fn bot_orders_from(world: &EngineWorld, bots: &mut Bots, ticks: u32) -> Vec<
         .iter()
         .filter_map(|cmd| {
             let unit = match *cmd {
-                BotCmd::Order { unit, .. } | BotCmd::Attack { unit, .. } | BotCmd::Cast { unit, .. } | BotCmd::UseItem { unit, .. } | BotCmd::Buy { unit, .. } | BotCmd::SkillUp { unit, .. } => unit,
+                BotCmd::Order { unit, .. } | BotCmd::Attack { unit, .. } | BotCmd::Cast { unit, .. } | BotCmd::UseItem { unit, .. } | BotCmd::Buy { unit, .. } | BotCmd::Sell { unit, .. } | BotCmd::SkillUp { unit, .. } => unit,
             };
             let player = *world.player.get(unit)?;
             Some(command_to_order(cmd, player))

@@ -2,10 +2,22 @@
 <html lang="en">
 <head><meta charset="utf-8"><title>bevy-jayzee game</title>
 <link rel="icon" href="data:,">
-<style>html,body{margin:0;background:#06090f;height:100%}canvas{display:block;width:100vw;height:100vh}</style>
+<style>
+html,body{margin:0;background:#06090f;height:100%}canvas{display:block;width:100vw;height:100vh}
+#boot{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#06090f;color:#e6e9ef;font:18px system-ui,sans-serif;text-align:center}
+#boot h1{margin:0;font-size:28px}#boot p{margin:0}#boot progress{width:min(70vw,420px);height:14px}
+#boot a{display:inline-block;margin:0 6px;padding:10px 24px;background:#33405a;color:#fff;text-decoration:none;font-weight:600}#boot a[aria-current]{background:#3a7d44}
+</style>
 </head>
 <body>
 <canvas id="bevy-canvas"></canvas>
+<main id="boot">
+<h1>Loading the game</h1>
+<progress id="boot-bar" aria-labelledby="boot-line"></progress>
+<p id="boot-line" role="status">Connecting</p>
+<nav id="boot-games" aria-label="Choose a game"></nav>
+</main>
+<script type="module" src="./boot.mjs"></script>
 <script type="module">
 import { hostPlanet, loadGame, webgl2Address } from './renderer.mjs';
 import { offerOnline } from './host-room.mjs';

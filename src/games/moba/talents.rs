@@ -5,6 +5,11 @@ use super::units;
 pub const TALENT_LEVELS: [i64; 4] = [10, 15, 20, 25];
 const TALENT_SIDES: u8 = 2;
 const FIRST_TALENT_BIT: u8 = 2;
+const TALENT_CARRIER: &str = "_talents";
+
+pub fn is_carrier(ability: &str) -> bool {
+    ability.ends_with(TALENT_CARRIER)
+}
 
 fn open_bit(bits: i64, character_level: i64, tier: u8, side: u8) -> Option<u8> {
     let needed = *TALENT_LEVELS.get(usize::from(tier))?;

@@ -1,0 +1,1 @@
+export const VERSION = 1, HEAD = 16, BODY = 46, MANIFOLD = 36, POINT = 6, JOINT = 44, NUMBERS = 40;

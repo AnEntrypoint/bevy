@@ -10,7 +10,7 @@ use super::lobby::{Action, Lobby, OTHER_PACK};
 use super::panels::PageRequest;
 use super::rules;
 use super::seam::{Engine, EngineHandle, Order, OutEvent, PlayerId, Seat, SeatKind, Terrain};
-use crate::net::client::{ClientHeard, ClientLink};
+use crate::net::client::{CatchingUp, ClientHeard, ClientLink};
 use crate::net::follow::{advance, wire_of, BULK_TICKS};
 use crate::net::foretold::Foretold;
 use crate::net::frames::{Frame, WireOrder};
@@ -72,8 +72,8 @@ pub struct Links {
 }
 
 impl Links {
-    pub fn ticks_behind(&mut self) -> u64 {
-        self.client.as_mut().and_then(ClientLink::follow).map_or(0, |follow| follow.behind())
+    pub fn catching_up(&self) -> Option<CatchingUp> {
+        self.client.as_ref().and_then(ClientLink::catching_up)
     }
 }
 
@@ -112,6 +112,21 @@ fn keys_are_free(panels: Option<Res<super::panels::PanelState>>) -> bool {
 pub fn keep_match_terrain(engine: Res<EngineHandle>, mut terrain: ResMut<MatchTerrain>, mut replay: ResMut<Replay>) {
     terrain.0 = engine.0.terrain();
     replay.0.clear();
+}
+
+#[derive(Resource, Default, PartialEq)]
+pub struct FirstFrame(bool);
+
+fn begin_first_frame(mut first: ResMut<FirstFrame>) {
+    first.0 = true;
+}
+
+fn end_first_frame(mut first: ResMut<FirstFrame>) {
+    first.set_if_neq(FirstFrame(false));
+}
+
+pub fn past_the_first_frame(first: Res<FirstFrame>) -> bool {
+    !first.0
 }
 
 fn ends_a_walk(kind: u8) -> bool {
@@ -240,6 +255,13 @@ pub fn skip_carried_orders(engine: &dyn Engine, bots: &[PlayerId], orders: &mut 
     });
 }
 
+pub fn orders_of_bots(engine: &mut dyn Engine, terrain: &Terrain, seats: &[PlayerId], bots: &mut jayzee_engine::bots::Bots, routes: &mut BotRoutes, tick: u32, accepted: &mut Vec<Order>) {
+    bots.sync(seats);
+    accepted.extend(rules::host_bot_orders(seats, engine, bots, tick));
+    route_bot_orders(engine, terrain, seats, accepted, routes);
+    skip_carried_orders(engine, seats, accepted, routes, tick);
+}
+
 #[derive(Resource, Default, Debug)]
 pub struct HashCheck {
     pub checked: u32,
@@ -255,6 +277,10 @@ fn keep_real_time_between_slow_frames(time: Option<ResMut<Time<Virtual>>>) {
     if let Some(mut time) = time {
         time.set_max_delta(LONGEST_CATCH_UP);
     }
+}
+
+fn catch_up_budget(frame: Duration) -> Duration {
+    CATCH_UP_BUDGET.mul_f64(frame.div_duration_f64(LONGEST_CATCH_UP).max(1.0))
 }
 
 pub struct ShellPlugin;
@@ -276,19 +302,22 @@ impl Plugin for ShellPlugin {
             .init_resource::<Foretold>()
             .init_resource::<LobbyNet>()
             .init_resource::<MatchTerrain>()
+            .init_resource::<FirstFrame>()
             .init_resource::<super::match_view::LocalSeat>()
             .init_resource::<Replay>()
             .init_resource::<ChatInbox>()
             .init_resource::<ChatOutbox>()
             .add_message::<GameOut>()
+            .add_plugins(super::rehearsal::RehearsalPlugin)
             .add_systems(Startup, (bind_pack, keep_real_time_between_slow_frames))
-            .add_systems(OnEnter(AppState::Match), keep_match_terrain)
+            .add_systems(OnEnter(AppState::Match), (keep_match_terrain, begin_first_frame))
+            .add_systems(Last, end_first_frame)
             .add_systems(PreUpdate, net_in)
             .add_systems(PostUpdate, net_out)
             .add_systems(Update, lobby_net.run_if(in_state(AppState::Lobby)))
             .add_systems(Update, super::draft::drive_draft.after(lobby_net))
             .add_systems(Update, (super::editor_view::editor_toggle, super::editor_view::editor_input).run_if(in_state(AppState::Lobby)).run_if(keys_are_free))
-            .add_systems(FixedUpdate, match_tick.run_if(playing));
+            .add_systems(FixedUpdate, match_tick.run_if(playing).run_if(past_the_first_frame));
     }
 }
 
@@ -340,6 +369,9 @@ pub(crate) fn net_in(
     }
     if let Some(peer) = heard.welcomed {
         lobby.set_own_peer(peer);
+    }
+    if let Some(engine) = engine.filter(|_| heard.live) {
+        link.begin(u64::from(engine.0.tick_number()));
     }
     if heard.host_restarted {
         if link.follow().is_some() {
@@ -507,7 +539,7 @@ pub(crate) fn net_out(
 fn presence_orders(lobby: &Lobby, link: &HostLink, engine: &dyn Engine, told_away: &mut BTreeSet<u32>) -> Vec<Order> {
     let mut orders = Vec::new();
     for seat in lobby.seats.iter().filter(|seat| seat.kind == SeatKind::Human && seat.peer != LOCAL_PEER) {
-        let away = !link.is_connected(seat.peer);
+        let away = !link.has_returned(seat.peer);
         if told_away.contains(&seat.peer) == away {
             continue;
         }
@@ -553,7 +585,7 @@ pub(crate) fn match_tick(
         link.begin(u64::from(engine.0.tick_number()));
         let Some(follow) = link.follow() else { return };
         let began = Instant::now();
-        let budget = if follow.behind() > BULK_TICKS { CATCH_UP_BUDGET } else { FOLLOW_BUDGET };
+        let budget = if follow.behind() > BULK_TICKS || follow.is_mending() { catch_up_budget(time.delta()) } else { FOLLOW_BUDGET };
         let mut remake = || {
             let mut fresh = (maker.as_ref()?.0)()?;
             lobby.open_engine(fresh.as_mut()).ok();
@@ -606,12 +638,10 @@ pub(crate) fn match_tick(
     }
     let (mut accepted, refused) = rules::host_accept(&incoming, &lobby, engine.0.as_ref());
     check.refused += refused.len() as u32;
+    link.count_tick();
     accepted.extend(presence_orders(&lobby, link, engine.0.as_ref(), told_away));
     let bot_seats = seats_played_by_bots(&lobby, link);
-    bots.sync(&bot_seats);
-    accepted.extend(rules::host_bot_orders(&bot_seats, engine.0.as_mut(), &mut bots, tick));
-    route_bot_orders(engine.0.as_ref(), &terrain.0, &bot_seats, &mut accepted, &mut bot_routes);
-    skip_carried_orders(engine.0.as_ref(), &bot_seats, &mut accepted, &mut bot_routes, tick);
+    orders_of_bots(engine.0.as_mut(), &terrain.0, &bot_seats, &mut bots, &mut bot_routes, tick, &mut accepted);
     if let Some(why) = advance(engine.0.as_mut(), &accepted) {
         check.last_error = Some(why);
     }
@@ -654,6 +684,41 @@ mod tests {
         }
         let ran = app.world().resource::<Ticks>().0;
         assert!(ran >= 3 * 3 * TICKS_PER_SECOND as u32, "{ran} ticks in five frames");
+    }
+
+    #[test]
+    fn a_page_keeps_the_same_share_of_its_time_for_the_past_however_long_its_frames_are() {
+        for seconds in [0.02, 1.0, 5.0, 12.0, 90.0] {
+            let ticks = f64::min(seconds, LONGEST_CATCH_UP.as_secs_f64()) * TICKS_PER_SECOND;
+            let share = catch_up_budget(Duration::from_secs_f64(seconds)).as_secs_f64() * ticks / seconds;
+            assert!((share - 0.64).abs() < 0.001, "{share} of a frame of {seconds} s");
+        }
+    }
+
+    #[test]
+    fn the_frame_that_opens_a_match_runs_no_tick() {
+        const TICKS_PER_FRAME: u32 = 4;
+        let mut lobby = Lobby::server();
+        lobby.act(LOCAL_PEER, Action::Claim(0)).expect("a free seat");
+        lobby.act(LOCAL_PEER, Action::FillBots).expect("bots");
+        let mut app = App::new();
+        app.add_plugins((bevy::time::TimePlugin, bevy::state::app::StatesPlugin, bevy::input::InputPlugin))
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(f64::from(TICKS_PER_FRAME) / TICKS_PER_SECOND)))
+            .init_resource::<Assets<Image>>()
+            .insert_resource(lobby)
+            .insert_resource(Net(Box::new(crate::net::transport::Loopback::default())))
+            .insert_resource(EngineHandle(Box::new(world())))
+            .add_plugins(ShellPlugin);
+        let tick = |app: &App| app.world().resource::<EngineHandle>().0.tick_number();
+        app.update();
+        app.update();
+        app.world_mut().resource_mut::<NextState<AppState>>().set(AppState::Match);
+        app.update();
+        assert_eq!((*app.world().resource::<State<AppState>>().get(), tick(&app)), (AppState::Match, 0));
+        app.update();
+        assert_eq!(tick(&app), TICKS_PER_FRAME);
+        app.update();
+        assert_eq!(tick(&app), 2 * TICKS_PER_FRAME);
     }
 
     #[test]

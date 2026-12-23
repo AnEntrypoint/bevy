@@ -1,5 +1,6 @@
 use super::forms;
 use super::hero_acronyms;
+use super::item_words;
 use super::rules::Pack;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,17 +66,7 @@ pub fn base_name(pack: Pack, kind: &str) -> Option<&'static str> {
 }
 
 pub fn words(name: &str) -> String {
-    let bare = name.strip_prefix("item_").unwrap_or(name);
-    let mut out = String::with_capacity(bare.len());
-    for word in bare.split('_').filter(|w| !w.is_empty()) {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        let mut letters = word.chars();
-        out.extend(letters.next().map(|c| c.to_ascii_uppercase()));
-        out.push_str(letters.as_str());
-    }
-    out
+    item_words::title(name)
 }
 
 pub fn hero_name(pack: Pack, kind: &str) -> String {

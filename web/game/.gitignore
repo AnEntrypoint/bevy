@@ -2,12 +2,17 @@ bevy-game-wasm_bg.wasm
 bevy-game-wasm.js
 bevy-game-wasm.d.ts
 bevy-game-wasm_bg.wasm.d.ts
+bevy-game-bare_bg.wasm
+bevy-game-bare.js
+bevy-game-bare.d.ts
+bevy-game-bare_bg.wasm.d.ts
 bevy-game-gl_bg.wasm
 bevy-game-gl.js
 bevy-game-gl.d.ts
 bevy-game-gl_bg.wasm.d.ts
 assets/rts/models/
 packs/
+sizes.json
 planet-host.mjs
 pump-worker.js
 planet-trees.gz.bin

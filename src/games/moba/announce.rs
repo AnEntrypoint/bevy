@@ -6,6 +6,7 @@ use super::announce_sounds as sounds;
 use super::bounty;
 use super::game::{milli, Death, Game, NEUTRAL, PLAYERS, TICKS};
 use super::pings::{self, Note};
+use super::seat_colours::SIDE_OPEN;
 use super::stats;
 use super::ui_fill;
 
@@ -20,9 +21,7 @@ const SEAT_COLOUR: [[&str; SEATS_PER_SIDE]; 2] = [
     ["|c000042ff", "|c001ce6b9", "|c00540081", "|c00fffc01", "|c00ff8000"],
     ["|c00e55bb0", "|c00959697", "|c007ebff1", "|c00106246", "|c004e2a04"],
 ];
-const TEAM_COLOUR: [&str; 2] = ["|c00ff0303", "|c0020c000"];
 const TEAM_NAME: [&str; 2] = ["The Sentinel", "The Scourge"];
-const ROSHAN_COLOUR: [&str; 2] = ["|c00ff0000", "|c00004000"];
 const SIDE_NAME: [&str; 2] = ["Sentinel", "Scourge"];
 pub(super) const BARRACKS: [&str; 4] = ["barracks_melee", "barracks_ranged", "barracks_melee_scourge", "barracks_ranged_scourge"];
 const RUNES: [(&str, &str); 5] = [
@@ -123,7 +122,7 @@ fn seat_colour(g: &Game, p: u8) -> &'static str {
 }
 
 fn team_tag(side: usize) -> String {
-    format!("{}{}|r", TEAM_COLOUR[side], TEAM_NAME[side])
+    format!("{}{}|r", SIDE_OPEN[side], TEAM_NAME[side])
 }
 
 pub fn tag(g: &Game, player: impl Into<Option<u8>>) -> String {
@@ -292,7 +291,7 @@ fn structure_died(g: &mut Game, kind: &str, d: &Death) {
     } else if kind == "roshan" {
         let Some(by) = d.killer_player.filter(|&p| p < PLAYERS) else { return };
         let side = side_of(g, by);
-        let (colour, name) = (ROSHAN_COLOUR[side], SIDE_NAME[side]);
+        let (colour, name) = (SIDE_OPEN[side], SIDE_NAME[side]);
         let text = format!("Roshan has been slain by the {colour}{name}|r! Each {name} player receives 200 bonus gold.");
         later(g, 0, text, Some("roshan_slain"));
     }
@@ -495,7 +494,7 @@ mod tests {
         let victim = fixture::hero(g, 1);
         hero_kill(g, &HeroKill { credited: None, ..kill(victim, victim, 0, 0, false) });
         show_due(g);
-        assert_eq!(said(g), [format!("|c00ff0303The Sentinel|r  pwned  {}'s head!! |c00FFDC00250|r gold is split.", tag(g, 1u8))]);
+        assert_eq!(said(g), [format!("{}The Sentinel|r  pwned  {}'s head!! |c00FFDC00250|r gold is split.", SIDE_OPEN[0], tag(g, 1u8))]);
     }
 
     #[test]

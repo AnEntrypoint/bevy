@@ -1,6 +1,7 @@
 use super::action::RuleAction;
 use super::bounty;
 use super::game::{Game, PLAYERS, TICKS};
+use super::item_words;
 
 const SECONDS: i64 = 4;
 const FIELD: char = ';';
@@ -88,16 +89,17 @@ pub fn at(g: &mut Game, who: u8, kind: u8, x: i64, y: i64, sender: Option<usize>
 
 fn item_status(g: &Game, hero: usize, slot: usize) -> Option<String> {
     let row = g.unit_items(hero).into_iter().find(|row| row.slot == slot)?;
+    let title = item_words::title(&row.name);
     let ability = g.w.cat.items.get(row.index).and_then(|item| g.w.cat.abilities.get(usize::from(item.ability)));
-    let Some(ability) = ability else { return Some(format!("{}: passive", row.name)) };
+    let Some(ability) = ability else { return Some(format!("{title}: passive")) };
     if row.cooldown > 0 {
-        return Some(format!("{}: {}s cooldown", row.name, (row.cooldown + TICKS - 1) / TICKS));
+        return Some(format!("{title}: {}s cooldown", (row.cooldown + TICKS - 1) / TICKS));
     }
     let short = i64::from(ability.energy) - g.mana(hero);
     if short > 0 {
-        return Some(format!("{}: {short} mana short", row.name));
+        return Some(format!("{title}: {short} mana short"));
     }
-    Some(format!("{}: ready", row.name))
+    Some(format!("{title}: ready"))
 }
 
 pub fn item(g: &mut Game, who: u8, hero: usize, slot: usize) {

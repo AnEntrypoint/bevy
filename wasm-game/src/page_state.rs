@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::text::TextLayoutInfo;
 use bevy::ui::{CalculatedClip, ComputedNode, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use bevy_jayzee::shell::chat_view::Notices;
@@ -24,9 +25,11 @@ use wasm_bindgen::JsValue;
 
 const REQUEST: &str = "__watchHud";
 const WATCHED: &str = "__watchPage";
+const TEXTS: &str = "__watchTexts";
 const REPORT: &str = "__hud";
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 const UNIT_LIFT: f32 = 0.6;
+const UNCLIPPED: f32 = 65_536.0;
 const PANELS: [(PanelWindow, &str); 6] = [
     (PanelWindow::Shop, "shop"),
     (PanelWindow::Skills, "skills"),
@@ -148,7 +151,59 @@ struct Match<'w> {
 
 type Buttons<'w, 's> = Query<'w, 's, (&'static Click, &'static ComputedNode, &'static UiGlobalTransform, &'static InheritedVisibility, Option<&'static CalculatedClip>)>;
 
-fn publish(time: Res<Time<Real>>, mut last: Local<Option<Duration>>, mut serial: Local<u32>, board: Board, game: Match, buttons: Buttons) {
+type Roots<'w, 's> = Query<'w, 's, (Entity, &'static ComputedNode, &'static UiGlobalTransform, &'static InheritedVisibility, Option<&'static BackgroundColor>, Option<&'static GlobalZIndex>), Without<ChildOf>>;
+type Lines<'w, 's> = Query<'w, 's, (Entity, &'static Text, &'static TextLayoutInfo, &'static ComputedNode, &'static UiGlobalTransform, &'static InheritedVisibility, Option<&'static CalculatedClip>)>;
+
+#[derive(SystemParam)]
+struct Written<'w, 's> {
+    roots: Roots<'w, 's>,
+    lines: Lines<'w, 's>,
+    parents: Query<'w, 's, &'static ChildOf>,
+    kids: Query<'w, 's, &'static Children>,
+    spans: Query<'w, 's, &'static TextSpan>,
+}
+
+impl Written<'_, '_> {
+    fn whole(&self, entity: Entity, head: &str) -> String {
+        let tail = self.kids.get(entity).into_iter().flat_map(|kids| kids.iter()).filter_map(|kid| self.spans.get(kid).ok());
+        tail.fold(head.to_owned(), |text, span| text + &span.0)
+    }
+
+    fn layers(&self) -> Vec<Value> {
+        let mut held: BTreeMap<Entity, Vec<Value>> = BTreeMap::new();
+        for (entity, text, layout, node, transform, visible, clip) in &self.lines {
+            let whole = self.whole(entity, &text.0);
+            if !visible.get() || whole.trim().is_empty() || node.size().x <= 0.0 {
+                continue;
+            }
+            let Some(open) = open_part(clip) else { continue };
+            let area = Rect::from_center_size(transform.translation, node.size());
+            let ink = Rect::from_corners(area.min, area.min + layout.size);
+            let (scale, shown) = (node.inverse_scale_factor(), area.intersect(open));
+            held.entry(self.parents.root_ancestor(entity)).or_default().push(json!({
+                "text": whole,
+                "rect": sides(area, scale),
+                "ink": sides(ink, scale),
+                "shown": (!shown.is_empty()).then(|| sides(shown, scale)),
+                "box": clip.map(|_| sides(held_to(open, area.union(ink)), scale)),
+            }));
+        }
+        self.roots
+            .iter()
+            .filter(|(_, node, _, visible, ..)| visible.get() && node.size().x > 0.0 && node.size().y > 0.0)
+            .map(|(entity, node, transform, _, fill, layer)| {
+                json!({
+                    "layer": layer.map_or(0, |layer| layer.0),
+                    "fill": fill.map_or(0.0, |fill| fill.0.alpha()),
+                    "rect": sides(Rect::from_center_size(transform.translation, node.size()), node.inverse_scale_factor()),
+                    "texts": held.remove(&entity).unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+}
+
+fn publish(time: Res<Time<Real>>, mut last: Local<Option<Duration>>, mut serial: Local<u32>, board: Board, game: Match, buttons: Buttons, written: Written) {
     let now = time.elapsed();
     if last.is_some_and(|last| now.saturating_sub(last) < PUBLISH_EVERY) {
         return;
@@ -156,7 +211,10 @@ fn publish(time: Res<Time<Real>>, mut last: Local<Option<Duration>>, mut serial:
     *last = Some(now);
     *serial = serial.wrapping_add(1);
     let Some(page) = web_sys::window() else { return };
-    let report = report(*serial, &board, &game, &buttons);
+    let mut report = report(*serial, &board, &game, &buttons);
+    if asked(TEXTS) {
+        report["layers"] = json!(written.layers());
+    }
     if let Ok(value) = js_sys::JSON::parse(&report.to_string()) {
         let _ = js_sys::Reflect::set(&page, &JsValue::from_str(REPORT), &value);
     }
@@ -346,25 +404,70 @@ fn sides(area: Rect, scale: f32) -> [f32; 4] {
     [area.min.x * scale, area.min.y * scale, area.width() * scale, area.height() * scale]
 }
 
+fn open_part(clip: Option<&CalculatedClip>) -> Option<Rect> {
+    let whole = Rect::from_corners(Vec2::splat(-UNCLIPPED), Vec2::splat(UNCLIPPED));
+    let Some(clip) = clip else { return Some(whole) };
+    Some(clip.rects()?.iter().fold(whole, |open, held| {
+        let to_world = held.world_to_clip_local.inverse();
+        let known = held.rect.intersect(Rect::from_corners(Vec2::splat(-2.0 * UNCLIPPED), Vec2::splat(2.0 * UNCLIPPED)));
+        open.intersect(Rect::from_corners(to_world.transform_point2(known.min), to_world.transform_point2(known.max)))
+    }))
+}
+
+fn held_to(open: Rect, area: Rect) -> Rect {
+    let side = |at: f32, own: f32| if at.abs() >= UNCLIPPED { own } else { at };
+    Rect {
+        min: Vec2::new(side(open.min.x, area.min.x), side(open.min.y, area.min.y)),
+        max: Vec2::new(side(open.max.x, area.max.x), side(open.max.y, area.max.y)),
+    }
+}
+
 fn button_report((click, node, transform, visible, clip): (&Click, &ComputedNode, &UiGlobalTransform, &InheritedVisibility, Option<&CalculatedClip>)) -> Option<Value> {
     let size = node.size();
     if !visible.get() || size.x <= 0.0 || size.y <= 0.0 {
         return None;
     }
     let area = Rect::from_center_size(transform.translation, size);
-    let open = match clip {
-        None => None,
-        Some(clip) => Some(clip.rects()?.iter().fold(Rect::from_corners(Vec2::MIN, Vec2::MAX), |open, held| {
-            let to_world = held.world_to_clip_local.inverse();
-            open.intersect(Rect::from_corners(to_world.transform_point2(held.rect.min), to_world.transform_point2(held.rect.max)))
-        })),
-    };
+    let open = open_part(clip)?;
     let scale = node.inverse_scale_factor();
-    let shown = open.map_or(area, |open| area.intersect(open));
+    let shown = area.intersect(open);
     Some(json!({
         "act": format!("{:?}", click.0),
         "rect": sides(area, scale),
         "shown": (!shown.is_empty()).then(|| sides(shown, scale)),
-        "box": open.filter(|open| open.width().is_finite() && !open.is_empty()).map(|open| sides(open, scale)),
+        "box": clip.map(|_| sides(held_to(open, area), scale)),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::math::Affine2;
+
+    fn column_clip(top: f32, bottom: f32) -> CalculatedClip {
+        let mut clip = CalculatedClip::default();
+        let half = (bottom - top) / 2.0;
+        let rect = Rect { min: Vec2::new(f32::NEG_INFINITY, -half), max: Vec2::new(f32::INFINITY, half) };
+        clip.push_rect(rect, Affine2::from_translation(Vec2::new(300.0, top + half)).inverse());
+        clip
+    }
+
+    #[test]
+    fn a_line_under_the_fold_of_a_scrolled_column_is_not_shown() {
+        let clip = column_clip(100.0, 400.0);
+        let open = open_part(Some(&clip)).expect("part of the column is open");
+        assert_eq!((open.min.y, open.max.y), (100.0, 400.0));
+        let row = |top: f32| Rect::new(200.0, top, 260.0, top + 20.0);
+        assert!(row(390.0).intersect(open).height() == 10.0 && row(410.0).intersect(open).is_empty());
+        assert_eq!(held_to(open, row(410.0)), Rect::new(200.0, 100.0, 260.0, 400.0));
+        assert_eq!(open_part(None).map(|open| row(410.0).intersect(open)), Some(row(410.0)));
+        assert_eq!(open_part(Some(&CalculatedClip::FullyClipped)), None);
+    }
+
+    #[test]
+    fn nested_columns_leave_what_both_show() {
+        let mut clip = column_clip(100.0, 400.0);
+        clip.push_rect(Rect::from_center_size(Vec2::ZERO, Vec2::new(100.0, 100.0)), Affine2::from_translation(Vec2::new(230.0, 420.0)).inverse());
+        assert_eq!(open_part(Some(&clip)), Some(Rect::new(180.0, 370.0, 280.0, 400.0)));
+    }
 }

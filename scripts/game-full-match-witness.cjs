@@ -1,9 +1,13 @@
 'use strict';
 const fs = require('fs');
+const net = require('net');
+const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
 const { chromium } = (() => { try { return require('playwright-core'); } catch { return require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core'); } })();
 const { serve } = require('./static-serve.cjs');
 const { mirrorFrames, openBrowser } = require('./kaggle/browser.cjs');
+const { connectTo } = require('./lib/gate-browser.cjs');
 
 const [buildArg, outArg] = process.argv.slice(2);
 if (!buildArg || !outArg) {
@@ -33,6 +37,16 @@ const MAX_P99_MS = Number(process.env.FULL_MATCH_MAX_P99_MS || 0);
 const LONGEST_KEPT = 10;
 const NEAR_FRAME_MS = 1000;
 const BLANK_SHOT_BYTES = 20000;
+const RETURN_TICKS = 300 * 16;
+const FRIEND_SIZE = { width: 320, height: 180 };
+const FRIEND_TICKS = 2 * 16;
+const PEER_ARGS = ['--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns'];
+const RELAY_PORT = Number(process.env.RELAY_PORT || 8137);
+const RESULT_TABS = ['Overview', 'Scoreboard', 'Graphs', 'Mvp'];
+const VERDICTS = { true: 'Victory', false: 'Defeat', null: 'Match over' };
+const SIDES = ['The Sentinel', 'The Scourge'];
+const TIP_LAYER = 50;
+const OTHER_WINDOWS = /^(Toggle|CloseShown|CloseFight|Buyback|Cast|Item)\(?/;
 const SINGLE_DRAFT = 2;
 const DRAFT_MODES = 6;
 const DRAFT_TRIES = 6;
@@ -56,6 +70,13 @@ const RENDERERS = { webgpu: { build: 'bevy-game-wasm', backend: 'BrowserWebGpu' 
 const GAMES = ['moba', 'bota'];
 const GAME = process.env.GAME_PACK || GAMES[0];
 const PLANET = process.env.GAME_PLANET || '1';
+const ENDINGS = ['', 'leave', 'ancient'];
+const ENDING = process.env.GAME_ENDING || '';
+const WITH_FRIEND = ENDING === 'leave';
+if (!ENDINGS.includes(ENDING)) {
+  console.error('GAME_ENDING is leave or ancient, not ' + ENDING);
+  process.exit(2);
+}
 const WITH_PLANET = RENDERER === 'webgpu' && PLANET === '1';
 if (!['0', '1'].includes(PLANET)) {
   console.error('GAME_PLANET is 1 or 0, not ' + PLANET);
@@ -81,6 +102,8 @@ let shooting = Promise.resolve();
 let revived = null;
 let openedAt = null;
 let completeAt = null;
+let playing = false;
+let friend = null;
 const toolSpans = [];
 
 const seconds = (ms) => Math.round(ms / 100) / 10;
@@ -215,6 +238,7 @@ const until = async (what, ms, test) => {
   const end = Math.min(Date.now() + ms, stepEnds);
   for (;;) {
     const state = await read();
+    if (playing && state.hud && state.hud.state === 'Over') throw new Error('the match is over');
     const value = state.hud ? await test(state.hud, state) : null;
     if (value) return value;
     if (Date.now() >= end) return null;
@@ -727,13 +751,211 @@ const finish = async (browser, server) => {
   process.exit(report.failures.length ? 1 : 0);
 };
 
+const waitPort = async (port) => {
+  for (const end = Date.now() + ANSWER_MS; Date.now() < end; await pause(200)) {
+    const open = await new Promise((done) => {
+      const socket = net.connect(port, '127.0.0.1', () => { socket.end(); done(true); });
+      socket.on('error', () => done(false));
+    });
+    if (open) return;
+  }
+  throw new Error('the relay did not listen on ' + port);
+};
+
+const openSite = () => {
+  const web = path.join(__dirname, '..', 'web');
+  const site = fs.mkdtempSync(path.join(os.tmpdir(), 'game-site-'));
+  for (const [name, from] of [['game', build], ['vendor', path.join(web, 'vendor')], ['shell', path.join(web, 'shell')]]) fs.symlinkSync(from, path.join(site, name), 'dir');
+  return site;
+};
+
+const gameAddress = (url) => {
+  const relay = 'ws://127.0.0.1:' + RELAY_PORT;
+  const query = new URLSearchParams({
+    ...(WITH_FRIEND ? { role: 'host', relay, room: 'ending-' + started } : {}),
+    renderer: RENDERER,
+    ...(WITH_FRIEND || GAME !== GAMES[0] ? { game: GAME } : {}),
+    ...(PLANET === '0' ? { planet: '0' } : {}),
+    ...(RENDERER === 'webgpu' ? { recordshaders: '1' } : {}),
+  });
+  return url + (WITH_FRIEND ? '/game/net.html?' : '/index.html?') + query;
+};
+
+const onPageOf = async (other, run) => {
+  const own = page;
+  page = other;
+  try {
+    return await run();
+  } finally {
+    page = own;
+  }
+};
+
+const inviteFriend = async () => {
+  const link = new URL(need(await evaluate(() => window.__game && window.__game.invite), 'the host page has no invite link'));
+  link.searchParams.set('renderer', RENDERER);
+  link.searchParams.set('planet', '0');
+  const theirs = await context.browser().newContext({ viewport: SIZE });
+  await theirs.addInitScript(() => { window.__watchHud = true; });
+  friend = await theirs.newPage();
+  friend.setDefaultTimeout(ANSWER_MS);
+  friend.on('pageerror', (error) => report.errors.push({ kind: 'friend', text: String(error.stack || error).slice(0, 600), at: seconds(Date.now() - started) }));
+  return onPageOf(friend, async () => {
+    await page.goto(link.href, { waitUntil: 'load', timeout: 2 * MINUTE });
+    await must('the lobby of the host', LOAD_MS, (hud, state) => hud.state === 'Lobby' && state.lobbySeats[0] === 'H');
+    await clickButton('TakeSeat(1)');
+    await must('the seat taken', ANSWER_MS, (hud, state) => /^HH/.test(state.lobbySeats));
+    const offer = await until('a hero to pick', 5000, (hud) => hud.buttons.find((button) => button.shown && /^PickHero\(/.test(button.act)));
+    if (offer) await clickButton(offer.act);
+    const hero = offer && await must('the hero picked', 8000, (hud) => hud.lobby.assignedTitle);
+    await page.setViewportSize(FRIEND_SIZE);
+    return { seat: 1, hero };
+  });
+};
+
+const overlap = (a, b) => Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]) > 1 && Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]) > 1;
+const cut = (ink, box) => {
+  if (!box) return ink;
+  const [left, top] = [Math.max(ink[0], box[0]), Math.max(ink[1], box[1])];
+  return [left, top, Math.max(0, Math.min(ink[0] + ink[2], box[0] + box[2]) - left), Math.max(0, Math.min(ink[1] + ink[3], box[1] + box[3]) - top)];
+};
+const inside = (inner, outer) => inner[0] >= outer[0] - 1 && inner[1] >= outer[1] - 1 && inner[0] + inner[2] <= outer[0] + outer[2] + 1 && inner[1] + inner[3] <= outer[1] + outer[3] + 1;
+const resultOf = (hud) => (hud.layers || []).find((layer) => layer.texts.some((line) => Object.values(VERDICTS).includes(line.text))) || null;
+
+const judgeTexts = (hud, where) => {
+  const rule = 'result ' + where;
+  const said = (list) => [...new Set(list)].slice(0, 6).join(' | ');
+  const screen = [0, 0, hud.window.width, hud.window.height];
+  const result = need(resultOf(hud), 'the page shows no result window');
+  const lines = result.texts.filter((line) => line.shown);
+  expect(result.fill > 0.5 && inside(result.rect, screen), rule, 'the window ' + result.rect.map(Math.round) + ' leaves the screen ' + screen);
+  const wide = lines.filter((line) => line.ink[0] < result.rect[0] - 1 || line.ink[0] + line.ink[2] > result.rect[0] + result.rect[2] + 1);
+  expect(wide.length === 0, rule, 'text runs out of the window: ' + said(wide.map((line) => line.text)));
+  const sideways = lines.filter((line) => line.box && (line.ink[0] + line.ink[2] > line.box[0] + line.box[2] + 1 || line.ink[0] < line.box[0] - 1));
+  expect(sideways.length === 0, rule, 'text is cut at the side: ' + said(sideways.map((line) => line.text)));
+  const drawn = lines.map((line) => ({ text: line.text, at: cut(line.ink, line.box) }));
+  const crossing = drawn.flatMap((one, at) => drawn.slice(at + 1).filter((two) => overlap(one.at, two.at)).map((two) => one.text + ' x ' + two.text));
+  expect(crossing.length === 0, rule, 'texts cross: ' + said(crossing));
+  const ids = hud.scoreboard.map((row) => row.hero);
+  const raw = result.texts.map((line) => line.text).filter((text) => /[a-z0-9]_[a-z0-9]/i.test(text) || ids.some((id) => text === id || new RegExp('\\b' + id + '\\b').test(text)));
+  expect(raw.length === 0, rule, 'an id stands where a name should: ' + said(raw));
+  const others = hud.buttons.map((button) => button.act).filter((act) => OTHER_WINDOWS.test(act));
+  expect(others.length === 0, rule, 'another window or bar is open: ' + said(others));
+  const above = hud.layers.filter((layer) => layer !== result && layer.layer >= result.layer && layer.layer < TIP_LAYER).flatMap((layer) => layer.texts).filter((line) => line.shown && overlap(line.shown, result.rect));
+  expect(above.length === 0, rule, 'other text stands in the window: ' + said(above.map((line) => line.text)));
+  return result;
+};
+
+const lookThrough = async (name, size) => {
+  const where = name + ' at ' + size.width + 'x' + size.height;
+  await fresh(3);
+  const seen = new Set();
+  let moved = null;
+  for (let turn = 0; turn < 12; turn += 1) {
+    const hud = await hudNow();
+    const result = judgeTexts(hud, where);
+    for (const line of result.texts) if (line.shown) seen.add(line.text);
+    await shoot(where + (turn ? ' further down ' + turn : ''));
+    const scrolled = result.texts.filter((line) => line.box);
+    const last = scrolled[scrolled.length - 1];
+    const place = last && Math.round(last.rect[1]);
+    const lowest = Math.max(...scrolled.map((line) => line.rect[1] + line.rect[3]));
+    if (!last || lowest <= last.box[1] + last.box[3] + 1 || place === moved) break;
+    moved = place;
+    await move(...middle(last.box));
+    await fresh();
+    await bounded(page.mouse.wheel(0, last.box[3] * 0.8), ANSWER_MS, 'turning the wheel');
+    await fresh(3);
+  }
+  const { layers } = await hudNow();
+  const unseen = resultOf({ layers }).texts.filter((line) => !line.shown && !seen.has(line.text)).map((line) => line.text);
+  expect(unseen.length === 0, 'result ' + where, 'these lines can never be seen: ' + unseen.slice(0, 6).join(' | '));
+  return [...seen];
+};
+
+const examineResult = async () => {
+  await evaluate(() => { window.__watchTexts = true; });
+  await step('the result window', MINUTE, async () => {
+    const hud = await must('the texts of the page', ANSWER_MS, (now) => now.layers && resultOf(now) && now);
+    const texts = resultOf(hud).texts.map((line) => line.text);
+    const [word, side] = [VERDICTS[hud.outcome], SIDES[hud.winner] + ' wins'];
+    expect(texts.includes(word) && texts.includes(side), 'the result window', 'it should say ' + word + ' and ' + side + ', it says ' + texts.slice(0, 4).join(' | '));
+    const own = hud.scoreboard.find((row) => row.seat === hud.seat);
+    expect(hud.outcome === (own.team === hud.winner), 'the result window', 'the verdict does not fit the winner ' + hud.winner + ' for a player of side ' + own.team);
+    if (WITH_FRIEND) expect(hud.outcome === true, 'the result window', 'the player who stayed did not win');
+    return { word, side, clock: hud.clock, kills: hud.kills };
+  });
+  for (const size of [SIZE, OTHER_SIZE]) {
+    const at = ' at ' + size.width + 'x' + size.height;
+    await step('read the result' + at, 5 * MINUTE, async () => {
+      await page.setViewportSize(size);
+      await must('the window in its size', 10000, (hud) => Math.abs(hud.window.width - size.width) < 2 && Math.abs(hud.window.height - size.height) < 2);
+      const told = {};
+      const closeAt = [];
+      for (const tab of RESULT_TABS) {
+        await clickButton('Post(' + tab + ')');
+        told[tab] = await lookThrough(tab, size);
+        closeAt.push((await showButton('ShowPost(false)')).rect.map(Math.round).join());
+        if (tab !== 'Overview') continue;
+        await clickButton('TeamView');
+        await must('the totals of the sides', 5000, (hud) => !findButton(hud, 'TeamView'));
+        told.Team = await lookThrough('Team view', size);
+        await clickButton((await must('a hero to compare', 5000, (hud) => hud.buttons.find((button) => /^Compare/.test(button.act)))).act);
+        await must('the comparison again', 5000, (hud) => findButton(hud, 'TeamView'));
+      }
+      expect(new Set(closeAt).size === 1, 'result' + at, 'the Close button moves from tab to tab: ' + closeAt.join(' | '));
+      const rows = (await hudNow()).scoreboard;
+      expect(rows.length === 10 && SIDES.every((side) => told.Scoreboard.includes(side)), 'result' + at, 'the scoreboard does not list both sides');
+      report.told = { ...report.told, [size.width + 'x' + size.height]: told };
+      return { lines: Object.fromEntries(Object.entries(told).map(([tab, texts]) => [tab, texts.length])) };
+    });
+    await step('close and reopen the result' + at, MINUTE, async () => {
+      await clickButton('ShowPost(false)');
+      const hud = await must('the result closed', 5000, (now) => !resultOf(now) && findButton(now, 'ShowPost(true)') && now);
+      const open = hud.layers.filter((layer) => layer.texts.length).map((layer) => ({ layer: layer.layer, rect: layer.rect.map(Math.round), texts: layer.texts.map((line) => line.text).slice(0, 12) }));
+      const others = hud.buttons.map((button) => button.act).filter((act) => OTHER_WINDOWS.test(act));
+      expect(others.length === 0, 'close and reopen the result' + at, 'these stay open: ' + others.join(', '));
+      await shoot('result closed' + at);
+      await clickButton('ShowPost(true)');
+      await must('the result back', 5000, (now) => resultOf(now));
+      return { open };
+    });
+  }
+  await page.setViewportSize(SIZE);
+};
+
+const playToTheEnd = async () => {
+  const home = spot(heroUnit(await hudNow()));
+  let left = null;
+  if (WITH_FRIEND) {
+    await step('the friend leaves for good', 5 * MINUTE, async () => {
+      await friend.waitForFunction((ticks) => window.__hud && window.__hud.state === 'Match' && window.__hud.tick >= ticks, FRIEND_TICKS, { timeout: 4 * MINUTE, polling: 500 });
+      await friend.context().close();
+      left = await must('the word that the friend left', MINUTE, (hud) => hud.notices.some((text) => /has left the game/.test(text)) && hud.tick);
+      return { tick: left };
+    });
+  }
+  playing = true;
+  while (Date.now() < matchEnds - 20000 && (await hudNow()).state === 'Match') {
+    await step('play on', 90000, () => roam(home).catch((error) => ({ quiet: error.message })));
+  }
+  playing = false;
+  const { state, outcome, winner, tick, clock } = await hudNow();
+  report.ended = { how: ENDING, state, outcome, winner, tick, clock, left };
+  console.log('FULL_MATCH ENDED ' + JSON.stringify(report.ended));
+  need(state === 'Over', 'no side had won after ' + Math.round(tick / TICKS_PER_SECOND / 60) + ' minutes');
+  if (left !== null) expect(tick - left >= RETURN_TICKS - TICKS_PER_SECOND, 'the end', 'the match ended ' + (tick - left) + ' ticks after the friend left, a player has ' + RETURN_TICKS);
+  matchEnds = Math.max(matchEnds, Date.now() + 15 * MINUTE);
+  await examineResult();
+};
+
 const enterMatch = async (url) => {
   await step('open the page', LOAD_MS, async () => {
     context.on('request', (request) => {
       const held = /\/packs\/(.+)$/.exec(new URL(request.url()).pathname);
       if (held) report.packFiles.push(held[1]);
     });
-    await page.goto(url + '/index.html?renderer=' + RENDERER + (GAME === GAMES[0] ? '' : '&game=' + GAME) + (PLANET === '0' ? '&planet=0' : '') + (RENDERER === 'webgpu' ? '&recordshaders=1' : ''), { waitUntil: 'load', timeout: 2 * MINUTE });
+    await page.goto(gameAddress(url), { waitUntil: 'load', timeout: 2 * MINUTE });
     const hud = await must('the lobby', LOAD_MS, (now) => (now.state === 'Lobby' && now.serial > 5 ? now : null));
     expect(hud.lobby.pack === GAME.toUpperCase(), 'game', 'asked for ' + GAME + ', the lobby plays ' + hud.lobby.pack);
     const wanted = [GAME + '/attr_rules.txt', GAME + '/' + GAME + '.osdt'];
@@ -756,10 +978,11 @@ const enterMatch = async (url) => {
       await must('the next draft mode', 5000, (hud) => hud.lobby.mode !== SINGLE_DRAFT);
     }
   });
+  if (WITH_FRIEND) await step('a friend joins by the invite link', LOAD_MS, inviteFriend);
   await step('fill the lobby with bots', MINUTE, async () => {
     const { lobby } = await hudNow();
     await clickAt(middle(lobby.fill));
-    const seats = await must('nine bots in the lobby', 8000, (hud, state) => (/^HB{9}$/.test(state.lobbySeats) ? state.lobbySeats : null));
+    const seats = await must('bots in every free seat', 8000, (hud, state) => ((WITH_FRIEND ? /^HHB{8}$/ : /^HB{9}$/).test(state.lobbySeats) ? state.lobbySeats : null));
     return { seats, mode: lobby.modeName };
   });
   await step('the second press of Start opens the match', START_MS, () => profiled('start', async () => {
@@ -1111,9 +1334,14 @@ const play = async (away) => {
     broken('run time', 'the run passed ' + RUN_MS / MINUTE + ' minutes');
     finish(null, null);
   }, RUN_MS + MINUTE);
-  const server = await serve(build);
+  const relay = WITH_FRIEND ? spawn(process.execPath, [path.join(__dirname, 'nostr-relay.cjs'), String(RELAY_PORT)], { stdio: 'ignore' }) : null;
+  if (relay) {
+    process.once('exit', () => relay.kill());
+    await waitPort(RELAY_PORT);
+  }
+  const server = await serve(WITH_FRIEND ? openSite() : build);
   const gpu = process.env.FULL_MATCH_GPU || 'vulkan';
-  const launch = () => chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: ['--no-sandbox', '--no-proxy-server', '--autoplay-policy=no-user-gesture-required', '--enable-precise-memory-info', ...GPU_ARGS[gpu]] });
+  const launch = () => process.env.GAME_GATE ? connectTo(chromium, process.env.GAME_GATE) : chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: ['--no-sandbox', '--no-proxy-server', '--autoplay-policy=no-user-gesture-required', '--enable-precise-memory-info', ...(WITH_FRIEND ? PEER_ARGS : []), ...GPU_ARGS[gpu]] });
   const { browser, adapter } = gpu === 'vulkan' ? await openBrowser(launch) : { browser: await launch(), adapter: null };
   report.adapter = adapter;
   try {
@@ -1140,7 +1368,7 @@ const play = async (away) => {
       const away = [];
       const stop = watchPage();
       try {
-        await play(away);
+        await (ENDING ? playToTheEnd() : play(away));
       } catch (error) {
         broken('match', String(error.message || error).split('\n')[0]);
       }

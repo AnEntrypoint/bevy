@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#14161a">
+<meta name="description" content="{{description}}">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:image" content="{{cover}}">
+<title>{{title}}</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="spawn/device/page.css">
+<link rel="modulepreload" href="spawn/device/device.mjs">
+</head>
+<body>
+<canvas id="spawn-canvas" aria-label="{{title}}"></canvas>
+<div id="spawn-loading" style="background-image:linear-gradient(#14161a33,#14161aee),url('{{cover}}')">
+<div>
+<h1>{{title}}</h1>
+<p>{{description}}</p>
+<p id="spawn-saying" role="status">Loading</p>
+</div>
+</div>
+<div id="spawn-shell"></div>
+<noscript>This game needs JavaScript. Turn it on for this page and load it again.</noscript>
+<script type="module" src="spawn/device/page.mjs"></script>
+</body>
+</html>

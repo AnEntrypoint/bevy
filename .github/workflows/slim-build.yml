@@ -1,0 +1,42 @@
+name: slim-build
+
+on:
+  push:
+    branches: ['slim/**']
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: slim-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cut:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          build=$(jq -r .build scripts/slim-request.json)
+          run=$(jq -r '.run // ""' scripts/slim-request.json)
+          [[ "$build" =~ ^[a-z-]+(-[0-9a-f]{40})?$ && "$run" =~ ^[0-9]*$ ]]
+          jq -c .have scripts/slim-request.json > "$RUNNER_TEMP/have.json"
+          mkdir -p "$RUNNER_TEMP/build" "$RUNNER_TEMP/out"
+          if [ -n "$run" ]; then
+            gh run download "$run" -n "$build" -D "$RUNNER_TEMP/build"
+          else
+            curl -fsSL --retry 5 -o "$RUNNER_TEMP/build.tar.gz" "https://github.com/$GITHUB_REPOSITORY/releases/download/game-builds/$build.tar.gz"
+            tar -xzf "$RUNNER_TEMP/build.tar.gz" -C "$RUNNER_TEMP/build"
+          fi
+          jq -r '.without[]?' scripts/slim-request.json | while read -r name; do [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] && find "$RUNNER_TEMP/build" -name "$name" -delete; done
+          node scripts/slim-build.mjs cut "$RUNNER_TEMP/build" "$RUNNER_TEMP/have.json" "$RUNNER_TEMP/out"
+          tar -C "$RUNNER_TEMP/out" -cf - . | zstd -19 --long=27 -T0 -o "$RUNNER_TEMP/slim-$GITHUB_SHA.tar.zst"
+          ls -l "$RUNNER_TEMP/slim-$GITHUB_SHA.tar.zst"
+          gh release view slim-builds > /dev/null 2>&1 || gh release create slim-builds --prerelease --title "Changed files of the game page" --notes "Only what a host does not have yet; the newest four are kept."
+          gh release upload slim-builds "$RUNNER_TEMP/slim-$GITHUB_SHA.tar.zst" --clobber
+          gh release view slim-builds --json assets -q '.assets | sort_by(.createdAt) | reverse | .[4:][].name' | while read -r name; do gh release delete-asset slim-builds "$name" --yes; done

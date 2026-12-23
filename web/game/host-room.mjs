@@ -1,4 +1,4 @@
-import { GAMES, gameOf } from './renderer.mjs';
+import { GAMES, gameAddress, gameOf } from './renderer.mjs';
 
 const HOME_RELAY = 'wss://relay.primal.net';
 const ROOM_BYTES = 8;
@@ -19,21 +19,39 @@ export function onlineAddress(href, game) {
   return hostAddress(new URL('net.html' + new URL(href).search, href).href, game);
 }
 
-export const ONLINE_RECT = [130, 14, 184, 34];
+export const GAMES_RECT = [130, 4, 184, 22];
+export const ONLINE_RECT = [130, 30, 184, 26];
+
+const placed = (sides) => {
+  const [left, top, width, height] = sides.map((side) => side + 'px');
+  return 'position:fixed;left:' + left + ';top:' + top + ';width:' + width + ';height:' + height + ';border:0;color:#fff;font:600 16px ui-monospace,monospace;cursor:pointer;';
+};
 
 export function offerOnline(href, game, { page = document, go = (address) => location.assign(address), Observer = MutationObserver } = {}) {
   const button = page.createElement('button');
   button.id = 'play-online';
   button.textContent = 'Play with friends';
   button.title = 'Opens a room online and gives you its invite link';
-  const [left, top, width, height] = ONLINE_RECT.map((side) => side + 'px');
+  const [left, top, width, height] = GAMES_RECT;
+  const each = width / Object.keys(GAMES).length;
+  const choices = Object.entries(GAMES).map(([name, title], at) => {
+    const choice = page.createElement('button');
+    choice.id = 'play-' + name;
+    choice.textContent = title;
+    choice.title = name === game ? 'This page plays ' + title : 'Opens ' + title + ' instead';
+    choice.setAttribute('aria-pressed', String(name === game));
+    if (name !== game) choice.addEventListener('click', () => go(gameAddress(href, name)));
+    return [choice, placed([left + at * each, top, each, height]) + 'background:' + (name === game ? '#3a7d44' : '#33405a')];
+  });
+  const buttons = [...choices, [button, placed(ONLINE_RECT) + 'background:#33405a']];
   const show = () => {
-    button.style.cssText = 'position:fixed;left:' + left + ';top:' + top + ';width:' + width + ';height:' + height + ';border:0;background:#33405a;color:#fff;font:600 16px ui-monospace,monospace;cursor:pointer;display:' + (page.body.dataset.appState === 'Lobby' ? 'block' : 'none');
+    const display = page.body.dataset.appState === 'Lobby' ? 'block' : 'none';
+    for (const [node, style] of buttons) node.style.cssText = style + ';display:' + display;
   };
   button.addEventListener('click', () => go(onlineAddress(href, game)));
   new Observer(show).observe(page.body, { attributes: true, attributeFilter: ['data-app-state'] });
   show();
-  page.body.append(button);
+  page.body.append(...buttons.map(([node]) => node));
 }
 
 export function hostChoices(href) {
