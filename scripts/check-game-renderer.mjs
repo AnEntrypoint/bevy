@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { copyInvite } from '../web/game/invite.mjs';
-import { hostAddress, hostChoices } from '../web/game/host-room.mjs';
+import fs from 'node:fs';
+import { hostAddress, hostChoices, offerOnline, ONLINE_RECT, onlineAddress } from '../web/game/host-room.mjs';
 import { claimSlot } from '../web/shell/seat-key.mjs';
 import zlib from 'node:zlib';
 import { gameAddress, hostPlanet, inviteAddress, loadGame, wakeSoundOnInput, watchDevices, webgl2Address, whyNoWebGpu } from '../web/game/renderer.mjs';
@@ -119,6 +120,48 @@ test('the host button opens a new room on the relay of the page, and its invite 
 test('a page without a game offers to host each game, and a page that names one offers that one', () => {
   assert.deepEqual(hostChoices(PAGE).map(([text]) => text), ['Host MOBA', 'Host BOTA']);
   assert.deepEqual(hostChoices(PAGE + '?game=bota').map(([text]) => text), ['Host BOTA']);
+});
+
+test('the offline page leads to hosting its own game online', () => {
+  for (const [page, game] of [['index.html', 'bota'], ['index.html?game=bota', 'bota'], ['?renderer=webgl2', 'moba']]) {
+    const address = new URL(onlineAddress('https://game.test/game/' + page, game));
+    const { room, renderer, ...rest } = Object.fromEntries(address.searchParams);
+    assert.deepEqual([address.pathname, address.hash, rest], ['/game/net.html', '#invite', { role: 'host', relay: 'wss://relay.primal.net', game }]);
+    assert.equal(renderer, page.includes('webgl2') ? 'webgl2' : undefined);
+    assert.match(room, /^[0-9a-f]{16}$/);
+  }
+});
+
+test('the online button stands in the lobby only and opens a room of the chosen game', () => {
+  const button = Object.assign(new EventTarget(), { style: {} });
+  const body = { dataset: {}, shown: [], append: (node) => body.shown.push(node) };
+  let changed;
+  const Observer = class { constructor(told) { changed = told; } observe() {} };
+  const went = [];
+  offerOnline(PAGE.replace('net', 'index'), 'bota', { page: { body, createElement: () => button }, go: (address) => went.push(address), Observer });
+  const isShown = () => button.style.cssText.endsWith('display:block');
+  const seen = [isShown()];
+  for (const state of ['Lobby', 'Match', 'Over']) {
+    body.dataset.appState = state;
+    changed();
+    seen.push(isShown());
+  }
+  assert.deepEqual([body.shown, seen], [[button], [false, true, false, false]]);
+  button.dispatchEvent(new Event('click'));
+  assert.equal(new URL(went[0]).searchParams.get('game'), 'bota');
+});
+
+test('the online button covers no control of the lobby', () => {
+  const hud = fs.readFileSync(new URL('../src/shell/hud.rs', import.meta.url), 'utf8');
+  const fixed = [...hud.matchAll(/pub const (\w+_RECT): \[f32; 4\] = \[([^\]]+)\]/g)].map(([, name, sides]) => [name, sides.split(',').map(Number)]);
+  const rows = [...hud.matchAll(/pub fn (\w+_rect)\(\w+: usize\) -> \[f32; 4\] \{\s*\[([^\]]+)\]/g)].map(([, name, sides]) => [name, sides.split(',').map((side) => (/^\s*[\d.]+/.exec(side) ? parseFloat(side) : null))]);
+  const chatTop = Number(/CHAT_TOP: f32 = ([\d.]+)/.exec(hud)[1]);
+  const controls = [...fixed, ...rows.map(([name, [left, top, , height]]) => [name, [left, top ?? chatTop, 330, height]])];
+  assert.ok(['FILL_RECT', 'START_RECT', 'MODE_RECT', 'chat_rect', 'pick_rect'].every((name) => controls.some(([held]) => held === name)), controls.map(([name]) => name).join(' '));
+  const [left, top, width, height] = ONLINE_RECT;
+  const covered = controls.filter(([, [x, y, w, h]]) => left < x + w && x < left + width && top < y + h && y < top + height);
+  assert.deepEqual(covered, []);
+  assert.ok(left + width <= Number(/PANEL_WIDTH: f32 = ([\d.]+)/.exec(hud)[1]));
 });
 
 const settle = async () => {

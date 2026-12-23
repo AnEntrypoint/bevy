@@ -507,7 +507,7 @@ pub(crate) fn net_out(
 fn presence_orders(lobby: &Lobby, link: &HostLink, engine: &dyn Engine, told_away: &mut BTreeSet<u32>) -> Vec<Order> {
     let mut orders = Vec::new();
     for seat in lobby.seats.iter().filter(|seat| seat.kind == SeatKind::Human && seat.peer != LOCAL_PEER) {
-        let away = !link.is_here(seat.peer);
+        let away = !link.is_connected(seat.peer);
         if told_away.contains(&seat.peer) == away {
             continue;
         }
@@ -522,8 +522,8 @@ fn presence_orders(lobby: &Lobby, link: &HostLink, engine: &dyn Engine, told_awa
     orders
 }
 
-fn seats_played_by_bots(lobby: &Lobby, told_away: &BTreeSet<u32>) -> Vec<PlayerId> {
-    let by_a_bot = |seat: &Seat| seat.kind == SeatKind::Bot || (seat.kind == SeatKind::Human && told_away.contains(&seat.peer));
+fn seats_played_by_bots(lobby: &Lobby, link: &HostLink) -> Vec<PlayerId> {
+    let by_a_bot = |seat: &Seat| seat.kind == SeatKind::Bot || (seat.kind == SeatKind::Human && seat.peer != LOCAL_PEER && !link.is_here(seat.peer));
     lobby.seats.iter().zip(0..).filter(|&(seat, _)| by_a_bot(seat)).map(|(_, player)| player).collect()
 }
 
@@ -607,7 +607,7 @@ pub(crate) fn match_tick(
     let (mut accepted, refused) = rules::host_accept(&incoming, &lobby, engine.0.as_ref());
     check.refused += refused.len() as u32;
     accepted.extend(presence_orders(&lobby, link, engine.0.as_ref(), told_away));
-    let bot_seats = seats_played_by_bots(&lobby, told_away);
+    let bot_seats = seats_played_by_bots(&lobby, link);
     bots.sync(&bot_seats);
     accepted.extend(rules::host_bot_orders(&bot_seats, engine.0.as_mut(), &mut bots, tick));
     route_bot_orders(engine.0.as_ref(), &terrain.0, &bot_seats, &mut accepted, &mut bot_routes);

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use jayzee_engine::hits::HitRecord;
 
 use super::game::{Game, NEUTRAL, PLAYERS, TICKS, WHOLE};
-use super::hero_acronyms;
+use super::ui_fill;
 
 pub const FIGHT_SECONDS: i64 = 15;
 const FIGHT_TICKS: i64 = FIGHT_SECONDS * TICKS;
@@ -118,7 +118,7 @@ impl State {
 fn describe(g: &Game, unit: usize) -> Who {
     let kind = g.unit_kind(unit);
     if g.is_hero(unit) {
-        return Who::Hero(hero_acronyms::shown(g.r.pack, &kind));
+        return Who::Hero(ui_fill::hero_name(g.r.pack, &kind));
     }
     if kind == "roshan" {
         return Who::Roshan;

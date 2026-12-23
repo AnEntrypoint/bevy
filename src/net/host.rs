@@ -68,6 +68,10 @@ impl HostLink {
         self.sender.is_some()
     }
 
+    pub fn is_connected(&self, peer: u32) -> bool {
+        self.guests.get(&peer).is_some_and(|guest| guest.open)
+    }
+
     pub fn is_here(&self, peer: u32) -> bool {
         self.guests.get(&peer).is_some_and(|guest| guest.greeted)
     }
@@ -187,7 +191,7 @@ impl HostLink {
                 }
             }
             Frame::Want { from, id, fresh } => {
-                let sender = self.sender.as_mut().ok_or_else(|| "history asked before the match".to_owned())?;
+                let Some(sender) = self.sender.as_mut() else { return Ok(()) };
                 let until = self.index.next;
                 if from > until {
                     return Err("history asked from a tick that has not run".to_owned());

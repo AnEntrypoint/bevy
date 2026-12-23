@@ -64,6 +64,7 @@ debug = 0
 bevy_render = { path = "vendor/bevy_render" }
 bevy_core_pipeline = { path = "vendor/bevy_core_pipeline" }
 bevy_pbr = { path = "vendor/bevy_pbr" }
+bevy_ui_render = { path = "vendor/bevy_ui_render" }
 
 [dev-dependencies]
 jayzee-planet = { path = "crates/planet", features = ["physics", "living", "testkit"] }

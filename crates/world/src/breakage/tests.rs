@@ -16,6 +16,16 @@ pub(crate) fn shape(material: u8, triangles: Vec<Triangle>) -> Shape {
     Shape { material, root: Spot::default(), yaw_q16: 0, triangles: triangles.into() }
 }
 
+pub(crate) fn fallen_moved(broken: &Broken, aside_mm: i32) -> Broken {
+    let mut moved = broken.clone();
+    for fall in moved.pieces.iter_mut().filter_map(|piece| piece.fall.as_mut()) {
+        assert!(fall.settle.is_none(), "a settled piece keeps its own place");
+        let [x, z] = fall.towards;
+        fall.shift = [fall.shift[0] - z * aside_mm / (1 << 14), fall.shift[1] + x * aside_mm / (1 << 14)];
+    }
+    moved
+}
+
 fn quad(out: &mut Vec<Triangle>, [a, b, c, d]: [[i32; 3]; 4]) {
     out.push(Triangle { corners: [a, b, c], leaf: false });
     out.push(Triangle { corners: [a, c, d], leaf: false });

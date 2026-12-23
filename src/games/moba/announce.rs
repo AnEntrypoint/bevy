@@ -4,10 +4,10 @@ use jayzee_engine::hits::HitRecord;
 
 use super::announce_sounds as sounds;
 use super::bounty;
-use super::forms;
 use super::game::{milli, Death, Game, NEUTRAL, PLAYERS, TICKS};
 use super::pings::{self, Note};
 use super::stats;
+use super::ui_fill;
 
 const SHOW_SECONDS: f64 = 10.0;
 const MULTI_WINDOW: i64 = 18 * TICKS;
@@ -129,7 +129,7 @@ fn team_tag(side: usize) -> String {
 pub fn tag(g: &Game, player: impl Into<Option<u8>>) -> String {
     let p = player.into().unwrap_or(NEUTRAL);
     if g.seat_start(p).is_some() {
-        return format!("{}P{p}|r", seat_colour(g, p));
+        return format!("{}{}|r", seat_colour(g, p), g.player_name(p));
     }
     team_tag(if p == NEUTRAL { 0 } else { side_of(g, p) })
 }
@@ -283,7 +283,7 @@ fn structure_died(g: &mut Game, kind: &str, d: &Death) {
         later(g, 0, text, Some("barracks_destroyed"));
     } else if kind.starts_with("courier") {
         let owner = match g.seat_start(d.victim_player) {
-            Some(_) => format!("P{}", d.victim_player),
+            Some(_) => g.player_name(d.victim_player),
             None => TEAM_NAME[side_of(g, d.victim_player)].to_owned(),
         };
         let by = if d.killer_player.is_some() { tag(g, d.killer_player) } else { String::new() };
@@ -313,7 +313,7 @@ pub fn aegis_reminder(g: &mut Game, holder: Option<usize>) {
 pub fn rune(g: &mut Game, hero: usize, kind: i64) {
     let Some((colour, name)) = usize::try_from(kind - 1).ok().and_then(|i| RUNES.get(i)) else { return };
     let p = g.owner(hero);
-    let text = format!("{}{}|r has acquired a |r {colour}{name}|r rune", seat_colour(g, p), forms::own_kind(g.r.pack, &g.unit_kind(hero)));
+    let text = format!("{}{}|r has acquired a |r {colour}{name}|r rune", seat_colour(g, p), ui_fill::hero_name(g.r.pack, &g.unit_kind(hero)));
     say_allies(g, p, &text, 2.0);
     sound_allies(g, p, "rune");
 }
@@ -462,7 +462,7 @@ mod tests {
         hero_kill(g, &kill(killer, victim, 1, 0, true));
         show_due(g);
         let (own, other) = (tag(g, 0u8), tag(g, 1u8));
-        assert_eq!(own, "|c000042ffP0|r");
+        assert_eq!(own, "|c000042ffPlayer 1|r");
         assert_eq!(
             said(g),
             [

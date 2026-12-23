@@ -4,6 +4,7 @@ use super::action::RuleAction;
 use super::forms;
 use super::game::{ticks_of, Game, PLAYERS};
 use super::match_stats;
+use super::ui_fill;
 
 const SHARE_PERIOD_S: f64 = 2.0;
 const SHARE_FLOOR: i64 = 20;
@@ -61,8 +62,8 @@ fn on_left(g: &mut Game, player: u8) {
     g.r.m.leave.given_up_at.insert(player, at);
     g.r.m.units.left.insert(player);
     let who = match hero_kind(g, player) {
-        Some(kind) => format!("P{player} ({kind})"),
-        None => format!("P{player}"),
+        Some(kind) => format!("{} ({})", g.player_name(player), ui_fill::hero_name(g.r.pack, &kind)),
+        None => g.player_name(player),
     };
     g.message(None, &format!("{who} has left the game"), MESSAGE_SECONDS);
 }
@@ -118,6 +119,7 @@ pub fn on_check_win(g: &mut Game) -> Option<u8> {
 mod tests {
     use jayzee_engine::diplomacy::{CONTROLLER_COMPUTER, CONTROLLER_HUMAN};
 
+    use super::super::game::Out;
     use super::super::stats::fixture;
     use super::*;
 
@@ -158,6 +160,20 @@ mod tests {
         assert_eq!(on_check_win(g), None);
         give_up(g, 0);
         assert!(on_check_win(g).is_some_and(|won| i64::from(won) != g.team(0)));
+    }
+
+    #[test]
+    fn a_player_who_leaves_is_named_like_on_the_scoreboard_with_the_hero_by_name() {
+        let (mut w, mut r) = fixture::world(&[0, 1]);
+        let g = &mut Game { w: &mut w, r: &mut r };
+        g.w.controller[1] = CONTROLLER_HUMAN;
+        let kind = hero_kind(g, 1).expect("a hero");
+        on_action(g, 1, &RuleAction::PeerLeft { player: 1 });
+        let said = g.r.out.iter().find_map(|out| match out {
+            Out::Message { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        assert_eq!(said, Some(format!("Player 2 ({}) has left the game", ui_fill::hero_name(g.r.pack, &kind))));
     }
 
     #[test]

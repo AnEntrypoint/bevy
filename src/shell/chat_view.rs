@@ -1,3 +1,4 @@
+use bevy::color::Luminance;
 use bevy::ecs::message::MessageReader;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
@@ -5,7 +6,7 @@ use bevy::prelude::*;
 use super::controls::{refusal_text, Intent};
 use super::lobby::Lobby;
 use super::match_view::{Intents, LocalSeat, ShellSet};
-use super::panels::{PanelState, Span, TextFocus};
+use super::panels::{PanelState, Span, TextFocus, PANEL_FILL};
 use super::plugin::{AppState, GameOut, LOCAL_PEER};
 use super::seam::OutEvent;
 use crate::games::moba::action::RuleAction;
@@ -22,6 +23,8 @@ const REFUSAL_SECONDS: f32 = 2.0;
 const LONGEST_SHOWN_FRAME: f32 = 0.25;
 const CHAT_SECONDS: f32 = 12.0;
 const REFUSED_COLOUR: Color = Color::srgb(1.0, 0.55, 0.45);
+const READABLE_CONTRAST: f32 = 4.5;
+const LIGHTER_STEP: f32 = 0.01;
 pub const PLAIN_COLOUR: Color = Color::srgb(0.93, 0.93, 0.9);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,7 +122,7 @@ impl SeatNames {
     }
 
     pub fn colour(&self, seat: u8) -> Color {
-        rgb(self.0.iter().find(|row| row.0 == seat).map_or_else(|| colour_of(seat), |row| row.1))
+        readable(rgb(self.0.iter().find(|row| row.0 == seat).map_or_else(|| colour_of(seat), |row| row.1)))
     }
 
     fn set(&mut self, seat: u8, colour: u32, name: String) {
@@ -133,6 +136,22 @@ pub fn rgb(code: u32) -> Color {
     Color::srgb_u8(r, g, b)
 }
 
+fn contrast(text: Color, behind: Color) -> f32 {
+    let [text, behind] = [text, behind].map(|colour| colour.to_linear().luminance() + 0.05);
+    text.max(behind) / text.min(behind)
+}
+
+pub fn readable(colour: Color) -> Color {
+    if contrast(colour, PANEL_FILL) >= READABLE_CONTRAST {
+        return colour;
+    }
+    let mut lighter = Hsla::from(colour);
+    while contrast(lighter.into(), PANEL_FILL) < READABLE_CONTRAST && lighter.lightness < 1.0 {
+        lighter.lightness += LIGHTER_STEP;
+    }
+    Srgba::from(lighter).into()
+}
+
 pub fn coloured(text: &str, base: Color) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     let mut colour = base;
@@ -143,7 +162,7 @@ pub fn coloured(text: &str, base: Color) -> Vec<Span> {
         let code = &rest[at + 1..];
         let mut next = None;
         if let Some(hex) = code.strip_prefix(['c', 'C']).and_then(|c| c.get(..8)) {
-            next = u32::from_str_radix(hex, 16).ok().map(|value| (Some(rgb(value & 0x00ff_ffff)), 9));
+            next = u32::from_str_radix(hex, 16).ok().map(|value| (Some(readable(rgb(value & 0x00ff_ffff))), 9));
         } else if code.starts_with(['r', 'R']) {
             next = Some((Some(base), 1));
         } else if code.starts_with(['n', 'N']) {
@@ -324,6 +343,27 @@ mod tests {
         assert_eq!((spans[1].text.as_str(), spans[1].colour), (" and plain\nnext", PLAIN_COLOUR));
         assert_eq!(coloured("a | b", PLAIN_COLOUR)[0].text, "a | b");
         assert_eq!(coloured("|cé", PLAIN_COLOUR)[0].text, "|cé");
+    }
+
+    #[test]
+    fn every_seat_and_every_shout_reads_on_a_dark_panel_in_its_own_hue() {
+        let shouts = [0x400080, 0x0000ff, 0x004000, 0x808000, 0x652dc1, 0x067a06];
+        for code in (0..10).map(colour_of).chain(shouts) {
+            let (own, shown) = (rgb(code), readable(rgb(code)));
+            assert!(contrast(shown, PANEL_FILL) >= 4.5, "{code:06x} has a contrast of {}", contrast(shown, PANEL_FILL));
+            let turned = (Hsla::from(own).hue - Hsla::from(shown).hue).abs();
+            assert!(turned.min(360.0 - turned) < 2.0, "{code:06x} turned {turned} degrees");
+        }
+        assert!(contrast(rgb(colour_of(4)), PANEL_FILL) < 2.0 && contrast(rgb(colour_of(9)), PANEL_FILL) < 2.0, "the raw colours of players 5 and 10 do not read");
+        let seats: Vec<Srgba> = (0..10).map(|seat| SeatNames::default().colour(seat).to_srgba()).collect();
+        for (at, one) in seats.iter().enumerate() {
+            for (other, two) in seats.iter().enumerate().skip(at + 1) {
+                let apart = Vec3::new(one.red - two.red, one.green - two.green, one.blue - two.blue).length();
+                assert!(apart > 0.2, "players {} and {} look alike", at + 1, other + 1);
+            }
+        }
+        let spans = coloured("|c00400080dominating|r!", PLAIN_COLOUR);
+        assert!(contrast(spans[0].colour, PANEL_FILL) >= 4.5);
     }
 
     #[test]

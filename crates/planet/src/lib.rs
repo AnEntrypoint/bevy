@@ -34,6 +34,8 @@ pub mod rock_tri_table;
 pub mod startup_warmup;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod ui_redraw_test;
 pub mod vec3;
 #[cfg(test)]
 mod wgsl_check;

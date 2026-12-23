@@ -4,8 +4,9 @@ use super::chat_view::{ChatViewPlugin, Notices, PLAIN_COLOUR};
 use super::controls::{Aim, KeyAction, NextClick};
 use super::match_view::BoardArea;
 use super::opening::{Opening, OpeningPlugin};
-use super::panels::{armed_item, clock, hero_label, item_title, CourierButton, PanelsPlugin, Scene, TextFocus, Tree, UiAct, Window, ACTIVE_FILL, ARMED_EDGE, BAD, CELL_FILL, DIM, EDGE, GOLD, GOOD, NEUTRAL_SLOT, PANEL_FILL};
+use super::panels::{armed_item, clock, hero_label, item_title, lines_of, CourierButton, PanelsPlugin, Scene, TextFocus, Tree, UiAct, Window, ACTIVE_FILL, ARMED_EDGE, BAD, CELL_FILL, DIM, EDGE, GOLD, GOOD, LETTER_WIDTH_PER_SIZE, NEUTRAL_SLOT, PANEL_FILL};
 use super::sound_view::{SoundBank, SoundViewPlugin, CLICK};
+use super::ui_idle::UiIdlePlugin;
 use super::lobby::{hero_at, Action, Lobby, CHAT_PHRASES, OFFERS};
 use super::plugin::LOCAL_PEER;
 use super::plugin::{AppState, HashCheck};
@@ -95,7 +96,7 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((PanelsPlugin, ChatViewPlugin, SoundViewPlugin, OpeningPlugin))
+        app.add_plugins((PanelsPlugin, ChatViewPlugin, SoundViewPlugin, OpeningPlugin, UiIdlePlugin))
             .add_systems(OnEnter(AppState::Lobby), spawn_lobby)
             .add_systems(OnExit(AppState::Lobby), despawn_lobby)
             .add_systems(OnEnter(AppState::Match), spawn_match_hud)
@@ -315,7 +316,10 @@ fn show_board_column(area: Res<BoardArea>, mut columns: Query<&mut Node, With<Bo
     }
 }
 
-fn refresh_match_hud(check: Res<HashCheck>, engine: Res<EngineHandle>, mut text: Query<&mut Text, With<HudText>>) {
+fn refresh_match_hud(area: Res<BoardArea>, check: Res<HashCheck>, engine: Res<EngineHandle>, mut text: Query<&mut Text, With<HudText>>) {
+    if !area.full {
+        return;
+    }
     let line = format!("tick {}  hash {:016x}  checked {}  mismatches {}  refused {}{}", engine.0.tick_number(), check.last_hash, check.checked, check.mismatches, check.refused, check.last_error.as_ref().map(|e| format!("  error: {e}")).unwrap_or_default());
     for mut t in &mut text {
         if t.0 != line {
@@ -329,6 +333,12 @@ const MODE_TEXT: f32 = 12.0;
 const BODY: f32 = 13.0;
 const RIGHT_COLUMN: f32 = 240.0;
 const HERO_BAR_WIDTH: f32 = 1032.0;
+const ABILITY_LETTERS: usize = 8;
+const ABILITY_TITLE_LINES: usize = 3;
+const ABILITY_TITLE_HEIGHT: f32 = 40.0;
+const ABILITY_HEIGHT: f32 = 86.0;
+const ABILITY_PADDING: f32 = 3.0;
+const ABILITY_EDGE: f32 = 1.0;
 const HERO_BAR_TOP: f32 = 196.0;
 const ITEM_KEYS: [&str; 6] = ["Z", "X", "C", "V", "B", "N"];
 const GROUP_COLUMNS: usize = 6;
@@ -406,16 +416,42 @@ pub fn leave_map_button() -> Tree {
 fn ability_cell(scene: &Scene, hero: &HeroHud, ability: &AbilityHud) -> Tree {
     let armed = scene.controls.armed.is_some_and(|armed| !armed.item && armed.slot == ability.slot);
     let quick = scene.controls.quick.get(usize::from(ability.slot)).copied().unwrap_or(false);
-    let waiting = ability.cooldown_s > 0.0;
-    let title = if ability.ready || ability.passive { PLAIN_COLOUR } else { DIM };
-    let state = if waiting {
-        Tree::small(short_seconds(ability.cooldown_s), BAD)
-    } else if ability.passive {
-        Tree::small("passive", DIM)
-    } else if ability.mana > 0 {
-        Tree::small(format!("{} mana", ability.mana), if ability.mana > hero.mana { BAD } else { Color::srgb(0.55, 0.7, 1.0) })
+    let width = ability_width(ability);
+    let raise = if ability.learnable && hero.skill_points > 0 {
+        Tree::button("+", UiAct::SkillUp(ability.slot)).fill(ACTIVE_FILL).tip("level up this ability (ctrl+key)")
     } else {
-        Tree::small("", DIM)
+        Tree::new(Node { height: Val::Px(24.0), ..default() }, Vec::new())
+    };
+    Tree::column(2.0, vec![raise.wide(width), ability_tile(ability, hero.mana, armed, quick)])
+}
+
+fn ability_state(ability: &AbilityHud) -> String {
+    if ability.cooldown_s > 0.0 {
+        short_seconds(ability.cooldown_s)
+    } else if ability.passive {
+        "passive".to_owned()
+    } else if ability.mana > 0 {
+        format!("{} mana", ability.mana)
+    } else {
+        String::new()
+    }
+}
+
+fn ability_width(ability: &AbilityHud) -> f32 {
+    let least = ABILITY_LETTERS.max(ability_state(ability).chars().count());
+    let longest = ability.title.chars().count().max(least);
+    let letters = (least..longest).find(|&letters| lines_of(&ability.title, letters).is_some_and(|lines| lines <= ABILITY_TITLE_LINES)).unwrap_or(longest);
+    (letters as f32 * SMALL * LETTER_WIDTH_PER_SIZE + 2.0 * (ABILITY_PADDING + ABILITY_EDGE)).ceil()
+}
+
+pub fn ability_tile(ability: &AbilityHud, mana: i64, armed: bool, quick: bool) -> Tree {
+    let title = if ability.ready || ability.passive { PLAIN_COLOUR } else { DIM };
+    let state = if ability.cooldown_s > 0.0 || (!ability.passive && ability.mana > mana) {
+        BAD
+    } else if ability.passive {
+        DIM
+    } else {
+        Color::srgb(0.55, 0.7, 1.0)
     };
     let pips = (0..ability.max.clamp(0, 10))
         .map(|rank| Tree::new(Node { width: Val::Px(6.0), height: Val::Px(4.0), ..default() }, Vec::new()).fill(if rank < ability.rank { GOLD } else { EDGE }))
@@ -425,26 +461,20 @@ fn ability_cell(scene: &Scene, hero: &HeroHud, ability: &AbilityHud) -> Tree {
         2.0,
         vec![
             Tree::text(format!("{}{mark}", key_name(ability.key)), BODY, GOLD),
-            Tree::small(ability.title.clone(), title).node(|n| {
-                n.height = Val::Px(27.0);
-                n.overflow = Overflow::clip();
+            Tree::column(0.0, vec![Tree::small(ability.title.clone(), title)]).node(|n| {
+                n.height = Val::Px(ABILITY_TITLE_HEIGHT);
+                n.flex_shrink = 0.0;
             }),
-            state,
+            Tree::small(ability_state(ability), state).one_line(),
             Tree::row(2.0, pips),
         ],
     )
-    .padded(3.0, 2.0)
-    .sized(60.0, 74.0)
+    .padded(ABILITY_PADDING, 2.0)
+    .sized(ability_width(ability), ABILITY_HEIGHT)
     .fill(CELL_FILL)
     .edge(if armed { ARMED_EDGE } else { EDGE })
     .tip(ability.text.clone());
-    let body = if ability.passive { body } else { body.act(UiAct::Cast(ability.slot)) };
-    let raise = if ability.learnable && hero.skill_points > 0 {
-        Tree::button("+", UiAct::SkillUp(ability.slot)).fill(ACTIVE_FILL).tip("level up this ability (ctrl+key)")
-    } else {
-        Tree::new(Node { height: Val::Px(24.0), ..default() }, Vec::new())
-    };
-    Tree::column(2.0, vec![raise.wide(60.0), body])
+    if ability.passive { body } else { body.act(UiAct::Cast(ability.slot)) }
 }
 
 fn item_cell(scene: &Scene, items: &[ItemHud], slot: u8) -> Tree {
@@ -506,21 +536,22 @@ fn selection_tiles(scene: &Scene) -> Option<Tree> {
     Some(Tree::column(3.0, rows))
 }
 
-fn hero_block(hero: &HeroHud) -> Tree {
-    let stats = format!("damage {}   armor {}   speed {}", hero.damage, hero.armor, hero.speed);
+pub fn hero_block(hero: &HeroHud) -> Tree {
+    let points = if hero.skill_points > 0 { format!("{} skill points", hero.skill_points) } else { String::new() };
     let attributes = format!("str {}   agi {}   int {}", hero.strength, hero.agility, hero.intelligence);
     let span = (hero.xp_to - hero.xp_from).max(1);
     let earned = if hero.xp_to > hero.xp_from { format!("{} / {} xp", hero.xp, hero.xp_to) } else { "highest level".to_owned() };
     Tree::column(
         3.0,
         vec![
-            Tree::text(format!("{}  level {}", hero.name, hero.level), BODY, PLAIN_COLOUR),
+            Tree::row(0.0, vec![Tree::text(hero.name.clone(), BODY, PLAIN_COLOUR).one_line()]).node(|n| n.overflow = Overflow::clip()),
+            Tree::row(8.0, vec![Tree::small(format!("level {}", hero.level), PLAIN_COLOUR).one_line(), Tree::small(points, GOLD).one_line()]),
             Tree::bar(180.0, 15.0, hero.hp, hero.hp_max, HEALTH, format!("{} / {}", hero.hp, hero.hp_max)),
             Tree::bar(180.0, 15.0, hero.mana, hero.mana_max, MANA, format!("{} / {}", hero.mana, hero.mana_max)),
             Tree::bar(180.0, 12.0, hero.xp - hero.xp_from, span, EXPERIENCE, earned),
-            Tree::small(stats, DIM),
+            Tree::small(format!("damage {}   armor {}", hero.damage, hero.armor), DIM),
+            Tree::small(format!("speed {}", hero.speed), DIM),
             Tree::small(attributes, DIM),
-            Tree::small(if hero.skill_points > 0 { format!("{} skill points", hero.skill_points) } else { String::new() }, GOLD),
         ],
     )
     .wide(184.0)

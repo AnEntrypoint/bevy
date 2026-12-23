@@ -21,10 +21,11 @@ bevy_jayzee = { package = "bevy-jayzee", path = "..", default-features = false }
 jayzee-engine = { path = "../crates/engine" }
 jayzee-world = { path = "../crates/world" }
 jayzee-planet = { path = "../crates/planet", optional = true }
+wgpu = { version = "=30.0.2", default-features = false, optional = true }
 
 [features]
 default = ["gpu"]
-gpu = ["bevy/webgpu", "dep:jayzee-planet"]
+gpu = ["bevy/webgpu", "dep:jayzee-planet", "dep:wgpu"]
 gl = ["bevy/webgl2"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -40,4 +41,5 @@ incremental = true
 bevy_render = { path = "../vendor/bevy_render" }
 bevy_core_pipeline = { path = "../vendor/bevy_core_pipeline" }
 bevy_pbr = { path = "../vendor/bevy_pbr" }
+bevy_ui_render = { path = "../vendor/bevy_ui_render" }
 wgpu = { path = "../vendor/wgpu" }

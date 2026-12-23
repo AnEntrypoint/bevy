@@ -2,12 +2,9 @@ use std::collections::BTreeMap;
 
 use super::bounty;
 use super::game::{Game, PLAYERS, TICKS, WHOLE};
-use super::hero_acronyms;
-use super::scoreboard::Panel;
 use super::stats;
+use super::ui_fill;
 
-const COLUMNS: [&str; 15] = ["Hero", "Team", "K", "D", "A", "LH", "DN", "Gold", "XP", "DMG", "Taken", "Heal", "Items", "Rating", "Grade"];
-const PODIUM_COLUMNS: [&str; 5] = ["Place", "Hero", "Team", "Rating", "Grade"];
 const MINUTE_MILLI: i64 = 60_000;
 const MINUTE_SECONDS: i64 = 60;
 const SAMPLE_CAP: i64 = 60;
@@ -215,18 +212,6 @@ pub fn evaluate(mut entries: Vec<Entry>, seconds: i64) -> Vec<Entry> {
     entries
 }
 
-pub fn cells(e: &Entry) -> Vec<String> {
-    let mut out = vec![e.name.clone(), e.team.to_string()];
-    let shown = [e.kills, e.deaths, e.assists, e.last_hits, e.denies, e.gold, e.experience, e.damage_dealt, e.damage_taken, e.healing, e.items, e.rating];
-    out.extend(shown.iter().map(i64::to_string));
-    out.push(e.grade.to_owned());
-    out
-}
-
-fn podium_cells(place: &str, e: &Entry) -> Vec<String> {
-    vec![place.to_owned(), e.name.clone(), e.team.to_string(), e.rating.to_string(), e.grade.to_owned()]
-}
-
 pub fn collect(g: &mut Game, heroes: &[Seated]) -> Vec<Entry> {
     let mut out = Vec::with_capacity(heroes.len());
     for h in heroes {
@@ -249,7 +234,7 @@ pub fn collect(g: &mut Game, heroes: &[Seated]) -> Vec<Entry> {
             structure_damage: whole("sim_structure_damage"),
             healing: whole("sim_healing"),
             items: held.len() as i64,
-            item_names: held.into_iter().map(|row| row.name).collect(),
+            item_names: held.into_iter().map(|row| ui_fill::words(&row.name)).collect(),
             level: g.character_level(h.hero),
             ..Entry::default()
         });
@@ -262,7 +247,7 @@ pub fn roster(g: &mut Game) -> Vec<Seated> {
     for player in 0..PLAYERS {
         let Some(hero) = bounty::hero_of(g, player) else { continue };
         if g.seat_start(player).is_some() {
-            out.push(Seated { player, hero, team: g.team(player), name: hero_acronyms::shown(g.r.pack, &g.unit_kind(hero)) });
+            out.push(Seated { player, hero, team: g.team(player), name: ui_fill::hero_name(g.r.pack, &g.unit_kind(hero)) });
         }
     }
     out
@@ -300,26 +285,10 @@ pub fn publish(g: &mut Game, heroes: &[Seated]) {
     }
     let mut ranked = evaluate(collect(g, heroes), seconds);
     play_style(&mut ranked, seconds);
-    let table = Panel {
-        id: "match_stats".to_owned(),
-        title: "Match statistics".to_owned(),
-        text: format!("{seconds} s"),
-        columns: COLUMNS.map(str::to_owned).to_vec(),
-        rows: ranked.iter().map(cells).collect(),
-    };
-    let podium = Panel {
-        id: "match_podium".to_owned(),
-        title: "Podium".to_owned(),
-        text: String::new(),
-        columns: PODIUM_COLUMNS.map(str::to_owned).to_vec(),
-        rows: [("2", 1), ("1", 0), ("3", 2)].into_iter().filter_map(|(place, at)| ranked.get(at).map(|e| podium_cells(place, e))).collect(),
-    };
     let state = &mut g.r.m.match_stats;
     state.seconds = Some(seconds);
     state.minutes = minutes;
     state.ranked = Some(ranked);
-    table.show(g, None);
-    podium.show(g, None);
 }
 
 #[cfg(test)]
@@ -363,9 +332,11 @@ mod tests {
         sample_clock(g);
         stats::add(g, hero, "st_creep", 7);
         let heroes = roster(g);
+        let sent = g.r.out.len();
         publish(g, &heroes);
         stats::add(g, hero, "st_creep", 5);
         publish(g, &heroes);
+        assert_eq!(g.r.out.len(), sent, "the result window shows the result, no window of its own opens beside it");
         let state = &g.r.m.match_stats;
         let ranked = state.ranked.as_ref().expect("published");
         assert_eq!(ranked.iter().find(|e| e.player == 0).map(|e| e.last_hits), Some(7));
