@@ -1,3 +1,4 @@
+pub mod catch_up;
 pub mod chat_view;
 pub mod controls;
 pub mod draft;
@@ -6,6 +7,7 @@ pub mod ground;
 pub mod ground_look;
 pub mod hud;
 pub mod lobby;
+pub mod map_edge;
 pub mod map_frame;
 pub mod map_marks;
 pub mod match_view;
@@ -19,11 +21,13 @@ pub mod pick3d;
 pub mod ping_wheel;
 pub mod plots;
 pub mod plugin;
+pub mod rehearsal;
 pub mod rules;
 pub mod scene_math;
 pub mod sound_view;
 pub mod ui_idle;
 pub mod ui_layer;
+pub mod whole_files;
 #[cfg(test)]
 mod ui_test;
 pub use jayzee_engine::seam;

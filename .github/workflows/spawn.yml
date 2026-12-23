@@ -1,0 +1,89 @@
+name: spawn
+
+on:
+  push:
+    branches: ['main', 'ci/spawn*', 'compile/spawn-draw*']
+    paths: ['crates/spawn/**', 'wasm-spawn/**', 'vendor/**', 'tools/wgsl-check/**', 'scripts/build-spawn.sh', '.github/workflows/spawn.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: spawn-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  words:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spawn-words
+          workspaces: tools/wgsl-check
+      - name: Shader checker
+        run: cargo build --release --manifest-path tools/wgsl-check/Cargo.toml --target x86_64-unknown-linux-musl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wgsl-check
+          path: tools/wgsl-check/target/x86_64-unknown-linux-musl/release/wgsl-check
+          retention-days: 30
+
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      WASM_BINDGEN_VERSION: 0.2.129
+      SPAWN_PROFILE: ${{ github.ref == 'refs/heads/main' && 'release' || 'iterate' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spawn-engine-${{ github.ref == 'refs/heads/main' && 'release' || 'iterate' }}
+          workspaces: wasm-spawn -> ../target/wasm-spawn
+      - name: Install wasm-bindgen CLI
+        run: |
+          mkdir -p target/tools-wasm/bin
+          curl -fsSL "https://github.com/rustwasm/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl/wasm-bindgen" target/tools-wasm/bin/
+      - name: Build the engine
+        run: bash scripts/build-spawn.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spawn-engine
+          path: web/spawn/engine
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spawn-lock
+          path: wasm-spawn/Cargo.lock
+          retention-days: 14
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: spawn-engine
+          path: engine
+      - name: Publish the engine bundle
+        run: |
+          tar -czf spawn-engine.tar.gz -C engine .
+          gh release view spawn-engine -R "$GITHUB_REPOSITORY" > /dev/null || gh release create spawn-engine -R "$GITHUB_REPOSITORY" --prerelease --title spawn-engine --notes "The engine of converted games"
+          gh release upload spawn-engine spawn-engine.tar.gz -R "$GITHUB_REPOSITORY" --clobber

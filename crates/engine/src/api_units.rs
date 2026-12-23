@@ -166,6 +166,7 @@ impl EngineWorld {
         self.damage[j] = self.damage[caster];
         self.armor[j] = self.armor[caster];
         self.speed[j] = self.speed[caster];
+        self.lengthen_image_reach(j, caster);
         self.spell.ill_out[j] = out.max(1);
         self.spell.ill_in[j] = inc.max(1);
         self.expiry.expires[j] = self.ticks.wrapping_add(life.max(1) as u32);

@@ -7,10 +7,11 @@ MINUTES = float("__MINUTES__")
 RENDERER = "__RENDERER__"
 GAME = "__GAME__"
 PLANET = "__PLANET__"
+ENDING = "__ENDING__"
 WORK = "/tmp/bevy-game"
 MATCH = "/tmp/full-match"
 SPARE_MINUTES = 30
-results = {"built": BUILT, "renderer": RENDERER, "game": GAME, "planet": PLANET, "minutes": MINUTES, "lines": []}
+results = {"built": BUILT, "renderer": RENDERER, "game": GAME, "planet": PLANET, "ending": ENDING, "minutes": MINUTES, "lines": []}
 
 
 def save():
@@ -35,18 +36,22 @@ def setup():
             os.makedirs(path)
             sh("tar -xzf %s -C %s" % (bundle, path))
     sh("cd %s && npm ci --silent --ignore-scripts" % WORK)
+    if PLANET == "0":
+        with open(WORK + "/build/site.mjs", "w") as handle:
+            handle.write("export const site = { planet: false };\n")
 
 
 def name_profile(profile):
-    names = WORK + "/build/bevy-game-wasm.names"
+    drawn = "bevy-game-gl" if RENDERER == "webgl2" else "bevy-game-bare" if PLANET == "0" else "bevy-game-wasm"
+    names = WORK + "/build/%s.names" % drawn
     if not os.path.exists(names):
-        sh("WASM_STRIP_SAVE_NAMES=%s node %s/scripts/wasm-strip.cjs %s/build/bevy-game-wasm_bg.wasm /tmp/stripped.wasm name" % (names, WORK, WORK), check=False)
+        sh("WASM_STRIP_SAVE_NAMES=%s node %s/scripts/wasm-strip.cjs %s/build/%s_bg.wasm /tmp/stripped.wasm name" % (names, WORK, WORK, drawn), check=False)
     sh("cd %s && node scripts/profile-systems.cjs %s %s %d 90 > %s.systems.json" % (WORK, profile, names, 20 if "play" in profile else 45, profile), check=False)
 
 
 def play():
     began = time.time()
-    witness = subprocess.Popen(["node", WORK + "/scripts/game-full-match-witness.cjs", WORK + "/build", MATCH], cwd=WORK, env=dict(ENV, FULL_MATCH_MINUTES=str(MINUTES), GAME_RENDERER=RENDERER, GAME_PACK=GAME, GAME_PLANET=PLANET), stdout=open("/tmp/witness.log", "w"), stderr=subprocess.STDOUT)
+    witness = subprocess.Popen(["node", WORK + "/scripts/game-full-match-witness.cjs", WORK + "/build", MATCH], cwd=WORK, env=dict(ENV, FULL_MATCH_MINUTES=str(MINUTES), GAME_RENDERER=RENDERER, GAME_PACK=GAME, GAME_PLANET=PLANET, GAME_ENDING=ENDING), stdout=open("/tmp/witness.log", "w"), stderr=subprocess.STDOUT)
     try:
         results["exit"] = witness.wait(timeout=(MINUTES + SPARE_MINUTES) * 60)
     except subprocess.TimeoutExpired:
@@ -75,5 +80,7 @@ if os.path.isdir(MATCH):
     lighten(MATCH)
     for profile in glob.glob(MATCH + "/*.cpuprofile"):
         name_profile(profile)
+        if ENDING:
+            os.remove(profile)
     sh("tar -czf %s/full-match.tar.gz -C %s ." % (OUT, MATCH), check=False)
 save()

@@ -14,6 +14,7 @@ use super::forms;
 use super::game::{Game, ItemRow, NEUTRAL, PLAYERS, TICKS, WHOLE};
 use super::glyph;
 use super::heroes;
+use super::item_words;
 use super::modes;
 use super::one_hand;
 use super::post_view::{self, team_name, Report};
@@ -26,6 +27,7 @@ use super::shops;
 use super::spell_lib;
 use super::stats;
 use super::store;
+use super::talents;
 use super::units;
 use super::{ability_keys, ability_text, ui_fill};
 use crate::shell::seam::{AbilityHud, CourierHud, FightHud, HeroHud, HudView, ItemHud, ScoreRow, ShopRow};
@@ -39,7 +41,7 @@ const GOLD: &str = "g";
 const SECOND: &str = "s";
 const RECIPE_DEPTH: usize = 4;
 const TIER_COSTS: [i64; 3] = [500, 1500, 3000];
-const TIERS: [&str; 5] = ["Starting items", "Early", "Mid", "Late", "UNVERIFIED: no 6.88g cost"];
+const TIERS: [&str; 5] = ["Starting items", "Early", "Mid", "Late", "Not for sale"];
 const UNPRICED_TIER: usize = 4;
 const NOTHING: &str = "-";
 const S_INTELLIGENCE: usize = 24;
@@ -233,9 +235,9 @@ fn category_of(def: &Item) -> &'static str {
 }
 
 fn effect_sentence(def: &Item) -> String {
-    let shown: Vec<String> = stat_rows(def).map(|(name, n)| format!("{}{n} {name}", if n > 0 { "+" } else { "" })).collect();
+    let shown = item_words::stat_words(def);
     if !shown.is_empty() {
-        return format!("{}.", shown.join(" "));
+        return format!("{}.", shown.join(", "));
     }
     if def.charges > 0 {
         return format!("Consumable with {} charges.", def.charges);
@@ -245,7 +247,7 @@ fn effect_sentence(def: &Item) -> String {
 
 fn priced(g: &Game, item: usize) -> String {
     let cost = g.w.cat.items.get(item).map_or(0, |def| def.cost);
-    format!("{} {cost}{GOLD}", item_name(g, item))
+    format!("{} {cost}{GOLD}", item_words::title(&item_name(g, item)))
 }
 
 fn component_text(g: &Game, item: usize) -> String {
@@ -342,7 +344,7 @@ impl ItemInfo {
     }
 
     pub fn short_tip(&self) -> String {
-        format!("{} {}{GOLD}. {}", self.name, self.cost, self.effect)
+        format!("{} {}{GOLD}. {}", item_words::title(&self.name), self.cost, self.effect)
     }
 
     pub fn tip(&self, offer: &Offer) -> String {
@@ -536,7 +538,7 @@ fn whole_text(n: i32) -> String {
 
 fn ability_tip(g: &Game, name: &str, skill: Option<&Skill>, rank: i64, key: Option<char>) -> String {
     let entry = ability_text::of(g.r.pack, name);
-    let mut lines = vec![entry.map_or(name, |e| e.name).to_owned()];
+    let mut lines = vec![entry.map_or_else(|| item_words::title(name), |e| e.name.to_owned())];
     if let Some(key) = key.map(|k| k.to_ascii_uppercase()) {
         lines.push(format!("Hotkey: {key}  level up: {LEVEL_UP}+{key}"));
     }
@@ -568,7 +570,7 @@ fn abilities(g: &Game, hero: usize, points: i64, level: i64) -> Vec<AbilityHud> 
     let explicit: Vec<Option<char>> = held.iter().map(|a| ability_keys::of(&a.name)).collect();
     let mana = g.mana(hero);
     let mut out = Vec::with_capacity(held.len());
-    for (a, own) in held.iter().zip(&explicit) {
+    for (a, own) in held.iter().zip(&explicit).filter(|(a, _)| !talents::is_carrier(&a.name)) {
         let Some(def) = g.w.cat.abilities.get(a.index) else { continue };
         let common = CAST_KEYS.get(a.slot).copied().filter(|&key| !explicit.contains(&Some(key)));
         let key = own.or(common);
@@ -582,7 +584,7 @@ fn abilities(g: &Game, hero: usize, points: i64, level: i64) -> Vec<AbilityHud> 
         let passive = g.w.ability_gate(a.index).is_some_and(|gate| gate.0 & FLAG_PASSIVE != 0);
         out.push(AbilityHud {
             slot: a.slot as u8,
-            title: ability_text::of(g.r.pack, &a.name).map_or(a.name.as_str(), |e| e.name).to_owned(),
+            title: ability_text::of(g.r.pack, &a.name).map_or_else(|| item_words::title(&a.name), |e| e.name.to_owned()),
             text: ability_tip(g, &a.name, skill, rank, key),
             key: key.unwrap_or_default(),
             rank,
@@ -701,6 +703,7 @@ fn neutral_refusal(g: &Game, hero: usize) -> Option<&'static str> {
 fn inventory_panel(g: &Game, hero: usize) -> Panel {
     let mut rows = Vec::new();
     for row in g.unit_items(hero) {
+        let title = item_words::title(&row.name);
         let place = match row.slot {
             NEUTRAL_SLOT => "neutral",
             slot if slot < MAIN_SLOTS => "main",
@@ -712,7 +715,7 @@ fn inventory_panel(g: &Game, hero: usize) -> Panel {
             None if row.slot == NEUTRAL_SLOT => "Click or right-click to stash this neutral item (at your fountain)".to_owned(),
             None => {
                 let gold = g.w.cat.items.get(row.index).map_or(0, store::sale_refund);
-                format!("Sell {} ({} has been sold for {gold} gold.)", row.name, row.name)
+                format!("Sell {title} for {gold} gold")
             }
         };
         rows.push(vec![place.to_owned(), row.slot.to_string(), row.name, row.count.to_string(), refusal.unwrap_or("").to_owned(), tip]);
@@ -720,7 +723,8 @@ fn inventory_panel(g: &Game, hero: usize) -> Panel {
     let near = store::in_reach(g, hero);
     for row in g.unit_stash(hero) {
         let refusal = if near { "" } else { "outofreach" };
-        let tip = if near { row.name.clone() } else { format!("{} - {}", row.name, sale_denied(refusal)) };
+        let title = item_words::title(&row.name);
+        let tip = if near { title } else { format!("{title}: {}", sale_denied(refusal)) };
         rows.push(vec!["stash".to_owned(), row.slot.to_string(), row.name, row.count.to_string(), refusal.to_owned(), tip]);
     }
     Panel {
@@ -999,6 +1003,34 @@ mod tests {
         let items = ItemInfo::read(&info(g, ITEMS));
         assert_eq!(items.len(), hud.shop.len());
         assert_eq!(Offer::read(&info(g, SHOP)).len(), items.len());
+    }
+
+    #[test]
+    fn the_shop_speaks_of_items_and_stats_in_words() {
+        let (mut w, mut r) = fixture::world(&[0, 1]);
+        let g = &mut Game { w: &mut w, r: &mut r };
+        shown(g, 0);
+        let items = ItemInfo::read(&info(g, ITEMS));
+        for item in &items {
+            let texts = [&item.effect, &item.builds, &item.short_tip()].into_iter().chain(&item.part_of).chain(&item.recipe).cloned().collect::<Vec<_>>();
+            assert!(texts.iter().all(|text| !text.contains('_')), "{}: {texts:?}", item.name);
+        }
+        let lace = items.iter().find(|item| item.name == "wind_lace").expect("the shop sells it");
+        assert_eq!(lace.short_tip(), "Wind Lace 250g. +20 movement speed.");
+        assert!(lace.part_of.contains(&"Eul's Scepter 2825g".to_owned()), "{:?}", lace.part_of);
+    }
+
+    #[test]
+    fn no_hero_shows_the_ability_that_only_carries_its_talents() {
+        let heroes = ["antimage", "axe", "crystal_maiden", "dazzle", "lina", "lion", "omniknight", "slardar", "zuus"];
+        for hero in heroes {
+            let mut f = crate::games::moba::spells::field::Field::of(hero, "sven");
+            let caster = f.caster;
+            assert!(f.game().unit_abilities(caster).iter().any(|a| talents::is_carrier(&a.name)), "{hero} carries talents");
+            let shown = abilities(&f.game(), caster, 0, 1);
+            assert_eq!(shown.len(), 4, "{hero}");
+            assert!(shown.iter().all(|a| !a.title.contains('_') && !a.text.contains("_talents")), "{hero}");
+        }
     }
 
     #[test]

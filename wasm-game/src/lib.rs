@@ -1,5 +1,6 @@
 #![recursion_limit = "512"]
 
+use bevy::asset::io::AssetSourceId;
 use bevy::asset::{AssetMetaCheck, AssetPlugin};
 use bevy::prelude::*;
 use bevy::window::{Window, WindowPlugin, WindowResolution};
@@ -24,15 +25,17 @@ use bevy_jayzee::shell::panels::{GOOD, InviteLink, PageRequest, Span, query_with
 use bevy_jayzee::shell::lobby::Action;
 use bevy_jayzee::shell::plugin::{AppState, EngineMaker, HashCheck, Incarnation, KnownHost, LOCAL_PEER, LobbyNet, Replay, ShellPlugin, SimPaused};
 use bevy_jayzee::shell::seam::{Engine, EngineHandle, MAX_SEATS};
+use bevy_jayzee::shell::whole_files::{game_files, AskAgainPlugin, Tries};
 use wasm_bindgen::prelude::*;
 
-#[cfg(feature = "gpu")]
+mod catch_up;
+#[cfg(feature = "planet")]
 mod environment;
 mod frame_split;
 mod models;
 mod pack_sum;
 mod page_state;
-#[cfg(feature = "gpu")]
+#[cfg(feature = "planet")]
 mod planet_worker;
 mod scene;
 #[cfg(feature = "gpu")]
@@ -440,10 +443,12 @@ fn run(lobby: Lobby, net: Net) -> Result<(), JsValue> {
     let world = load_world().map_err(|e| JsValue::from_str(&e))?;
     let source = scene::SceneSource::of(&world);
     let kits = page_state::requested().then(|| page_state::Kits::of(&world));
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "planet")]
     let cells = (world.grid.w, world.grid.h);
     let engine = MobaEngine::new(world);
     let mut app = App::new();
+    let tries = Tries::default();
+    app.register_asset_source(AssetSourceId::Default, game_files(&tries));
     app.add_plugins(
         DefaultPlugins
             .set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() })
@@ -467,12 +472,14 @@ fn run(lobby: Lobby, net: Net) -> Result<(), JsValue> {
         .insert_resource(source)
         .insert_resource(net)
         .insert_resource(lobby)
-        .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin, models::ModelPlugin, scene::ScenePlugin, frame_split::FrameSplitPlugin))
+        .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin, AskAgainPlugin(tries), models::ModelPlugin, scene::ScenePlugin, frame_split::FrameSplitPlugin))
         .add_systems(Update, (apply_page_actions, (apply_pause, apply_script, publish_status).chain().run_if(page_state_due), publish_known_host, publish_invite_area, answer_page_request).chain());
-    #[cfg(feature = "gpu")]
+    #[cfg(all(feature = "gpu", not(feature = "planet")))]
+    app.add_plugins(shader_warm::ShaderWarmPlugin { keys: shader_warm::BARE_MAP_KEYS });
+    #[cfg(feature = "planet")]
     {
         let environment = environment::EnvironmentPlugin::around(cells);
-        app.add_plugins(shader_warm::ShaderWarmPlugin { planet: environment.is_some() });
+        app.add_plugins(shader_warm::ShaderWarmPlugin { keys: if environment.is_some() { shader_warm::PLANET_MAP_KEYS } else { shader_warm::BARE_MAP_KEYS } });
         if let Some(environment) = environment {
             app.add_plugins(environment);
         }

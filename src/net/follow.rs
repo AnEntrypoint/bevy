@@ -3,6 +3,7 @@ use super::past::{Tick, TickLog};
 use crate::shell::seam::{Engine, Order, OutEvent};
 
 pub const BULK_TICKS: u64 = 64;
+const BULK_LEAST: u64 = 2;
 const MENDS_MAX: u32 = 3;
 const CUSHION_MAX: u64 = 32;
 const CUSHION_STEP: u64 = 3;
@@ -131,6 +132,14 @@ impl Follow {
         self.shadow.as_ref().map_or(self.main.complete(), |shadow| shadow.log.complete().min(self.main.complete()))
     }
 
+    pub fn next(&self) -> u64 {
+        self.main.next()
+    }
+
+    pub fn heard_until(&self) -> u64 {
+        self.main.heard_until()
+    }
+
     pub fn behind(&self) -> u64 {
         self.main.backlog()
     }
@@ -146,8 +155,8 @@ impl Follow {
     pub fn step(&mut self, engine: &mut Box<dyn Engine>, remake: Remake, spare: Spare) -> Ran {
         let mut ran = Ran::default();
         let backlog = self.main.backlog();
-        let quota = self.pace.quota(backlog);
         let bulk = backlog > BULK_TICKS;
+        let quota = self.pace.quota(backlog).min(if bulk { BULK_LEAST } else { BULK_TICKS });
         let mut done = 0;
         while done < quota || (bulk && spare()) {
             let Some((tick, record)) = self.main.take() else { break };
@@ -303,6 +312,29 @@ mod tests {
         }
         assert_eq!(engine.hash(), hash);
         assert!(!follow.is_mending());
+    }
+
+    #[test]
+    fn a_long_history_is_replayed_inside_the_budget_and_always_faster_than_the_match_goes_on() {
+        let (records, hash) = history(5000);
+        let mut engine: Box<dyn Engine> = Box::new(Adder::default());
+        let mut follow = Follow::new(0);
+        for (tick, record) in records.iter().enumerate() {
+            follow.past(tick as u64, record.orders.clone());
+        }
+        follow.past_until(0, 5000, Some(hash));
+        assert_eq!(follow.step(&mut engine, &mut adder, &mut || false).ticks.len() as u64, BULK_LEAST, "a page without a moment to spare still gains");
+        let mut left = 100;
+        let ran = follow.step(&mut engine, &mut adder, &mut || {
+            left -= 1;
+            left >= 0
+        });
+        assert_eq!(ran.ticks.len() as u64, BULK_LEAST + 100);
+        assert_eq!((follow.next(), follow.heard_until()), (2 * BULK_LEAST + 100, 5000));
+        while follow.behind() > 0 {
+            assert_eq!(follow.step(&mut engine, &mut adder, &mut || true).mismatches, 0);
+        }
+        assert_eq!(engine.hash(), hash);
     }
 
     #[test]

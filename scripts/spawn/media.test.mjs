@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { deflateSync } from "node:zlib";
+import { fetchAssets } from "./assets.mjs";
+import { ROOT } from "./convert.mjs";
+import { Evaluator } from "./evaluate.mjs";
+import { Library } from "./library.mjs";
+import { Shelf, ask, each, keep, measure, rateOf, setLimits, sha } from "./net.mjs";
+import { pictureUses, plainPicture, standIn } from "./pictures.mjs";
+import { kindOf, looksSame, shrink, smaller } from "./publish-media.mjs";
+import { World } from "./world.mjs";
+
+const temp = () => mkdtempSync(join(tmpdir(), "spawn-media-"));
+const serve = async (answer) => { const server = createServer(answer); await new Promise((ok) => server.listen(0, "127.0.0.1", ok)); return { at: `http://127.0.0.1:${server.address().port}`, done: () => new Promise((ok) => { server.closeAllConnections(); server.close(ok); }) }; };
+const noise = (count, seed = 1) => { const out = Buffer.alloc(count); for (let i = 0, h = seed; i < count; i++) { h = (Math.imul(h, 1664525) + 1013904223) | 0; out[i] = h >>> 24; } return out; };
+
+for (const ranges of [true, false]) test(`a file that is cut goes on from what is there${ranges ? "" : ", also when the door knows no ranges"}`, async () => {
+  const whole = noise(300000), asked = [];
+  const door = await serve((request, answer) => {
+    const range = /bytes=(\d+)-/.exec(request.headers.range ?? ""), from = ranges && range ? Number(range[1]) : 0;
+    asked.push(range ? Number(range[1]) : null);
+    answer.writeHead(from ? 206 : 200, { etag: '"one"', "content-length": whole.length - from, ...(from ? { "content-range": `bytes ${from}-${whole.length - 1}/${whole.length}` } : {}) });
+    if (asked.length === 1) { answer.write(whole.subarray(0, 120000)); setTimeout(() => answer.destroy(), 50); } else answer.end(whole.subarray(from));
+  });
+  const cache = temp(), path = await new Shelf(cache).bring("a", `${door.at}/a`);
+  assert.ok(readFileSync(path).equals(whole));
+  assert.deepEqual([asked.length, asked[0], asked[1] > 0], [2, null, true]);
+  assert.deepEqual(readdirSync(dirname(path)).filter((n) => /part|lock/.test(n)), []);
+  await door.done(); rmSync(cache, { recursive: true });
+});
+
+test("the next run goes on too, and starts over when the file is another", async () => {
+  let version = noise(200000), tag = '"v1"', cut = true;
+  const door = await serve((request, answer) => {
+    const from = Number(/bytes=(\d+)-/.exec(request.headers.range ?? "")?.[1] ?? 0);
+    if (cut && from) { answer.destroy(); return; }
+    answer.writeHead(from ? 206 : 200, { etag: tag, "content-length": version.length - from, ...(from ? { "content-range": `bytes ${from}-${version.length - 1}/${version.length}` } : {}) });
+    if (cut) { answer.write(version.subarray(0, 90000)); setTimeout(() => answer.destroy(), 50); } else answer.end(version.subarray(from));
+  });
+  const cache = temp();
+  await assert.rejects(new Shelf(cache).bring("a", `${door.at}/a`, { stalls: 1 }).then(() => new Shelf(cache).bring("a", `${door.at}/a`, { stalls: 1 })), /bytes are kept/);
+  cut = false; version = noise(150000, 9); tag = '"v2"';
+  assert.ok(readFileSync(await new Shelf(cache).bring("a", `${door.at}/a`)).equals(version));
+  await door.done(); rmSync(cache, { recursive: true });
+});
+
+test("names of the same file share one download, one at a time or together", async () => {
+  const whole = noise(4000000);
+  let sent = 0;
+  const door = await serve((_, answer) => { answer.writeHead(200, { etag: '"same"', "content-length": whole.length }); let at = 0; const go = () => { if (answer.destroyed || at >= whole.length) { answer.end(); return; } const piece = whole.subarray(at, at + 65536); at += piece.length; sent += piece.length; if (answer.write(piece)) setImmediate(go); else answer.once("drain", go); }; go(); });
+  for (const atOnce of [1, 2]) {
+    const cache = temp(), shelf = new Shelf(cache);
+    sent = 0;
+    await each(["a", "b"], async (key) => assert.ok(readFileSync(await shelf.bring(key, `${door.at}/${key}`)).equals(whole)), atOnce);
+    assert.ok(sent < whole.length * 1.9, `${atOnce}: ${sent}`);
+    rmSync(cache, { recursive: true });
+  }
+  assert.deepEqual(await measure(`${door.at}/a`), { bytes: whole.length, etag: '"same"' });
+  await door.done();
+});
+
+test("one connection unless more are asked for, and no faster than asked", async () => {
+  let open = 0, most = 0;
+  const door = await serve((_, answer) => { open++; most = Math.max(most, open); setTimeout(() => { answer.end(noise(20000)); open--; }, 20); });
+  const names = ["a", "b", "c", "d"], all = () => each(names, (n) => ask(`${door.at}/${n}`));
+  await all(); assert.equal(most, 1);
+  setLimits({ atOnce: 3 }); await all(); assert.equal(most, 3);
+  setLimits({ rate: rateOf("100k") });
+  const from = performance.now(); await all();
+  assert.ok(performance.now() - from > 700);
+  setLimits({});
+  assert.throws(() => rateOf("fast"));
+  await door.done();
+});
+
+test("a picture's use says what may be done to it", () => {
+  const game = temp(), held = temp();
+  writeFileSync(join(game, "a.js"), `export const textures = { sky: { source: "cdn/1.png" }, atlas: { source: "cdn/2.png" }, bark: { source: "cdn/3.png", format: "rgba8unorm" }, gateDepth: { source: "cdn/4.png" }, twice: { source: "cdn/5.png" } };
+export const shader = \`fn a() -> vec4f { return textureSample(sky, clampSampler, uv) + textureLoad(atlas, p, 0) + textureSample(bark, repeatSampler, uv) + textureSample(twice, repeatSampler, uv); }\`;
+export const other = () => files.bytes("cdn/5.png");`);
+  const world = new World(game, Library.local(held)), use = pictureUses(world, ["a.js"], []);
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => { const u = use(`cdn/${n}.png`); return [u.kind, u.halve]; }), [["colour", true], ["colour", false], ["data", true], ["data", true], ["data", false]]);
+  assert.equal(use("cdn/a.glb").kind, "file");
+  assert.ok(new Evaluator(world));
+  assert.equal(kindOf(standIn("cdn/a.png").bytes), ".png"); assert.equal(kindOf(standIn("cdn/a.glb").bytes), ".glb"); assert.equal(standIn("cdn/a.bin"), null);
+  rmSync(game, { recursive: true }); rmSync(held, { recursive: true });
+});
+
+test("remote media are listed, stood in for, and kept out of git when they are here", async () => {
+  const cache = temp(), key = (name) => join(cache, sha(name).slice(0, 2), sha(name)), large = noise(300000);
+  keep(key("cdn/here.png"), large); keep(key("cdn/little.png"), Buffer.from("x")); keep(key("cdn/none.png"), Buffer.alloc(0));
+  keep(key("cdn/set.pbr.json"), Buffer.from(JSON.stringify({ maps: { basecolor: "https://example.invalid/b.png", normal: "https://example.invalid/n.png" } })));
+  for (const name of ["cdn/twin1.png", "cdn/twin2.png"]) keep(`${key(name)}.head`, JSON.stringify({ etag: '"t"', bytes: 9 }));
+  const names = new Map(["cdn/here.png", "cdn/little.png", "cdn/none.png", "cdn/set.pbr.json", "cdn/twin1.png", "cdn/twin2.png", "cdn/m.glb"].map((n) => [n, {}]));
+  const got = await fetchAssets(names, { cache, offline: true, remote: true });
+  assert.deepEqual([got.failed, got.missing], [[], ["cdn/none.png"]]);
+  assert.equal(got.media["cdn/twin1.png"], got.media["cdn/twin2.png"]);
+  assert.deepEqual(got.later.map((f) => [f.names.join(), f.bytes, f.kind, f.here === "itself"]).sort(), [["cdn/here.png", 300000, "file", true], ["cdn/m.glb", null, "file", false], ["cdn/m.glb.rig", null, "file", false], ["cdn/set.pbr.json basecolor", null, "colour", false], ["cdn/set.pbr.json normal", null, "data", false], ["cdn/twin1.png,cdn/twin2.png", 9, "file", false]]);
+  assert.equal(got.media["cdn/m.glb.rig"], undefined);
+  const set = JSON.parse(got.files.get(got.sets[0]));
+  assert.ok(got.files.has(set.maps.basecolor) && got.files.has(set.maps.normal));
+  rmSync(cache, { recursive: true });
+});
+
+const tools = (() => { try { execFileSync(process.env.CWEBP ?? "cwebp", ["-version"], { stdio: "ignore" }); return true; } catch { return false; } })();
+const png = (w, h, at) => { const raw = Buffer.alloc(h * (1 + w * 4)); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw.set(at(x, y), y * (1 + w * 4) + 1 + x * 4); const small = plainPicture([0, 0, 0, 0], 1), body = deflateSync(raw), crc = (b) => { let c = 0xffffffff; for (const v of b) { c ^= v; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; } const out = Buffer.alloc(4); out.writeUInt32BE((c ^ 0xffffffff) >>> 0); return out; }; const head = Buffer.from(small.subarray(12, 29)); head.writeUInt32BE(w, 4); head.writeUInt32BE(h, 8); const data = Buffer.concat([Buffer.from("IDAT"), body]), size = Buffer.alloc(4); size.writeUInt32BE(body.length); return Buffer.concat([small.subarray(0, 12), head, crc(head), size, data, crc(data), small.subarray(-12)]); };
+
+test("pictures get smaller by their use, and data keep every bit", { skip: !tools && "cwebp is not here" }, () => {
+  const soft = png(2400, 1200, (x, y) => { const grain = (Math.imul(x * 7919 + y * 104729, 1664525) >>> 16) % 7, light = 110 + 60 * Math.sin(x / 90) * Math.cos(y / 70) + grain; return [light + 20, light, light - 30, 255]; });
+  const half = smaller(soft, { kind: "colour", halve: true }), dataHalf = smaller(soft, { kind: "data", halve: true, normal: true }), full = smaller(soft, { kind: "colour", halve: false }), data = smaller(soft, { kind: "data", halve: false });
+  assert.equal(half.size, "2400x1200to1200x600"); assert.equal(full.size, "2400x1200"); assert.equal(data.how, "exact"); assert.deepEqual([dataHalf.how, dataHalf.size], ["exact", "2400x1200to1200x600"]); assert.ok(data.preview.length < 200000 && kindOf(data.preview) === ".webp"); assert.match(full.how, /^q9/);
+  assert.ok(half.bytes.length < full.bytes.length && full.bytes.length < data.bytes.length && data.bytes.length < soft.length);
+  const holes = png(64, 64, (x, y) => [x * 4, y * 4, (x * y) & 255, (x + y) & 1 ? 0 : 200]), kept = smaller(holes, { kind: "data", halve: false }), dir = temp();
+  if (kept.how === "exact") { writeFileSync(join(dir, "a.webp"), kept.bytes); execFileSync(process.env.DWEBP ?? "dwebp", ["-quiet", "-pam", join(dir, "a.webp"), "-o", join(dir, "a.pam")]); const pam = readFileSync(join(dir, "a.pam")), at = pam.indexOf("ENDHDR\n") + 7; for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) assert.deepEqual([...pam.subarray(at + (y * 64 + x) * 4, at + (y * 64 + x) * 4 + 4)], [x * 4, y * 4, (x * y) & 255, (x + y) & 1 ? 0 : 200]); }
+  assert.equal(kept.how, "exact");
+  rmSync(dir, { recursive: true });
+  const flat = { width: 1, height: 1, depth: 4, pixels: Buffer.from([1, 2, 3, 4]) };
+  assert.ok(looksSame(flat, flat)); assert.ok(!looksSame(flat, { ...flat, pixels: Buffer.from([1, 2, 3, 5]) })); assert.ok(!looksSame(flat, { ...flat, pixels: Buffer.from([90, 2, 3, 4]) }));
+});
+
+test("data are averaged as plain numbers, normals keep their length, and colours do not bleed from empty pixels", () => {
+  const flat = (depth, ...pixels) => ({ width: 2, height: 1, depth, pixels: Buffer.from(pixels) }), one = (p, how) => [...shrink(p, 1, 1, how).pixels];
+  assert.deepEqual(one(flat(4, 0, 100, 200, 0, 100, 200, 0, 255), "plain"), [50, 150, 100, 128]);
+  assert.deepEqual(one(flat(4, 0, 100, 200, 0, 100, 200, 0, 255), "colour"), [100, 200, 0, 128]);
+  assert.deepEqual(one(flat(4, 0, 100, 200, 0, 100, 200, 0, 255), "pick"), [100, 200, 0, 255]);
+  const [x, y, z] = one(flat(4, 255, 128, 128, 9, 128, 128, 255, 9), "normal");
+  assert.ok(Math.abs(Math.hypot(x / 127.5 - 1, y / 127.5 - 1, z / 127.5 - 1) - 1) < 0.02 && x === z);
+  assert.deepEqual(one(flat(3, 10, 20, 30, 30, 40, 50), "normal"), [20, 30, 40]);
+});
+
+test("the published site fetches once, keeps it in its release, and never deploys with a hole", { skip: !tools && "cwebp is not here" }, async () => {
+  const grain = noise(600 * 400 * 4, 5), picture = png(600, 400, (x, y) => [grain[(y * 600 + x) * 4], y & 255, grain[(y * 600 + x) * 4 + 2], 255]), model = standIn("a.glb").bytes, assets = new Map(), counts = { source: 0 };
+  let release = null, next = 1, lost = false, damaged = false;
+  const door = await serve((request, answer) => {
+    const url = new URL(request.url, "http://x"), json = (status, value) => { answer.writeHead(status, { "content-type": "application/json" }); answer.end(JSON.stringify(value)); }, body = [];
+    request.on("data", (d) => body.push(d)).on("end", () => {
+      if (url.pathname.startsWith("/store/")) { counts.source++; if (url.pathname.endsWith(".rig")) { answer.writeHead(204); answer.end(); } else if (lost) { answer.writeHead(404); answer.end(); } else { answer.writeHead(200); answer.end(url.pathname.endsWith(".glb") ? model : picture); } return; }
+      assert.equal(request.headers.authorization, "Bearer t0ken");
+      if (url.pathname === "/api/repos/o/r/releases/tags/media") return release ? json(200, release) : json(404, {});
+      if (url.pathname === "/api/repos/o/r/releases" && request.method === "POST") { release = { id: 5, upload_url: `${door.at}/upload{?name,label}` }; return json(201, release); }
+      if (url.pathname === "/api/repos/o/r/releases/5/assets") return json(200, [...assets.values()].map(({ id, name }) => ({ id, name, state: "uploaded" })));
+      if (url.pathname === "/upload") { const id = next++; assets.set(id, { id, name: url.searchParams.get("name"), bytes: Buffer.concat(body) }); return json(201, {}); }
+      const one = assets.get(Number(url.pathname.split("/").pop()));
+      if (request.method === "DELETE") { assets.delete(one.id); answer.writeHead(204); return answer.end(); }
+      answer.writeHead(200); answer.end(damaged ? Buffer.from("no") : one.bytes);
+    });
+  });
+  const lay = () => {
+    const root = temp(), put = (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }, a = "media/" + "a".repeat(24) + ".png", b = "media/" + "b".repeat(24) + ".glb", c = "media/" + "c".repeat(24) + ".rig", set = "media/" + "d".repeat(24) + ".json", e = "media/" + "e".repeat(24) + ".png";
+    put(a, "stand-in"); put(set, JSON.stringify({ maps: { basecolor: a } })); put("index.html", `<img src="${a}">`); put("CONVERSION.md", "# C\n");
+    put("game/media.mjs", `export default ${JSON.stringify({ "cdn/a.png": a, "cdn/b.glb": b, "cdn/s.pbr.json": set, "cdn/e.png": e }, null, 1)};\n`);
+    const from = (n) => `${door.at}/store/${n}`;
+    put("media.json", JSON.stringify({ sets: [set], first: { code: ["index.html"], media: [a, set] }, files: [{ names: ["cdn/a.png"], at: a, from: from("a.png"), bytes: picture.length, kind: "data", halve: false }, { names: ["cdn/e.png"], at: e, from: from("e.png"), bytes: null, sha256: createHash("sha256").update(picture).digest("hex"), kind: "data", halve: false }, { names: ["cdn/b.glb"], at: b, from: from("b.glb"), bytes: null, kind: "file", halve: false }, { names: ["cdn/b.glb.rig"], at: c, from: from("b.glb.rig"), bytes: null, kind: "file", halve: false, optional: true }] }));
+    return { root, a, set };
+  };
+  const run = (root) => new Promise((ok) => execFile(process.execPath, [join(ROOT, "scripts/spawn/publish-media.mjs"), root], { env: { ...process.env, GITHUB_API_URL: `${door.at}/api`, GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "t0ken", MEDIA_PAUSE_MS: "10", GITHUB_STEP_SUMMARY: "" } }, (error, out, err) => ok({ code: error?.code ?? 0, out: out + err })));
+  const one = lay(), first = await run(one.root);
+  assert.equal(first.code, 0, first.out); assert.doesNotMatch(first.out, /t0ken|::/);
+  const media = JSON.parse(readFileSync(join(one.root, "game/media.mjs"), "utf8").replace(/^export default |;\s*$/g, ""));
+  assert.match(media["cdn/a.png"], /\.webp$/); assert.equal(media["cdn/a.png"], media["cdn/e.png"]); assert.ok(!existsSync(join(one.root, one.a)));
+  for (const at of Object.values(media)) assert.ok(statSync(join(one.root, at)).size > 0, at);
+  assert.ok(readFileSync(join(one.root, "index.html"), "utf8").includes(media["cdn/a.png"]) && readFileSync(join(one.root, one.set), "utf8").includes(media["cdn/a.png"]));
+  assert.match(readFileSync(join(one.root, "CONVERSION.md"), "utf8"), /lossless WebP/);
+  assert.equal(assets.size, 5); assert.equal(counts.source, 4);
+  const previews = (root) => JSON.parse(readFileSync(join(root, "game/previews.mjs"), "utf8").replace(/^export default |;\s*$/g, "")), shown = previews(one.root)[media["cdn/a.png"]];
+  assert.deepEqual([Object.keys(previews(one.root)).length, shown.wide, shown.high], [1, 600, 400]);
+  assert.ok(statSync(join(one.root, shown.at)).size < statSync(join(one.root, media["cdn/a.png"])).size / 3);
+  assert.match(readFileSync(join(one.root, "CONVERSION.md"), "utf8"), /before the first frame/);
+  lost = true;
+  const two = lay(), second = await run(two.root);
+  assert.equal(second.code, 0, second.out); assert.equal(readFileSync(join(two.root, "game/media.mjs"), "utf8"), readFileSync(join(one.root, "game/media.mjs"), "utf8"));
+  assert.deepEqual(previews(two.root), previews(one.root));
+  damaged = true;
+  const three = lay(), third = await run(three.root);
+  assert.equal(third.code, 1); assert.match(third.out, /damaged/); assert.match(third.out, /not deployed/);
+  await door.done(); for (const l of [one, two, three]) rmSync(l.root, { recursive: true });
+});

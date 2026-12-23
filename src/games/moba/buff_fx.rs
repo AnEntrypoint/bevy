@@ -114,7 +114,7 @@ pub static ABILITIES: [Held; 102] = [
     Held { ability: "item_ring_of_basilius", kind: "stat_up", ticks: 32 },
     Held { ability: "item_ring_of_basilius_normal", kind: "stat_up", ticks: 32 },
     Held { ability: "item_rod_of_atos", kind: "root", ticks: 32 },
-    Held { ability: "item_satanic", kind: "stat_up", ticks: 96 },
+    Held { ability: "item_satanic", kind: "stat_up", ticks: 64 },
     Held { ability: "item_shadow_amulet", kind: "invisibility", ticks: 56 },
     Held { ability: "item_sheepstick", kind: "hex", ticks: 45 },
     Held { ability: "item_shivas_guard", kind: "slow", ticks: 64 },

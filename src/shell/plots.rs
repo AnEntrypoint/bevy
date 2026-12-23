@@ -62,11 +62,16 @@ impl Plots {
         if at == next {
             self.plots.push(Plot { low, high, shown: false, props: Vec::new() });
         }
-        let plot = &mut self.plots[at];
-        plot.low = plot.low.min(low);
-        plot.high = plot.high.max(high);
-        plot.props.push(prop);
+        self.plots[at].props.push(prop);
+        self.grow(at, low, high);
         at
+    }
+
+    pub fn grow(&mut self, plot: usize, low: Vec3, high: Vec3) {
+        if let Some(plot) = self.plots.get_mut(plot) {
+            plot.low = plot.low.min(low);
+            plot.high = plot.high.max(high);
+        }
     }
 
     pub fn is_shown(&self, plot: usize) -> bool {

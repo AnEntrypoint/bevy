@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use jayzee_world::stream::{pause_ms, turns_owed, TickSender, UplinkReceiver, WINDOW};
 
+use crate::shell::plugin::TICKS_PER_SECOND;
+
 use super::frames::{read_orders, Frame, WireOrder, GAME_PROTOCOL, ROLE_HOST, ROLE_JOINER};
 use super::past::{record, Index, Tick, Transfer};
 use super::stale::{sift, Asked, Trip};
@@ -11,6 +13,8 @@ pub const HASH_EVERY: u64 = 8;
 const HELLO_EVERY_MS: f64 = 2000.0;
 const UNITS_TOLD_MAX: usize = 64;
 const BEHIND_MAX: u64 = WINDOW - 64;
+pub const ABSENT_TICKS_MAX: u32 = 600 * TICKS_PER_SECOND as u32;
+pub const STAYS_TICKS: u32 = 60 * TICKS_PER_SECOND as u32;
 const ORDERS_PER_TICK_MAX: usize = 1024;
 const ORDERS_HELD_MAX: usize = 8 * ORDERS_PER_TICK_MAX;
 
@@ -28,6 +32,8 @@ struct Guest {
     newest: BTreeMap<u32, u64>,
     asks: UplinkReceiver,
     past: Option<Past>,
+    absent: u32,
+    stayed: u32,
 }
 
 struct Past {
@@ -68,8 +74,22 @@ impl HostLink {
         self.sender.is_some()
     }
 
-    pub fn is_connected(&self, peer: u32) -> bool {
-        self.guests.get(&peer).is_some_and(|guest| guest.open)
+    pub fn has_returned(&self, peer: u32) -> bool {
+        self.guests.get(&peer).is_some_and(|guest| guest.greeted || (guest.open && guest.absent <= ABSENT_TICKS_MAX))
+    }
+
+    pub fn count_tick(&mut self) {
+        for guest in self.guests.values_mut() {
+            if guest.greeted {
+                guest.stayed = guest.stayed.saturating_add(1);
+                if guest.stayed >= STAYS_TICKS {
+                    guest.absent = 0;
+                }
+            } else {
+                guest.stayed = 0;
+                guest.absent = guest.absent.saturating_add(1);
+            }
+        }
     }
 
     pub fn is_here(&self, peer: u32) -> bool {
@@ -191,6 +211,9 @@ impl HostLink {
                 }
             }
             Frame::Want { from, id, fresh } => {
+                if guest.past.as_ref().is_some_and(|past| past.transfer.id == id) {
+                    return Ok(());
+                }
                 let Some(sender) = self.sender.as_mut() else { return Ok(()) };
                 let until = self.index.next;
                 if from > until {

@@ -3,6 +3,8 @@ use super::game::{Game, PLAYERS};
 const SENTINEL: [u32; 5] = [0x0042ff, 0x1ce6b9, 0x540081, 0xfffc01, 0xff8000];
 const SCOURGE: [u32; 5] = [0xe55bb0, 0x959697, 0x7ebff1, 0x106246, 0x4e2a04];
 const UNSEATED: u32 = 0xffffff;
+pub const SIDE_COLOURS: [u32; 2] = [0x8cbfff, 0xff9980];
+pub const SIDE_OPEN: [&str; 2] = ["|c008cbfff", "|c00ff9980"];
 
 pub const SEAT_EVENT: &str = "seat";
 
@@ -45,6 +47,11 @@ mod tests {
     fn even_seats_take_the_first_sides_colours_and_odd_seats_the_others() {
         assert_eq!([0, 1, 2, 9].map(colour_text), ["#0042ff", "#e55bb0", "#1ce6b9", "#4e2a04"]);
         assert_eq!(name_of(9), "Player 10");
+    }
+
+    #[test]
+    fn the_code_that_colours_a_side_in_a_message_is_the_colour_of_the_side() {
+        assert_eq!(SIDE_COLOURS.map(|colour| format!("|c00{colour:06x}")), SIDE_OPEN);
     }
 
     #[test]

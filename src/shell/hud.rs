@@ -4,7 +4,7 @@ use super::chat_view::{ChatViewPlugin, Notices, PLAIN_COLOUR};
 use super::controls::{Aim, KeyAction, NextClick};
 use super::match_view::BoardArea;
 use super::opening::{Opening, OpeningPlugin};
-use super::panels::{armed_item, clock, hero_label, item_title, lines_of, CourierButton, PanelsPlugin, Scene, TextFocus, Tree, UiAct, Window, ACTIVE_FILL, ARMED_EDGE, BAD, CELL_FILL, DIM, EDGE, GOLD, GOOD, LETTER_WIDTH_PER_SIZE, NEUTRAL_SLOT, PANEL_FILL};
+use super::panels::{armed_item, clock, hero_label, item_title, lines_of, side_colour, CourierButton, PanelsPlugin, Scene, TextFocus, Tree, UiAct, Window, ACTIVE_FILL, ARMED_EDGE, BAD, CELL_FILL, DIM, EDGE, GOLD, GOOD, LETTER_WIDTH_PER_SIZE, NEUTRAL_SLOT, PANEL_FILL};
 use super::sound_view::{SoundBank, SoundViewPlugin, CLICK};
 use super::ui_idle::UiIdlePlugin;
 use super::lobby::{hero_at, Action, Lobby, CHAT_PHRASES, OFFERS};
@@ -340,6 +340,7 @@ const ABILITY_HEIGHT: f32 = 86.0;
 const ABILITY_PADDING: f32 = 3.0;
 const ABILITY_EDGE: f32 = 1.0;
 const HERO_BAR_TOP: f32 = 196.0;
+const LINE_PADDING: f32 = 6.0;
 const ITEM_KEYS: [&str; 6] = ["Z", "X", "C", "V", "B", "N"];
 const GROUP_COLUMNS: usize = 6;
 const GROUP_PAGE: usize = 12;
@@ -374,9 +375,9 @@ pub fn top_bar(scene: &Scene) -> Tree {
     let score = Tree::row(
         14.0,
         vec![
-            Tree::text(hud.kills[0].to_string(), 20.0, Color::srgb(0.55, 0.75, 1.0)),
+            Tree::text(hud.kills[0].to_string(), 20.0, side_colour(0)),
             Tree::text(time, 17.0, PLAIN_COLOUR),
-            Tree::text(hud.kills[1].to_string(), 20.0, Color::srgb(1.0, 0.6, 0.5)),
+            Tree::text(hud.kills[1].to_string(), 20.0, side_colour(1)),
         ],
     );
     let windows = [
@@ -622,27 +623,56 @@ pub fn courier_box(scene: &Scene) -> Tree {
     })
 }
 
-pub fn notice_lines(notices: &Notices, kept: usize) -> Vec<Tree> {
+pub fn notice_lines(notices: &Notices, kept: usize, size: f32) -> Vec<Tree> {
     let skipped = notices.lines.len().saturating_sub(kept);
-    notices.lines.iter().skip(skipped).map(|notice| Tree::spans(notice.spans.clone(), BODY)).collect()
+    notices.lines.iter().skip(skipped).map(|notice| Tree::spans(notice.spans.clone(), size)).collect()
+}
+
+pub fn whole_lines(lines: Vec<Tree>, height: f32) -> Tree {
+    let rows = lines
+        .into_iter()
+        .rev()
+        .map(|line| {
+            line.node(|n| {
+                n.width = Val::Percent(100.0);
+                n.flex_shrink = 0.0;
+                n.padding = UiRect::horizontal(Val::Px(LINE_PADDING));
+            })
+        })
+        .collect();
+    Tree::column(1.0, rows).node(|n| {
+        n.flex_direction = FlexDirection::ColumnReverse;
+        n.flex_wrap = FlexWrap::Wrap;
+        n.align_content = AlignContent::FlexStart;
+        n.column_gap = Val::Px(LINE_PADDING);
+        n.flex_basis = Val::Px(0.0);
+        n.flex_grow = 1.0;
+        n.height = Val::Px(height);
+        n.overflow = Overflow::clip();
+    })
 }
 
 pub fn raised_notices(notices: &Notices) -> Vec<Tree> {
-    notice_lines(notices, usize::MAX).into_iter().map(|line| line.fill(PANEL_FILL).node(|n| n.align_self = AlignSelf::FlexStart).above_windows()).collect()
+    notice_lines(notices, usize::MAX, BODY).into_iter().map(|line| line.fill(PANEL_FILL).node(|n| n.align_self = AlignSelf::FlexStart).above_windows()).collect()
 }
 
 pub fn typing_line(prompt: &str, draft: &str) -> Tree {
     Tree::row(0.0, vec![Tree::text(format!("[{prompt}] {draft}_"), BODY, PLAIN_COLOUR)]).padded(6.0, 3.0).fill(PANEL_FILL).edge(ARMED_EDGE)
 }
 
-pub fn notice_area(scene: &Scene) -> Tree {
-    let mut lines = raised_notices(scene.notices);
-    if let Some(TextFocus::Chat(channel)) = scene.panels.focus {
-        let to = match channel {
-            super::chat_view::Channel::All => "All",
-            super::chat_view::Channel::Allies => "Allies",
-        };
-        lines.push(typing_line(to, &scene.panels.draft).above_windows());
+pub fn chat_line(scene: &Scene) -> Option<Tree> {
+    let Some(TextFocus::Chat(channel)) = scene.panels.focus else { return None };
+    let to = match channel {
+        super::chat_view::Channel::All => "All",
+        super::chat_view::Channel::Allies => "Allies",
+    };
+    Some(typing_line(to, &scene.panels.draft))
+}
+
+pub fn notice_area(scene: &Scene, said_elsewhere: bool) -> Tree {
+    let mut lines = if said_elsewhere { Vec::new() } else { raised_notices(scene.notices) };
+    if let Some(typed) = chat_line(scene) {
+        lines.extend((!said_elsewhere).then(|| typed.above_windows()));
     } else {
         lines.push(Tree::row(0.0, vec![Tree::button("Chat", UiAct::Chat).tip("Enter: allies. Shift+Enter: everyone")]));
     }

@@ -1,0 +1,76 @@
+export const glass = { element: null, drawn: false, making: false, laid: 0, holding: false, opened: false, share: 0, capture: null };
+
+const counters = new Set();
+let painted = false, drawnAt = 0;
+const PAINTED_AT_LATEST = 12;
+const sameRow = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+let safeArea = [0, 0, 0, 0], cutouts = [], covers = null, probe = null, width = 0, height = 0;
+const cursor = { get cursor() { return glass.element?.style.cursor ?? "default"; }, set cursor(to) { if (glass.element && glass.element.style.cursor !== to) glass.element.style.cursor = to; } };
+
+export const canvas = {
+  get width() { return width; },
+  get height() { return height; },
+  get clientWidth() { return width; },
+  get clientHeight() { return height; },
+  get safeArea() { return safeArea; },
+  get cutouts() { return cutouts; },
+  get drawn() { return glass.drawn; },
+  get making() { return glass.making; },
+  get laid() { return glass.laid; },
+  get holding() { return glass.holding; },
+  get opened() { return glass.opened || painted; },
+  get share() { return glass.share; },
+  get painted() { return painted; },
+  heir: undefined,
+  antialias: false,
+  style: cursor,
+  getContext(kind) { throw new Error('canvas.getContext("' + kind + '"): the screen is drawn by things, boxes and gpu passes. Paint an OffscreenCanvas and show it as a texture'); },
+  requestPointerLock(options) {
+    if (!glass.element?.requestPointerLock) return Promise.reject(Object.assign(new Error("this device has no pointer lock"), { name: "NotSupportedError" }));
+    return glass.element.requestPointerLock(options);
+  },
+  pending(count) { counters.add(count); return () => counters.delete(count); },
+};
+
+export function pendings(whole, at, waits, faulted) {
+  let sum = 0;
+  for (const count of counters) {
+    try { sum += Number(count(whole, at, waits)) || 0; } catch (error) { counters.delete(count); faulted?.(error); }
+  }
+  return sum;
+}
+
+export function measure() {
+  const element = glass.element;
+  if (!element) return;
+  width = element.clientWidth; height = element.clientHeight;
+  const view = globalThis.visualViewport, inset = probe ? getComputedStyle(probe) : null;
+  const px = (name) => (inset ? parseFloat(inset[name]) || 0 : 0);
+  const left = px("paddingLeft"), top = px("paddingTop");
+  let bottom = height - px("paddingBottom");
+  if (view && view.scale < 1.01) bottom = Math.min(bottom, view.offsetTop + view.height);
+  const now = [left, top, Math.max(0, width - left - px("paddingRight")), Math.max(0, bottom - top)];
+  if (!sameRow(now, safeArea)) safeArea = now;
+  const over = (covers?.() ?? []).filter((r) => r.width > 0).map((r) => [r.x, r.y, r.width, r.height]);
+  if (over.length !== cutouts.length || over.some((r, i) => !sameRow(r, cutouts[i]))) cutouts = over;
+}
+
+export function mount(element, coveredBy) {
+  glass.element = element; covers = coveredBy;
+  probe = document.createElement("div");
+  probe.setAttribute("aria-hidden", "true");
+  probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;width:0;height:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)";
+  document.body.append(probe);
+  new ResizeObserver(measure).observe(element);
+  for (const type of ["resize", "orientationchange"]) globalThis.addEventListener(type, measure);
+  globalThis.visualViewport?.addEventListener("resize", measure);
+  globalThis.visualViewport?.addEventListener("scroll", measure);
+  measure();
+}
+
+export function looksWhole(seconds, worldNow, faulted) {
+  if (painted || !glass.drawn) return painted;
+  drawnAt ||= seconds || 1e-9;
+  if ((!glass.making && pendings(false, worldNow, 0, faulted) === 0) || seconds - drawnAt > PAINTED_AT_LATEST) painted = true;
+  return painted;
+}

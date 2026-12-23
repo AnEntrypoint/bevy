@@ -1,5 +1,5 @@
 use super::fixed;
-use super::inventory::touch;
+use super::inventory::{item_stat, touch, STAT_ATTACK_RANGE};
 use super::spell::S_HEALTH;
 use super::status;
 use super::world::EngineWorld;
@@ -11,7 +11,8 @@ impl EngineWorld {
         }
         let def = self.cat.units[kind as usize];
         let own_range = self.cat.units.get(self.type_of[i] as usize).filter(|own| own.has_weapon()).map_or(0, |own| fixed::from_milli(own.weapon_range));
-        let gained_range = self.range_q[i] - own_range;
+        let worn_range = |w: &Self| fixed::from_milli(item_stat(w, i, STAT_ATTACK_RANGE));
+        let gained_range = self.range_q[i] - own_range - worn_range(self);
         let (hp, hp_max) = (self.hp[i] as i64, self.hp_max[i].max(1) as i64);
         self.type_of[i] = kind as i32;
         self.filter[i] = def.filter;
@@ -23,7 +24,7 @@ impl EngineWorld {
         self.armor[i] = fixed::from_int(def.armor);
         if def.has_weapon() {
             self.damage[i] = fixed::from_int(def.weapon_damage);
-            self.range_q[i] = fixed::from_milli(def.weapon_range) + gained_range;
+            self.range_q[i] = fixed::from_milli(def.weapon_range) + gained_range + worn_range(self);
             self.range_sq[i] = fixed::mul(self.range_q[i], self.range_q[i]);
             self.period[i] = def.weapon_period.max(1);
         }

@@ -18,4 +18,8 @@ for pair in $pairs; do
   echo "GAME_WIRE_RC $pair $rc"
   [ "$rc" = 0 ] || failed=1
 done
+left=$((ends - SECONDS))
+if [ "$left" -gt 0 ]; then timeout "$left" node scripts/check-planet-off.cjs; rc=$?; else rc=124; fi
+echo "GAME_PLANET_OFF_RC $rc"
+[ "$rc" = 0 ] || failed=1
 exit $failed
