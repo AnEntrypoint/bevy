@@ -68,6 +68,10 @@ impl HostLink {
         self.sender.is_some()
     }
 
+    pub fn is_connected(&self, peer: u32) -> bool {
+        self.guests.get(&peer).is_some_and(|guest| guest.open)
+    }
+
     pub fn is_here(&self, peer: u32) -> bool {
         self.guests.get(&peer).is_some_and(|guest| guest.greeted)
     }

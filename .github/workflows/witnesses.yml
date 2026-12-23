@@ -41,7 +41,7 @@ jobs:
       - name: Install witness dependencies
         run: npm ci
       - name: Renderer choice of the game page
-        run: node --test scripts/check-game-renderer.mjs
+        run: node --test scripts/check-game-renderer.mjs scripts/check-rejoin.mjs
       - name: Build the game for WebGPU and WebGL2
         env:
           RTS_OUT: ${{ runner.temp }}/game-witness

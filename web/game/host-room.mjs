@@ -15,6 +15,24 @@ export function hostAddress(href, game, room = freshRoom()) {
   return address.href;
 }
 
+export function onlineAddress(href, game) {
+  return hostAddress(new URL('net.html' + new URL(href).search, href).href, game);
+}
+
+export function offerOnline(href, game, { page = document, go = (address) => location.assign(address), Observer = MutationObserver } = {}) {
+  const button = page.createElement('button');
+  button.id = 'play-online';
+  button.textContent = 'Play with friends';
+  button.title = 'Opens a room online and gives you its invite link';
+  const show = () => {
+    button.style.cssText = 'position:fixed;left:16px;top:214px;width:200px;height:34px;border:0;background:#33405a;color:#fff;font:600 16px ui-monospace,monospace;cursor:pointer;display:' + (page.body.dataset.appState === 'Lobby' ? 'block' : 'none');
+  };
+  button.addEventListener('click', () => go(onlineAddress(href, game)));
+  new Observer(show).observe(page.body, { attributes: true, attributeFilter: ['data-app-state'] });
+  show();
+  page.body.append(button);
+}
+
 export function hostChoices(href) {
   const { search } = new URL(href);
   const asked = new URLSearchParams(search).has('game') ? gameOf(search) : null;

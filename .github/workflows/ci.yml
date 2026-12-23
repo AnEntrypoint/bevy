@@ -199,7 +199,7 @@ jobs:
       - name: Hero rig tests
         run: node --test scripts/lib/hero-rig.test.mjs scripts/lib/slim-model.test.mjs
       - name: Game page and planet host tests
-        run: node --test scripts/check-game-renderer.mjs web/planet-room.test.mjs
+        run: node --test scripts/check-game-renderer.mjs scripts/check-rejoin.mjs web/planet-room.test.mjs
       - name: Fetch and pack the models the game draws
         env:
           GH_TOKEN: ${{ github.token }}
@@ -220,7 +220,7 @@ jobs:
   game-witness:
     needs: game-web
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -240,6 +240,22 @@ jobs:
           CHROME_PATH: /usr/bin/google-chrome
           HEARTBEAT_LIMIT_S: "3600"
         run: bash scripts/game-wire.sh
+      - name: Pages that reload or vanish take their seat again
+        if: ${{ !cancelled() }}
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+          RELOAD_SHOTS: ${{ runner.temp }}/reload
+        run: |
+          failed=0
+          GAME_RENDERER=webgpu timeout 1500 node scripts/relay-reload-witness.cjs || failed=1
+          GAME_RENDERER=webgl2 GAME_PACK=bota timeout 1500 node scripts/relay-reload-witness.cjs || failed=1
+          exit $failed
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: reload-shots
+          path: ${{ runner.temp }}/reload
+          if-no-files-found: warn
 
   avian-web:
     runs-on: ubuntu-latest

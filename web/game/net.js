@@ -83,7 +83,17 @@ function onLost(message) {
   else location.replace(webgl2Address(location.href));
 }
 
-const loaded = await loadGame({ onLost });
+const note = (error) => game.errors.push(String(error && error.stack ? error.stack : error));
+let line = null;
+const openLine = () => { line = transport.connect().catch(note); };
+const leaveRoom = () => transport.leave().catch(note);
+window.addEventListener('pagehide', leaveRoom);
+if (role !== 'host') openLine();
+const loaded = await loadGame({ onLost }).catch(async (error) => {
+  await line;
+  await leaveRoom();
+  throw error;
+});
 const { game: page, pack } = loaded;
 const openPlanet = await hostPlanet({ ...loaded, busy: peersNeedTheLine });
 game.invite = inviteAddress(location.href, pack);
@@ -112,8 +122,7 @@ if (known) {
   netRememberHost(hostNumber);
 }
 document.addEventListener('visibilitychange', applyRenderVisibility);
-transport.connect().catch((error) => game.errors.push(String(error && error.stack ? error.stack : error)));
-window.addEventListener('pagehide', () => transport.leave().catch((error) => game.errors.push(String(error))));
+if (role === 'host') openLine();
 steady(() => {
   try {
     pump();

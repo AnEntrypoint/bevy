@@ -8,8 +8,10 @@
 <canvas id="bevy-canvas"></canvas>
 <script type="module">
 import { hostPlanet, loadGame, webgl2Address } from './renderer.mjs';
+import { offerOnline } from './host-room.mjs';
 const loaded = await loadGame({ onLost: () => location.replace(webgl2Address(location.href)) });
-const { game } = loaded;
+const { game, pack } = loaded;
+offerOnline(location.href, pack);
 const openPlanet = await hostPlanet(loaded);
 try {
   game.start();

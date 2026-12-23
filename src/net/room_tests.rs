@@ -370,6 +370,31 @@ fn a_reloaded_page_gets_its_seat_and_the_match_back() {
 }
 
 #[test]
+fn a_page_that_is_still_loading_has_returned_and_a_bot_plays_its_seat_until_it_is_ready() {
+    let mut table = Table::started(21, LOSSY, 2, toy);
+    table.play(300);
+    table.room.leave(HOST + 1);
+    table.pages.remove(1);
+    table.until("the host tells everyone", |pages| pages[0].engine().status(1) == "left");
+    let end = table.room.enter(HOST + 1);
+    table.until("the open link counts as a return", |pages| pages[0].engine().status(1) == "here");
+    let linked = table.pages[0].engine().tick_number();
+    for _ in 0..400 {
+        table.step();
+    }
+    assert_eq!(table.pages[0].engine().status(1), "here");
+    table.pages.insert(1, Page::new(Lobby::joiner(), end, 50, toy));
+    table.until("the seat is taken up again", |pages| pages[1].seat() == Some(1));
+    let resumed = table.pages[0].engine().tick_number();
+    table.play(200);
+    table.meet();
+    let by_the_bot = |from: u32| table.pages[0].recorded_kinds(1, from, &[ORDER_STOP]).len();
+    assert!(by_the_bot(linked) > 100, "a bot plays the seat while the page loads");
+    assert_eq!(by_the_bot(resumed), 0, "and only until the page is ready");
+    assert_eq!(table.pages[1].check().mismatches, 0);
+}
+
+#[test]
 fn a_player_who_leaves_the_lobby_frees_the_seat_and_a_reloaded_page_gets_it_back() {
     let mut table = Table::new(31, LOSSY, 2, toy);
     let host_seat = |pages: &[Page], seat: usize| pages[0].world.resource::<Lobby>().seats[seat].kind;
