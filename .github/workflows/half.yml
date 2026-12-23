@@ -1,0 +1,17 @@
+name: pictures at half size
+on:
+  push:
+    branches: [slim/half-pictures]
+jobs:
+  half:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions: { contents: read }
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: half }
+      - run: sudo apt-get install -y -q webp >/dev/null && pip install -q pillow
+      - run: python3 half/half.py
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - uses: actions/upload-artifact@v4
+        with: { name: half, path: out, retention-days: 1, compression-level: 0 }
