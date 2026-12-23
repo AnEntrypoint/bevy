@@ -902,7 +902,7 @@ const play = async (away) => {
     const back = await hudNow();
     await must('ticks after the focus came back', 10000, (hud) => hud.tick >= back.tick + TICKS_PER_SECOND);
     const hero = heroUnit(await hudNow());
-    if (inWindow(back, hero.pixel)) await clickAt(hero.pixel);
+    await clickAt(inWindow(back, hero.pixel) ? hero.pixel : [back.window.width / 2, back.window.height / 3]);
     await must('the window focused again', 5000, (hud) => hud.window.focused);
     await centreHero();
     return canvas;

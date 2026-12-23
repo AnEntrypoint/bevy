@@ -347,12 +347,38 @@ impl Burn {
         found
     }
 
+    fn touched(&self, shape: &Shape, stance: Option<Stance>, centre: Spot, radius_mm: i32) -> Vec<usize> {
+        let mut lit = vec![false; FIRE_CELLS];
+        for at in self.within(shape, stance, centre, radius_mm, true) {
+            lit[at] = true;
+        }
+        let poses = stance.map_or_else(|| vec![PieceQ::STILL], |s| s.broken.poses(s.tick));
+        for (piece, middle) in to_local(shape, centre).into_iter().flat_map(|c| poses.iter().map(move |pose| pose.unapply(c)).enumerate()) {
+            for n in 0..125 {
+                let step = [n % 5 - 2, n / 5 % 5 - 2, n / 25 - 2];
+                if step.iter().map(|s| s * s).sum::<i32>() > 4 {
+                    continue;
+                }
+                let p = [0, 1, 2].map(|k| middle[k] + step[k] * radius_mm / 2);
+                let bole = self.middle(p[1]);
+                let is_beside = (p[0] - bole[0]).abs() > self.reach[0] || (p[2] - bole[1]).abs() > self.reach[1];
+                if is_beside || stance.is_some_and(|s| s.broken.piece_at(p) != piece) {
+                    continue;
+                }
+                if let Some(at) = self.index(p).filter(|&at| self.fuel[at] > 0) {
+                    lit[at] = true;
+                }
+            }
+        }
+        (0..FIRE_CELLS).filter(|&at| lit[at]).collect()
+    }
+
     pub fn heat(&mut self, shape: &Shape, centre: Spot, radius_mm: i32, heat: i32) -> u32 {
         self.heat_on(shape, None, centre, radius_mm, heat)
     }
 
     pub fn heat_on(&mut self, shape: &Shape, stance: Option<Stance>, centre: Spot, radius_mm: i32, heat: i32) -> u32 {
-        let found = self.within(shape, stance, centre, radius_mm, true);
+        let found = self.touched(shape, stance, centre, radius_mm);
         for &at in &found {
             self.heat[at] = (self.heat[at] + heat.clamp(0, HEAT_MAX)).min(HEAT_MAX);
             self.wet[at] = 0;

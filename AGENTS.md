@@ -285,6 +285,9 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - Kinds 8 to 15 are new (ticks, acks, asks, snapshot parts, dropped orders). A late joiner replays the recording. Orders more than 2 s later than the link's usual trip are dropped with a notice when they are attacks, casts or items; late moves give way to newer ones.
 - `load_pack` refuses a pack whose hash is not the build's. Neither pack is inside the wasm.
 - Fountain health above 32,767 is stored wrapped; read it with `health_held` or `shown_health`.
+- A skinned mesh stays hidden until its joints are placed, because the shadow pass also draws units the camera does not see: with joints left at the origin they threw a giant shadow over the middle of the map.
+- Whatever reads `SkySun` in `PostUpdate` runs after `align_lights_with_focus`. Bevy's ambient term keeps 0.4524 of the light on a rough surface; `SkyLightGain(WHOLE_SKY_LIGHT)` makes up for it, and only the game sets it.
+- The torch heats every burning cell its sphere touches (`Burn::touched`): a level of a palm's fire grid is about 0.5 m, so heating only the nearest cell centre often lit one sliver that burned out in seconds.
 - Bots shop by item name at catalogue cost and may only target what they can attack: two departures from `bot_lib.lua`.
 - The host skips a bot order that repeats what the unit still carries (`skip_carried_orders`, host only; moves again after 4 s, attacks after 1 s). Recordings carry their own orders.
 - A page that draws seldom still runs every tick: `Time<Virtual>` may catch up 5 s per frame (`LONGEST_CATCH_UP`).

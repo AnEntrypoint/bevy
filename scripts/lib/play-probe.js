@@ -56,12 +56,15 @@ const open = async (address, name) => {
     const at = (share) => gaps.length ? Math.round(gaps[Math.floor((gaps.length - 1) * share)] * 10) / 10 : null;
     timing[name + ' ' + label] = { frames: gaps.length, p50: at(0.5), p99: at(0.99), worst: at(1) };
   };
-  const find = async (names, least = 0) => ((await see()).near || []).find(([kind, u, v]) => names.test(kind) && Math.hypot(u, v) >= least);
-  const reach = async (names, stopMm) => {
-    const first = await find(names);
-    if (!first) return null;
-    const { self } = await see();
-    const goal = { face: self.face, u: self.u + first[1], v: self.v + first[2], h: self.heightMm + first[3] };
+  const spotOf = async (names) => {
+    const { near, self } = await see();
+    const first = (near || []).find(([kind]) => names.test(kind));
+    return first ? { kind: first[0], goal: { face: self.face, u: self.u + first[1], v: self.v + first[2], h: self.heightMm + first[3] } } : null;
+  };
+  const reach = async (names, stopMm, remembered = null) => {
+    const found = (await spotOf(names)) || remembered;
+    if (!found) return null;
+    const { kind, goal } = found;
     let best = Infinity;
     for (let step = 0, stuck = 0; step < 60; step += 1) {
       const { self: now } = await see();
@@ -77,8 +80,20 @@ const open = async (address, name) => {
     await pause(400);
     const { self: there } = await see();
     await face(Math.atan2(goal.u - there.u, goal.v - there.v), -0.12);
-    return { kind: first[0], awayMm: Math.round(best), goal };
+    return { kind, awayMm: Math.round(best), goal };
   };
+  const watchFire = () => page.evaluate(() => {
+    const seen = [];
+    const began = performance.now();
+    window.__fireWatch = { seen, timer: setInterval(() => {
+      const state = window.__planetLiving;
+      if (state && seen.at(-1)?.[1] !== state.tick) seen.push([Math.round(performance.now() - began), state.tick, state.burning, state.alight, state.burntOut]);
+    }, 100) };
+  });
+  const fireSeen = () => page.evaluate(() => {
+    clearInterval(window.__fireWatch.timer);
+    return window.__fireWatch.seen;
+  });
   const use = async (tool, ms) => {
     await hands({ tool, use: 1 });
     await pause(ms);
@@ -121,17 +136,19 @@ const open = async (address, name) => {
     }
     return null;
   };
-  return { page, name, see, hands, face, shot, frames, find, reach, use, wade, aim };
+  return { page, name, see, hands, face, shot, frames, spotOf, reach, watchFire, fireSeen, use, wade, aim };
 };
 const timing = {};
 const did = {};
 const TREES = /palm|pine|almond|wood|mangrove|tree/i;
+const LOOSE = /^(barrel|log|crate|coconut|buoy)$/;
+const BURNS_FOR_MS = 20000;
 const DIG = 0, CHOP = 1, LIGHT = 2, DOUSE = 3;
 const TOOL_NAMES = ['Dig', 'Chop', 'Light', 'Douse'];
 const failures = [];
 const need = (ok, why) => { if (!ok) failures.push(why); };
 const until = async (test, ms) => { const began = Date.now(); while (Date.now() - began < ms) { if (await test()) return true; await pause(400); } return false; };
-const brief = (state) => state && { tick: state.tick, hash: state.hash, broken: state.broken, burning: state.burning, dug: state.dugChunks, repairs: state.repairs, refusals: state.refusals, players: state.players.length, lagMs: state.lagMs, near: (state.near || []).slice(0, 14).map(([kind, u, v]) => kind + '@' + Math.round(Math.hypot(u, v) / 100) / 10) };
+const brief = (state) => state && { tick: state.tick, hash: state.hash, broken: state.broken, burning: state.burning, dug: state.dugChunks, repairs: state.repairs, alight: state.alight, burntOut: state.burntOut, refusals: state.refusals, refusedFor: state.refusedFor, players: state.players.length, lagMs: state.lagMs, near: (state.near || []).slice(0, 14).map(([kind, u, v]) => kind + '@' + Math.round(Math.hypot(u, v) / 100) / 10) };
 
 const solo = async () => {
   const me = await open(url.href, 'one');
@@ -139,6 +156,7 @@ const solo = async () => {
   need(start?.ready, 'the player never stood in the world');
   if (!start?.ready) { await me.shot('stuck'); return me; }
   did.start = brief(start);
+  const strewn = await me.spotOf(LOOSE);
   await pause(6000);
   const { self } = await me.see();
   for (let turn = 0; turn < 6; turn += 1) {
@@ -168,17 +186,32 @@ const solo = async () => {
   did.chopped = brief(await me.see());
   need(did.chopped.broken > 0, 'chopping broke nothing');
   did.fuel = await me.reach(TREES, 1500);
+  await me.watchFire();
   await me.aim(LIGHT);
   await me.use(LIGHT, 2500);
+  const released = await me.page.evaluate(() => window.__fireWatch.seen.length);
   for (const [i, ms] of [3000, 9000, 14000].entries()) { await pause(ms); await me.shot('fire' + i); }
   await me.frames('beside a fire', 6000);
   did.burnt = brief(await me.see());
-  need(did.burnt.burning > 0, 'nothing caught fire');
+  const flames = await me.fireSeen();
+  const caught = flames.find((sample) => sample[3] > 0);
+  const after = flames.slice(released);
+  const lastAlight = after.findLast((sample) => sample[3] > 0);
+  const burnedMs = lastAlight && after.length ? lastAlight[0] - after[0][0] : 0;
+  did.fire = { caughtMs: caught?.[0] ?? null, burnedMs, mostAlight: Math.max(0, ...flames.map((sample) => sample[3])), samples: flames.filter((_, i) => i % 10 === 0) };
+  need(caught, 'the torch never set anything alight');
+  need(!caught || burnedMs >= BURNS_FOR_MS, 'the fire caught and went out ' + burnedMs + ' ms after the torch left');
   await me.use(DOUSE, 4000);
   await me.shot('doused');
-  did.loose = await me.reach(/barrel|crate|coconut|log|buoy/, 1200);
+  if (strewn) await me.reach(/^$/, 1200, strewn);
+  did.loose = await me.reach(LOOSE, 1200);
+  need(!strewn || did.loose, 'the ' + strewn?.kind + ' seen at the start is not where it lay');
   await me.shot('loose');
   await me.hands({ ahead: 1 }); await pause(1500); await me.hands({ ahead: 0 });
+  if (did.loose) {
+    const pushed = await me.spotOf(LOOSE);
+    did.loose.pushedMm = pushed && Math.round(Math.hypot(pushed.goal.u - did.loose.goal.u, pushed.goal.v - did.loose.goal.v));
+  }
   await me.shot('pushed');
   did.soft = await me.reach(/soft/, 2200);
   await me.shot('soft');

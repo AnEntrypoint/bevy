@@ -48,7 +48,7 @@ const readPage = (p) => p.evaluate(() => {
 
 const sceneReady = () => {
   const s = window.__scene;
-  return !!s && s.unitsDrawn > 0 && s.modelsPending === 0 && s.propsTotal > 0 && s.props === s.propsTotal && s.groundPainted;
+  return !!s && s.unitsDrawn > 0 && s.unitsStandingIn === 0 && s.missingModels.length === 0 && s.propsTotal > 0 && s.props === s.propsTotal && s.groundPainted;
 };
 
 const attachLogs = (page, label) => {

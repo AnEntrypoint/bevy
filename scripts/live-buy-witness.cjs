@@ -163,7 +163,7 @@ const waitFor = async (label, timeoutMs, fn) => {
       await page.evaluate((target) => { document.body.dataset.walkTo = target; }, base.join(','));
       const priced = await waitFor(name + ' has an affordable item in shop reach', 120000, async () => {
         const s = parseStatus(await readStatus(page));
-        const affordable = shopItems(s.shop).filter((item) => Number(s.gold) >= item.cost).sort((a, b) => a.cost - b.cost);
+        const affordable = shopItems(s.shop).filter((item) => Number(s.gold) >= item.cost).sort((a, b) => b.cost - a.cost);
         return affordable.length ? { status: s, item: affordable[0] } : null;
       });
       check(name + ' had an affordable item in shop reach', !!priced);
@@ -180,7 +180,7 @@ const waitFor = async (label, timeoutMs, fn) => {
         const s = parseStatus(await readStatus(page));
         if (invTotal(s.inv) > totalBefore) { done = s; break; }
         if (tick % REBUY_TICKS === 0) {
-          const affordable = shopItems(s.shop).filter((item) => Number(s.gold) >= item.cost).sort((a, b) => a.cost - b.cost);
+          const affordable = shopItems(s.shop).filter((item) => Number(s.gold) >= item.cost).sort((a, b) => b.cost - a.cost);
           if (affordable.length) {
             attempts += 1;
             chosen = affordable[0];
