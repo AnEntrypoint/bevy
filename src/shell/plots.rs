@@ -7,6 +7,13 @@ pub const PLOT_SIDE: f32 = 16.0;
 const LONGEST_SHADOW: f32 = 200.0;
 const DROP_BELOW_THE_LOWEST_PROP: f32 = 8.0;
 
+pub fn thrown(sun: Option<Vec3>, drop: f32) -> Vec3 {
+    sun.map(Vec3::normalize_or_zero).map_or(Vec3::ZERO, |sun| {
+        let steep = -sun.y;
+        sun * if steep * LONGEST_SHADOW > drop { drop / steep } else { LONGEST_SHADOW }
+    })
+}
+
 pub struct Sight {
     sides: [Vec4; 6],
     sun: Option<Vec3>,
@@ -14,19 +21,12 @@ pub struct Sight {
 
 impl Sight {
     pub fn new(frustum: &Frustum, sun: Option<Vec3>) -> Sight {
-        Sight { sides: frustum.half_spaces.map(|side| side.normal_d()), sun: sun.map(Vec3::normalize_or_zero) }
-    }
-
-    fn shadow(&self, drop: f32) -> Vec3 {
-        self.sun.map_or(Vec3::ZERO, |sun| {
-            let steep = -sun.y;
-            sun * if steep * LONGEST_SHADOW > drop { drop / steep } else { LONGEST_SHADOW }
-        })
+        Sight { sides: frustum.half_spaces.map(|side| side.normal_d()), sun }
     }
 
     fn meets(&self, low: Vec3, high: Vec3, floor: f32) -> bool {
         let (middle, half) = ((low + high) / 2.0, (high - low) / 2.0);
-        let shadow = self.shadow((high.y - floor).max(0.0));
+        let shadow = thrown(self.sun, (high.y - floor).max(0.0));
         self.sides.iter().all(|side| {
             let normal = side.truncate();
             normal.dot(middle) + side.w + normal.abs().dot(half) + normal.dot(shadow).max(0.0) > 0.0

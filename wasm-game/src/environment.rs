@@ -20,6 +20,7 @@ use jayzee_planet::planet_scene::{add_planet, unsettled};
 use jayzee_planet::planet_shore::{ShorePlugin, ShoreState, ShoreTier};
 use jayzee_planet::planet_sky::air;
 use jayzee_planet::planet_sky::light::TimeOfDayClock;
+use jayzee_planet::planet_sky::loose::{SkyLightGain, WHOLE_SKY_LIGHT};
 use jayzee_planet::planet_sky::sky::SkyPlanet;
 use jayzee_planet::planet_veg::stream::VegStreamStats;
 use jayzee_planet::planet_water::world_clock::{WorldClockNow, WorldClockSet};
@@ -99,6 +100,7 @@ impl Plugin for EnvironmentPlugin {
             .insert_resource(globe.clone())
             .insert_resource(GlobeFocus(origin.position.as_vec3()))
             .insert_resource(TimeOfDayClock { fraction: map_sky::light_fraction(0.0), paused: true, ..default() })
+            .insert_resource(SkyLightGain(WHOLE_SKY_LIGHT))
             .insert_resource(frame)
             .insert_resource(MapSide(self.map_side))
             .add_plugins(PipelineBudgetPlugin { prewarm_keys: "" });

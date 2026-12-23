@@ -25,7 +25,7 @@ use bevy_jayzee::shell::model_queue::{creep_need, ModelQueue, Need};
 use bevy_jayzee::shell::opening::Opening;
 use bevy_jayzee::shell::panels::{PanelState, UiHover};
 use bevy_jayzee::shell::pick3d::{self, Ground, SceneCamera, ScenePick};
-use bevy_jayzee::shell::plots::{boxed, Plots, Sight};
+use bevy_jayzee::shell::plots::{boxed, thrown, Plots, Sight};
 use bevy_jayzee::shell::plugin::{keep_match_terrain, playing, AppState, GameOut, MatchTerrain, TICKS_PER_SECOND};
 use bevy_jayzee::shell::scene_math::{self, CameraMove, Fit, ModelSizes, PropPose};
 use bevy_jayzee::shell::seam::{Engine, EngineHandle, OutEvent, SceneUnit};
@@ -80,6 +80,7 @@ const NOMINAL_MODEL_SPAN: f32 = 2.0;
 const POSE_REACH: f32 = 0.8;
 const MAX_CORPSES: usize = 48;
 const VIEW_REACH: f32 = 1.3;
+const SHADOW_FALLS_BELOW_FEET: f32 = 8.0;
 const CLAY: [Color; 3] = [Color::srgb(0.33, 0.45, 0.62), Color::srgb(0.62, 0.38, 0.32), Color::srgb(0.52, 0.5, 0.45)];
 
 struct PropSpot {
@@ -696,13 +697,17 @@ fn show_parts(prop: &Prop, in_sight: bool, shown: &mut Query<&mut Visibility>) {
     }
 }
 
+fn sun_on_map<'a>(frame: Option<&MapFrame>, mut lights: impl Iterator<Item = (&'a DirectionalLight, &'a GlobalTransform)>) -> Option<Vec3> {
+    lights.find(|(light, _)| light.shadow_maps_enabled).map(|(_, at)| {
+        let falls = *at.forward();
+        frame.map_or(falls, |frame| frame.transform().rotation.inverse() * falls)
+    })
+}
+
 fn show_props(frame: Option<Res<MapFrame>>, views: Query<(&Transform, &Projection), With<SceneView>>, suns: Query<(&DirectionalLight, &GlobalTransform)>, mut scenery: ResMut<Scenery>, mut shown: Query<&mut Visibility>) {
     let Ok((eye, projection)) = views.single() else { return };
     let eye = frame.as_ref().map_or(*eye, |frame| frame.unplace(*eye));
-    let sun = suns.iter().find(|(light, _)| light.shadow_maps_enabled).map(|(_, at)| {
-        let falls = *at.forward();
-        frame.as_ref().map_or(falls, |frame| frame.transform().rotation.inverse() * falls)
-    });
+    let sun = sun_on_map(frame.as_deref(), suns.iter());
     let sight = Sight::new(&projection.compute_frustum(&GlobalTransform::from(eye)), sun);
     let Scenery { props, plots, .. } = &mut *scenery;
     plots.look(&sight, |turned, in_sight| {
@@ -951,11 +956,22 @@ fn bury_dead(mut commands: Commands, time: Res<Time>, mut cast: ResMut<Cast>, mu
     });
 }
 
-fn pose_joints(placed: Option<Res<MapFrame>>, windows: Query<&Window, With<PrimaryWindow>>, views: Query<&Transform, With<SceneView>>, mut cast: ResMut<Cast>, mut scratch: Local<Scratch>, mut frame: Local<u32>, mut limbs: Query<&mut GlobalTransform, With<Limb>>) {
+fn pose_joints(
+    placed: Option<Res<MapFrame>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    views: Query<&Transform, With<SceneView>>,
+    suns: Query<(&DirectionalLight, &GlobalTransform), Without<Limb>>,
+    mut cast: ResMut<Cast>,
+    mut scratch: Local<Scratch>,
+    mut frame: Local<u32>,
+    mut limbs: Query<&mut GlobalTransform, With<Limb>>,
+    mut shown: Query<&mut Visibility>,
+) {
     let (Ok(window), Ok(view)) = (windows.single(), views.single()) else { return };
     let up = scene_math::CAMERA_FOV_Y / 2.0;
     let across = (up.tan() * window.width() / window.height().max(1.0)).atan();
     let eye = Eye { view: placed.as_ref().map_or(*view, |placed| placed.unplace(*view)), half: (across, up) };
+    let sun = sun_on_map(placed.as_deref(), suns.iter());
     let map = placed.as_ref().map_or(Affine3A::IDENTITY, |placed| placed.transform().compute_affine());
     *frame = frame.wrapping_add(1);
     let Cast { actors, corpses, animated, .. } = &mut *cast;
@@ -965,7 +981,12 @@ fn pose_joints(placed: Option<Res<MapFrame>>, windows: Query<&Window, With<Prima
         let Some(own) = &mut actor.limbs else { continue };
         let height = actor.height * actor.scale;
         let centre = actor.feet + Vec3::Y * height / 2.0;
-        if !actor.visible || !eye.sees(centre, own.reach * actor.scale.max(1.0) + height) {
+        let radius = own.reach * actor.scale.max(1.0) + height;
+        let seen = actor.visible && eye.sees(centre, radius, thrown(sun, height + radius + SHADOW_FALLS_BELOW_FEET));
+        if let Ok(mut visibility) = shown.get_mut(actor.body) {
+            visibility.set_if_neq(shown_as(seen));
+        }
+        if !seen {
             own.posed = false;
             continue;
         }
@@ -1284,6 +1305,71 @@ mod tests {
         assert_eq!(drawn_under(&world, body), 2);
         let actor = &world.resource::<Cast>().actors[&7];
         assert!(actor.dressed && actor.figure.is_none());
+    }
+
+    const HALF_A_CREEP: Vec3 = Vec3::new(0.5, 1.0, 0.5);
+
+    fn stage_with_a_skinned_unit(feet: Vec3, sun: Option<Vec3>) -> World {
+        let mut world = stage();
+        let skin = GlbSkin { rig: Arc::new(crate::models::rig::tests::mannequin_rig(1.0)), inverse_bindposes: Handle::default() };
+        let part = Part { mesh: Handle::default(), tints: vec![Handle::default()] };
+        let model = Model { parts: vec![part], fit: scene_math::fit(-HALF_A_CREEP, HALF_A_CREEP, 2.0), size: 2.0, skin: Some(skin), bounds: (-HALF_A_CREEP, HALF_A_CREEP) };
+        world.resource_mut::<Library>().shelves.insert(HERO.to_owned(), Shelf::Ready(model));
+        world.resource_mut::<Cast>().actors.get_mut(&7).expect("the unit").feet = feet;
+        world.spawn((Window::default(), PrimaryWindow));
+        world.spawn((SceneView, Transform::default()));
+        if let Some(falls) = sun {
+            world.spawn((DirectionalLight { shadow_maps_enabled: true, ..default() }, GlobalTransform::from(Transform::default().looking_to(falls, Vec3::X))));
+        }
+        world.run_system_once(dress_units).expect("dressing runs");
+        world
+    }
+
+    fn look_at(world: &mut World, target: Vec3) {
+        let view = Transform::from_translation(scene_math::camera_eye(target, scene_math::CAMERA_DISTANCE)).with_rotation(scene_math::camera_rotation());
+        *world.query_filtered::<&mut Transform, With<SceneView>>().single_mut(world).expect("one view") = view;
+        world.run_system_once(pose_joints).expect("posing runs");
+    }
+
+    fn is_drawn_at(world: &mut World, feet: Vec3) -> bool {
+        let body = world.resource::<Cast>().actors[&7].body;
+        if *world.get::<Visibility>(body).expect("the body") == Visibility::Hidden {
+            return false;
+        }
+        let joints: Vec<Vec3> = world.query_filtered::<&GlobalTransform, With<Limb>>().iter(world).map(GlobalTransform::translation).collect();
+        assert!(!joints.is_empty());
+        for joint in joints {
+            assert!(joint.distance(feet) < 6.0, "a unit at {feet} may be drawn, into the shadow map too, with a joint at {joint}");
+        }
+        true
+    }
+
+    #[test]
+    fn a_skinned_unit_is_never_drawn_with_joints_that_are_not_where_it_stands() {
+        let feet = Vec3::new(200.0, 0.0, 200.0);
+        let mut world = stage_with_a_skinned_unit(feet, None);
+        look_at(&mut world, Vec3::new(120.0, 0.0, 120.0));
+        assert!(!is_drawn_at(&mut world, feet), "nothing of the unit can be seen");
+        look_at(&mut world, feet);
+        assert!(is_drawn_at(&mut world, feet), "the unit is in the middle of the view");
+        let walked = feet + Vec3::X * 60.0;
+        world.resource_mut::<Cast>().actors.get_mut(&7).expect("the unit").feet = walked;
+        look_at(&mut world, feet);
+        assert!(!is_drawn_at(&mut world, walked), "the unit left the view and its joints stayed behind");
+    }
+
+    #[test]
+    fn a_skinned_unit_beside_the_view_is_posed_while_its_shadow_falls_into_the_view() {
+        let feet = Vec3::new(200.0, 0.0, 200.0);
+        let falls = Vec3::new(-0.9, -0.4, 0.0);
+        let beside = |world: &mut World, apart: f32| {
+            look_at(world, feet - Vec3::X * apart);
+            is_drawn_at(world, feet)
+        };
+        let mut unshaded = stage_with_a_skinned_unit(feet, None);
+        let apart = (0..200).map(|step| step as f32).find(|apart| !beside(&mut unshaded, *apart)).expect("the view ends");
+        assert!(beside(&mut stage_with_a_skinned_unit(feet, Some(falls)), apart), "the shadow falls into the view");
+        assert!(!beside(&mut stage_with_a_skinned_unit(feet, Some(falls * Vec3::new(-1.0, 1.0, 1.0))), apart), "the shadow falls away from the view");
     }
 
     #[test]
