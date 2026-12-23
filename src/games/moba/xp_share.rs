@@ -1,115 +1,128 @@
-use jayzee_engine::attributes::{deny_xp_pct, xp_bounty};
-use jayzee_engine::bots::BotWorld;
-use jayzee_engine::combat::targeting::hostile;
-use jayzee_engine::timed_life::is_summoned;
-use jayzee_engine::world::EngineWorld;
+use super::game::{milli, Game, NEUTRAL};
+use super::{heroes, stats, units};
 
-const NEUTRAL: u8 = 255;
 const XP_RADIUS_MILLI: i64 = 20703;
 const XP_FAR_KILLER_MILLI: i64 = 20312;
-const XP_MAX_LEVEL: u32 = 25;
+const XP_MAX_LEVEL: i64 = 25;
 const HERO_BASE_XP: [i64; 5] = [100, 120, 140, 160, 180];
 const PARTICIPANT_XP: [(i64, i64); 5] = [(20, 23), (15, 23), (10, 20), (7, 15), (5, 12)];
 
-fn milli(v: i64) -> f64 {
-    v as f64 * 65.536
+fn hero_base_xp(level: i64) -> i64 {
+    usize::try_from(level - 1).ok().and_then(|at| HERO_BASE_XP.get(at).copied()).unwrap_or(100 * level - 320)
 }
 
-fn dist(a: (i32, i32), b: (i32, i32)) -> f64 {
-    let (dx, dy) = (f64::from(a.0) - f64::from(b.0), f64::from(a.1) - f64::from(b.1));
+fn distance(g: &Game, a: usize, b: usize) -> f64 {
+    let ((ax, ay), (bx, by)) = (g.position(a), g.position(b));
+    let (dx, dy) = ((ax - bx) as f64, (ay - by) as f64);
     (dx * dx + dy * dy).sqrt()
 }
 
-fn level(w: &EngineWorld, u: usize) -> u32 {
-    let have = w.xp(u);
-    w.xp_curve().iter().filter(|&&t| t <= have).count() as u32
+fn heroes_near(g: &Game, victim: usize, keep: impl Fn(&Game, u8) -> bool) -> Vec<usize> {
+    let (x, y) = g.position(victim);
+    g.units_near(x, y, milli(XP_RADIUS_MILLI))
+        .into_iter()
+        .filter(|&u| u != victim && g.alive(u) && g.is_hero(u) && keep(g, g.owner(u)))
+        .collect()
 }
 
-fn hero_base(level: u32) -> i64 {
-    match level {
-        1..=5 => HERO_BASE_XP[level as usize - 1],
-        _ => (100 * i64::from(level) - 320).max(0),
+fn side_xp(g: &Game, everyone: &[usize], victim_player: u8, victim_side: bool) -> i64 {
+    everyone.iter().filter(|&&hero| g.hostile(g.owner(hero), victim_player) != victim_side).map(|&hero| g.xp(hero)).sum()
+}
+
+fn award(g: &mut Game, recipients: &[usize], pool: i64) {
+    let Some(share) = pool.checked_div(recipients.len() as i64) else { return };
+    for &unit in recipients {
+        if g.character_level(unit) < XP_MAX_LEVEL {
+            g.cmd_add_xp(unit, share);
+        }
     }
 }
 
-fn near_heroes(w: &EngineWorld, victim: usize, keep: impl Fn(u8) -> bool) -> Vec<usize> {
-    let centre = w.position(victim);
-    let reach = milli(XP_RADIUS_MILLI);
-    (0..w.n).filter(|&u| u != victim && w.alive(u) && w.is_hero(u) && keep(w.owner(u)) && dist(w.position(u), centre) <= reach).collect()
+fn comeback_bonus(level: i64, victim_xp: i64, mine: i64, theirs: i64, row: (i64, i64)) -> i64 {
+    let deficit = ((mine - theirs) as f64 / (mine + theirs).max(1) as f64).max(0.0);
+    row.0 * level + (deficit * victim_xp as f64 * row.1 as f64 / 100.0 * 0.6).floor() as i64
 }
 
-fn side_xp(w: &EngineWorld, victim_player: u8, victim_side: bool) -> i64 {
-    (0..w.n).filter(|&u| w.is_hero(u) && hostile(w, w.owner(u), victim_player) != victim_side).map(|u| i64::from(w.xp(u))).sum()
-}
-
-fn award(w: &mut EngineWorld, recipients: &[usize], base: i64, bonus: i64, capped: bool) {
+fn share_hero(g: &mut Game, victim: usize, killer: usize, victim_player: u8, killer_player: u8) {
+    let level = g.character_level(victim);
+    let mut recipients = heroes_near(g, victim, |g, side| !g.hostile(side, killer_player));
+    let far = milli(XP_FAR_KILLER_MILLI) as f64;
+    if g.is_hero(killer) && !recipients.contains(&killer) && (g.alive(killer) || distance(g, killer, victim) > far) {
+        recipients.push(killer);
+    }
     if recipients.is_empty() {
         return;
     }
-    let share = base / recipients.len() as i64;
-    for &u in recipients {
-        if !capped || level(w, u) < XP_MAX_LEVEL {
-            w.add_xp(u, (share + bonus).max(0) as u32);
+    let row = PARTICIPANT_XP[recipients.len().min(PARTICIPANT_XP.len()) - 1];
+    let everyone = heroes::list(g);
+    let (mine, theirs) = (side_xp(g, &everyone, victim_player, true), side_xp(g, &everyone, victim_player, false));
+    let bonus = comeback_bonus(level, g.xp(victim), mine, theirs, row);
+    let base = hero_base_xp(level);
+    let share = base.div_euclid(recipients.len() as i64);
+    for &unit in &recipients {
+        g.cmd_add_xp(unit, share + bonus);
+        stats::add(g, unit, "st_bonus_xp", bonus);
+    }
+    if let Some(owner) = units::hero_of(g, &everyone, killer_player) {
+        if distance(g, owner, victim) > far {
+            g.cmd_add_xp(owner, base);
         }
     }
 }
 
-fn share_hero(w: &mut EngineWorld, victim: usize, killer: Option<usize>, victim_player: u8, killer_player: u8) {
-    let lvl = level(w, victim);
-    let mut recipients = near_heroes(w, victim, |p| !hostile(w, p, killer_player));
-    if let Some(k) = killer {
-        if w.is_hero(k) && !recipients.contains(&k) && (w.alive(k) || dist(w.position(k), w.position(victim)) > milli(XP_FAR_KILLER_MILLI)) {
-            recipients.push(k);
-        }
-    }
-    let n = recipients.len();
-    if n == 0 {
-        return;
-    }
-    let (row_a, row_b) = PARTICIPANT_XP[n.min(5) - 1];
-    let mine = side_xp(w, victim_player, true);
-    let theirs = side_xp(w, victim_player, false);
-    let deficit = ((mine - theirs) as f64 / (mine + theirs).max(1) as f64).max(0.0);
-    let bonus = row_a * i64::from(lvl) + (deficit * f64::from(w.xp(victim)) * row_b as f64 / 100.0 * 0.6).floor() as i64;
-    let base = hero_base(lvl);
-    award(w, &recipients, base, bonus, false);
-    let owner_hero = (0..w.n).find(|&u| w.is_hero(u) && w.owner(u) == killer_player);
-    if let Some(oh) = owner_hero {
-        if dist(w.position(oh), w.position(victim)) > milli(XP_FAR_KILLER_MILLI) {
-            w.add_xp(oh, base as u32);
-        }
-    }
-}
-
-pub fn on_death(w: &mut EngineWorld, victim: usize, killer: i32) {
-    let victim_player = w.owner(victim);
-    let killer_idx = usize::try_from(killer).ok().filter(|&k| k < w.n);
-    let killer_player = killer_idx.map_or(NEUTRAL, |k| w.owner(k));
-    let denied = killer_player != NEUTRAL && victim_player != NEUTRAL && !hostile(w, killer_player, victim_player);
-    let victim_is_hero = w.is_hero(victim);
-    if denied {
-        if victim_is_hero {
+pub fn share(g: &mut Game, victim: usize, killer: usize, victim_player: u8, killer_player: u8) {
+    if killer_player != NEUTRAL && victim_player != NEUTRAL && !g.hostile(killer_player, victim_player) {
+        if g.is_hero(victim) {
             return;
         }
-        let pool = i64::from(xp_bounty(&w.cat, w.type_of[victim] as u32)) * i64::from(deny_xp_pct(&w.cat, w.type_of[victim] as u32)) / 100;
+        let pool = (g.xp_bounty(victim) * g.deny_xp_pct(victim)).div_euclid(100);
         if pool <= 0 {
             return;
         }
-        let recipients = near_heroes(w, victim, |p| hostile(w, p, killer_player));
-        award(w, &recipients, pool, 0, true);
+        let recipients = heroes_near(g, victim, |g, side| g.hostile(side, killer_player));
+        award(g, &recipients, pool);
         return;
     }
-    if victim_is_hero {
-        share_hero(w, victim, killer_idx, victim_player, killer_player);
+    if g.is_hero(victim) {
+        share_hero(g, victim, killer, victim_player, killer_player);
         return;
     }
-    let mut pool = i64::from(xp_bounty(&w.cat, w.type_of[victim] as u32));
+    let mut pool = g.xp_bounty(victim);
     if pool <= 0 {
         return;
     }
-    if is_summoned(w, victim) {
+    if g.is_summoned(victim) {
         pool /= 2;
     }
-    let recipients = near_heroes(w, victim, |p| victim_player == NEUTRAL || !hostile(w, p, killer_player));
-    award(w, &recipients, pool, 0, true);
+    let shared_by_all = victim_player == NEUTRAL && g.unit_kind(victim) != "roshan";
+    let recipients = heroes_near(g, victim, |g, side| shared_by_all || !g.hostile(side, killer_player));
+    award(g, &recipients, pool);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::stats::fixture;
+    use super::*;
+
+    #[test]
+    fn a_hero_is_worth_a_table_value_up_to_level_five_and_a_line_after_it() {
+        assert_eq!([1, 3, 5, 6, 25].map(hero_base_xp), [100, 140, 180, 280, 2180]);
+    }
+
+    #[test]
+    fn a_team_that_is_behind_earns_a_comeback_bonus() {
+        assert_eq!(comeback_bonus(10, 5000, 1000, 9000, (20, 23)), 200);
+        assert_eq!(comeback_bonus(10, 5000, 9000, 1000, (20, 23)), 752);
+    }
+
+    #[test]
+    fn a_denied_hero_gives_nothing_and_a_killed_one_pays_its_killer() {
+        let (mut w, mut r) = fixture::world(&[0, 1]);
+        let g = &mut Game { w: &mut w, r: &mut r };
+        let (killer, victim) = (fixture::hero(g, 0), fixture::hero(g, 1));
+        share(g, victim, killer, 1, 1);
+        assert_eq!(g.counter(killer, "st_bonus_xp"), 0);
+        share(g, victim, killer, 1, 0);
+        assert!(g.counter(killer, "st_bonus_xp") >= PARTICIPANT_XP[0].0);
+    }
 }

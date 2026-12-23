@@ -5,11 +5,14 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { chromium } = (() => { try { return require('playwright-core'); } catch { return require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core'); } })();
 const { serve } = require('./static-serve.cjs');
+const { SOFTWARE_ARGS, rendererOf, missingBuildFiles, withRenderer, readRenderer, rendererFault } = require('./lib/game-renderer.cjs');
 
 const root = path.join(__dirname, '..');
 const expect = (process.env.EXPECT_GPU || '').toLowerCase();
 const vendor = { amd: /amd|radeon/i, nvidia: /nvidia/i }[expect];
-const gpuArgs = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=native', '--use-angle=vulkan'];
+const gpuArgs = process.env.WITNESS_GPU === 'software' ? SOFTWARE_ARGS : ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=native', '--use-angle=vulkan'];
+const renderers = { host: rendererOf('GAME_RENDERER', 'webgpu') };
+renderers.joiner = rendererOf('GAME_JOINER_RENDERER', renderers.host);
 const relayPort = Number(process.env.RELAY_PORT || 8141);
 const room = 'buy-' + Date.now();
 const TILE = 65536;
@@ -48,7 +51,8 @@ const waitFor = async (label, timeoutMs, fn) => {
 };
 
 (async () => {
-  if (!fs.existsSync(path.join(root, 'web', 'game', 'bevy-game-wasm_bg.wasm'))) throw new Error('web/game wasm is missing; run scripts/game-wasm-build.sh first');
+  const missing = missingBuildFiles(path.join(root, 'web', 'game'), Object.values(renderers));
+  if (missing.length) throw new Error('web/game lacks ' + missing.join(', ') + '; run scripts/game-wasm-build.sh first');
   const relay = spawn(process.execPath, [path.join(root, 'scripts', 'nostr-relay.cjs'), String(relayPort)], { stdio: ['ignore', 'pipe', 'pipe'] });
   const srv = await serve(root);
   let browser;
@@ -69,7 +73,7 @@ const waitFor = async (label, timeoutMs, fn) => {
     await warmPage.close();
     const relayUrl = 'ws://127.0.0.1:' + relayPort;
     const hiddenSim = process.env.WITNESS_HIDE === '1' ? '&hidden-sim=1' : '';
-    const pageUrl = (role) => srv.url + '/web/game/net.html?role=' + role + '&relay=' + encodeURIComponent(relayUrl) + '&room=' + room + hiddenSim;
+    const pageUrl = (role) => withRenderer(srv.url + '/web/game/net.html?role=' + role + '&relay=' + encodeURIComponent(relayUrl) + '&room=' + room + hiddenSim, renderers[role]);
     const hostErrors = [];
     const joinerErrors = [];
     const host = await context.newPage();
@@ -179,6 +183,10 @@ const waitFor = async (label, timeoutMs, fn) => {
       check(name + ' paid for it (gold fell over the purchase window)', !!done && bought[name].goldAfter < goldBefore);
     }
     note('BOUGHT ' + JSON.stringify(bought));
+    for (const [name, wanted] of Object.entries(renderers)) {
+      const fault = rendererFault(await readRenderer(pages[name]), wanted);
+      check(name + ' draws with ' + wanted + (fault ? ': ' + fault : ''), !fault);
+    }
     check('no page error on either page', hostErrors.length === 0 && joinerErrors.length === 0);
     if (hostErrors.length || joinerErrors.length) note('pageerrors ' + JSON.stringify({ host: hostErrors.slice(0, 4), joiner: joinerErrors.slice(0, 4) }));
   } catch (e) {

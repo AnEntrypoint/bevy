@@ -47,6 +47,11 @@
     main { box-sizing: border-box; width: min(100%, 1280px); margin: 0 auto 28px; padding: 0 12px; }
     details { background: var(--ui-panel); border: 1px solid var(--ui-line); border-radius: 10px; padding: 12px 16px; } pre { overflow: auto; color: var(--ui-muted); font-size: 12px; }
     a { color: var(--flag-blue-text); }
+    body.playing { overflow: hidden; }
+    body.playing main, body.playing h1, body.playing #inspector-toggle, body.playing #app-status[data-app-ready="true"] { display: none; }
+    body.playing #stage { position: fixed; inset: 0; width: 100%; height: 100%; margin: 0; border: 0; border-radius: 0; }
+    body.playing header { position: fixed; z-index: 1; left: 0; bottom: 0; padding: 12px; border: 0; pointer-events: none; }
+    body.playing #render-inspector { position: fixed; z-index: 2; inset: 0 0 auto; margin: 0; }
   </style>
 </head>
 <body data-app="bevy-jayzee-webgpu-wasm">

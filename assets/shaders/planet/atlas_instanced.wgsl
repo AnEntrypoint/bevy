@@ -109,7 +109,11 @@ fn vertex(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) ins
     out.position = view.clip_from_world * out.world_position;
     out.world_normal = point.normal;
     out.uv = point.climate;
+#ifdef VEG_LIVING
+    out.uv_b = vec2<f32>(point.height, air_shade(point.world));
+#else
     out.uv_b = vec2<f32>(point.height, NO_LAYER);
+#endif
     out.instance_index = 0u;
     return out;
 }

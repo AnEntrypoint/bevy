@@ -16,7 +16,7 @@ use super::refusal::Refusal;
 use super::spawn::{self, SpawnHooks};
 use super::spawn_groups;
 use super::spell::{APPLIED, FLAG_PASSIVE, FLAG_PASSIVE_STATS};
-use super::world::{EngineWorld, ABILITY_SLOTS, MAX_PLAYERS};
+use super::world::{EngineWorld, ABILITY_SLOTS, MAX_PLAYERS, TALLY_NAMES};
 
 struct PassiveRefresh;
 
@@ -33,6 +33,15 @@ fn param_mut(eff: &mut Effect, param: u8) -> &mut i32 {
         2 => &mut eff.p2,
         _ => &mut eff.p3,
     }
+}
+
+pub fn shown_health(hp: i32, hp_max: i32) -> (i32, i32) {
+    if hp_max >= 0 {
+        return (hp, hp_max);
+    }
+    let (full, most) = (i64::from(hp as u32), i64::from(hp_max as u32));
+    let top = i64::from(i32::MAX);
+    ((full.min(most) * top / most) as i32, i32::MAX)
 }
 
 impl EngineWorld {
@@ -199,7 +208,7 @@ impl EngineWorld {
         }
     }
 
-    fn resolved_effect(&self, caster: usize, ai: usize, idx: usize) -> Effect {
+    pub fn resolved_effect(&self, caster: usize, ai: usize, idx: usize) -> Effect {
         let first = self.cat.abilities[ai].effect_first as usize;
         let mut eff = self.cat.effects[first + idx];
         let Some(ext) = self.cat.ext.get(ai) else {
@@ -388,7 +397,7 @@ impl EngineWorld {
                 id: i as u32,
                 x: fixed::to_int(self.pos_x[i]),
                 y: fixed::to_int(self.pos_y[i]),
-                hp: self.hp[i],
+                hp: shown_health(self.hp[i], self.hp_max[i]).0,
                 owner: self.player[i],
                 kind: self.kind[i],
             })
@@ -412,5 +421,6 @@ impl EngineWorld {
             .get(&(i, name.to_string()))
             .copied()
             .unwrap_or(0)
+            + TALLY_NAMES.iter().position(|&n| n == name).map_or(0, |kind| self.tallies.get(i).map_or(0, |t| t[kind]))
     }
 }

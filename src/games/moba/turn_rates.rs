@@ -1,3 +1,5 @@
+use super::rules::Pack;
+
 pub const TURN_RATES: &[(&str, i64)] = &[
     ("abaddon", 955),
     ("abyssal_underlord", 764),
@@ -139,3 +141,74 @@ pub const TURN_RATES: &[(&str, i64)] = &[
     ("witch_doctor", 764),
     ("zuus", 1146),
 ];
+
+pub const TURN_RATES_BOTA: &[(&str, i64)] = &[
+    ("bloomer", 1146),
+    ("boomer", 5730),
+    ("bot_bernard", 955),
+    ("cole", 764),
+    ("coomer", 764),
+    ("courier", 5730),
+    ("courier_flying", 5730),
+    ("creep", 1146),
+    ("creep_mega", 1146),
+    ("creep_ranged", 1146),
+    ("creep_ranged_mega", 955),
+    ("creep_ranged_super", 955),
+    ("creep_super", 1146),
+    ("ecce", 1146),
+    ("finger_dan", 764),
+    ("forever", 1146),
+    ("ghillie", 955),
+    ("gondola", 1146),
+    ("gothgirl", 1337),
+    ("howard", 955),
+    ("juggernaut_healing_ward", 1146),
+    ("lankdad", 955),
+    ("neckbeard", 764),
+    ("neutral_black_dragon", 1910),
+    ("neutral_black_drake", 1910),
+    ("night_stalker", 764),
+    ("noscope", 955),
+    ("npc", 955),
+    ("roshan", 5730),
+    ("sanic", 1337),
+    ("shoop", 1146),
+    ("spurdo", 1146),
+    ("tradwife", 764),
+    ("treant", 955),
+    ("willie", 1146),
+    ("wojak", 955),
+];
+
+pub fn turn_rate(pack: Pack, kind: &str) -> i64 {
+    let table = match pack {
+        Pack::Moba => TURN_RATES,
+        Pack::Bota => TURN_RATES_BOTA,
+    };
+    table.binary_search_by(|(name, _)| (*name).cmp(kind)).map_or(0, |at| table[at].1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{turn_rate, Pack, TURN_RATES, TURN_RATES_BOTA};
+
+    #[test]
+    fn both_tables_are_in_name_order_so_the_search_finds_every_row() {
+        for (pack, table) in [(Pack::Moba, TURN_RATES), (Pack::Bota, TURN_RATES_BOTA)] {
+            assert!(table.windows(2).all(|pair| pair[0].0 < pair[1].0));
+            for &(name, rate) in table {
+                assert_eq!(turn_rate(pack, name), rate, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_turns_at_its_own_rate_in_each_pack_and_an_unlisted_kind_keeps_the_engine_rate() {
+        assert_eq!(turn_rate(Pack::Moba, "life_stealer"), 4011);
+        assert_eq!(turn_rate(Pack::Moba, "night_stalker"), 955);
+        assert_eq!(turn_rate(Pack::Bota, "night_stalker"), 764);
+        assert_eq!(turn_rate(Pack::Bota, "life_stealer"), 0);
+        assert_eq!(turn_rate(Pack::Moba, "tower"), 0);
+    }
+}

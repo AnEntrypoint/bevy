@@ -149,6 +149,10 @@ fn best_in_reach(w: &EngineWorld, unit: usize, range: i32, aggro: i32, threat: b
     best
 }
 
+pub fn best_in_range(w: &EngineWorld, unit: usize, range: i32) -> Option<usize> {
+    usize::try_from(best_in_reach(w, unit, range, aggro_target(w, unit), true, rule(w, AGGRO_PRIORITY))).ok()
+}
+
 fn strike_lands(w: &EngineWorld, j: usize) -> bool {
     status::status_left(w, j, PHYSICAL_IMMUNE) == 0 && !invulnerable(w, j) && w.response_keep.get(j).copied().unwrap_or(100) != 0
 }

@@ -281,6 +281,7 @@ impl super::world::EngineWorld {
         }
         let cap = if self.is_attributed(i) { self.attributed.mana_max[i] } else { i32::MAX };
         self.energy[i] = mana.clamp(0, cap);
+        crate::inventory::touch(self, i);
         true
     }
 

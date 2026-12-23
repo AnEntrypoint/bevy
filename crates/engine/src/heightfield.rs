@@ -1,8 +1,10 @@
 use super::ground_splat::{BLOCKED_BIT, CELL_MILLI, CLIFF_BIT, WATER_TILE};
 use super::grid::Grid;
+use super::sliced::{at_once, pause};
 
 const DISPLAY_RELAX_MAX_PASSES: usize = 5000;
 const DISPLAY_RELAX_TOLERANCE: f64 = 1e-6;
+const CELLS_PER_SLICE: usize = 4096;
 
 fn neighbours(x: usize, y: usize, w: usize, h: usize, i: usize) -> Vec<usize> {
     let mut out = Vec::with_capacity(4);
@@ -30,12 +32,19 @@ fn is_impassable(grid: &Grid, i: usize) -> bool {
 }
 
 pub fn display_heights(grid: &Grid) -> Vec<f64> {
+    at_once(display_heights_sliced(grid))
+}
+
+async fn display_heights_sliced(grid: &Grid) -> Vec<f64> {
     let (w, h) = (grid.w, grid.h);
     let step = f64::from(grid.height_step) / CELL_MILLI;
     let mut shown: Vec<f64> = grid.heights.iter().map(|&level| f64::from(level) * step).collect();
     let fixed: Vec<bool> = (0..w * h).map(|i| is_impassable(grid, i)).collect();
     let mut active = Vec::new();
     for i in 0..w * h {
+        if i % CELLS_PER_SLICE == 0 {
+            pause().await;
+        }
         if fixed[i] {
             continue;
         }
@@ -43,8 +52,13 @@ pub fn display_heights(grid: &Grid) -> Vec<f64> {
             active.push(i);
         }
     }
-    let lists: Vec<Vec<usize>> = active.iter().map(|&i| neighbours(i % w, i / w, w, h, i)).collect();
+    let mut lists: Vec<Vec<usize>> = Vec::with_capacity(active.len());
+    for part in active.chunks(CELLS_PER_SLICE) {
+        pause().await;
+        lists.extend(part.iter().map(|&i| neighbours(i % w, i / w, w, h, i)));
+    }
     for _ in 0..DISPLAY_RELAX_MAX_PASSES {
+        pause().await;
         let mut change: f64 = 0.0;
         for (k, &i) in active.iter().enumerate() {
             let list = &lists[k];
@@ -69,11 +83,18 @@ pub struct Heightfield {
 
 impl Heightfield {
     pub fn from_grid(grid: &Grid) -> Self {
+        at_once(Self::from_grid_sliced(grid))
+    }
+
+    pub async fn from_grid_sliced(grid: &Grid) -> Self {
         let (w, h) = (grid.w, grid.h);
-        let shown = display_heights(grid);
+        let shown = display_heights_sliced(grid).await;
         let cols = w + 1;
         let mut corners = vec![0.0f32; cols * (h + 1)];
         for cy in 0..=h {
+            if cy % 16 == 0 {
+                pause().await;
+            }
             for cx in 0..=w {
                 let mut sum = 0.0f64;
                 let mut touching = 0u32;

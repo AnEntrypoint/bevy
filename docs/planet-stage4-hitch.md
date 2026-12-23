@@ -12,11 +12,11 @@ Every streaming frame must be at or under the ceiling. The +1 ms bound binds whe
 
 ## 1. Inventory of main-thread work in the planet systems
 
-Plugin wiring in the game: globe::register (src/globe.rs:405-430) adds PlanetLodPlugin, TerrainMaterialPlugin, WaterPlugin, AtmosphereLutPlugin, the sky, light and tone map plugins, then add_vegetation (src/globe.rs:394-397) adds VegGpuPlugin, TreesRenderPlugin, RockRenderPlugin, GrassRenderPlugin and VegStreamPlugin. ColliderStreamPlugin comes in through PlanetLodPlugin (src/planet_lod/stream.rs:222), or on its own when there is no mesh asset store (src/globe.rs:425).
+Plugin wiring in the game: globe::register (crates/planet/src/globe.rs:405-430) adds PlanetLodPlugin, TerrainMaterialPlugin, WaterPlugin, AtmosphereLutPlugin, the sky, light and tone map plugins, then add_vegetation (crates/planet/src/globe.rs:394-397) adds VegGpuPlugin, TreesRenderPlugin, RockRenderPlugin, GrassRenderPlugin and VegStreamPlugin. ColliderStreamPlugin comes in through PlanetLodPlugin (crates/planet/src/planet_lod/stream.rs:222), or on its own when there is no mesh asset store (crates/planet/src/globe.rs:425).
 
 Status key: bounded means a constant in the code limits the work per frame. Unbounded means nothing limits it per frame: it grows with the scene, the number of finished tasks or the number of bodies. Unmeasured means nobody has timed it.
 
-### 1.1 Patch streamer (src/planet_lod/stream.rs)
+### 1.1 Patch streamer (crates/planet/src/planet_lod/stream.rs)
 
 Systems: one chain in Update: rebase_system, plan_leaves, poll_climate, start_tasks, finish_tasks, retire_patches, publish_stats (stream.rs:223).
 
@@ -24,13 +24,13 @@ Systems: one chain in Update: rebase_system, plan_leaves, poll_climate, start_ta
 |---|---|---|---|
 | Leaf selection: select_leaves plus one Planet::height for the ground under the camera | plan_leaves stream.rs:101-116, leaves_at stream.rs:95-99 | Runs on every frame the camera moved (stream.rs:109 skips only an identical position), so it runs on every frame of a flight. Rebuilds the wanted HashSet and filters pending (stream.rs:114-115). | unbounded in time, unmeasured. This is the main per-frame CPU cost of a moving camera. |
 | Task start: collect every missing wanted key, compute a distance for each, sort them | start_tasks stream.rs:126-146 (sort stream.rs:135) | The spawn count is bounded by MAX_TASKS_IN_FLIGHT = 64 (stream.rs:18, :127, :141). The collect and sort run over all missing leaves on every frame. | spawns bounded; the scan and sort cost is unmeasured |
-| Patch build (build_patch) | spawned on AsyncComputeTaskPool stream.rs:143; build_patch calls note_build (src/planet_lod/patch.rs:97) | off the main thread | bounded (zero main-thread builds; witnessed by stream.rs:371 and :387) |
+| Patch build (build_patch) | spawned on AsyncComputeTaskPool stream.rs:143; build_patch calls note_build (crates/planet/src/planet_lod/patch.rs:97) | off the main thread | bounded (zero main-thread builds; witnessed by stream.rs:371 and :387) |
 | Patch finish: Mesh assembly and Assets<Mesh> insert | finish_tasks stream.rs:148-177; PATCH_SPAWNS_PER_FRAME = 2 (was 8; stream.rs:17, :159); patch_mesh stream.rs:85-93 builds a new heights Vec (stream.rs:86); meshes.add stream.rs:173 | at most 8 meshes of 144 vertices and 242 triangles (stream.rs:239-240) per frame | bounded, unmeasured |
 | Patch mesh extract | patch_mesh uses RenderAssetUsages::default() (stream.rs:87), which contains MAIN_WORLD, so Bevy clones the whole mesh during extract (bevy_render-0.20.1/src/render_asset.rs:363-364) and keeps the main-world copy | at most 8 new meshes per frame (follows the finish budget) | bounded, unmeasured |
 | Retire: for each live key, scan all wanted leaves for overlap | retire_patches stream.rs:179-193 (scan stream.rs:185) | live x wanted on every frame, even when nothing changed | unbounded (quadratic in leaf count), unmeasured |
 | Stats: sums over all live patches | publish_stats stream.rs:195-203 | linear in live patches, every frame | unbounded (linear), unmeasured |
 
-### 1.2 Climate bake (src/planet_lod/stream.rs)
+### 1.2 Climate bake (crates/planet/src/planet_lod/stream.rs)
 
 | work | where | bound | status |
 |---|---|---|---|
@@ -38,9 +38,9 @@ Systems: one chain in Update: rebase_system, plan_leaves, poll_climate, start_ta
 | Poll | poll_climate stream.rs:118-124, using check_ready (it does not block) | one poll per frame until ready | bounded |
 | Gate | start_tasks returns early and counts waiting_on_climate until the bake is ready (stream.rs:136-139) | no patch starts before the bake | bounded (witnessed by stream.rs:413-438) |
 
-### 1.3 Collider stream (src/planet_lod/collider.rs)
+### 1.3 Collider stream (crates/planet/src/planet_lod/collider.rs)
 
-Systems: chain in Update: finish_builds, start_builds (needs ColliderGround), drop_orphans (collider.rs:187). ColliderGround is inserted at startup by globe::insert_collider_ground (src/globe.rs:339-342).
+Systems: chain in Update: finish_builds, start_builds (needs ColliderGround), drop_orphans (collider.rs:187). ColliderGround is inserted at startup by globe::insert_collider_ground (crates/planet/src/globe.rs:339-342).
 
 | work | where | per-frame bound | status |
 |---|---|---|---|
@@ -50,7 +50,7 @@ Systems: chain in Update: finish_builds, start_builds (needs ColliderGround), dr
 | Avian's work on a new or replaced heightfield collider (AABB, mass properties, broad phase insert) | runs after finish_builds in the physics schedule | none set by the port | unmeasured |
 | Orphan sweep | drop_orphans collider.rs:173-179 | linear in fields per frame | bounded by bodies, unmeasured |
 
-### 1.4 Terrain texture layers (src/planet_material/)
+### 1.4 Terrain texture layers (crates/planet/src/planet_material/)
 
 | work | where | bound | status |
 |---|---|---|---|
@@ -60,15 +60,15 @@ Systems: chain in Update: finish_builds, start_builds (needs ColliderGround), dr
 | GPU upload of the two arrays | Images use RenderAssetUsages::RENDER_WORLD (layers.rs:224), so extract moves the data (render_asset.rs:350-356) and prepare_assets uploads it in one frame. Each array is 4 layers x 4 x (4^11 - 1)/3 bytes = 22,369,616 bytes (computed from SIZE 1024, LAYER_COUNT 4, MIP_LEVELS 11 at layers.rs:15-17 and RGBA8), so 44,739,232 bytes in total | RenderAssetBytesPerFrame is not set anywhere in /workspace/bevy/src (grep found none), and its default max_bytes is None, meaning no limit (render_asset.rs:505-511) | one-frame spike, unmeasured. On the pipelined game it runs on the render thread. In the headless harness it runs on the same thread as the main schedule. |
 | Material params every moving frame | update_frame terrain.rs:223-238: tex_cam_frac follows the camera (terrain.rs:218), so get_mut marks the material modified on every moving frame, and the material is extracted and prepared again | one material per frame | bounded, unmeasured |
 
-### 1.5 Atmosphere LUTs (src/planet_sky/lut.rs)
+### 1.5 Atmosphere LUTs (crates/planet/src/planet_sky/lut.rs)
 
 | work | where | bound | status |
 |---|---|---|---|
-| Transmittance (256 x 128, 500 steps) and scattering (64 x 32 x 24, 64 steps) bake, plus the half-float conversion | start_bake spawns bake().images() on the task pool (lut.rs:99-101); bake calls note_build (lut.rs:33-38); images lut.rs:86-94; constants src/planet_sky/atmosphere.rs:20-26 | off the main thread, once | bounded (witnessed by lut/tests.rs:69-87) |
+| Transmittance (256 x 128, 500 steps) and scattering (64 x 32 x 24, 64 steps) bake, plus the half-float conversion | start_bake spawns bake().images() on the task pool (lut.rs:99-101); bake calls note_build (lut.rs:33-38); images lut.rs:86-94; constants crates/planet/src/planet_sky/atmosphere.rs:20-26 | off the main thread, once | bounded (witnessed by lut/tests.rs:69-87) |
 | Insert and upload | finish_bake lut.rs:103-107 (two images.add calls); RENDER_WORLD images (lut.rs:81). Sizes 256 x 128 x 8 = 262,144 bytes and 64 x 32 x 24 x 8 = 393,216 bytes (computed, Rgba16Float) | once | bounded one-off upload, unmeasured |
 | Material bind | bind_atmosphere terrain.rs:240-250, once after the LUTs are ready | once | bounded |
 
-### 1.6 Water (src/planet_water/surface.rs)
+### 1.6 Water (crates/planet/src/planet_water/surface.rs)
 
 Systems: chain in Update after rebase_system: tick_clock, poll_sea_mean, plan_water, start_water, finish_water, update_params (surface.rs:359).
 
@@ -80,13 +80,13 @@ Systems: chain in Update after rebase_system: tick_clock, poll_sea_mean, plan_wa
 | Whole-ocean mesh insert | finish_water surface.rs:269-284: meshes.add of the whole mesh (surface.rs:280) and despawn of the old one (surface.rs:282). The mesh uses RenderAssetUsages::default() (surface.rs:190), so extract clones it (render_asset.rs:363-364) | one mesh per rebuild; its size grows with the leaf count | unbounded in size, a one-frame spike on each rebuild, unmeasured |
 | Material params every frame | update_params surface.rs:286-313: params.time changes every frame (surface.rs:303), so the material is modified, extracted and prepared on every frame | one material per frame | bounded, unmeasured |
 
-### 1.7 Vegetation stream and GPU upload (src/planet_veg/stream.rs, src/planet_veg/gpu/)
+### 1.7 Vegetation stream and GPU upload (crates/planet/src/planet_veg/stream.rs, crates/planet/src/planet_veg/gpu/)
 
 Systems: stream_vegetation in Update (stream.rs:279), not ordered against rebase_system; publish_frame in PostUpdate (gpu/mod.rs:45). Render world: apply_frame, apply_bounds and poll_stats in Prepare; prepare_cull; prepare_draws; run_cull (gpu/mod.rs:52-57).
 
 | work | where | per-frame bound | status |
 |---|---|---|---|
-| Refocus when the camera crosses into another 32 m chunk: drop beyond the drop ring, then rebuild the three rings with ring_around_dir | refocus stream.rs:200-212 (ring_around_dir stream.rs:209, src/height/placement.rs:149); drop_beyond stream.rs:127-136; ring sizes at the census anchor: 1863 tree, 416 rock and 32 grass chunks (src/planet_veg/stream/tests.rs:25, :28, :30) | once per chunk crossing; the cost scales with the ring sizes | unbounded in time per crossing, unmeasured. A one-frame spike every 32 m of travel. |
+| Refocus when the camera crosses into another 32 m chunk: drop beyond the drop ring, then rebuild the three rings with ring_around_dir | refocus stream.rs:200-212 (ring_around_dir stream.rs:209, crates/planet/src/height/placement.rs:149); drop_beyond stream.rs:127-136; ring sizes at the census anchor: 1863 tree, 416 rock and 32 grass chunks (crates/planet/src/planet_veg/stream/tests.rs:25, :28, :30) | once per chunk crossing; the cost scales with the ring sizes | unbounded in time per crossing, unmeasured. A one-frame spike every 32 m of travel. |
 | Task spawn | spawn stream.rs:214-230; room = AsyncComputeTaskPool threads x TASKS_PER_THREAD 2 (stream.rs:25, :216); place_chunk on the pool (stream.rs:226) | spawns bounded by tasks in flight | bounded |
 | Placement and record encoding (place_tree_chunk, place_rock_chunk, place_grass_chunk, EncodedRecords) | place_chunk stream.rs:96-107; note_build in tree.rs:316, rock.rs:205 and grass.rs:230 | off the main thread | bounded (witnessed by stream/tests.rs:310) |
 | Finish: for every ready task, add the chunk to the table and queue its records | KindStream::finish stream.rs:138-157 (store.upload stream.rs:145); VegStore::upload store.rs:251-264 (RangeAllocator::alloc does a linear scan of free ranges, store.rs:104-111) | every ready task in the same frame, so at most tasks in flight; no separate cap | bounded by tasks in flight, unmeasured |
@@ -107,7 +107,7 @@ Systems: stream_vegetation in Update (stream.rs:279), not ordered against rebase
 | Rock hulls | build_rock_meshes on the task pool (rock_render.rs:42-56, :65-67, note_build :43); finish_build calls meshes.add for each rock type (rock_render.rs:69-78) | once | bounded one-off, unmeasured |
 | Grass clump texture and the two clump meshes | build_assets on the task pool (grass_render.rs:231-234, :242-244, note_build :169 and :232); finish_bake inserts one image and two meshes (grass_render.rs:258-264) | once | bounded one-off, unmeasured |
 
-### 1.9 Main-thread build guard (src/planet_lod/guard.rs)
+### 1.9 Main-thread build guard (crates/planet/src/planet_lod/guard.rs)
 
 - A thread-local flag and counter (guard.rs:3-6). mark_main_thread (guard.rs:8-10) is called in PlanetLodPlugin::build (stream.rs:214), so the thread that builds the app is the marked thread. note_build (guard.rs:12-16) counts only on that thread. builds_on_main_thread is #[cfg(test)] (guard.rs:18-21), so the release binary cannot read the counter.
 - note_build is called in: build_patch (patch.rs:97), bake_climate (stream.rs:59), decode_layers (layers.rs:153), the LUT bake (lut.rs:34), build_water (surface.rs:198), the sea mean task (surface.rs:347), place_tree_chunk (tree.rs:316), place_rock_chunk (rock.rs:205), place_grass_chunk (grass.rs:230), load_species (species.rs:243), build_rock_meshes (rock_render.rs:43), bake_clump_mips (grass_render.rs:169) and grass build_assets (grass_render.rs:232).
@@ -117,7 +117,7 @@ Systems: stream_vegetation in Update (stream.rs:279), not ordered against rebase
 ### 1.10 Ordering and stalls
 
 - No planet system blocks on a task. Every poll uses check_ready or poll_once: stream.rs:120, :162; collider.rs:158; terrain.rs:299; lut.rs:104; surface.rs:240, :277; veg stream.rs:141; trees_render.rs:119; rock_render.rs:70; grass_render.rs:259.
-- The only blocking wait is in the headless harness: pump waits on the device after each update (src/offscreen.rs:93-97). That wait must be kept out of the main-thread measurement.
+- The only blocking wait is in the headless harness: pump waits on the device after each update (crates/planet/src/offscreen.rs:93-97). That wait must be kept out of the main-thread measurement.
 - The patch chain (stream.rs:223) and the water chain (surface.rs:359, after rebase_system) each run select_leaves on the same moving frame, and the two are not shared.
 - stream_vegetation (veg stream.rs:279) is not ordered against rebase_system. That is a correctness point, not a hitch.
 
@@ -172,14 +172,14 @@ Unmeasured but bounded:
 ### 2.3 Running headless on this host
 
 - offscreen::headless_app (offscreen.rs:72-91) forces lavapipe (VK_ICD_FILENAMES set to /usr/share/vulkan/icd.d/lvp_icd.json, offscreen.rs:17, :64-70), disables WinitPlugin and PipelinedRenderingPlugin (offscreen.rs:85-86), and compiles pipelines synchronously (offscreen.rs:77). It renders to a 320 x 180 target (offscreen.rs:22-23, add_target :112-116, spawn_view :118-133). Because pipelining is off, extract and Render run on the calling thread inside update(). That is why main_ms is taken from the First, Last and ExtractCommands timestamps and not from the update() wall time.
-- Time: TimeUpdateStrategy::ManualDuration(1/60 s), as the globe census does (src/globe.rs:486-497). The path is indexed by frame number, never by real time.
+- Time: TimeUpdateStrategy::ManualDuration(1/60 s), as the globe census does (crates/planet/src/globe.rs:486-497). The path is indexed by frame number, never by real time.
 - The run goes through the ticket gate (scripts/window-job.sh, via a new scripts/window-planet-stage4.sh shaped like scripts/window-planet-stage3.sh), records loadavg before and after, and refuses the run above the load limit (check-bench-load-gate.cjs). This host had 12 cores and load 9.29 7.70 6.67 when this design was read, so the gate matters.
 - What it can tell: main-thread CPU time per frame, the guard counters, patches spawned per frame, upload bytes per frame, collider builds, resident counts, and the render-thread CPU time of the Render schedule.
 - What it cannot tell: GPU time. Lavapipe rasterises on the CPU with its own threads, so its "GPU" cost is CPU time that competes with the async task pool. Upload cost on a real driver (PCIe transfer, residency) does not show. render_stats reports which timestamp-query features the device lacks (render_stats.rs:137-152), but GPU frame time on real hardware is the owner's check (spec, Who owns what). Task completion is real time while the camera moves in virtual time. On a slow lavapipe frame the tasks finish "earlier" in frames than they would on a GPU, so the frame on which a patch or chunk lands is not deterministic. The witness asserts on distributions and counters, never on per-frame equality.
 
 ## 3. The two scripted paths
 
-Both paths are deterministic: the camera position and orientation are pure functions of the frame index, with a fixed 1/60 s step, on the preset planet (radius 63600, seed 1337; dec:radius, src/planet_veg/context.rs:320-325).
+Both paths are deterministic: the camera position and orientation are pure functions of the frame index, with a fixed 1/60 s step, on the preset planet (radius 63600, seed 1337; dec:radius, crates/planet/src/planet_veg/context.rs:320-325).
 
 Reference facts:
 - bookmarks.js:5: OUT_KM = [5, 20, 100]. bookmarks.js:41: out-<km>km = liveChartSpec([km * 1000, 0, 0], fromBase, false), which is { x, z } with no height (bookmarks.js:28-31).
@@ -202,7 +202,7 @@ Reference facts:
 
 ### 3.2 Ground run through forest
 
-- Start: the census anchor. playerWorld = [-40815.595807093756, 16288.03339696503, 46081.50808984984] (testdata/parity/spoint-planet-veg-placement.json, thinning.playerWorld, fixture rev 5f43c86c; read by stream/tests.rs:68-70; written by scripts/gen-planet-veg-placement.mjs:53). |playerWorld| = 63676.67 m (computed). Its direction (-0.64098, 0.25579, 0.72368) (computed) is the preset anchor (-0.641, 0.2558, 0.7237) to four places (src/globe.rs:706).
+- Start: the census anchor. playerWorld = [-40815.595807093756, 16288.03339696503, 46081.50808984984] (testdata/parity/spoint-planet-veg-placement.json, thinning.playerWorld, fixture rev 5f43c86c; read by stream/tests.rs:68-70; written by scripts/gen-planet-veg-placement.mjs:53). |playerWorld| = 63676.67 m (computed). Its direction (-0.64098, 0.25579, 0.72368) (computed) is the preset anchor (-0.641, 0.2558, 0.7237) to four places (crates/planet/src/globe.rs:706).
 - Census frame: Frame::above(player.normalize(), player.length(), 0.0, 6 degrees pitch down) (stream/tests.rs:36, :188).
 - Motion: along_north (stream/tests.rs:90-96) at 10 m/s for 4800 frames, 800 m in all. This passes the reference tree drop radius of 744 m (stream/tests.rs:35), so tree chunks drop as well as load. Every 32 m chunk crossing triggers a refocus (veg stream.rs:258-262).
 - Eye: the census frame's altitude above the path's ground, clamped to at least the 2 m teleport clearance (relocation.js:3).
@@ -224,14 +224,14 @@ The witness is a test, planet_hitch::the_scripted_paths_stay_inside_the_relative
    - ColliderStats.builds_started >= 2 on the ground run;
    - refused_chunks == 0.
 
-Red check, the primary mutant: one synchronous instance-set build put back on the main thread in the vegetation stream (src/planet_veg/stream.rs:226). The guard part catches it through note_build in place_*_chunk, and the timing part should catch it, because a grass chunk holds 182552 / 32 = 5704.75 blades on average at the anchor (computed from stream/tests.rs:30-31). Mutant row, tab separated (name, file, old text, new text, test command):
+Red check, the primary mutant: one synchronous instance-set build put back on the main thread in the vegetation stream (crates/planet/src/planet_veg/stream.rs:226). The guard part catches it through note_build in place_*_chunk, and the timing part should catch it, because a grass chunk holds 182552 / 32 = 5704.75 blades on average at the anchor (computed from stream/tests.rs:30-31). Mutant row, tab separated (name, file, old text, new text, test command):
 
-    veg-place-on-main	src/planet_veg/stream.rs	stream.building.insert(key, pool.spawn(async move { place_chunk(&source, kind, key) }));	let placed = place_chunk(&source, kind, key); stream.building.insert(key, pool.spawn(async move { placed }));	cargo test --bin bevy-jayzee planet_hitch::
+    veg-place-on-main	crates/planet/src/planet_veg/stream.rs	stream.building.insert(key, pool.spawn(async move { place_chunk(&source, kind, key) }));	let placed = place_chunk(&source, kind, key); stream.building.insert(key, pool.spawn(async move { placed }));	cargo test --bin bevy-jayzee planet_hitch::
 
 Supplementary rows, one per build kind, each with old text that occurs once in its file:
 
-    patch-build-on-main	src/planet_lod/stream.rs	let task = AsyncComputeTaskPool::get().spawn(async move { build_patch(&planet, &baked, &config, key) });	let built = build_patch(&planet, &baked, &config, key); let task = AsyncComputeTaskPool::get().spawn(async move { built });	cargo test --bin bevy-jayzee planet_hitch::
-    collider-build-on-main	src/planet_lod/collider.rs	let task = AsyncComputeTaskPool::get().spawn(async move { build_collider(&lattice, (ground.0)(body)) });	let built = build_collider(&lattice, (ground.0)(body)); let task = AsyncComputeTaskPool::get().spawn(async move { built });	cargo test --bin bevy-jayzee planet_hitch::
+    patch-build-on-main	crates/planet/src/planet_lod/stream.rs	let task = AsyncComputeTaskPool::get().spawn(async move { build_patch(&planet, &baked, &config, key) });	let built = build_patch(&planet, &baked, &config, key); let task = AsyncComputeTaskPool::get().spawn(async move { built });	cargo test --bin bevy-jayzee planet_hitch::
+    collider-build-on-main	crates/planet/src/planet_lod/collider.rs	let task = AsyncComputeTaskPool::get().spawn(async move { build_collider(&lattice, (ground.0)(body)) });	let built = build_collider(&lattice, (ground.0)(body)); let task = AsyncComputeTaskPool::get().spawn(async move { built });	cargo test --bin bevy-jayzee planet_hitch::
 
 A 144-vertex patch build may not break the timing ceiling, so the guard counter is what catches patch-build-on-main. collider-build-on-main is caught only because the witness runs on a thread named "main" (collider.rs:13, :91). Each row goes in scripts/mutants/planet-hitch.tsv and is applied, run, confirmed failing and restored with cmp in the stage 4 window.
 
@@ -254,14 +254,14 @@ Not edited here. These rows would go in the "Grass, rocks and frame budget" sect
 | hit:idle.ground | idle p50, p99 and max at the ground run end pose, 600 frames | none stated | not in the reference | not measured | 4 | open |
 | hit:path.flight | flight W1..W4 from out-100km, out-20km and out-5km to the census anchor, 3 x 600 + 300 frames at 1/60 s; p50, p99, max and over-ceiling count | bookmarks are chart points [km*1000, 0, 0] with no height | src/shared/bookmarks.js:5, :28-31, :41; src/shared/relocation.js:3, :105-117 | no path; altitude lift is a port choice | 4 | open |
 | hit:path.ground | ground run 800 m north from the census anchor at 10 m/s, 4800 frames; p50, p99, max and over-ceiling count | forest is a search bookmark | src/shared/bookmarks.js:6, :42 | anchor in testdata/parity/spoint-planet-veg-placement.json thinning.playerWorld | 4 | open |
-| hit:guard | no patch, instance set, water or asset build on the main thread across both paths | none stated | not in the reference | guard counter, test-only (src/planet_lod/guard.rs:18-21) | 4 | open |
-| hit:guard.collider | no collider build on the main thread across both paths | none stated | not in the reference | separate counter keyed on the thread name "main" (src/planet_lod/collider.rs:13-20, :91-93) | 4 | open |
-| hit:patch.spawn | patch meshes inserted per frame; patch tasks in flight | streaming scheduler max starts per drain 32, drain budget 2 ms (grb:B20, grb:B21) | client/core/StreamingScheduler.js:74-75 | 8 per frame, 64 in flight (src/planet_lod/stream.rs:17-18) | 4 | open |
-| hit:veg.upload | vegetation upload bytes per frame per kind | no byte cap (grb:nf1) | client/core/WebGPUInstancing.js, Grass.js, Rocks.js (searched) | 64 KiB tree, 64 KiB rock, 512 KiB grass (src/planet_veg/gpu/buffers.rs:43-48) | 4 | open |
-| hit:veg.tasks | vegetation placement tasks in flight | no numeric budget (grb:nf2) | client/workers (searched) | async pool threads x 2 (src/planet_veg/stream.rs:25, :216) | 4 | open |
+| hit:guard | no patch, instance set, water or asset build on the main thread across both paths | none stated | not in the reference | guard counter, test-only (crates/planet/src/planet_lod/guard.rs:18-21) | 4 | open |
+| hit:guard.collider | no collider build on the main thread across both paths | none stated | not in the reference | separate counter keyed on the thread name "main" (crates/planet/src/planet_lod/collider.rs:13-20, :91-93) | 4 | open |
+| hit:patch.spawn | patch meshes inserted per frame; patch tasks in flight | streaming scheduler max starts per drain 32, drain budget 2 ms (grb:B20, grb:B21) | client/core/StreamingScheduler.js:74-75 | 8 per frame, 64 in flight (crates/planet/src/planet_lod/stream.rs:17-18) | 4 | open |
+| hit:veg.upload | vegetation upload bytes per frame per kind | no byte cap (grb:nf1) | client/core/WebGPUInstancing.js, Grass.js, Rocks.js (searched) | 64 KiB tree, 64 KiB rock, 512 KiB grass (crates/planet/src/planet_veg/gpu/buffers.rs:43-48) | 4 | open |
+| hit:veg.tasks | vegetation placement tasks in flight | no numeric budget (grb:nf2) | client/workers (searched) | async pool threads x 2 (crates/planet/src/planet_veg/stream.rs:25, :216) | 4 | open |
 | hit:asset.bytes | render asset upload bytes per frame (meshes, images) | none stated | not in the reference | RenderAssetBytesPerFrame unset, so unlimited (bevy_render-0.20.1/src/render_asset.rs:505-511) | 4 | open |
-| hit:leaf.select | leaf selections per moving frame | none stated | not in the reference | two: patch and water (src/planet_lod/stream.rs:114; src/planet_water/surface.rs:253) | 4 | open |
-| hit:collider.finish | collider builds started and finished per frame | collider byte budget cap x 8 x 512 (geo:bud.colByte) | src/terrain/ColliderStreamer.js:5 | no per-frame cap (src/planet_lod/collider.rs:143-153, :157-170) | 4 | open |
+| hit:leaf.select | leaf selections per moving frame | none stated | not in the reference | two: patch and water (crates/planet/src/planet_lod/stream.rs:114; crates/planet/src/planet_water/surface.rs:253) | 4 | open |
+| hit:collider.finish | collider builds started and finished per frame | collider byte budget cap x 8 x 512 (geo:bud.colByte) | src/terrain/ColliderStreamer.js:5 | no per-frame cap (crates/planet/src/planet_lod/collider.rs:143-153, :157-170) | 4 | open |
 | hit:red | one synchronous instance-set build put back (veg-place-on-main) is caught; patch and collider rows too | none | not in the reference | scripts/mutants/planet-hitch.tsv (to write) | 4 | open |
 | hit:bench | planet render benchmark next to the physics benchmarks | frame-time gate x1.10 baseline, 8000 ms capture (grb:B29, grb:B30) | scripts/frame-time-gate.mjs:32, :45 | none; src/bench.rs is physics only (src/main.rs:146-148) | 4 | open |
 | hit:gpu | GPU frame time on real hardware | none stated | not in the reference | not measurable on this host (lavapipe); owner's check | 4 | open |
@@ -272,7 +272,7 @@ Not edited here. These rows would go in the "Grass, rocks and frame budget" sect
 - Q2. Idle baseline pose: the end pose only, or the larger of the start and end p99s? The flight's start pose, 100 km up, has far less resident content than its end.
 - Q3. Do the startup one-offs count? The 44.7 MB terrain upload, the 45 tree meshes and the atlas bake all land before the paths. dec:budget speaks of streaming along the paths, so this design reports them and leaves them outside the budget. RenderAssetBytesPerFrame (render_asset.rs:505-523) would spread them over several frames if the owner wants them in.
 - Q4. Wall time or thread CPU time inside the spans? Wall time is a hitch as the player sees it, but it is load-sensitive on a host that read load 9.29 on 12 cores. Thread CPU time is less load-sensitive but misses lock waits. The design gates on wall time with the load gate and records CPU time as a second column, if a thread-CPU clock is available without a new dependency (unchecked).
-- Q5. Bookmarks are ground points, not altitudes. out-100km is 100 km along the chart x axis with a 2 m clearance (bookmarks.js:28-31, :41; relocation.js:3, :115). On the preset radius of 63600 m, 100 km of arc would be about 90 degrees (computed, 100000 / 63600 rad), next to the reference's reach limit of about 87 degrees (bookmarks.js:7; relocation.js:103). Whether localToDir is arc length was not read, which is why the generator in 3.1 takes the directions from the reference itself. The altitude lift (altitude = bookmark km) is a port choice, and earlier stages chose differently: the stage 2 sky orbit is at 70 km (src/planet_sky/sky/tests.rs:312), water at 12,000 km (src/planet_water/render_tests.rs:38), terrain at 9,000 km (src/planet_material/terrain/tests.rs:357), and the patch witness uses radius x 1, x 0.1 and x 0.005 (src/planet_lod/stream.rs:250-252). The owner should fix one pose set for stage 4.
+- Q5. Bookmarks are ground points, not altitudes. out-100km is 100 km along the chart x axis with a 2 m clearance (bookmarks.js:28-31, :41; relocation.js:3, :115). On the preset radius of 63600 m, 100 km of arc would be about 90 degrees (computed, 100000 / 63600 rad), next to the reference's reach limit of about 87 degrees (bookmarks.js:7; relocation.js:103). Whether localToDir is arc length was not read, which is why the generator in 3.1 takes the directions from the reference itself. The altitude lift (altitude = bookmark km) is a port choice, and earlier stages chose differently: the stage 2 sky orbit is at 70 km (crates/planet/src/planet_sky/sky/tests.rs:312), water at 12,000 km (crates/planet/src/planet_water/render_tests.rs:38), terrain at 9,000 km (crates/planet/src/planet_material/terrain/tests.rs:357), and the patch witness uses radius x 1, x 0.1 and x 0.005 (crates/planet/src/planet_lod/stream.rs:250-252). The owner should fix one pose set for stage 4.
 - Q6. Binary-side counters: should builds_on_main_thread (guard.rs:18) and the headless app (main.rs:3-4) be un-gated for the bench, or should the bench carry its own minimal copies? Should build_collider call guard::note_build, so that one counter covers every build kind instead of the separate thread-name counter (collider.rs:13-20)?
 - Q7. Frame wall time on lavapipe for a 2100-frame flight and a 4800-frame ground run at 320 x 180 is unmeasured. If one window would pass about 30 minutes (spec, Stages), the run is split per path.
 - Q8. Is the async compute pool's thread count on this host large enough that the vegetation finish (all ready tasks in one frame, bounded by threads x 2) and the patch finish (8) are realistic? AsyncComputeTaskPool::thread_num() was not read at run time.

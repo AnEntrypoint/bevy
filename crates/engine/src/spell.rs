@@ -63,7 +63,7 @@ pub const STATUS_BLOCKS_PROCS: i32 = 32;
 pub const SPELL_KIND_MASK: i32 = 3;
 pub const SPELL_ATTACK_SHIFT: i32 = 2;
 pub const SPELL_ATTACK_MAX: i32 = 9;
-const CHAIN_TYPE_MASK: i32 = 0x00FF_FFFF;
+pub const CHAIN_TYPE_MASK: i32 = 0x00FF_FFFF;
 
 pub fn spell_type_valid(value: i32) -> bool {
     value >= 0 && (value >> SPELL_ATTACK_SHIFT) <= SPELL_ATTACK_MAX

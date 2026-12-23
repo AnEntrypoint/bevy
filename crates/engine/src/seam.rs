@@ -1,4 +1,5 @@
 use crate::bots::{BotCmd, Bots};
+use crate::draft_data::{Roster, MOBA_ROSTER};
 use crate::world::EngineWorld;
 
 pub type PlayerId = u8;
@@ -15,6 +16,161 @@ pub const ACT_ITEM: u8 = 12;
 pub const ACT_ITEM_POINT: u8 = 13;
 pub const ACT_BUY: u8 = 14;
 pub const ACT_SKILL: u8 = 15;
+pub const ACT_RULE: u8 = 20;
+pub const ACT_CAST_POINT: u8 = 21;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fx {
+    pub kind: String,
+    pub x: i64,
+    pub y: i64,
+    pub source: Option<usize>,
+    pub target: Option<usize>,
+    pub text: String,
+    pub colour: String,
+    pub radius: i64,
+    pub seconds: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum OutEvent {
+    Message { to: Option<u8>, text: String, seconds: f64 },
+    Sound { to: Option<u8>, name: String },
+    Effect(Fx),
+    Event { name: String, player: Option<u8>, x: i64, y: i64, text: String },
+    Camera { player: u8, x: i64, y: i64, zoom: f64, seconds: f64 },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OneHandAim {
+    pub target: Option<u32>,
+    pub x: f32,
+    pub y: f32,
+    pub cursor_first: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AbilityHud {
+    pub slot: u8,
+    pub name: String,
+    pub title: String,
+    pub text: String,
+    pub key: char,
+    pub rank: i64,
+    pub max: i64,
+    pub cooldown_s: f32,
+    pub mana: i64,
+    pub target: u8,
+    pub passive: bool,
+    pub learnable: bool,
+    pub ready: bool,
+    pub one_hand: Option<OneHandAim>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ItemHud {
+    pub slot: u8,
+    pub name: String,
+    pub count: i64,
+    pub cooldown_s: f32,
+    pub target: u8,
+    pub locked: bool,
+    pub one_hand: Option<OneHandAim>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TalentHud {
+    pub tier: u8,
+    pub level: i64,
+    pub left: String,
+    pub right: String,
+    pub taken: Option<u8>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeroHud {
+    pub unit: u32,
+    pub name: String,
+    pub level: i64,
+    pub xp: i64,
+    pub xp_from: i64,
+    pub xp_to: i64,
+    pub hp: i64,
+    pub hp_max: i64,
+    pub mana: i64,
+    pub mana_max: i64,
+    pub damage: i64,
+    pub armor: i64,
+    pub speed: i64,
+    pub strength: i64,
+    pub agility: i64,
+    pub intelligence: i64,
+    pub alive: bool,
+    pub respawn_s: i64,
+    pub skill_points: i64,
+    pub abilities: Vec<AbilityHud>,
+    pub items: Vec<ItemHud>,
+    pub talents: Vec<TalentHud>,
+    pub statuses: Vec<(String, f32)>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CourierHud {
+    pub unit: u32,
+    pub alive: bool,
+    pub respawn_s: i64,
+    pub items: Vec<ItemHud>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShopRow {
+    pub index: i32,
+    pub name: String,
+    pub cost: i64,
+    pub affordable: bool,
+    pub in_reach: bool,
+    pub stock: i64,
+    pub components: Vec<String>,
+    pub group: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScoreRow {
+    pub seat: u8,
+    pub team: u8,
+    pub name: String,
+    pub hero: String,
+    pub level: i64,
+    pub kills: i64,
+    pub deaths: i64,
+    pub assists: i64,
+    pub last_hits: i64,
+    pub denies: i64,
+    pub gold: i64,
+    pub respawn_s: i64,
+    pub items: Vec<String>,
+    pub left: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HudView {
+    pub tick: u32,
+    pub clock_s: i64,
+    pub night: bool,
+    pub hero: Option<HeroHud>,
+    pub gold: i64,
+    pub reliable: i64,
+    pub buyback_cost: i64,
+    pub buyback_ready: bool,
+    pub glyph_left_s: i64,
+    pub courier: Option<CourierHud>,
+    pub shop: Vec<ShopRow>,
+    pub scoreboard: Vec<ScoreRow>,
+    pub kills: [i64; 2],
+    pub winner: Option<u8>,
+    pub recap: Vec<String>,
+    pub post: Vec<String>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeatKind {
@@ -83,6 +239,35 @@ pub struct UnitView {
     pub kind: u8,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneUnit<'a> {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub heading: Option<f32>,
+    pub owner: PlayerId,
+    pub hp: i32,
+    pub hp_max: i32,
+    pub scale: f32,
+    pub model: &'a str,
+    pub swinging: Option<Swinging>,
+    pub casting: Option<Casting>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Swinging {
+    pub started: u32,
+    pub windup: u32,
+    pub backswing: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Casting {
+    pub started: u32,
+    pub ticks: u32,
+    pub channelled: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Terrain {
     pub w: usize,
@@ -107,8 +292,26 @@ pub trait Engine: Send + Sync + 'static {
     fn order_of(&self, _unit: u32) -> Option<OrderState> {
         None
     }
+    fn scene_units(&self) -> Vec<SceneUnit<'_>> {
+        Vec::new()
+    }
+    fn take_out(&mut self) -> Vec<OutEvent> {
+        Vec::new()
+    }
+    fn hud(&self, _seat: PlayerId) -> HudView {
+        HudView::default()
+    }
+    fn is_visible(&self, _seat: PlayerId, _unit: u32) -> bool {
+        true
+    }
     fn status(&self, _seat: PlayerId) -> String {
         String::new()
+    }
+    fn map_size(&self) -> (usize, usize) {
+        (0, 0)
+    }
+    fn cell_flags(&self) -> &[u8] {
+        &[]
     }
     fn terrain(&self) -> Terrain {
         Terrain::default()
@@ -122,7 +325,13 @@ pub trait Engine: Send + Sync + 'static {
     fn hp_max(&self, _unit: u32) -> i32 {
         0
     }
+    fn roster(&self) -> &'static Roster {
+        &MOBA_ROSTER
+    }
     fn draft_heroes(&mut self, _seats: &[PlayerId]) {}
+    fn open_match(&mut self, _codes: &[&str], _calls: i64, _debts: &[(PlayerId, i64)]) -> Result<(), &'static str> {
+        Ok(())
+    }
     fn seat_hero(&mut self, _seat: PlayerId, _hero: &str) -> bool {
         false
     }

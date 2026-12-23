@@ -1,3 +1,7 @@
+use std::collections::BTreeSet;
+
+use super::game::{milli, Game};
+
 pub struct Shop {
     pub name: &'static str,
     pub tag: u8,
@@ -47,5 +51,85 @@ pub fn reach_milli(tag: u8) -> Option<i32> {
         2 => Some(9766),
         4 => Some(10937),
         _ => None,
+    }
+}
+
+pub fn tag_name(tag: u8) -> &'static str {
+    match tag {
+        1 => "home",
+        2 => "side",
+        4 => "secret",
+        _ => "",
+    }
+}
+
+pub fn listed(item: &str) -> bool {
+    SHOPS.iter().any(|shop| shop.items.contains(&item))
+}
+
+pub fn sellers(item: &str) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for shop in SHOPS.iter().filter(|shop| shop.items.contains(&item)) {
+        if !names.contains(&shop.name) {
+            names.push(shop.name);
+        }
+    }
+    names
+}
+
+fn position(shop: &Shop) -> (i64, i64) {
+    (milli(i64::from(shop.x_milli)), milli(i64::from(shop.y_milli)))
+}
+
+fn squared_distance(shop: &Shop, x: i64, y: i64) -> i64 {
+    let (sx, sy) = position(shop);
+    let (dx, dy) = (x - sx, y - sy);
+    dx * dx + dy * dy
+}
+
+pub fn nearest_in_radius(x: i64, y: i64, radius: i64) -> Option<&'static Shop> {
+    SHOPS.iter().filter(|shop| squared_distance(shop, x, y) <= radius * radius).min_by_key(|shop| squared_distance(shop, x, y))
+}
+
+pub fn hero_reach(g: &Game, shop: &Shop, unit: usize) -> bool {
+    let (x, y) = position(shop);
+    reach_milli(shop.tag).is_some_and(|reach| g.within(unit, x, y, i64::from(reach)))
+}
+
+pub fn at_any(g: &Game, unit: usize) -> bool {
+    SHOPS.iter().any(|shop| hero_reach(g, shop, unit))
+}
+
+pub fn reachable_items(g: &Game, unit: usize) -> BTreeSet<&'static str> {
+    SHOPS.iter().filter(|shop| hero_reach(g, shop, unit)).flat_map(|shop| shop.items.iter().copied()).collect()
+}
+
+pub fn nearest_seller(g: &Game, unit: usize, item: &str) -> Option<&'static Shop> {
+    let (x, y) = g.position(unit);
+    SHOPS.iter().filter(|shop| shop.items.contains(&item)).min_by_key(|shop| squared_distance(shop, x, y))
+}
+
+pub fn place(shop: &Shop) -> (i64, i64) {
+    position(shop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_nearest_shop_is_found_only_inside_the_radius() {
+        let (x, y) = position(&SHOPS[0]);
+        assert_eq!(nearest_in_radius(x, y, 0).map(|shop| shop.name), Some(SHOPS[0].name));
+        assert!(nearest_in_radius(0, 0, milli(1000)).is_none());
+    }
+
+    #[test]
+    fn a_listed_item_names_each_of_its_sellers_once() {
+        let item = SHOPS[0].items[0];
+        assert!(listed(item));
+        let names = sellers(item);
+        assert_eq!(names.iter().filter(|name| **name == SHOPS[0].name).count(), 1);
+        assert!(!listed("no_such_item") && sellers("no_such_item").is_empty());
     }
 }

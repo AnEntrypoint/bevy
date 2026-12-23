@@ -212,6 +212,20 @@ fn load_module(
 
     let error = scope.pop();
 
+    #[cfg(target_arch = "wasm32")]
+    {
+        let entry = hash.as_ref().map(|(_, entry, _)| entry.clone()).unwrap_or_default();
+        bevy_tasks::IoTaskPool::get()
+            .spawn(async move {
+                if let Some(error) = error.await {
+                    bevy_log::error!("the browser refused the shader module of {entry}: {error}");
+                }
+            })
+            .detach();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+
     if let Some(Some(wgpu::Error::Validation { description, .. })) =
         bevy_tasks::futures::now_or_never(error)
     {
@@ -306,6 +320,7 @@ pub type ShaderKey = (String, Vec<ShaderDefVal>);
 #[derive(Default)]
 struct Prewarm {
     waiting: Vec<ShaderKey>,
+    optional: bevy_platform::collections::HashSet<ShaderKey>,
     running: usize,
 }
 
@@ -438,6 +453,16 @@ impl PipelineCache {
         self.prewarm.lock().unwrap_or_else(PoisonError::into_inner).waiting = keys;
     }
 
+    pub fn add_optional_prewarm(&mut self, keys: Vec<ShaderKey>) {
+        let mut prewarm = self.prewarm.lock().unwrap_or_else(PoisonError::into_inner);
+        for key in keys {
+            if self.listed.insert(key.clone()) {
+                prewarm.optional.insert(key.clone());
+                prewarm.waiting.push(key);
+            }
+        }
+    }
+
     pub fn unlisted_shader_keys(&self) -> Vec<ShaderKey> {
         self.compiled_shader_keys().into_iter().filter(|key| !self.listed.contains(key)).collect()
     }
@@ -460,7 +485,7 @@ impl PipelineCache {
 
     pub fn prewarm_left(&self) -> usize {
         let prewarm = self.prewarm.lock().unwrap_or_else(PoisonError::into_inner);
-        prewarm.waiting.len() + prewarm.running
+        prewarm.waiting.iter().filter(|key| !prewarm.optional.contains(*key)).count() + prewarm.running
     }
 
     pub fn pending_count(&self) -> usize {
@@ -1314,6 +1339,23 @@ mod preparation_tests {
         assert!(failed(&cache, id), "an identical shader cleared the cache and requeued its pipeline");
         cache.set_shader(SHADER.id(), Shader::from_wgsl("this is still not a shader", "preparation_test.wgsl"));
         assert!(queued(&cache, id), "a changed shader must requeue its pipeline");
+    }
+
+    #[test]
+    fn an_optional_key_with_no_shader_does_not_hold_the_page_back_and_is_warmed_once_it_loads() {
+        let (device, _) = create_dummy_device();
+        let mut cache = PipelineCache::new(device);
+        let key = |path: &str| (String::from(path), Vec::new());
+        cache.set_prewarm(alloc::vec![key("listed.wgsl")]);
+        cache.add_optional_prewarm(alloc::vec![key("preparation_test.wgsl"), key("listed.wgsl")]);
+        assert!(cache.take_prewarm_jobs().is_empty());
+        assert_eq!(cache.prewarm_left(), 1, "only the listed key may hold the page back");
+        cache.set_shader(SHADER.id(), Shader::from_wgsl("this is not a shader", "preparation_test.wgsl"));
+        let jobs = cache.take_prewarm_jobs();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(cache.prewarm_left(), 2, "a running optional key is work in hand");
+        jobs.into_iter().for_each(ShaderWarm::run);
+        assert_eq!(cache.prewarm_left(), 1);
     }
 
     #[test]

@@ -32,7 +32,11 @@ export const pushKernel = (id, code, datasets = []) => {
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'kernel.py'), code)
   writeFileSync(join(dir, 'kernel-metadata.json'), JSON.stringify({ id, title: name.replaceAll('-', ' '), code_file: 'kernel.py', language: 'python', kernel_type: 'script', is_private: true, enable_gpu: true, machine_shape: 'NvidiaTeslaT4', enable_internet: true, dataset_sources: datasets, competition_sources: [], kernel_sources: [], model_sources: [] }, null, 2))
-  const pushed = kaggle(['kernels', 'push', '-p', dir])
+  let pushed = kaggle(['kernels', 'push', '-p', dir])
+  for (const until = Date.now() + WAIT_MS; (!pushed.text.trim() || /Maximum batch GPU session count|timed out|Connection|50[0-9] Server/.test(pushed.text)) && Date.now() < until;) {
+    spawnSync('sleep', [String(POLL_MS / 1000)])
+    pushed = kaggle(['kernels', 'push', '-p', dir])
+  }
   const version = /Kernel version (\d+) successfully pushed/.exec(pushed.text)
   if (!version) throw new Error('kernel push failed: ' + pushed.text.slice(-800))
   return Number(version[1])
@@ -45,6 +49,6 @@ export const finishKernel = async (id, out) => {
   }
   rmSync(out, { recursive: true, force: true })
   mkdirSync(out, { recursive: true })
-  kaggle(['kernels', 'output', id, '-p', out])
+  for (let tries = 0; tries < 20 && kaggle(['kernels', 'output', id, '-p', out]).status !== 0; tries += 1) await pause(POLL_MS)
   return state
 }

@@ -1,9 +1,11 @@
 use bevy_jayzee::{engine_check, osdt_gen, s1};
+use jayzee_planet::{frame_clock, globe, height, offscreen, planet_lod, planet_poses, planet_scene, planet_veg};
+#[cfg(test)]
+use jayzee_planet::{js_math, planet_material, refusal, testkit, vec3};
 #[cfg(test)]
 mod rts;
 #[cfg(test)]
 mod camera_rig;
-mod offscreen;
 mod features;
 mod features_ecs;
 #[cfg(test)]
@@ -15,7 +17,6 @@ mod flight_model;
 #[cfg(test)]
 mod fx_program;
 mod glb;
-mod height;
 #[cfg(test)]
 mod hitscan;
 #[cfg(test)]
@@ -36,7 +37,6 @@ mod press_router;
 mod terrain_grid_sample;
 #[cfg(test)]
 mod lattice_surface;
-mod rock_shapes;
 #[cfg(test)]
 mod spline_carve;
 #[cfg(test)]
@@ -49,7 +49,6 @@ mod terrain_config;
 mod spawn_clearance;
 #[cfg(test)]
 mod field_names;
-mod rock_tri_table;
 #[cfg(test)]
 mod canonical_json;
 #[cfg(test)]
@@ -74,7 +73,6 @@ mod hud_overlay;
 mod chart_reanchor_service;
 #[cfg(test)]
 mod chart_local_point;
-mod cave_sdf;
 #[cfg(test)]
 mod biome_override;
 #[cfg(test)]
@@ -91,7 +89,6 @@ mod hud;
 mod terrain_physics;
 #[cfg(test)]
 mod terrain_stream;
-mod globe;
 mod gltf_check;
 mod png_check;
 mod basisu;
@@ -99,7 +96,6 @@ mod css_anim;
 mod bench;
 mod bench_host;
 mod bench_planet;
-mod frame_clock;
 mod render_stats;
 mod runtime;
 mod script;
@@ -109,21 +105,7 @@ mod tree;
 mod ui_html;
 mod viewer;
 mod viewer_world;
-mod planet_lod;
-mod planet_poses;
-mod planet_assets;
-mod planet_scene;
-mod refusal;
-mod planet_material;
-mod planet_sky;
-mod planet_veg;
-mod planet_water;
 mod world;
-mod js_math;
-mod vec3;
-#[cfg(test)]
-#[cfg(test)]
-mod testkit;
 
 fn exit_when_no_gpu_adapter() {
     let default_hook = std::panic::take_hook();

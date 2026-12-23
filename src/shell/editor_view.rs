@@ -5,11 +5,9 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::window::PrimaryWindow;
 
 use super::editor::Paint;
-use super::seam::Engine;
-use crate::games::moba::witness::MOBA;
+use super::seam::EngineHandle;
 
 const CELL_PX: f32 = 6.0;
-const MAX_UNITS: usize = 256;
 const TILE_KEYS: [(KeyCode, u8); 8] = [
     (KeyCode::Digit1, 0),
     (KeyCode::Digit2, 1),
@@ -60,14 +58,14 @@ fn grid_image(paint: &Paint, w: usize, h: usize) -> Image {
     image
 }
 
-fn open_map() -> Result<Paint, String> {
-    let world = jayzee_engine::adapter::load_native(MOBA.image, MOBA.rules, MAX_UNITS)?;
-    let terrain = world.terrain();
+fn open_map(engine: &EngineHandle) -> Result<Paint, String> {
+    let terrain = engine.0.terrain();
     Paint::new(terrain.w, terrain.h, terrain.tiles).map_err(str::to_owned)
 }
 
 pub fn editor_toggle(
     keys: Res<ButtonInput<KeyCode>>,
+    engine: Res<EngineHandle>,
     mut editor: ResMut<Editor>,
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
@@ -80,7 +78,7 @@ pub fn editor_toggle(
         return;
     }
     if editor.paint.is_none() {
-        match open_map() {
+        match open_map(&engine) {
             Ok(paint) => {
                 editor.paint = Some(paint);
                 editor.brush = 1;

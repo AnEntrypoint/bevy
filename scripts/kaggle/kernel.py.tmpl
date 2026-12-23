@@ -86,7 +86,19 @@ def setup(results):
     if TESTS:
         sh("git -C %s/repo worktree add -q -f %s/tests %s" % (WORK, WORK, TESTS["commit"]))
         results["commits"]["tests"], _ = sh("git -C %s/tests rev-parse HEAD" % WORK)
-        patch(os.path.join(WORK, "tests", "src/offscreen.rs"), [ICD_PATCH])
+        patch(offscreen_source(os.path.join(WORK, "tests")), [ICD_PATCH])
+
+
+def in_planet_crate(directory):
+    return os.path.isdir(os.path.join(directory, "crates/planet"))
+
+
+def offscreen_source(directory):
+    return os.path.join(directory, "crates/planet/src/offscreen.rs" if in_planet_crate(directory) else "src/offscreen.rs")
+
+
+def test_targets(directory):
+    return "-p bevy-jayzee -p jayzee-planet --lib --bin bevy-jayzee" if in_planet_crate(directory) else "-p bevy-jayzee --bin bevy-jayzee"
 
 
 def checkout(arm):
@@ -96,7 +108,7 @@ def checkout(arm):
     if not ARMS[arm].startswith(head[:len(ARMS[arm])]) and head != ARMS[arm]:
         raise RuntimeError("checkout of %s gave %s" % (ARMS[arm], head))
     patch(os.path.join(directory, "src/bench_planet.rs"), PATCHES)
-    patch(os.path.join(directory, "src/offscreen.rs"), [ICD_PATCH])
+    patch(offscreen_source(directory), [ICD_PATCH])
     return directory
 
 
@@ -183,7 +195,7 @@ def run_tests(results):
     directory = os.path.join(WORK, "tests")
     log("build tests at %s" % results["commits"]["tests"])
     began = time.time()
-    built = subprocess.run("cargo test --no-run -p bevy-jayzee --bin bevy-jayzee", shell=True, cwd=directory, env=ENV, capture_output=True, text=True, timeout=4 * 3600)
+    built = subprocess.run("cargo test --no-run %s" % test_targets(directory), shell=True, cwd=directory, env=ENV, capture_output=True, text=True, timeout=4 * 3600)
     results["tests"] = {"commit": results["commits"]["tests"], "filter": TESTS["filter"], "buildS": round(time.time() - began, 1), "buildExit": built.returncode, "devices": {}}
     if built.returncode != 0:
         results["tests"]["buildTail"] = built.stderr[-TAIL:]
@@ -195,14 +207,14 @@ def run_tests(results):
             os.remove(BENCH_ICD)
         os.symlink(icd, BENCH_ICD)
         began = time.time()
-        done = subprocess.run("cargo test -p bevy-jayzee --bin bevy-jayzee %s" % TESTS["filter"], shell=True, cwd=directory, env=ENV, capture_output=True, text=True, timeout=3 * 3600)
+        done = subprocess.run("cargo test --no-fail-fast %s %s" % (test_targets(directory), TESTS["filter"]), shell=True, cwd=directory, env=ENV, capture_output=True, text=True, timeout=3 * 3600)
         text = done.stdout + done.stderr
         lines = [line for line in text.splitlines() if line.startswith("test ") and (line.endswith(" ok") or line.endswith("FAILED") or line.endswith("ignored"))]
         summary = [line for line in text.splitlines() if line.startswith("test result:")]
         failures = [block[:1500] for block in text.split("---- ")[1:]]
-        results["tests"]["devices"][name] = {"exit": done.returncode, "seconds": round(time.time() - began, 1), "result": summary[-1] if summary else None,
+        results["tests"]["devices"][name] = {"exit": done.returncode, "seconds": round(time.time() - began, 1), "result": " | ".join(summary) if summary else None,
                                              "failed": [line[5:].split(" ... ")[0] for line in lines if line.endswith("FAILED")], "passed": sum(1 for line in lines if line.endswith(" ok")), "failureText": failures}
-        log("TESTS %s %s" % (name, summary[-1] if summary else text[-400:]))
+        log("TESTS %s %s" % (name, " | ".join(summary) if summary else text[-400:]))
         save("results.json", results)
     if results.get("device") == "nvidia":
         os.remove(BENCH_ICD)

@@ -1,0 +1,306 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { copyInvite } from '../web/game/invite.mjs';
+import zlib from 'node:zlib';
+import { gameAddress, hostPlanet, inviteAddress, loadGame, watchDevices, webgl2Address, whyNoWebGpu } from '../web/game/renderer.mjs';
+import { fetchPaced, hostGamePlanet, pumpPool, unpacked, workersWanted } from '../web/planet-host.mjs';
+
+const adapterOf = (extra = {}) => ({ requestDevice: async () => ({ destroy() {} }), ...extra });
+const gpuOf = (adapter) => ({ requestAdapter: async () => adapter });
+
+const PAGE = 'https://game.test/game/net.html';
+
+const page = ({ search = '', ...extra } = {}) => {
+  const loaded = [];
+  const asked = [];
+  const packs = [];
+  const told = [];
+  const started = [];
+  const build = (name) => async () => {
+    loaded.push(name);
+    return { default: async (options) => { started.push([name, options]); }, name, load_pack: (game, image, rules) => packs.push([name, game, [...image], rules]) };
+  };
+  const get = async (address) => {
+    asked.push(address.slice(address.indexOf('/packs/')));
+    return { ok: true, status: 200, arrayBuffer: async () => new TextEncoder().encode(address.endsWith('.txt') ? 'rules' : 'image').slice().buffer };
+  };
+  const tell = (message, links = []) => told.push([message, links]);
+  const report = {};
+  return { loaded, asked, packs, told, started, report, options: { compile: async () => 'module', href: PAGE + search, get, tell, retryMs: 0, gpu: gpuOf(adapterOf()), Adapter: undefined, report, builds: { webgpu: build('webgpu'), webgl2: build('webgl2') }, ...extra } };
+};
+
+test('a working WebGPU device loads the WebGPU build and nothing else', async () => {
+  const { loaded, report, options } = page();
+  const { game, renderer, reason } = await loadGame(options);
+  assert.deepEqual([loaded, game.name, renderer, reason], [['webgpu'], 'webgpu', 'webgpu', null]);
+  assert.deepEqual(report, { renderer: 'webgpu', rendererReason: '', game: 'moba' });
+});
+
+test('no WebGPU, no adapter or a refused device loads only the WebGL2 build', async () => {
+  const refused = adapterOf({ requestDevice: async () => { throw new Error('limit too high'); } });
+  for (const gpu of [undefined, gpuOf(null), gpuOf(refused)]) {
+    const { loaded, report, options } = page({ gpu });
+    options.gpu = gpu ?? null;
+    assert.equal((await loadGame(options)).renderer, 'webgl2');
+    assert.deepEqual(loaded, ['webgl2']);
+    assert.equal(report.renderer, 'webgl2');
+    assert.notEqual(report.rendererReason, '');
+  }
+});
+
+test('the address chooses WebGL2 without asking for a WebGPU adapter', async () => {
+  const gpu = { requestAdapter: async () => assert.fail('an adapter was requested') };
+  const { loaded, options } = page({ gpu, search: '?role=host&renderer=webgl2' });
+  await loadGame(options);
+  assert.deepEqual(loaded, ['webgl2']);
+});
+
+test('a software adapter is used only when the address asks for WebGPU', async () => {
+  for (const software of [adapterOf({ isFallbackAdapter: true }), adapterOf({ info: { isFallbackAdapter: true } })]) {
+    assert.equal((await loadGame(page({ gpu: gpuOf(software) }).options)).renderer, 'webgl2');
+    assert.equal((await loadGame(page({ gpu: gpuOf(software), search: '?renderer=webgpu' }).options)).renderer, 'webgpu');
+  }
+});
+
+test('a WebGPU build that does not load is replaced by the WebGL2 build', async () => {
+  const { loaded, report, options } = page();
+  options.builds.webgpu = async () => ({ default: async () => { throw new Error('404'); } });
+  assert.equal((await loadGame(options)).renderer, 'webgl2');
+  assert.deepEqual(loaded, ['webgl2']);
+  assert.match(report.rendererReason, /404/);
+});
+
+test('an adapter request that never answers ends in the WebGL2 build', async () => {
+  assert.match(await whyNoWebGpu({ requestAdapter: () => new Promise(() => {}) }, false, 20), /no device within/);
+});
+
+test('a lost or refused device is reported and a destroyed one is not', async () => {
+  const heard = [];
+  let answer;
+  class Adapter {
+    requestDevice() {
+      return answer();
+    }
+  }
+  watchDevices(Adapter, (message) => heard.push(message));
+  answer = async () => ({ lost: Promise.resolve({ reason: 'destroyed', message: 'closed' }) });
+  await new Adapter().requestDevice();
+  answer = async () => ({ lost: Promise.resolve({ reason: 'unknown', message: 'driver reset' }) });
+  await new Adapter().requestDevice();
+  answer = async () => { throw new Error('no such limit'); };
+  await assert.rejects(new Adapter().requestDevice(), /no such limit/);
+  assert.deepEqual(heard, ['driver reset', 'no such limit']);
+});
+
+test('the fallback address keeps the role, room and game', () => {
+  const address = new URL(webgl2Address('https://game.test/net.html?role=joiner&room=a&game=bota&renderer=webgpu'));
+  assert.deepEqual(Object.fromEntries(address.searchParams), { role: 'joiner', room: 'a', game: 'bota', renderer: 'webgl2' });
+});
+
+test('an invitation names the room, the relay and the game, and nothing of the host', () => {
+  const address = new URL(inviteAddress(PAGE + '?role=host&relay=wss%3A%2F%2Frelay.test&room=a%20b&renderer=webgl2&hidden-sim=1#x', 'bota'));
+  assert.deepEqual(Object.fromEntries(address.searchParams), { role: 'joiner', relay: 'wss://relay.test', room: 'a b', game: 'bota' });
+  assert.deepEqual([address.origin + address.pathname, address.hash], [PAGE, '']);
+});
+
+test('a page without a relay or a room has no invitation', () => {
+  assert.equal(inviteAddress(PAGE + '?role=host&room=a', 'moba'), null);
+  assert.equal(inviteAddress(PAGE + '?role=host&relay=wss%3A%2F%2Frelay.test', 'moba'), null);
+});
+
+test('the invitation is written to the clipboard within the click', async () => {
+  const heard = [];
+  const clipboard = { writeText: async (text) => { heard.push(text); } };
+  const answer = copyInvite('https://game.test/a', { clipboard, copied: () => heard.push('copied'), refused: () => heard.push('refused') });
+  assert.deepEqual(heard, ['https://game.test/a'], 'the write starts before the click handler returns');
+  assert.equal(await answer, true);
+  assert.deepEqual(heard, ['https://game.test/a', 'copied']);
+});
+
+test('a refused or missing clipboard shows the address instead of claiming a copy', async () => {
+  for (const clipboard of [null, { writeText: async () => { throw new Error('denied'); } }]) {
+    const heard = [];
+    assert.equal(await copyInvite('https://game.test/a', { clipboard, copied: () => heard.push('copied'), refused: (address) => heard.push(address) }), false);
+    assert.deepEqual(heard, ['https://game.test/a']);
+  }
+});
+
+const IMAGE = [...new TextEncoder().encode('image')];
+
+test('a page loads the files of its own game and of no other', async () => {
+  for (const [search, game] of [['', 'moba'], ['?game=moba', 'moba'], ['?game=bota', 'bota']]) {
+    const { asked, packs, report, options } = page({ search });
+    assert.equal((await loadGame(options)).pack, game);
+    assert.deepEqual(asked.sort(), ['/packs/' + game + '/attr_rules.txt', '/packs/' + game + '/' + game + '.osdt']);
+    assert.deepEqual(packs, [['webgpu', game, IMAGE, 'rules']]);
+    assert.equal(report.game, game);
+  }
+});
+
+test('the WebGL2 build that replaces a broken WebGPU build gets the same game', async () => {
+  const { packs, options } = page({ search: '?game=bota' });
+  options.builds.webgpu = async () => { throw new Error('404'); };
+  await loadGame(options);
+  assert.deepEqual(packs, [['webgl2', 'bota', IMAGE, 'rules']]);
+});
+
+test('an unknown game is refused in words with a link to each game, before anything is downloaded', async () => {
+  for (const name of ['dota', 'constructor', 'BOTA']) {
+    const { loaded, asked, told, report, options } = page({ search: '?room=a&game=' + name });
+    await assert.rejects(loadGame(options), new RegExp(name));
+    assert.deepEqual([loaded, asked], [[], []]);
+    assert.equal(told.length, 1);
+    assert.deepEqual(told[0][1], [['MOBA', gameAddress(options.href, 'moba')], ['BOTA', gameAddress(options.href, 'bota')]]);
+    assert.equal(new URL(told[0][1][1][1]).searchParams.get('room'), 'a');
+    assert.equal(report.gameError, told[0][0]);
+  }
+});
+
+test('a game file is asked for again after a lost answer, and a lasting failure is shown', async () => {
+  const { packs, options } = page();
+  const { get } = options;
+  let lost = 2;
+  options.get = async (address) => {
+    if (address.endsWith('.osdt') && lost > 0) {
+      lost -= 1;
+      throw new Error('network');
+    }
+    return get(address);
+  };
+  await loadGame(options);
+  assert.equal(packs.length, 1);
+  const gone = page();
+  gone.options.get = async () => ({ ok: false, status: 404 });
+  await assert.rejects(loadGame(gone.options), /MOBA did not load.*404/);
+  assert.equal(gone.told.length, 1);
+});
+
+test('files the build refuses are reported in the words of the build', async () => {
+  const { told, options } = page();
+  options.builds.webgpu = async () => ({ default: async () => {}, load_pack: () => { throw 'the MOBA files do not belong to this version of the page'; } });
+  await assert.rejects(loadGame(options), /do not belong/);
+  assert.match(told[0][0], /do not belong/);
+});
+
+test('the WebGPU build is compiled once and its module is handed on; WebGL2 loads as it always did', async () => {
+  const drawn = page();
+  assert.equal((await loadGame(drawn.options)).module, 'module');
+  assert.deepEqual(drawn.started, [['webgpu', { module_or_path: 'module' }]]);
+  const failing = page();
+  failing.options.compile = async () => { throw new Error('no streaming'); };
+  assert.equal((await loadGame(failing.options)).module, null);
+  assert.deepEqual(failing.started, [['webgpu', undefined]]);
+  const plain = page({ search: '?renderer=webgl2' });
+  assert.equal((await loadGame(plain.options)).module, null);
+  assert.deepEqual(plain.started, [['webgl2', undefined]]);
+});
+
+test('only a WebGPU page that wants the planet loads its host', async () => {
+  let loads = 0;
+  const load = async () => { loads += 1; return { hostGamePlanet: () => async () => { throw new Error('no worker'); } }; };
+  const game = { planet_playable: () => true };
+  const told = {};
+  for (const [renderer, search, app] of [['webgl2', '', game], ['webgpu', '?planet=0', game], ['webgpu', '', {}]]) {
+    (await hostPlanet({ game: app, renderer, href: PAGE + search, load, told }))();
+  }
+  assert.equal(loads, 0);
+  await (await hostPlanet({ game, renderer: 'webgpu', href: PAGE, load, told }))();
+  assert.deepEqual([loads, told], [1, { planetError: 'no worker' }]);
+  await (await hostPlanet({ game, renderer: 'webgpu', href: PAGE, load: async () => { throw new Error('404'); }, told }))();
+  assert.equal(told.planetError, '404');
+});
+
+const FILE = Uint8Array.from({ length: 300001 }, (_, at) => (at * 31) % 251);
+const rangeServer = (bytes, { drop = () => false } = {}) => {
+  const asked = [];
+  const get = async (address, { headers, priority }) => {
+    const [from, to] = /^bytes=(\d+)-(\d+)$/.exec(headers.Range).slice(1).map(Number);
+    asked.push([from, to, priority]);
+    if (drop(asked.length)) throw new Error('lost');
+    const part = bytes.slice(from, to + 1);
+    return { status: 206, headers: new Headers({ 'content-range': 'bytes ' + from + '-' + (from + part.length - 1) + '/' + bytes.length }), arrayBuffer: async () => part.buffer };
+  };
+  return { asked, get };
+};
+
+test('a pack comes whole over a line that loses every third answer', async () => {
+  const { asked, get } = rangeServer(FILE, { drop: (count) => count % 3 === 0 });
+  assert.deepEqual(await fetchPaced('https://game.test/a.bin', { get, pause: async () => {} }), FILE);
+  assert.ok(asked.length > 3 && asked.every(([, , priority]) => priority === 'low'));
+  assert.ok(asked.every(([from, to]) => to - from < 1048576));
+});
+
+test('a pack waits while the peers need the line, but not for ever, and rests between ranges', async () => {
+  const { asked, get } = rangeServer(FILE);
+  let now = 0;
+  const pauses = [];
+  const bytes = await fetchPaced('https://game.test/a.bin', { get: async (...args) => { now += 800; return get(...args); }, busy: () => true, clock: () => now, pause: async (ms) => { pauses.push(ms); } });
+  assert.deepEqual(bytes, FILE);
+  const waited = pauses.filter((ms) => ms === 100).length;
+  assert.equal(waited, asked.length * 100, 'each range waits ten seconds at most');
+  assert.equal(pauses.filter((ms) => ms === 400).length, asked.length - 1);
+});
+
+test('a server without ranges and one whose file changed still give a whole file', async () => {
+  const whole = async () => ({ status: 200, arrayBuffer: async () => FILE.slice().buffer });
+  assert.deepEqual(await fetchPaced('https://game.test/a.bin', { get: whole }), FILE);
+  const [before, after] = [rangeServer(FILE), rangeServer(FILE.slice(0, 200000).reverse())];
+  let count = 0;
+  const get = (...args) => (count++ === 0 ? before : after).get(...args);
+  assert.deepEqual(await fetchPaced('https://game.test/a.bin', { get, pause: async () => {} }), FILE.slice(0, 200000).reverse());
+});
+
+test('a packed file is unpacked and a plain one is left alone', async () => {
+  assert.deepEqual(await unpacked(new Uint8Array(zlib.gzipSync(FILE))), FILE);
+  assert.equal(await unpacked(FILE), FILE);
+});
+
+test('the planet is asked for only once the match is playable, and is released when its workers fail', async () => {
+  const before = globalThis.window;
+  globalThis.window = {};
+  try {
+    const order = [];
+    let polls = 0;
+    const app = { planet_playable: () => { polls += 1; return polls > 3; }, release_planet: () => order.push('released'), worker_job_counts: () => [0, 0] };
+    const { get } = rangeServer(new Uint8Array(zlib.gzipSync(FILE)));
+    const open = hostGamePlanet({ app, module: null, base: PAGE, query: new URLSearchParams(), get: (address, options) => { order.push(address.split('/').pop() + (polls > 3 ? '' : ' too early')); return get(address, options); }, pause: async () => {} });
+    const terrain = globalThis.window.__planetAsset('planet-terrain.bin');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(order, []);
+    await open();
+    assert.deepEqual(await terrain, FILE);
+    assert.ok(order.includes('released'));
+    assert.equal(order.filter((name) => name !== 'released')[0], 'planet-terrain.gz.bin');
+    assert.ok(!order.some((name) => name.includes('planet-trees') || name.endsWith('too early')), 'the page asked for ' + order.join(', '));
+    await assert.rejects(globalThis.window.__pumpWorkers.whenReady, /workers are off/);
+  } finally {
+    globalThis.window = before;
+  }
+});
+
+test('the pool gives each worker its glue and its module and answers when the last one is lost', async () => {
+  const made = [];
+  const before = globalThis.Worker;
+  globalThis.Worker = class { constructor(address, options) { Object.assign(this, { address, options, posted: [] }); made.push(this); } postMessage(message) { this.posted.push(message); } terminate() { this.ended = true; } };
+  const quiet = console.error;
+  console.error = () => {};
+  try {
+    const lost = [];
+    const { pool, open } = pumpPool({ worker_job_counts: () => [0, 0], worker_lost: (index) => lost.push(index), worker_ready: () => {}, take_worker_jobs: () => new Uint32Array() });
+    open({ module: 'module', glue: new URL('https://game.test/glue.js'), worker: 'w', wanted: 2, seed: 7 });
+    assert.deepEqual(made.map((worker) => worker.posted), [0, 1].map(() => [{ type: 'init', module: 'module', glue: 'https://game.test/glue.js', seed: 7 }]));
+    made[0].onmessage({ data: { type: 'lost', error: 'trap' } });
+    assert.equal(pool.ready, false);
+    made[1].onerror({ message: 'gone' });
+    await assert.rejects(pool.whenReady, /gone/);
+    assert.deepEqual([lost, made.map((worker) => worker.ended)], [[0, 1], [true, true]]);
+  } finally {
+    globalThis.Worker = before;
+    console.error = quiet;
+  }
+});
+
+test('the worker count leaves two cores free and follows the address', () => {
+  assert.deepEqual([1, 2, 4, 16].map((cores) => workersWanted(new URLSearchParams(), cores)), [1, 1, 2, 4]);
+  assert.equal(workersWanted(new URLSearchParams('workers=0'), 8), 0);
+});

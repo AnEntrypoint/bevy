@@ -15,6 +15,6 @@ Every change is under 0.07 and the shoreline bands move by at most 0.02. The poo
 
 Decision: revert. The branch ci/wet-pool-legacy is kept unmerged as the record. Contact occlusion was not ported in that branch.
 
-Contact occlusion (open): spoint's field is filled by ContactOcclusionField from rock, tree, vegetation and grass contact stamps (client/core/Rocks.js, Vegetation.js, PlacementScheduler.js). Bevy has the same kinds of placed objects in src/planet_veg, but no chunked occlusion field, so porting it needs a field build, chunk load and recentre, and a GPU upload. It is a feature-sized port, not a term to add to legacy_lit.
+Contact occlusion (open): spoint's field is filled by ContactOcclusionField from rock, tree, vegetation and grass contact stamps (client/core/Rocks.js, Vegetation.js, PlacementScheduler.js). Bevy has the same kinds of placed objects in crates/planet/src/planet_veg, but no chunked occlusion field, so porting it needs a field build, chunk load and recentre, and a GPU upload. It is a feature-sized port, not a term to add to legacy_lit.
 
-Horizon (open): the multiple-scatter LUT bake and probe_radiance (src/planet_sky/sky.rs, ProbeRadiance) still need a witness and a GPU run.
+Horizon (open): the multiple-scatter LUT bake and probe_radiance (crates/planet/src/planet_sky/sky.rs, ProbeRadiance) still need a witness and a GPU run.

@@ -340,6 +340,29 @@ fn cull_trees(@builtin(global_invocation_id) id: vec3<u32>) {
     cull_tree(i, 0u);
 }
 
+#ifdef VEG_LIVING
+const STILL_SWAY: f32 = 0.06;
+const STILL_CROSS: f32 = 0.6;
+const STILL_RATE: f32 = 0.8;
+
+fn into_chunk(rotation: vec4<f32>, world: vec3<f32>) -> vec3<f32> {
+    return quat_rotate(vec4<f32>(-rotation.xyz, rotation.w), world);
+}
+
+fn feel_tree(i: u32, base: vec3<f32>, rotation: vec4<f32>, species: u32) {
+    let tree = trees[i];
+    var lean: vec2<f32>;
+    if (air.amount > 0.0) {
+        lean = into_chunk(rotation, air_sway(base, TREE_CYCLES[species], tree.wind_phase, TREE_STIFFNESS[species])).xz;
+    } else {
+        let own = vec2<f32>(sin(tree.wind_phase), STILL_CROSS * cos(tree.wind_phase * STILL_RATE)) * STILL_SWAY;
+        let turned = vec2<f32>(cos(tree.yaw), sin(tree.yaw));
+        lean = vec2<f32>(turned.x * own.x + turned.y * own.y, turned.x * own.y - turned.y * own.x);
+    }
+    tree_state[arrayLength(&tree_state) / 2u + i] = air_pack(lean, air_shade(base));
+}
+#endif
+
 fn cull_tree(i: u32, mark: u32) {
     let tree = trees[i];
     let chunk = chunks[tree.chunk & CHUNK_SLOT_MASK];
@@ -394,6 +417,11 @@ fn cull_tree(i: u32, mark: u32) {
         next_flags = next_flags | STATE_SHADOW;
     }
     tree_state[i] = next_flags | mark;
+#ifdef VEG_LIVING
+    if (shadow_wanted) {
+        feel_tree(i, base, chunk.rotation, species);
+    }
+#endif
 
     if (shadow_wanted) {
         append_tree(geo * SLOTS_PER_GEO + SHADOW_TIER, i);
@@ -411,6 +439,11 @@ fn cull_tree(i: u32, mark: u32) {
 #endif
         return;
     }
+#ifdef VEG_LIVING
+    if (!shadow_wanted) {
+        feel_tree(i, base, chunk.rotation, species);
+    }
+#endif
     if (tier != TIER_NONE) {
         append_tree(geo * SLOTS_PER_GEO + tier, i);
 #ifdef VEG_STATS
@@ -486,6 +519,30 @@ fn cull_rocks(@builtin(global_invocation_id) id: vec3<u32>) {
     cull_rock(i, 0u);
 }
 
+#ifdef VEG_LIVING
+fn append_rock(slot: u32, i: u32) {
+    let n = atomicAdd(&rock_draws[slot].instance_count, 1u);
+    if (n < rock_params.slot_capacity) {
+        rock_visible[slot * rock_params.slot_capacity + n] = i;
+#ifdef VEG_STATS
+        atomicAdd(&stats.rock_visible, 1u);
+#endif
+    } else {
+#ifdef VEG_STATS
+        atomicAdd(&stats.overflow, 1u);
+#endif
+    }
+}
+
+fn feel_rock(i: u32, base: vec3<f32>, rotation: vec4<f32>, stiffness: f32, cycles: vec2<u32>, phase: f32) {
+    var lean = vec2<f32>(0.0);
+    if (stiffness > 0.0 && air.amount > 0.0) {
+        lean = into_chunk(rotation, air_sway(base, cycles, phase, stiffness)).xz;
+    }
+    rock_state[arrayLength(&rock_state) / 2u + i] = air_pack(lean, air_shade(base));
+}
+#endif
+
 fn cull_rock(i: u32, mark: u32) {
     let rock = rocks[i];
     let chunk = chunks[rock.chunk & CHUNK_SLOT_MASK];
@@ -511,6 +568,25 @@ fn cull_rock(i: u32, mark: u32) {
     if (!sphere_in_frustum(rock_params.planes, centre - rock_params.eye, radius)) {
         return;
     }
+#ifdef VEG_LIVING
+    if (rock.kind >= SHORE_BASE) {
+        let shore = rock.kind - SHORE_BASE;
+        let band = SHORE_BANDS[shore];
+        let near = distance < band.x;
+        let far = band.w >= 0.0 && distance >= band.x - BAND_FADE_M && distance < band.y;
+        if (near || far) {
+            feel_rock(i, base, chunk.rotation, band.z, SHORE_CYCLES[shore], rock.variant * 6.2831853);
+        }
+        if (near) {
+            append_rock(rock.kind, i);
+        }
+        if (far) {
+            append_rock(u32(band.w), i);
+        }
+        return;
+    }
+    feel_rock(i, base, chunk.rotation, 0.0, vec2<u32>(1u, 1u), 0.0);
+#endif
     let n = atomicAdd(&rock_draws[rock.kind].instance_count, 1u);
     if (n < rock_params.slot_capacity) {
         rock_visible[rock.kind * rock_params.slot_capacity + n] = i;

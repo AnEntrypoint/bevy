@@ -1,4 +1,4 @@
-import glob, json, os, shutil, subprocess, sys, time
+import base64, glob, json, os, shutil, subprocess, sys, time
 
 OUT = os.environ.get("BEVY_WEB_OUT", "/kaggle/working")
 RELEASE = "https://github.com/AnEntrypoint/bevy/releases/download/planet-builds/planet-%s.tar.gz"
@@ -11,6 +11,14 @@ STARTED = time.time()
 
 def log(message):
     print("[%7.1fs] %s" % (time.time() - STARTED, message), flush=True)
+
+
+def lighten(folder):
+    from PIL import Image
+    for path in glob.glob(folder + "/**/*.png", recursive=True):
+        if os.path.getsize(path) > 100000:
+            Image.open(path).convert("RGB").save(path[:-4] + ".jpg", quality=82)
+            os.remove(path)
 
 
 def sh(command, timeout=1800, check=True):
@@ -43,3 +51,5 @@ def prepare_browser(results):
     if os.path.exists(NVIDIA_ICD):
         ENV["VK_ICD_FILENAMES"] = NVIDIA_ICD
     results["vulkan"] = sh("vulkaninfo --summary 2>&1 | grep -E 'deviceName|driverInfo'", check=False)
+    if "deviceName" not in results["vulkan"]:
+        raise RuntimeError("no Vulkan device after the driver install: " + sh("nvidia-smi -L 2>&1; vulkaninfo --summary 2>&1 | tail -4", check=False)[-400:])

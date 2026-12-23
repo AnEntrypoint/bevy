@@ -50,6 +50,10 @@ pub fn percent_of(dmg: i32, pct: i32) -> i32 {
     (i64::from(dmg) * i64::from(pct) / 100) as i32
 }
 
+pub fn health_held(hp: i32, hp_max: i32) -> i64 {
+    if hp_max < 0 { i64::from(hp as u32) } else { i64::from(hp) }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Inflicted {
     pub dealt: i32,
@@ -100,15 +104,17 @@ impl super::super::world::EngineWorld {
             }
         }
         let mut death_prevented = false;
-        if dmg >= self.hp[j] && rules.death_prevention {
-            dmg = (self.hp[j] - 1).max(0);
+        let held = health_held(self.hp[j], self.hp_max[j]);
+        if i64::from(dmg) >= held && rules.death_prevention {
+            dmg = (held - 1).max(0) as i32;
             death_prevented = true;
         }
-        let dealt = dmg.min(self.hp[j]).max(0);
+        let dealt = i64::from(dmg).min(held).max(0) as i32;
         self.hp[j] = self.hp[j].wrapping_sub(dmg);
         self.log_hit(attacker, j, dealt);
+        self.tally_hit(attacker, j, dealt);
         let mut died = false;
-        if self.hp[j] <= 0 {
+        if i64::from(dmg) >= held {
             if self.alive[j] != 0 {
                 died = true;
             }
@@ -124,6 +130,31 @@ impl super::super::world::EngineWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::load_native;
+
+    const RULES: InflictRules =
+        InflictRules { invulnerable: false, illusion_in_pct: None, channel_interrupts: false, death_prevention: false, heavy_hit_min: i32::MAX, mechanic_keep_pct: 100 };
+
+    #[test]
+    fn a_fountain_whose_health_wraps_loses_what_a_hit_takes_and_dies_only_when_all_is_gone() {
+        let image = include_bytes!("../../../../testdata/moba/moba.osdt");
+        let mut w = load_native(image, include_str!("../../../../testdata/moba/attr_rules.txt"), 1024).expect("moba loads");
+        let fountain = (0..w.n).find(|&u| w.cat.name(w.cat.units[w.type_of[u] as usize].name) == "fountain").expect("a fountain");
+        assert!(w.hp_max[fountain] < 0, "fifty thousand points wrap in the hashed state");
+        let full = health_held(w.hp[fountain], w.hp_max[fountain]);
+        assert_eq!(full, 50_000 * i64::from(fixed::ONE));
+        let blocked = w.inflict(fountain, 0, -1, RULES);
+        assert!(!blocked.died && w.alive[fountain] == 1);
+        let hit = w.inflict(fountain, 100 * fixed::ONE, -1, RULES);
+        assert!(!hit.died && w.alive[fountain] == 1);
+        assert_eq!(health_held(w.hp[fountain], w.hp_max[fountain]), full - i64::from(hit.dealt));
+        assert_eq!(hit.dealt, 100 * fixed::ONE);
+        let mut died = false;
+        for _ in 0..2 {
+            died = w.inflict(fountain, 30_000 * fixed::ONE, -1, RULES).died;
+        }
+        assert!(died && w.alive[fountain] == 0 && w.hp[fountain] == 0);
+    }
 
     #[test]
     fn the_miss_roll_is_the_sims_lcg() {

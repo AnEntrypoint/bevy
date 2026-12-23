@@ -58,7 +58,7 @@ impl EngineWorld {
                 if c >= 0 && (c as usize) < self.n && ai >= 0 && (ai as usize) < self.cat.abilities.len() {
                     self.spell.rank_override = self.spell.zone_rank[k];
                     let pinned = if self.spell.zone_follow[k] >= 2 { self.spell.zone_follow[k] - 2 } else { -1 };
-                    let _ = run_effects(self, c as usize, ai as usize, x, y, pinned);
+                    run_effects(self, c as usize, ai as usize, x, y, pinned);
                     self.spell.rank_override = 0;
                 }
             }

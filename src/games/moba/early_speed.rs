@@ -12,13 +12,13 @@ const WAVE_CREEP_KINDS: [&str; 8] = [
     "creep", "creep_super", "creep_mega", "creep_ranged", "creep_ranged_super", "creep_ranged_mega", "creep_siege", "creep_siege_super",
 ];
 
-fn is_wave_kind(kind: &str) -> bool {
-    let base = kind.strip_prefix("sentinel_").unwrap_or(kind);
+pub(super) fn is_wave_kind(kind: &str) -> bool {
+    let base = waves::shared_kind(kind);
     WAVE_CREEP_KINDS.contains(&base)
 }
 
-fn upgrade_names(kind: &str) -> Option<&'static [&'static str]> {
-    let base = kind.strip_prefix("sentinel_").unwrap_or(kind);
+pub(super) fn upgrade_names(kind: &str) -> Option<&'static [&'static str]> {
+    let base = waves::shared_kind(kind);
     match base {
         "creep" => Some(&["creep_up_dmg_1", "creep_up_hp_10"]),
         "creep_super" => Some(&["creep_up_dmg_2", "creep_up_hp_19"]),

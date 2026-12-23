@@ -33,6 +33,11 @@ pub const ORDER_MOVE: u8 = 0;
 pub const ORDER_STOP: u8 = 1;
 pub const ORDER_ATTACK_MOVE: u8 = 2;
 pub const INV_SLOTS: usize = super::inventory::INV_SLOTS;
+pub const TALLY_DAMAGE_DEALT: usize = 0;
+pub const TALLY_DAMAGE_TAKEN: usize = 1;
+pub const TALLY_HEALING: usize = 2;
+pub const TALLY_STRUCTURE_DAMAGE: usize = 3;
+pub const TALLY_NAMES: [&str; 4] = ["sim_damage_dealt", "sim_damage_taken", "sim_healing", "sim_structure_damage"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StrikeStamp {
@@ -220,6 +225,8 @@ pub struct EngineWorld {
     pub fog: bool,
 
     pub counters: BTreeMap<(usize, String), i64>,
+    pub tallies: Vec<[i64; TALLY_NAMES.len()]>,
+    pub last_cast: Vec<(i32, i32, i32)>,
 
     pub rng: u64,
     pub ticks: u32,
@@ -407,6 +414,8 @@ impl EngineWorld {
             controller: [0; MAX_PLAYERS],
             fog: true,
             counters: BTreeMap::new(),
+            tallies: vec![[0; TALLY_NAMES.len()]; cap],
+            last_cast: vec![(-1, 0, 0); cap],
             rng: 0,
             ticks: 0,
             night: false,

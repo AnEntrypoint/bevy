@@ -5,12 +5,14 @@ edition = "2024"
 rust-version = "1.97.1"
 
 [workspace]
-members = [".", "crates/engine"]
+members = [".", "crates/engine", "crates/planet", "crates/world"]
 exclude = ["wasm-viewer"]
 resolver = "3"
 
 [dependencies]
 jayzee-engine = { path = "crates/engine" }
+jayzee-world = { path = "crates/world" }
+libm = "0.2"
 bevy = { version = "0.20", default-features = false, features = ["multi_threaded", "bevy_log", "bevy_state", "bevy_asset", "bevy_audio", "vorbis", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "bevy_ui", "bevy_ui_render", "bevy_window", "bevy_winit", "bevy_gizmos_render", "tonemapping_luts", "zstd_rust", "x11", "png", "jpeg", "std", "async_executor", "bevy_gltf", "bevy_world_serialization", "reflect_auto_register", "ktx2", "default_font"] }
 avian3d = { version = "0.8", default-features = false, features = ["3d", "parry-f32", "enhanced-determinism", "parallel", "serialize", "bevy_diagnostic"] }
 serde = { version = "1", features = ["derive"] }
@@ -28,6 +30,7 @@ rquickjs = { version = "0.14", features = ["loader", "macro"] }
 bcdec_rs = "0.2.1"
 starlark = "=0.14.2"
 anyhow = "=1.0.104"
+jayzee-planet = { path = "crates/planet", features = ["physics", "living"] }
 
 [build-dependencies]
 cc = "1.11"
@@ -63,4 +66,5 @@ bevy_core_pipeline = { path = "vendor/bevy_core_pipeline" }
 bevy_pbr = { path = "vendor/bevy_pbr" }
 
 [dev-dependencies]
+jayzee-planet = { path = "crates/planet", features = ["physics", "living", "testkit"] }
 naga = { version = "=30.0.2", features = ["wgsl-in"] }

@@ -142,7 +142,7 @@ pub fn prepare(directory: &str, place_name: Option<&str>) -> Result<(App, Place)
     crate::runtime::register(&mut app);
     app.add_systems(Startup, spawn_place);
     app.add_systems(FixedUpdate, age_lifetimes);
-    app.add_systems(FixedUpdate, crate::script::run_scripts);
+    app.add_systems(FixedUpdate, crate::script::run_scripts.in_set(crate::globe::ScriptSet));
     app.finish();
     app.cleanup();
     Ok((app, place))

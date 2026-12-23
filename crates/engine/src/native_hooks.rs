@@ -1,28 +1,24 @@
 use super::aggro::TICKS_PER_SECOND;
 use super::buckets;
-use super::combat::cleave::{cleave as cleave_units, hit_counts};
+use super::combat::cleave::cleave as cleave_units;
 use super::combat::damage::InflictRules;
-use super::combat::death::record_death;
 use super::combat::issue;
 use super::combat::strike::dist2;
 use super::combat::strike_damage::{strike_pct_stealing, StrikeRuntime};
 use super::combat::swing::{self, StrikeHook};
 use super::fixed;
 use super::fog::bump_vision_generation;
-use super::groups;
 use super::inventory::{change_items, item_stat, smod_add, STAT_TRUE_SIGHT};
 use super::movement_step;
 use super::orders::dispatch::{self, OrderEffects};
 use super::orders::queue;
+use super::procs;
 use super::refusal::Refusal;
 use super::spawn::{self, SpawnHooks};
 use super::spell::{S_ATTACK_BONUS, S_DAMAGE, S_HEALTH_REGEN, TMOD_SLOTS};
-use super::spell_effects::EffectRuntime;
 use super::status::{self, DEATH_PREVENTION, REVEALED};
 use super::tick::TickHooks;
 use super::world::{EngineWorld, ABILITY_SLOTS, INV_SLOTS};
-
-const RANGED_REACH_MILLI: i32 = 3125;
 
 pub struct NativeHooks;
 
@@ -75,10 +71,8 @@ fn inflict_unit(w: &mut EngineWorld, victim: usize, dmg: i32, attacker: i32) {
     if out.interrupt {
         w.interrupt_channel(victim);
     }
-    if out.died && !status::is_illusion(w, victim) {
-        record_death(w, victim, attacker);
-        w.hold_dead(victim);
-        groups::group_died(w, victim);
+    if out.died {
+        w.settle_death(victim, attacker);
     }
 }
 
@@ -96,7 +90,7 @@ fn unit_regen_per_tick(w: &EngineWorld, unit: usize) -> i32 {
     (per_second_milli / (100 * i64::from(TICKS_PER_SECOND))) as i32
 }
 
-fn revive_unit_at(w: &mut EngineWorld, i: usize, x: i32, y: i32) -> bool {
+pub fn revive_unit_at(w: &mut EngineWorld, i: usize, x: i32, y: i32) -> bool {
     let kind = w.type_of[i] as u32;
     let player = w.player[i];
     let (xp, kills, deaths, credits) = (w.xp_total[i], w.unit_kills[i], w.unit_deaths[i], w.unit_credits[i]);
@@ -168,7 +162,7 @@ impl TickHooks for NativeHooks {
     }
 
     fn tick_spells(&mut self, w: &mut EngineWorld) {
-        w.tick_spells(&mut EffectRuntime { unhandled: Vec::new() });
+        w.tick_spells();
     }
 
     fn advance_order_queue(&mut self, w: &mut EngineWorld) {
@@ -193,7 +187,7 @@ impl TickHooks for NativeHooks {
     }
 
     fn tick_channel(&mut self, w: &mut EngineWorld, unit: usize) {
-        w.tick_channel(unit, &mut EffectRuntime { unhandled: Vec::new() });
+        w.tick_channel(unit);
     }
 
     fn separate(&mut self, w: &mut EngineWorld, unit: usize) {
@@ -274,7 +268,7 @@ impl StrikeRuntime for NativeHooks {
     }
 
     fn is_ranged(&self, w: &EngineWorld, unit: usize) -> bool {
-        w.range_q[unit] >= fixed::from_milli(RANGED_REACH_MILLI)
+        w.is_ranged(unit)
     }
 
     fn inflict(&mut self, w: &mut EngineWorld, victim: usize, dmg: i32, attacker: i32) {
@@ -290,7 +284,7 @@ impl StrikeRuntime for NativeHooks {
     }
 
     fn hit_procs(&mut self, w: &mut EngineWorld, attacker: usize, victim: usize) {
-        hit_counts(w, attacker, victim);
+        procs::hit_procs(w, attacker, victim);
     }
 
     fn cleave(&mut self, w: &mut EngineWorld, attacker: usize, victim: usize, raw: i32) {

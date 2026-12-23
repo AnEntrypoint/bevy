@@ -11,7 +11,7 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 210
     env:
       WASM_BINDGEN_VERSION: 0.2.129
     steps:
@@ -34,24 +34,41 @@ jobs:
         run: cargo test --lib engine::heightfield
       - name: Check the moba wasm
         run: cargo check --manifest-path wasm-rts/Cargo.toml --target wasm32-unknown-unknown
-      - name: Build the release game
+      - name: Renderer choice of the game page
+        run: node --test scripts/check-game-renderer.mjs
+      - name: Build the release game for WebGPU and WebGL2
         env:
           GAME_PROFILE: release
           RTS_OUT: ${{ runner.temp }}/game-release
         run: bash scripts/game-wasm-build.sh
+      - name: Check the transfer size of both builds
+        run: node scripts/check-wasm-size.cjs web/game game
+      - name: Fetch and pack the models the game draws
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/rts-fetch-assets.sh
+          node scripts/pack-game-models.mjs
+      - name: Publish the build for the Kaggle checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "$RUNNER_TEMP/game-release/bevy-game-wasm.names" web/game/
+          bash scripts/publish-build.sh web/game "$GITHUB_SHA" game-release
+          rm web/game/bevy-game-wasm.names
       - name: Install witness dependencies
         run: npm ci
-      - name: Game witness
+      - name: Game witness, each renderer hosting the other
         env:
           CHROME_PATH: /usr/bin/google-chrome
-          HEARTBEAT_LIMIT_S: "1500"
+          HEARTBEAT_LIMIT_S: "2700"
         run: bash scripts/game-wire.sh
       - name: Bundle the game
         run: |
           node scripts/make-game-bundle.mjs bundle PASS "${GITHUB_SHA::12}"
           tar -czf game-bundle.tar.gz -C bundle .
-          tar -czf game-release.tar.gz web/game web/shell/net.mjs web/vendor
-          ls -l game-release.tar.gz game-bundle.tar.gz web/game/bevy-game-wasm_bg.wasm
+          tar -czf game-release.tar.gz web/game web/shell web/vendor
+          ls -l game-release.tar.gz game-bundle.tar.gz web/game/bevy-game-wasm_bg.wasm web/game/bevy-game-gl_bg.wasm
       - uses: actions/upload-artifact@v4
         with:
           name: game-release

@@ -1,5 +1,8 @@
 const fs = require('fs');
-const [url, dbgPort, outDir] = process.argv.slice(2);
+const [pageUrl, dbgPort, outDir] = process.argv.slice(2);
+const { withRenderer } = require('./lib/game-renderer.cjs');
+const wanted = process.env.GAME_RENDERER || '';
+const url = wanted ? withRenderer(pageUrl, wanted) : pageUrl;
 const { chromium } = require('/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const MAP = [340, 16, 924, 688];
@@ -8,6 +11,10 @@ const parseBounds = (s) => (s || '').split(',').map(Number);
 const parseLabels = (s) => (s || '').split('|');
 const board = (b) => { const aspect = Math.max(1, b[2] - b[0]) / Math.max(1, b[3] - b[1]); let w, h; if (aspect * MAP[3] > MAP[2]) { w = MAP[2]; h = MAP[2] / aspect; } else { h = MAP[3]; w = MAP[3] * aspect; } return [MAP[0] + (MAP[2] - w) / 2, MAP[1] + (MAP[3] - h) / 2, w, h]; };
 const toScreen = (b, x, y) => { const r = board(b); return [r[0] + (x - b[0]) / Math.max(1, b[2] - b[0]) * r[2], r[1] + (y - b[1]) / Math.max(1, b[3] - b[1]) * r[3]]; };
+const openBoard = async (page) => {
+  await page.keyboard.press('KeyM');
+  return page.waitForFunction((map) => JSON.stringify(JSON.parse(document.body.dataset.rects || '{}').map) === map, JSON.stringify(MAP), { timeout: 10000, polling: 100 }).then(() => true, () => false);
+};
 (async () => {
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${dbgPort}`);
   const context = browser.contexts()[0] ?? await browser.newContext();
@@ -25,6 +32,7 @@ const toScreen = (b, x, y) => { const r = board(b); return [r[0] + (x - b[0]) / 
   const failures = [];
   if (!ready) failures.push('app never reported ready');
   let s = await read();
+  if (wanted && s.renderer !== wanted) failures.push('the page loaded ' + s.renderer + ' instead of ' + wanted + ': ' + (s.rendererReason || ''));
   const rects = JSON.parse(s.rects || '{}');
   const c = (r) => ({ x: r[0] + r[2] / 2, y: r[1] + r[3] / 2 });
   await page.mouse.click(c(rects.fill).x, c(rects.fill).y); await wait(1200);
@@ -33,6 +41,7 @@ const toScreen = (b, x, y) => { const r = board(b); return [r[0] + (x - b[0]) / 
   await page.mouse.click(c(rects.start).x, c(rects.start).y); await wait(3000);
   s = await read();
   if (s.appState !== 'Match') failures.push('no match: ' + s.appState);
+  if (!(await openBoard(page))) failures.push('M did not open the full board');
   await wait(1500);
   s = await read();
   const b = parseBounds(s.bounds);

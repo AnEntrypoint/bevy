@@ -1,13 +1,12 @@
 use std::collections::BTreeMap;
 
 use jayzee_engine::combat::credit::rand_below;
-use jayzee_engine::draft_data::HEROES;
+use jayzee_engine::draft_data::Roster;
 
 pub const RD_POOL: usize = 24;
 pub const RD_STAGE_TICKS: i64 = 20 * 16;
 pub const START_TICKS: i64 = 15 * 16;
 pub const HALF: usize = 5;
-const TECHIES: &str = "techies";
 const ROUNDS: [(char, &[usize]); 6] = [('A', &[1]), ('B', &[1, 2]), ('A', &[2, 3]), ('B', &[3, 4]), ('A', &[4, 5]), ('B', &[5])];
 
 #[derive(Debug, Default)]
@@ -28,11 +27,13 @@ fn seat_at(side: usize, j: usize) -> usize {
 }
 
 impl RandomDraft {
-    pub fn setup(rng: &mut u64) -> RandomDraft {
+    pub fn setup(roster: &Roster, rng: &mut u64) -> RandomDraft {
         let mut cards: Vec<&'static str> = Vec::new();
-        while cards.len() < RD_POOL {
-            let pick = HEROES[rand_below(rng, HEROES.len() as u32) as usize];
-            if pick != TECHIES && !cards.contains(&pick) {
+        let barred = roster.barred_from_random();
+        let want = RD_POOL.min(roster.heroes.len() - usize::from(barred.is_some()));
+        while cards.len() < want {
+            let pick = roster.heroes[rand_below(rng, roster.heroes.len() as u32) as usize];
+            if Some(pick) != barred && !cards.contains(&pick) {
                 cards.push(pick);
             }
         }
@@ -106,13 +107,15 @@ impl RandomDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jayzee_engine::draft_data::{BOTA_ROSTER, HEROES, MOBA_ROSTER};
 
     #[test]
     fn random_draft_deals_a_pool_then_settles_each_round_on_the_stage_timer() {
         let mut rng = 0x5EED_u64;
-        let mut draft = RandomDraft::setup(&mut rng);
+        let mut draft = RandomDraft::setup(&MOBA_ROSTER, &mut rng);
+        assert_eq!(RandomDraft::setup(&BOTA_ROSTER, &mut 3).cards.len(), BOTA_ROSTER.heroes.len(), "bota deals all it has");
         assert_eq!(draft.cards.len(), RD_POOL);
-        assert!(draft.cards.iter().all(|h| HEROES.contains(h) && *h != TECHIES));
+        assert!(draft.cards.iter().all(|h| HEROES.contains(h) && *h != "techies"));
         let mut unique = draft.cards.clone();
         unique.sort();
         unique.dedup();

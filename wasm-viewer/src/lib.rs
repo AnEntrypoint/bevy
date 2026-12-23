@@ -25,33 +25,11 @@ use crate::planet_veg::trees_render::TreesWitness;
 use crate::planet_veg::context::PlacementContext;
 use crate::planet_veg::tree::{CHUNK_M, GRID, place_tree_chunk};
 
-#[path = "../../src/pipeline_budget.rs"]
-mod pipeline_budget;
+use jayzee_planet::{frame_clock, globe, offscreen, pipeline_budget, planet_bodies, planet_living, planet_lod, planet_material, planet_matter_view, planet_poses, planet_sand_view, planet_scene, planet_shore, planet_sky, planet_soft, planet_veg, startup_warmup};
+
 #[path = "../../src/render_stats.rs"]
 mod render_stats;
-#[path = "../../src/startup_warmup.rs"]
-mod startup_warmup;
-mod planet_lod;
-mod planet_veg;
-mod planet_water;
-mod planet_sky;
-mod planet_material;
-mod height;
-mod globe;
-mod planet_scene;
-mod planet_poses;
-mod frame_clock;
 mod systrace;
-mod vec3;
-mod js_math;
-mod refusal;
-mod offscreen;
-mod spec;
-mod rock_shapes;
-mod cave_sdf;
-mod rock_tri_table;
-mod planet_assets;
-mod script;
 use render_stats::{is_gpu_pass, RenderStatsPlugin, SharedFrameStats};
 use bevy::render::diagnostic::RenderDiagnosticsPlugin;
 
@@ -231,7 +209,7 @@ pub async fn start() {
         ))
         .insert_resource(ClearColor(Color::srgb(0.025, 0.04, 0.07)))
         .insert_resource(ReadySent(false))
-        .add_plugins(pipeline_budget::PipelineBudgetPlugin { prewarm_keys: include_str!("../../src/planet_shader_keys.txt") })
+        .add_plugins(pipeline_budget::PipelineBudgetPlugin { prewarm_keys: include_str!("../../crates/planet/src/planet_shader_keys.txt") })
         .insert_resource(ModelRequest(model))
         .insert_resource(ModelReported(false))
         .insert_resource(Still(query_value("still").as_deref() == Some("1")))
@@ -465,8 +443,13 @@ fn overlay_plugin_steps() -> [BuildStep; 5] {
     ]
 }
 
+fn living_asked(pose: &Option<Pose>) -> Option<crate::planet_living::PlanetLivingPlugin> {
+    crate::planet_living::PlanetLivingPlugin::asked(query_value).filter(|_| pose.is_none())
+}
+
 fn planet_steps(pose: Option<Pose>) -> Vec<BuildStep> {
-    vec![
+    let living = living_asked(&pose);
+    let mut steps: Vec<BuildStep> = vec![
         Box::new(|app: &mut App| {
             app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforePhysics"));
             app.add_plugins(
@@ -476,10 +459,33 @@ fn planet_steps(pose: Option<Pose>) -> Vec<BuildStep> {
             );
         }),
         Box::new(move |app: &mut App| add_planet(app, pose)),
-    ]
+    ];
+    if let Some(living) = living {
+        steps.push(Box::new(move |app: &mut App| {
+            pipeline_budget::warm_in_play(app, include_str!("../../crates/planet/src/planet_play_shader_keys.txt"));
+            let bodies = crate::planet_bodies::PlanetBodiesPlugin::beside(&living);
+            app.add_plugins(living);
+            app.add_plugins(bodies);
+        }));
+        steps.push(Box::new(|app: &mut App| {
+            let detail = if query_value("sand").as_deref() == Some("low") { crate::planet_sand_view::SandDetail::LOW } else { crate::planet_sand_view::SandDetail::FULL };
+            app.add_plugins(crate::planet_sand_view::PlanetSandViewPlugin { detail });
+        }));
+        steps.push(Box::new(|app: &mut App| {
+            app.add_plugins(crate::planet_matter_view::PlanetMatterViewPlugin);
+            if let Some(soft) = crate::planet_soft::SoftPlugin::asked(query_value) {
+                app.add_plugins(soft);
+            }
+        }));
+    }
+    steps
 }
 
 fn add_planet(app: &mut App, pose: Option<Pose>) {
+    let air = query_value("air");
+    if air.as_deref() == Some("1") || (air.as_deref() != Some("0") && living_asked(&pose).is_some()) {
+        crate::planet_sky::air::enable();
+    }
     app.insert_resource(Time::<Fixed>::from_hz(60.0))
         .insert_resource(GlobeWorld::seeded(query_value("seed").and_then(|value| value.parse::<u64>().ok())))
         .init_resource::<FrameUnsettled>()
@@ -495,6 +501,7 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
                 .add_systems(Update, hold_pose_body.run_if(move || hold_body))
                 .add_systems(FixedFirst, one_fixed_step_per_frame);
         }
+        None if living_asked(&pose).is_some() => {}
         None => {
             app.add_systems(Update, globe::frame_globe_camera.before(crate::planet_lod::stream::LeafSelection));
         }
@@ -503,6 +510,12 @@ fn add_planet(app: &mut App, pose: Option<Pose>) {
     app.add_systems(Update, publish_planet_status).add_systems(PreStartup, mark_startup_begin).add_systems(PostStartup, mark_startup_end);
     app.add_plugins(crate::planet_lod::yield_slice::BuildMark("beforeGlobe"));
     globe::register(app);
+    let shore = query_value("shore");
+    if shore.as_deref() == Some("1") || (shore.as_deref() != Some("0") && living_asked(&pose).is_some()) {
+        let water = app.world().resource::<globe::GlobeWorld>().water_plugin();
+        let tier = query_value("shoretier").and_then(|name| planet_shore::ShoreTier::named(&name)).unwrap_or_default();
+        app.add_plugins(planet_shore::ShorePlugin { planet: water.planet, centre: water.centre, radius: water.config.radius, tier });
+    }
     if query_value("freeze").as_deref() == Some("1") {
         app.insert_resource(crate::planet_veg::gpu::draw::FrozenAnimation);
     }
@@ -1660,6 +1673,9 @@ fn publish_planet_status(world: &mut World) {
             let startup_frames = STARTUP_FRAMES.lock().map(|frames| frames.join(",")).unwrap_or_default();
             let timeline = [SCHED_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default(), RENDER_TIMELINE.lock().map(|timeline| timeline.join(",")).unwrap_or_default()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",");
             publish_status_attribute("data-startup-frames", &format!("[{}]", [startup_frames, timeline, crate::planet_lod::yield_slice::build_timeline()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(",")));
+        }
+        if let Some(shore) = world.get_resource::<planet_shore::ShoreState>() {
+            publish_status_attribute("data-shore", &format!("{{\"stage\":\"{}\",\"strength\":{:.2},\"drawn\":{},\"watched\":{}}}", shore.stage, shore.strength, shore.drawn, shore.watched));
         }
         publish_status_attribute("data-pump", &crate::planet_lod::yield_slice::pump_report());
         publish_status_attribute("data-sched", &sched_report(60.0));

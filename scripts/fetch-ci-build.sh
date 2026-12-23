@@ -17,5 +17,6 @@ names=$(mktemp -d)
 gh run download "$id" -n planet-wasm-names -D "$names"
 wait "$wasm"
 mv "$names"/*.names "$dir/" && rmdir "$names"
+[ -s "$dir/bevy-jayzee-wasm_bg.wasm" ] || { echo "FETCH-CI FAIL run $id gave no build"; exit 1; }
 echo "$sha" > "$dir/built" && touch "$dir/.complete"
 echo "FETCH-CI $branch $sha run $id in $dir"

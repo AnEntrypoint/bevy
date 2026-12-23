@@ -2,15 +2,23 @@ use super::digest::attr_bytes;
 use super::flow::{pool_bytes, Field, Pool};
 use super::world::{EngineWorld, DEFAULT_PERCENT};
 
+#[derive(Clone, Copy, PartialEq)]
+enum Reading {
+    Recorded,
+    Traced,
+    Live,
+}
+
 struct Fnv {
     h: u64,
     label: String,
     trace: Option<Trace>,
+    live: bool,
 }
 
 impl Fnv {
-    fn new(trace: bool) -> Fnv {
-        Fnv { h: 0xcbf2_9ce4_8422_2325, label: String::new(), trace: trace.then(Vec::new) }
+    fn new(reading: Reading) -> Fnv {
+        Fnv { h: 0xcbf2_9ce4_8422_2325, label: String::new(), trace: (reading == Reading::Traced).then(Vec::new), live: reading == Reading::Live }
     }
 
     fn at(&mut self, label: &str) {
@@ -24,11 +32,21 @@ impl Fnv {
         if let Some(t) = self.trace.as_mut() {
             t.push((self.label.clone(), b.to_vec()));
         }
+        if self.live {
+            self.words(b.chunks(8).map(|chunk| chunk.iter().rev().fold(0, |word, &byte| word << 8 | u64::from(byte))));
+            return;
+        }
         self.h = mix(self.h, b);
     }
 
+    fn words(&mut self, words: impl Iterator<Item = u64>) {
+        self.h = words.fold(self.h, |h, word| (h.rotate_left(23) ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    }
+
     fn i32s(&mut self, v: &[i32]) {
-        if self.trace.is_some() {
+        if self.live {
+            self.words(v.chunks(2).map(|pair| pair.iter().rev().fold(0, |word, &x| word << 32 | u64::from(x as u32))));
+        } else if self.trace.is_some() {
             for x in v {
                 self.bytes(&x.to_le_bytes());
             }
@@ -38,7 +56,9 @@ impl Fnv {
     }
 
     fn u32s(&mut self, v: &[u32]) {
-        if self.trace.is_some() {
+        if self.live {
+            self.words(v.chunks(2).map(|pair| pair.iter().rev().fold(0, |word, &x| word << 32 | u64::from(x))));
+        } else if self.trace.is_some() {
             for x in v {
                 self.bytes(&x.to_le_bytes());
             }
@@ -48,7 +68,9 @@ impl Fnv {
     }
 
     fn u64s(&mut self, v: &[u64]) {
-        if self.trace.is_some() {
+        if self.live {
+            self.words(v.iter().copied());
+        } else if self.trace.is_some() {
             for x in v {
                 self.bytes(&x.to_le_bytes());
             }
@@ -58,7 +80,9 @@ impl Fnv {
     }
 
     fn u16s(&mut self, v: &[u16]) {
-        if self.trace.is_some() {
+        if self.live {
+            self.words(v.iter().map(|&x| u64::from(x)));
+        } else if self.trace.is_some() {
             for x in v {
                 self.bytes(&x.to_le_bytes());
             }
@@ -81,6 +105,10 @@ fn hash_list(h: &mut Fnv, v: &[u32]) {
 fn hash_field(h: &mut Fnv, f: &Field) {
     h.i32s(&[f.goal_x, f.goal_y, f.want_x, f.want_y, f.b]);
     h.bytes(&[u8::from(f.building), u8::from(f.ready)]);
+    if h.live {
+        h.u64s(&[f.cur.len() as u64, f.n1.len() as u64, f.n2.len() as u64]);
+        return;
+    }
     h.i32s(&f.dist);
     h.bytes(&f.dir);
     h.bytes(&f.dir_next);
@@ -116,8 +144,8 @@ fn hash_pool(h: &mut Fnv, p: &Pool) {
 
 pub type Trace = Vec<(String, Vec<u8>)>;
 
-fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
-    let mut h = Fnv::new(trace);
+fn walk_state(w: &EngineWorld, reading: Reading) -> (u64, Trace) {
+    let mut h = Fnv::new(reading);
     h.at("cat_digest_cap_as_u64");
     h.u64s(&[w.cat_digest, w.cap as u64]);
     h.at("abil_on_as_u8_fog_as_u8");
@@ -585,11 +613,15 @@ fn walk_state(w: &EngineWorld, trace: bool) -> (u64, Trace) {
 }
 
 pub fn state_hash(w: &EngineWorld) -> u64 {
-    walk_state(w, false).0
+    walk_state(w, Reading::Recorded).0
+}
+
+pub fn live_hash(w: &EngineWorld) -> u64 {
+    walk_state(w, Reading::Live).0
 }
 
 pub fn state_hash_trace(w: &EngineWorld) -> Trace {
-    walk_state(w, true).1
+    walk_state(w, Reading::Traced).1
 }
 
 #[cfg(test)]
@@ -639,6 +671,52 @@ mod trace_tests {
 }
 
 #[cfg(test)]
+mod live_hash_tests {
+    use super::{live_hash, state_hash};
+    use crate::adapter::load_native;
+    use crate::seam::Engine;
+    use crate::world::EngineWorld;
+
+    const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
+    const RULES: &str = include_str!("../../../testdata/moba/attr_rules.txt");
+
+    fn world() -> EngineWorld {
+        let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+        for _ in 0..4 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        w
+    }
+
+    #[test]
+    fn the_live_hash_sees_every_change_the_recorded_hash_sees_outside_the_path_arrays() {
+        let changes: [(&str, fn(&mut EngineWorld)); 10] = [
+            ("a position", |w| w.pos_x[7] ^= 1),
+            ("the last unit slot", |w| *w.pos_y.last_mut().expect("units") ^= 1),
+            ("health", |w| w.hp[3] ^= 1 << 30),
+            ("a grid cell", |w| *w.grid.flags.last_mut().expect("cells") ^= 1),
+            ("one byte of the owners", |w| w.player[9] ^= 1),
+            ("an item", |w| w.inv_kind[1] ^= 1),
+            ("gold", |w| w.attributed.gold[0] ^= 1),
+            ("the random state", |w| w.rng ^= 1),
+            ("a wanted path", |w| w.paths.want_x[0] ^= 1),
+            ("a prop", |w| w.props[0].rotation ^= 1),
+        ];
+        let (live, recorded) = (live_hash(&world()), state_hash(&world()));
+        assert_eq!((live, recorded), (live_hash(&world()), state_hash(&world())));
+        assert_ne!(live, recorded);
+        let mut w = world();
+        for (what, change) in changes {
+            change(&mut w);
+            assert_ne!(live_hash(&w), live, "{what}");
+            assert_ne!(state_hash(&w), recorded, "{what}");
+            change(&mut w);
+            assert_eq!(live_hash(&w), live, "{what} put back");
+        }
+    }
+}
+
+#[cfg(test)]
 mod pool_hash_tests {
     use super::*;
 
@@ -646,9 +724,9 @@ mod pool_hash_tests {
     fn the_streamed_pool_hash_equals_the_hash_of_the_serialized_pool() {
         let mut pool = Pool::new(8, 8, 4);
         pool.fields[1] = Some(Field::new(8, 8));
-        let mut streamed = Fnv::new(false);
+        let mut streamed = Fnv::new(Reading::Recorded);
         hash_pool(&mut streamed, &pool);
-        let mut serialized = Fnv::new(false);
+        let mut serialized = Fnv::new(Reading::Recorded);
         serialized.bytes(&pool_bytes(&pool));
         assert_eq!(streamed.h, serialized.h);
     }

@@ -1,7 +1,6 @@
 use super::api_items::ItemRequest;
 use super::api_rules::Slot;
 use super::combat::damage::magic_scaled;
-use super::combat::death::record_death;
 use super::combat::strike::{dist2, is_structure};
 use super::combat::targeting::hostile;
 use super::data::types::{Effect, SKILL_RANKS};
@@ -11,7 +10,8 @@ use super::movement::isqrt;
 use super::orders::dispatch::{clamp_to_grid, move_fixed};
 use super::projectiles::launch_missile;
 use super::refusal::Refusal;
-use super::spell::{AbilityExt, FLAG_CASTABLE_WITHOUT_SKILL, SCALED_CAST_POINT, SCALED_CAST_RANGE, SCALED_CHANCE, SCALED_PERIOD, STATUS_PIERCES_IMMUNITY, S_CDR, TARGET_UNIT, TARGET_UNIT_OR_POINT};
+use super::seam::Casting;
+use super::spell::{AbilityExt, FLAG_CASTABLE_WITHOUT_SKILL, SCALED_CAST_POINT, SCALED_CAST_RANGE, SCALED_CHANCE, SCALED_PERIOD, STATUS_PIERCES_IMMUNITY, S_CAST_RANGE, S_CDR, TARGET_UNIT, TARGET_UNIT_OR_POINT};
 use super::status::{self, EFFECT_STUN};
 use super::world::{EngineWorld, ABILITY_SLOTS, BUFF_SLOTS, ORDER_STOP};
 
@@ -69,6 +69,7 @@ impl EngineWorld {
         if ability.is_projectile() && self.missiles.free().is_none() { self.refuse(Refusal::NoMissileSlot); return false; }
         let absorbed = self.absorbs_cast(i, ai, target);
         self.stats.casts += 1;
+        self.last_cast[i] = (target, x, y);
         if !absorbed { self.logs.push_cast(i as u32, ai as u16); }
         if let Slot::Ability(k) = cd { self.spend_charge(i, k, ai); }
         self.energy[i] -= energy_cost;
@@ -256,6 +257,14 @@ impl EngineWorld {
         v.max(0)
     }
 
+    pub fn cast_under_way(&self, i: usize) -> Option<Casting> {
+        let left = self.channel_left[i];
+        let ai = usize::try_from(self.channel_ai[i]).ok().filter(|&ai| left > 0 && ai < self.cat.abilities.len())?;
+        let channel = self.cat.channels.get(ai).filter(|channel| channel.channelled);
+        let ticks = channel.map_or_else(|| self.cast_point_of(i, ai), |channel| channel.duration).max(left);
+        Some(Casting { started: self.ticks.saturating_sub(1 + (ticks - left) as u32), ticks: ticks as u32, channelled: channel.is_some() })
+    }
+
     fn max_charges(&self, ai: usize) -> i32 {
         self.ext_of(ai).charges
     }
@@ -269,10 +278,18 @@ impl EngineWorld {
         if max == 0 { return; }
         if self.spell.charge_n[k] < 0 { self.spell.charge_n[k] = max; }
         if self.spell.charge_n[k] == max {
-            let restore = self.ability_field(i, ai, MOD_CHARGE_RESTORE, self.ext_of(ai).charge_restore).max(1);
-            self.spell.charge_t[k] = restore;
+            self.spell.charge_t[k] = self.charge_restore_ticks(i, ai);
         }
         self.spell.charge_n[k] -= 1;
+    }
+
+    pub fn charge_restore_ticks(&self, i: usize, ai: usize) -> i32 {
+        self.ability_field(i, ai, MOD_CHARGE_RESTORE, self.ext_of(ai).charge_restore).max(1)
+    }
+
+    pub fn cast_range_of(&self, caster: usize, ai: usize) -> i32 {
+        let range = self.ability_field(caster, ai, MOD_RANGE, self.ext_of(ai).cast_range).max(0);
+        if range > 0 { range + status::stat(self, caster, S_CAST_RANGE) } else { 0 }
     }
 
     fn slot_cooldown(&self, cd: Slot) -> i32 {
@@ -301,7 +318,7 @@ impl EngineWorld {
         self.channel_left[i] = ticks;
     }
 
-    fn finish_cast(&mut self, i: usize, ai: usize, tx: i32, ty: i32, target: i32) {
+    pub fn finish_cast(&mut self, i: usize, ai: usize, tx: i32, ty: i32, target: i32) {
         if self.cat.abilities[ai].is_projectile() {
             let mut missiles = std::mem::take(&mut self.missiles);
             launch_missile(self, &mut missiles, i, ai, tx, ty, target);
@@ -408,8 +425,9 @@ impl EngineWorld {
         touch(self, j);
         if self.hp[j] == 0 && self.alive[j] != 0 {
             self.alive[j] = 0;
+            self.trig_death[j] = 1;
             self.stats.deaths += 1;
-            record_death(self, j, attacker);
+            self.settle_death(j, attacker);
         }
     }
 }

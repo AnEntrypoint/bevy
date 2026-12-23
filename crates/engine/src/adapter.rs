@@ -1,8 +1,9 @@
+use super::api_units::shown_health;
 use super::bots::Bots;
 use super::fixed;
 use super::data::reader;
 use super::world::EngineWorld;
-use crate::seam::{bot_orders_from, Engine, Order, PlayerId, Terrain, UnitView};
+use crate::seam::{bot_orders_from, Engine, Order, PlayerId, SceneUnit, Terrain, UnitView};
 
 pub fn load_native(image: &[u8], rules: &str, max_units: usize) -> Result<EngineWorld, String> {
     let (cat, grid) = reader::parse(image).map_err(|e| format!("load: {e:?}"))?;
@@ -62,6 +63,10 @@ impl Engine for EngineWorld {
         crate::draft::seat_pick(self, &mut hooks, seat, hero).is_some()
     }
 
+    fn roster(&self) -> &'static crate::draft_data::Roster {
+        crate::draft_data::Roster::of(&self.cat)
+    }
+
     fn draft_heroes(&mut self, seats: &[PlayerId]) {
         let mut hooks = crate::native_hooks::NativeHooks;
         let mut taken: Vec<&'static str> = Vec::new();
@@ -72,8 +77,13 @@ impl Engine for EngineWorld {
         }
     }
 
+    fn is_visible(&self, seat: PlayerId, unit: u32) -> bool {
+        let i = unit as usize;
+        i < self.n && crate::native_hooks::visible_to(self, seat, i)
+    }
+
     fn hp_max(&self, unit: u32) -> i32 {
-        self.hp_max.get(unit as usize).copied().unwrap_or(0)
+        self.hp_max.get(unit as usize).map_or(0, |&most| shown_health(0, most).1)
     }
 
     fn is_structure(&self, unit: u32) -> bool {
@@ -85,8 +95,36 @@ impl Engine for EngineWorld {
         i < self.n && self.speed[i] > 0 && !crate::combat::strike::is_structure(self, i)
     }
 
+    fn map_size(&self) -> (usize, usize) {
+        (self.grid.w, self.grid.h)
+    }
+
+    fn cell_flags(&self) -> &[u8] {
+        &self.grid.flags
+    }
+
     fn terrain(&self) -> Terrain {
         Terrain { w: self.grid.w, h: self.grid.h, flags: self.grid.flags.clone(), heights: self.grid.heights.clone(), tiles: self.grid.tiles.clone(), height_step: self.grid.height_step }
+    }
+
+    fn scene_units(&self) -> Vec<SceneUnit<'_>> {
+        (0..self.n)
+            .filter(|&i| self.alive[i] != 0)
+            .map(|i| (i, shown_health(self.hp[i], self.hp_max[i])))
+            .map(|(i, (hp, hp_max))| SceneUnit {
+                id: i as u32,
+                x: self.pos_x[i] as f32 / fixed::ONE as f32,
+                y: self.pos_y[i] as f32 / fixed::ONE as f32,
+                heading: (self.turn_step[i] != 0).then(|| self.heading[i] as f32 / super::facing::FULL_TURN as f32 * std::f32::consts::TAU),
+                owner: self.player[i],
+                hp,
+                hp_max,
+                scale: f32::from(self.unit_scale(i)) / 100.0,
+                model: usize::try_from(self.type_of[i]).ok().and_then(|kind| self.cat.units.get(kind)).map_or("", |def| self.cat.name(def.model)),
+                swinging: crate::combat::swing::under_way(self, i),
+                casting: self.cast_under_way(i),
+            })
+            .collect()
     }
 
     fn view(&self, player: PlayerId) -> Vec<UnitView> {

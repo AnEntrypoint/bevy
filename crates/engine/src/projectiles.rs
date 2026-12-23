@@ -70,7 +70,10 @@ pub fn tick_projectiles(w: &mut EngineWorld, missiles: &mut Missiles) {
                 let (ability, tx, ty, t) = (missiles.ability[k] as usize, missiles.x[k], missiles.y[k], missiles.target[k]);
                 w.apply_effects(caster, ability, tx, ty, t);
             }
-            None => missiles.lost += 1,
+            None => {
+                missiles.lost += 1;
+                w.stats.missiles_lost += 1;
+            }
         }
     }
 }

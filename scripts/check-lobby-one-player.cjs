@@ -48,7 +48,12 @@ const waitPort = (port) => new Promise((resolve, reject) => {
     const filled = await page.evaluate(() => window.__act(0, 2, 0));
     check('the one player fills the empty seats with bots', filled === 0);
     const started = await page.evaluate(() => window.__act(0, 4, 0));
-    check('the one player starts the match', started === 0);
+    check('the one player starts the draft', started === 0);
+    await page.waitForFunction(() => window.__lobby.drafting === true, null, { timeout: 10000 }).catch(() => {});
+    const drafted = await page.waitForFunction(() => window.__lobby.drafting === false, null, { timeout: 180000 }).then(() => true, () => false);
+    check('the draft ends and leaves the lobby open', drafted && (await page.evaluate(() => window.__lobby.started)) === false);
+    const opened = await page.evaluate(() => window.__act(0, 4, 0));
+    check('the second start opens the match', opened === 0);
     await page.waitForFunction(() => window.__lobby && window.__lobby.started === true, null, { timeout: 60000 }).catch(() => {});
     const state = await page.evaluate(() => window.__lobby);
     process.stdout.write('host ' + JSON.stringify({ server: state.isServer, adapter: state.adapter, seats: state.seats.slice(0, 4), mode: state.mode, started: state.started, errors: state.errors }) + '\n');

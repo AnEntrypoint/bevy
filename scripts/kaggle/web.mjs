@@ -41,7 +41,7 @@ const stage = (arms) => {
   const dir = join(root, 'target/kaggle/dataset-web')
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
-  must(run('tar', ['-czf', join(dir, 'tools.bundle'), 'scripts/hitch-scan.cjs', 'scripts/profile-systems.cjs', 'scripts/lib/wasm-names.cjs', 'scripts/serve-wasm.py']), 'tar tools')
+  must(run('tar', ['-czf', join(dir, 'tools.bundle'), 'scripts/hitch-scan.cjs', 'scripts/profile-systems.cjs', 'scripts/lib/wasm-names.cjs', 'scripts/serve-wasm.py', 'scripts/kaggle/browser.cjs', 'package.json', 'package-lock.json']), 'tar tools')
   for (const [name, build] of Object.entries(arms)) {
     if (released(build)) continue
     if (!existsSync(join(build, 'bevy-jayzee-wasm.names'))) throw new Error(build + ' has no names file')
@@ -88,6 +88,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const results = JSON.parse(readFileSync(file, 'utf8'))
     if (results.failure) console.log('FAILURE ' + results.failure)
     console.log(JSON.stringify({ chrome: results.chrome, cpu: results.cpu, vulkan: results.vulkan }))
+    for (const entry of results.runs.filter((run) => run.error)) console.log('RUN-ERROR ' + [entry.arm, entry.scenario, entry.repeat].join(' ') + ': ' + entry.error)
     console.log(summarize(results))
   }
   console.log('KAGGLE-WEB-DONE')

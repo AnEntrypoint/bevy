@@ -39,7 +39,7 @@ Grass, src/terrain/GrassPlacement.js, client/core/Grass.js, GrassTSL.js, GrassCl
 - Clump alpha texture (GrassClump.js): 256 px, 22 blades from mulberry32(0x2f6e2b1), 14 steps per blade, drawn as grey polygons on black in ascending height order. Needs a canvas. Ported as an analytic bake in compute (bake_clump), fed by the 22 blade parameter rows.
 
 Rocks, src/terrain/RockPlacement.js, client/core/Rocks.js, RocksTSL.js, RockShapes.js:
-- CHUNK 32, CELL 8, GRID 4, JITTER 3.2, 6 types from marching-cube SDF meshes (seed 1337 + type * 7919, res 16; src/rock_shapes.rs and src/rock_tri_table.rs already port the hull and the table), scale table 10 log levels from 2.0 span 8.0, squash 3 log levels from 0.55 span 0.55; instance matrix = tiltQuat * yawQuat, scale (s, s squash, s); colour = variant tint min(1, 0.78 + 0.4 variant) times a three-octave value-noise ramp (0.30,0.28,0.25) to (0.66,0.62,0.56) times 2.05; ring = 320 + 40, drop +64, 12000 max, one BatchedMesh draw.
+- CHUNK 32, CELL 8, GRID 4, JITTER 3.2, 6 types from marching-cube SDF meshes (seed 1337 + type * 7919, res 16; crates/planet/src/rock_shapes.rs and crates/planet/src/rock_tri_table.rs already port the hull and the table), scale table 10 log levels from 2.0 span 8.0, squash 3 log levels from 0.55 span 0.55; instance matrix = tiltQuat * yawQuat, scale (s, s squash, s); colour = variant tint min(1, 0.78 + 0.4 variant) times a three-octave value-noise ramp (0.30,0.28,0.25) to (0.66,0.62,0.56) times 2.05; ring = 320 + 40, drop +64, 12000 max, one BatchedMesh draw.
 
 ## Reading Bevy 0.20.1 (evidence for each decision)
 
@@ -77,12 +77,12 @@ Per-frame upload budget (the reference has none, rows grb:nf1 and grb:nf2, so th
 
 ## Rust modules (one job each, none exist yet)
 
-Directory src/planet_veg/ (registration lines are the lead's). Existing src/vegetation.rs (the 6-trees-per-chunk demo) is replaced and deleted when this lands.
+Directory crates/planet/src/planet_veg/ (registration lines are the lead's). Existing src/vegetation.rs (the 6-trees-per-chunk demo) is replaced and deleted when this lands.
 
 - veg_hash.rs: hash3, rand, value_noise3 and the sea_noise wrapper; pure, integers exact (imul, rotations as in the reference).
 - veg_species.rs: SPECIES, shape variants, species_for, size_class_of, size_sibling, base_density, rendered_soil_weight, relief_margin_scale, grove_at, tint_multiplier, lean_quat; constants only from the reference.
-- lattice.rs: the placement lattice. src/height/placement.rs already holds PlacementLattice behind cfg(test) with its fixture (gen-placement-lattice.mjs); un-gate it and move it here (it is used by the binary now).
-- chart.rs: per-chunk chart: anchor basis (east, up, north), surface_along_dir via Planet::height (the reference cpu-solve path, PlacementChart.js:117-122), tangent_frame_into, tangent_frame_quat, quat_mul_f32, radial_slope (4 probes at SLOPE_D). Reuse src/height/planet_frame.rs ChartFrame where it already has local_to_world and anchor_basis; add what is missing there rather than copying.
+- lattice.rs: the placement lattice. crates/planet/src/height/placement.rs already holds PlacementLattice behind cfg(test) with its fixture (gen-placement-lattice.mjs); un-gate it and move it here (it is used by the binary now).
+- chart.rs: per-chunk chart: anchor basis (east, up, north), surface_along_dir via Planet::height (the reference cpu-solve path, PlacementChart.js:117-122), tangent_frame_into, tangent_frame_quat, quat_mul_f32, radial_slope (4 probes at SLOPE_D). Reuse crates/planet/src/height/planet_frame.rs ChartFrame where it already has local_to_world and anchor_basis; add what is missing there rather than copying.
 - tree_placement.rs: place_tree_chunk(&PlacementContext, key) -> Vec<TreeInstance>; test-only TreeRecord with the unpacked f64 and f32 fields for the fixture.
 - rock_placement.rs, grass_placement.rs: same shape (grass also needs groundRgb, which depends on the stage 2 splat and biome colour code).
 - clump.rs: mulberry32, the 22 blade parameter rows (sorted by height as drawn), the ClumpBlades uniform.
@@ -94,7 +94,7 @@ Directory src/planet_veg/ (registration lines are the lead's). Existing src/vege
 - impostor_atlas.rs: the capture render node, the layout contract, the mip chain.
 - veg_uniforms.rs: VegView, VegLight, GrassParams from the camera, the sun and the shared look values (stage 2 frame_params).
 
-Dependencies on other stages (found by reading, not by guessing): temperature, humidity and erosion at a direction (the stage 2 design plans src/height/climate.rs for temp and humidity from the anchor-field band; placement also needs erosion and seaBias, so that module must expose all four channels; src/climate_cache.rs already ports the 8 m sector cache and the Climate struct with all four fields); splat weights (stage 2 plans src/planet_material/splat.rs, a literal createSplatWeights port); the biome colour used by grass groundRgb (terrain constants, stage 2); the floating origin (src/planet_lod/origin.rs).
+Dependencies on other stages (found by reading, not by guessing): temperature, humidity and erosion at a direction (the stage 2 design plans crates/planet/src/height/climate.rs for temp and humidity from the anchor-field band; placement also needs erosion and seaBias, so that module must expose all four channels; src/climate_cache.rs already ports the 8 m sector cache and the Climate struct with all four fields); splat weights (stage 2 plans crates/planet/src/planet_material/splat.rs, a literal createSplatWeights port); the biome colour used by grass groundRgb (terrain constants, stage 2); the floating origin (crates/planet/src/planet_lod/origin.rs).
 
 ## The pure placement function and its witness
 

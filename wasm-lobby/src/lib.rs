@@ -116,6 +116,16 @@ pub extern "C" fn lobby_mode(lobby: *mut Lobby) -> u32 {
 }
 
 #[no_mangle]
+pub extern "C" fn lobby_drafting(lobby: *mut Lobby) -> u32 {
+    u32::from(unsafe { &*lobby }.drafting)
+}
+
+#[no_mangle]
+pub extern "C" fn lobby_tick(lobby: *mut Lobby) {
+    unsafe { &mut *lobby }.tick();
+}
+
+#[no_mangle]
 pub extern "C" fn lobby_started(lobby: *mut Lobby) -> u32 {
     u32::from(unsafe { &*lobby }.started)
 }
