@@ -1,0 +1,57 @@
+name: spawn-physics
+
+on:
+  push:
+    branches: [main, 'compile/spawn-physics*', 'ci/spawn-physics*']
+    paths:
+      - 'crates/spawn/**'
+      - 'tools/spawn-physics/**'
+      - 'web/spawn/lib/physics/**'
+      - 'web/spawn6/**'
+      - '.github/workflows/spawn-physics.yml'
+
+concurrency:
+  group: spawn-physics-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  physics:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      WASM_BINDGEN_VERSION: 0.2.129
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spawn-physics
+          cache-on-failure: true
+          workspaces: tools/spawn-physics -> ../../target/spawn-physics
+      - name: Tools
+        run: |
+          mkdir -p target/tools-wasm/bin target/tools-wasm/binaryen
+          curl -fsSL "https://github.com/rustwasm/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl/wasm-bindgen" target/tools-wasm/bin/
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_124/binaryen-version_124-x86_64-linux.tar.gz" | tar -xz -C target/tools-wasm/binaryen --strip-components=1
+      - name: Build the physics alone
+        run: bash tools/spawn-physics/build.sh target/spawn-physics-engine
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spawn-physics-engine
+          path: target/spawn-physics-engine
+          if-no-files-found: error
+          retention-days: 14
+      - name: Node tests on this build
+        env:
+          SPAWN_PHYSICS_WASM: ${{ github.workspace }}/target/spawn-physics-engine
+        run: node --test 'web/spawn6/physics/*.test.mjs' 'web/spawn/lib/physics/*.test.mjs'
