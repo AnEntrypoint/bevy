@@ -426,9 +426,15 @@ const strike = async (home) => {
   return { enemy: enemy.id, ordered, hit };
 };
 
-const castResult = (slot, mana) => async (hud) => {
-  const ability = hud.hero && hud.hero.abilities.find((held) => held.slot === slot);
-  return ability && (ability.cooldown > 0 || (ability.mana > 0 && hud.hero.mana <= mana - ability.mana)) ? { cooldown: ability.cooldown, mana: hud.hero.mana } : null;
+const castResult = (slot, mana) => {
+  let most = mana;
+  return async (hud) => {
+    const ability = hud.hero && hud.hero.abilities.find((held) => held.slot === slot);
+    if (!ability) return null;
+    const spent = ability.mana > 0 && hud.hero.mana <= most - ability.mana / 2;
+    most = Math.max(most, hud.hero.mana);
+    return ability.cooldown > 0 || spent ? { cooldown: ability.cooldown, mana: hud.hero.mana } : null;
+  };
 };
 const armAbility = async (targets) => {
   for (;;) {

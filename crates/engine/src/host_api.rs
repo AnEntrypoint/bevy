@@ -3,7 +3,7 @@ use super::combat::targeting::hostile;
 use super::data::types::NO_INDEX;
 use super::fixed;
 use super::inventory::{change_items, item_def, slot_active, smod_add, touch, ITEM_FLAG_NEUTRAL, INV_SLOTS, MAIN_SLOTS, NEUTRAL_SLOT, STASH_SLOTS};
-use super::native_hooks::{revive_unit_at, unit_detected, visible_to, NativeHooks};
+use super::native_hooks::{revive_unit_at, sight_of, NativeHooks};
 use super::orders::{dispatch, queue};
 use super::refusal::Refusal;
 use super::spell::STAT_COUNT;
@@ -84,7 +84,8 @@ impl EngineWorld {
             return false;
         }
         let player = self.player[unit];
-        strike_ready(self, unit, target, visible_to(self, player, target), unit_detected(self, player, target))
+        let (visible, detected) = sight_of(self, player, target);
+        strike_ready(self, unit, target, visible, detected)
     }
 
     pub fn taunter_of(&self, unit: usize) -> Option<usize> {

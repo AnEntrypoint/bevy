@@ -26,13 +26,15 @@ use jayzee_planet::planet_water::world_clock::{WorldClockNow, WorldClockSet};
 use jayzee_planet::{frame_clock, map_place};
 use wasm_bindgen::prelude::wasm_bindgen;
 
-use crate::scene::{GroundPaint, Library, SceneItem, SceneSet, Skirt};
+use crate::page_state;
+use crate::scene::{GroundPaint, Library, Placed, SceneItem, SceneSet, Skirt};
 
 const SPAWN_BUDGET_MS: f64 = 2.0;
 const PUMP_FLOOR_MS: f64 = 1.0;
 const FIRST_VIEW_PUMP_FLOOR_MS: f64 = 3.0;
 const PLAYABLE_FRAMES: u32 = 30;
 const PUBLISH_FRAMES: u32 = 30;
+const UNWATCHED_PUBLISH_FRAMES: u32 = 120;
 
 static PLAYABLE: AtomicBool = AtomicBool::new(false);
 static RELEASED: AtomicBool = AtomicBool::new(false);
@@ -156,7 +158,7 @@ fn open_the_land(mut commands: Commands, land: Res<PlanetLodStats>, side: Res<Ma
     }
 }
 
-fn stand_on_the_map(mut commands: Commands, root: Single<Entity, With<MapRoot>>, loose: Query<Entity, (Added<SceneItem>, Without<ChildOf>)>) {
+fn stand_on_the_map(mut commands: Commands, root: Single<Entity, With<MapRoot>>, loose: Query<Entity, (Added<SceneItem>, Without<ChildOf>, Without<Placed>)>) {
     for item in &loose {
         commands.entity(item).insert(ChildOf(*root));
     }
@@ -164,7 +166,7 @@ fn stand_on_the_map(mut commands: Commands, root: Single<Entity, With<MapRoot>>,
 
 fn publish_planet(world: &World, mut frames: Local<u32>) {
     *frames += 1;
-    if *frames % PUBLISH_FRAMES != 0 {
+    if *frames % PUBLISH_FRAMES != 0 || (*frames % UNWATCHED_PUBLISH_FRAMES != 0 && !page_state::watched()) {
         return;
     }
     let Some(body) = web_sys::window().and_then(|window| window.document()).and_then(|document| document.body()) else { return };

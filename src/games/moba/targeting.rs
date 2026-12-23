@@ -2,7 +2,7 @@ use jayzee_engine::aggro::{aggro_target, class_override_of};
 use jayzee_engine::combat::issue::strikes_on_move;
 use jayzee_engine::combat::strike::{is_structure, strike_ready};
 use jayzee_engine::combat::targeting::can_target;
-use jayzee_engine::native_hooks::{unit_detected, visible_to};
+use jayzee_engine::native_hooks::sight_of;
 use jayzee_engine::replay_commands::Command;
 use jayzee_engine::status::{self, disarmed, invulnerable, stunned, PHYSICAL_IMMUNE, TAUNT};
 use jayzee_engine::world::EngineWorld;
@@ -57,13 +57,19 @@ fn kind_of(w: &EngineWorld, u: usize) -> u8 {
 }
 
 fn can_target_pair(w: &EngineWorld, i: usize, j: usize) -> bool {
-    let player = w.player[i];
-    can_target(w, i, j, visible_to(w, player, j), unit_detected(w, player, j))
+    if !can_target(w, i, j, true, true) {
+        return false;
+    }
+    let (visible, detected) = sight_of(w, w.player[i], j);
+    can_target(w, i, j, visible, detected)
 }
 
 pub(crate) fn can_strike_pair(w: &EngineWorld, i: usize, j: usize) -> bool {
-    let player = w.player[i];
-    !stunned(w, i) && !disarmed(w, i) && strike_ready(w, i, j, visible_to(w, player, j), unit_detected(w, player, j))
+    if stunned(w, i) || disarmed(w, i) {
+        return false;
+    }
+    let (visible, detected) = sight_of(w, w.player[i], j);
+    strike_ready(w, i, j, visible, detected)
 }
 
 fn reach(w: &EngineWorld, unit: usize, range: i32) -> Vec<(usize, i64)> {
@@ -217,3 +223,54 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
 
 const ORDER_ATTACK_MOVE: u8 = 2;
 const ORDER_PATROL: u8 = 3;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jayzee_engine::adapter::load_native;
+    use jayzee_engine::native_hooks::{unit_detected, visible_to};
+    use jayzee_engine::seam::Engine;
+
+    fn world() -> EngineWorld {
+        let image = include_bytes!("../../../testdata/moba/moba.osdt");
+        let rules = include_str!("../../../testdata/moba/attr_rules.txt");
+        let mut w = load_native(image, rules, 1024).expect("moba loads");
+        for _ in 0..4 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        w
+    }
+
+    #[test]
+    fn the_quick_choice_of_targets_equals_the_full_one_with_cloaks_and_detectors() {
+        let mut w = world();
+        let kinds: Vec<usize> = (0..w.n).filter(|&u| w.alive[u] != 0).map(|u| w.type_of[u] as usize).collect();
+        let cloaked = kinds[0];
+        let (mut allowed, mut unseen, mut found) = (0, 0, 0);
+        for detector in [0, 400_000] {
+            for (kind, ext) in w.cat.unit_ext.iter_mut().enumerate() {
+                if kind == cloaked {
+                    ext.cloak |= 1;
+                } else {
+                    ext.detector_radius = detector;
+                }
+            }
+            for i in 0..w.n {
+                for j in 0..w.n {
+                    let player = w.player[i];
+                    let (visible, detected) = (visible_to(&w, player, j), unit_detected(&w, player, j));
+                    let full = can_target(&w, i, j, visible, detected);
+                    assert_eq!(can_target_pair(&w, i, j), full, "{i} at {j}, detectors reach {detector}");
+                    let strikes = !stunned(&w, i) && !disarmed(&w, i) && strike_ready(&w, i, j, visible, detected);
+                    assert_eq!(can_strike_pair(&w, i, j), strikes, "{i} strikes {j}, detectors reach {detector}");
+                    allowed += u32::from(full);
+                    if can_target(&w, i, j, true, true) && w.type_of[j] as usize == cloaked {
+                        unseen += u32::from(!detected);
+                        found += u32::from(detected);
+                    }
+                }
+            }
+        }
+        assert!(allowed > 0 && unseen > 0 && found > 0, "{allowed} allowed, {unseen} cloaked pairs unseen, {found} detected");
+    }
+}

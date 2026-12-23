@@ -1,3 +1,4 @@
+use super::forms;
 use super::hero_acronyms;
 use super::rules::Pack;
 
@@ -31,30 +32,30 @@ fn base_in(table: &'static [HeroBase], kind: &str) -> Option<&'static HeroBase> 
 }
 
 fn table_key(pack: Pack, kind: &str) -> &str {
-    match (pack, kind) {
+    match (pack, forms::own_kind(pack, kind)) {
         (Pack::Bota, "dino") => "treant",
         (Pack::Bota, "grey") => "night_stalker",
-        _ => kind,
+        (_, own) => own,
     }
 }
 
 pub fn roles(pack: Pack, kind: &str) -> Option<&'static str> {
     match pack {
-        Pack::Moba => text_of(&MOBA_ROLES, kind),
+        Pack::Moba => text_of(&MOBA_ROLES, table_key(pack, kind)),
         Pack::Bota => text_of(&BOTA_ROLES, table_key(pack, kind)),
     }
 }
 
 pub fn fill(pack: Pack, kind: &str) -> Option<&'static HeroBase> {
     match pack {
-        Pack::Moba => base_in(&MOBA_FILL, kind),
+        Pack::Moba => base_in(&MOBA_FILL, table_key(pack, kind)),
         Pack::Bota => base_in(&BOTA_FILL, table_key(pack, kind)),
     }
 }
 
 pub fn base(pack: Pack, kind: &str) -> Option<&'static HeroBase> {
     match pack {
-        Pack::Moba => base_in(&MOBA_BASE, kind),
+        Pack::Moba => base_in(&MOBA_BASE, table_key(pack, kind)),
         Pack::Bota => base_in(&BOTA_BASE, table_key(pack, kind)),
     }
 }

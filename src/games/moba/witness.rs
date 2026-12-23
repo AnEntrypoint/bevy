@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use jayzee_engine::adapter::{apply_replay_command, load_native};
-use jayzee_engine::hash::state_hash;
+use jayzee_engine::hash::{state_hash, state_hash_trace};
 use jayzee_engine::replay::Recording;
 use jayzee_engine::world::EngineWorld;
 use crate::shell::seam::Engine;
@@ -75,6 +75,11 @@ pub fn run(pack: &Pack) -> Result<Report, String> {
         }
     }
     let mut report = Report { checkpoints: oracle.len(), ..Report::default() };
+    let start = state_hash(&world);
+    if start != recording.header.init {
+        report.hash_mismatch = Some((0, start, recording.header.init));
+        return Ok(report);
+    }
     if oracle.get(&0).is_some_and(|&h| h != state_hash(&world)) {
         report.hash_mismatch = Some((0, state_hash(&world), oracle[&0]));
         return Ok(report);
@@ -120,6 +125,123 @@ pub fn run(pack: &Pack) -> Result<Report, String> {
     }
     report.unported = rules.unported.clone();
     Ok(report)
+}
+
+struct Playback {
+    world: EngineWorld,
+    rules: MobaRules,
+}
+
+impl Playback {
+    fn start(image: &[u8], rules: &str, max_units: usize) -> Result<Playback, String> {
+        Ok(Playback { world: load_native(image, rules, max_units)?, rules: MobaRules::default() })
+    }
+
+    fn advance(&mut self, tick: u32, inputs: &[Vec<String>]) -> Result<(), String> {
+        for tokens in inputs {
+            apply_replay_command(&mut self.world, tokens).map_err(|e| format!("tick {tick}: {e}"))?;
+        }
+        Engine::tick(&mut self.world, &[]).map_err(|e| format!("tick {tick}: {e}"))
+    }
+}
+
+const CATALOGUE_LABEL: &str = "cat_digest_cap_as_u64";
+const RULES_LABEL: &str = "crate_digest_attr_bytes_attributed_rules";
+const DIGEST_BYTES: usize = 8;
+
+fn same_but_for_the_pack(old: &EngineWorld, new: &EngineWorld) -> Result<(), String> {
+    let (old, new) = (state_hash_trace(old), state_hash_trace(new));
+    if old.len() != new.len() {
+        return Err(format!("{} state fields against {}", old.len(), new.len()));
+    }
+    for ((label, was), (other, is)) in old.iter().zip(&new) {
+        let same = match label.as_str() {
+            RULES_LABEL => true,
+            CATALOGUE_LABEL => was.get(DIGEST_BYTES..) == is.get(DIGEST_BYTES..),
+            _ => was == is,
+        };
+        if label != other || !same {
+            return Err(format!("the state differs in {label}"));
+        }
+    }
+    Ok(())
+}
+
+pub fn carry_over(old: (&[u8], &str), new: (&[u8], &str), replay: &str) -> Result<String, String> {
+    let mut recording = Recording::parse(replay).map_err(|e| format!("parse: {e:?}"))?;
+    let split = |cmd: &&jayzee_engine::replay::Command| INPUT_CODES.contains(&cmd.tokens.first().map_or("", String::as_str));
+    let mut inputs: BTreeMap<u32, Vec<Vec<String>>> = BTreeMap::new();
+    let mut recorded: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    for cmd in recording.commands.iter().filter(split) {
+        inputs.entry(cmd.tick).or_default().push(cmd.tokens.clone());
+    }
+    for cmd in recording.commands.iter().filter(|cmd| !split(cmd)) {
+        recorded.entry(cmd.tick).or_default().push(cmd.tokens.join(" "));
+    }
+    let max_units = recording.header.max_units;
+    let mut was = Playback::start(old.0, old.1, max_units)?;
+    let mut is = Playback::start(new.0, new.1, max_units)?;
+    let matches = |tick: u32, world: &EngineWorld, want: u64| {
+        let got = state_hash(world);
+        if got == want { Ok(()) } else { Err(format!("tick {tick}: the old pack gives {got:016x}, the recording has {want:016x}")) }
+    };
+    if let Err(gap) = matches(0, &was.world, recording.header.init) {
+        println!("PACK-CARRY START {gap}; the new recording starts from this engine's own hash");
+    }
+    same_but_for_the_pack(&was.world, &is.world)?;
+    recording.header.init = state_hash(&is.world);
+    let mut wanted: BTreeMap<u32, u64> = recording.checks.iter().copied().collect();
+    let last = *wanted.keys().last().ok_or("no checkpoints in the recording")?;
+    let mut checks = Vec::new();
+    if let Some(want) = wanted.remove(&0) {
+        matches(0, &was.world, want)?;
+        checks.push((0, state_hash(&is.world)));
+    }
+    let setup: Vec<String> = inputs.remove(&0).unwrap_or_default().iter().map(|tokens| tokens.join(" ")).collect();
+    if was.rules.load(&mut was.world) != setup || is.rules.load(&mut is.world) != setup {
+        return Err("the setup commands differ from the recording".to_owned());
+    }
+    for tick in 0..last {
+        let orders = inputs.get(&tick).map_or(&[][..], Vec::as_slice);
+        was.advance(tick, orders)?;
+        is.advance(tick, orders)?;
+        if let Some(&want) = wanted.get(&(tick + 1)) {
+            matches(tick + 1, &was.world, want)?;
+            same_but_for_the_pack(&was.world, &is.world).map_err(|e| format!("tick {}: {e}", tick + 1))?;
+            checks.push((tick + 1, state_hash(&is.world)));
+        }
+        was.rules.on_tick(&mut was.world);
+        is.rules.on_tick(&mut is.world);
+        let want = recorded.remove(&(tick + 1)).unwrap_or_default();
+        if was.rules.issued != want || is.rules.issued != want {
+            return Err(format!("tick {}: the commands differ from the recording", tick + 1));
+        }
+    }
+    recording.checks = checks;
+    Ok(recording.render())
+}
+
+pub fn carry_over_files(args: &[String]) -> i32 {
+    let [old_image, old_rules, replay, new_image, new_rules, out] = args else {
+        eprintln!("usage: pack-carry <old image> <old rules> <replay> <new image> <new rules> <new replay>");
+        return 2;
+    };
+    let bytes = |path: &String| std::fs::read(path).map_err(|e| format!("{path}: {e}"));
+    let text = |path: &String| std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
+    let done = || -> Result<(), String> {
+        let next = carry_over((&bytes(old_image)?, &text(old_rules)?), (&bytes(new_image)?, &text(new_rules)?), &text(replay)?)?;
+        std::fs::write(out, next).map_err(|e| format!("{out}: {e}"))
+    };
+    match done() {
+        Ok(()) => {
+            println!("PACK-CARRY PASS {out}");
+            0
+        }
+        Err(e) => {
+            println!("PACK-CARRY FAIL {e}");
+            1
+        }
+    }
 }
 
 pub fn run_all() -> i32 {

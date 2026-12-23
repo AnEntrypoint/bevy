@@ -11,8 +11,10 @@ pub mod map_frame;
 pub mod match_view;
 #[cfg(test)]
 mod pack_tests;
+pub mod pace;
 pub mod panels;
 pub mod pick3d;
+pub mod plots;
 pub mod plugin;
 pub mod rules;
 pub mod scene_math;

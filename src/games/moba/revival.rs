@@ -198,22 +198,9 @@ mod tests {
         assert_eq!(f.game().stat_value(hero, S_ATTACK_SPEED), charged);
     }
 
-    fn add_kind_like(f: &mut Field, model: &str, name: &str) {
-        let cat = &mut f.w.cat;
-        let from = cat.unit_index(model).expect("the model is in the catalogue");
-        let mut unit = cat.units[from];
-        unit.name.offset = cat.strs.len() as u32;
-        unit.name.len = name.len() as u16;
-        cat.strs.extend_from_slice(name.as_bytes());
-        cat.units.push(unit);
-        cat.unit_ext.extend_from_within(from..=from);
-        cat.regen.extend_from_within(from..=from);
-    }
-
     #[test]
     fn a_hero_that_dies_in_its_form_returns_as_itself() {
         let mut f = Field::of("terrorblade", "axe");
-        add_kind_like(&mut f, "terrorblade", "terrorblade_demon_form");
         f.learn("terrorblade_metamorphosis", 1);
         let hero = f.caster;
         forms::on_cast(&mut f.game(), hero, "terrorblade_metamorphosis");

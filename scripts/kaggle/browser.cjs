@@ -53,12 +53,12 @@ const gpuState = async (browser) => {
   return 'devices ' + (devices.join(', ') || 'none') + '; ' + features.join(' ');
 };
 
-const waitForAdapter = async (browser, { withinMs = ADAPTER_WITHIN_MS, ask = requestAdapter, rest = pause, state = gpuState } = {}) => {
+const waitForAdapter = async (browser, { withinMs = ADAPTER_WITHIN_MS, software = false, ask = requestAdapter, rest = pause, state = gpuState } = {}) => {
   const began = Date.now();
   let last = 'never asked';
   for (let attempts = 1, wait = FIRST_PAUSE_MS; attempts === 1 || Date.now() - began < withinMs; attempts++, wait = Math.min(LONGEST_PAUSE_MS, wait * 2)) {
     const answer = await bounded(ask(browser), ASK_MS, 'the adapter request').catch((error) => ({ missing: error.message }));
-    if (answer.name && !answer.software && !SOFTWARE.test(answer.name)) return { name: answer.name, attempts, ms: Date.now() - began };
+    if (answer.name && (software || (!answer.software && !SOFTWARE.test(answer.name)))) return { name: answer.name, attempts, ms: Date.now() - began };
     last = answer.missing || 'only the software adapter ' + answer.name;
     await rest(wait);
   }
