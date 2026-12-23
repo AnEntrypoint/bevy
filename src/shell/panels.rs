@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use bevy::ui::{ComputedNode, FocusPolicy, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 
-use super::chat_view::{coloured, rgb, Channel, Notices, SeatNames, PLAIN_COLOUR};
+use super::chat_view::{coloured, readable, rgb, Channel, Notices, SeatNames, PLAIN_COLOUR};
 use super::controls::{skill_up, Controls, Intent, KeyAction, NextClick, Selection};
 use super::match_view::{BoardArea, Intents, LocalSeat, Outcome, ShellSet, Sight};
 use super::draft::hero_title;
@@ -29,9 +29,11 @@ const TIP_LAYER: i32 = 50;
 const SMALL: f32 = 11.0;
 const BODY: f32 = 13.0;
 const TITLE: f32 = 17.0;
+const VERDICT: f32 = 34.0;
 const LINE_PX: f32 = 20.0;
 const TIP_WIDTH: f32 = 300.0;
 const SHOP_COLUMN_WIDTH: f32 = 440.0;
+const CELL_GAP: f32 = 4.0;
 pub const NEUTRAL_SLOT: u8 = 9;
 const REFUSED_COLOUR: Color = Color::srgb(1.0, 0.55, 0.45);
 const ALL_ITEMS: &str = "all";
@@ -42,9 +44,15 @@ const TILE_WIDTH: f32 = 96.0;
 const TILE_HEIGHT: f32 = 19.0;
 const TILE_PADDING: f32 = 4.0;
 const LOBBY_BOTTOM: f32 = 8.0;
-const LOBBY_NOTICE_WIDTH: f32 = 290.0;
-const LOBBY_NOTICES: usize = 6;
-const LOBBY_SHOWN_HEIGHT: f32 = 210.0;
+const LOBBY_WIDTH: f32 = 924.0;
+const LOBBY_PADDING: f32 = 8.0;
+const LOBBY_GROUP_WIDTH: f32 = 297.0;
+const LOBBY_NOTICES: usize = 3;
+const LOBBY_NOTICES_HEIGHT: f32 = 51.0;
+const LOBBY_SEATS_WIDTH: f32 = 2.0 * (LOBBY_GROUP_WIDTH + LOBBY_PADDING);
+const LOBBY_SHOWN_HEIGHT: f32 = 165.0;
+const LOBBY_SHOWN_GAP: f32 = 6.0;
+const SHOWN_PADDING: f32 = 10.0;
 const SIDE_COLOURS: [Color; 2] = [Color::srgb(0.55, 0.75, 1.0), Color::srgb(1.0, 0.6, 0.5)];
 
 pub const DIM: Color = Color::srgb(0.6, 0.62, 0.65);
@@ -395,6 +403,7 @@ struct Own {
     tip: Option<String>,
     spans: Option<Vec<Span>>,
     size: f32,
+    one_line: bool,
     solid: bool,
     scrolls: bool,
     layer: Option<i32>,
@@ -408,7 +417,7 @@ pub struct Tree {
 
 impl Tree {
     pub fn new(node: Node, kids: Vec<Tree>) -> Tree {
-        Tree { own: Own { node, fill: Color::NONE, edge: Color::NONE, act: None, tip: None, spans: None, size: BODY, solid: false, scrolls: false, layer: None }, kids }
+        Tree { own: Own { node, fill: Color::NONE, edge: Color::NONE, act: None, tip: None, spans: None, size: BODY, one_line: false, solid: false, scrolls: false, layer: None }, kids }
     }
 
     pub fn row(gap: f32, kids: Vec<Tree>) -> Tree {
@@ -516,6 +525,11 @@ impl Tree {
         })
     }
 
+    pub fn one_line(mut self) -> Tree {
+        self.own.one_line = true;
+        self
+    }
+
     pub fn solid(mut self) -> Tree {
         self.own.solid = true;
         self
@@ -554,6 +568,18 @@ fn mount(commands: &mut Commands, parent: Option<Entity>, tree: Tree) -> Mounted
 
 fn reacts(own: &Own) -> bool {
     own.solid || own.scrolls || own.act.is_some() || own.tip.is_some()
+}
+
+fn head_text(spans: &[Span]) -> &str {
+    spans.first().map_or("", |head| head.text.as_str())
+}
+
+fn head_colour(spans: &[Span]) -> Color {
+    spans.first().map_or(PLAIN_COLOUR, |head| head.colour)
+}
+
+fn tail(spans: &[Span]) -> &[Span] {
+    spans.get(1..).unwrap_or_default()
 }
 
 fn dress(commands: &mut Commands, entity: Entity, old: Option<&Own>, new: &Own) {
@@ -620,15 +646,26 @@ fn dress(commands: &mut Commands, entity: Entity, old: Option<&Own>, new: &Own) 
         }
     }
     if let Some(spans) = &new.spans {
-        let before = old.and_then(|old| old.spans.as_ref());
-        if before != Some(spans) || changed(|a, b| a.size == b.size) {
-            let font = || TextFont { font_size: FontSize::Px(new.size), ..default() };
-            let head = spans.first();
-            target.insert((Text::new(head.map_or("", |s| s.text.as_str())), font(), TextColor(head.map_or(PLAIN_COLOUR, |s| s.colour))));
+        let before = old.and_then(|old| old.spans.as_deref());
+        let resized = changed(|a, b| a.size == b.size);
+        let font = || TextFont { font_size: FontSize::Px(new.size), ..default() };
+        if before.map(head_text) != Some(head_text(spans)) {
+            target.insert(Text::new(head_text(spans)));
+        }
+        if resized {
+            target.insert(font());
+        }
+        if before.map(head_colour) != Some(head_colour(spans)) {
+            target.insert(TextColor(head_colour(spans)));
+        }
+        if old.is_some_and(|old| old.one_line) != new.one_line {
+            target.insert(if new.one_line { TextLayout::no_wrap() } else { TextLayout::default() });
+        }
+        if resized || before.map(tail) != Some(tail(spans)) {
             if before.is_some_and(|before| before.len() > 1) {
                 target.despawn_children();
             }
-            for span in spans.iter().skip(1) {
+            for span in tail(spans) {
                 commands.spawn((TextSpan::new(span.text.clone()), font(), TextColor(span.colour), ChildOf(entity)));
             }
         }
@@ -829,17 +866,31 @@ fn from_the_bottom(tree: Tree, left: f32) -> Tree {
 }
 
 fn lobby_notices(notices: &Notices, panels: &PanelState) -> Tree {
-    let mut lines = super::hud::notice_lines(notices, LOBBY_NOTICES);
-    lines.push(match panels.focus {
-        Some(TextFocus::Chat(_)) => super::hud::typing_line("Command", &panels.draft),
-        _ => Tree::row(0.0, vec![Tree::button("Type a command", UiAct::Chat).tip("Enter opens it too: -random, -repick, -swap, -switch, -roll")]),
-    });
-    from_the_bottom(Tree::column(3.0, lines).wide(LOBBY_NOTICE_WIDTH), LOBBY_LEFT)
+    let command = match panels.focus {
+        Some(TextFocus::Chat(_)) => super::hud::typing_line("Command", &panels.draft).node(|n| n.max_width = Val::Percent(50.0)),
+        _ => Tree::button("Type a command", UiAct::Chat).tip("Enter opens it too: -random, -repick, -swap, -switch, -roll").node(|n| n.flex_shrink = 0.0),
+    };
+    let lines = super::hud::notice_lines(notices, LOBBY_NOTICES).into_iter().map(|line| line.node(|n| n.flex_shrink = 0.0)).collect::<Vec<_>>();
+    let mut strip = vec![command];
+    if !lines.is_empty() {
+        let said = Tree::column(1.0, lines).padded(6.0, 0.0).fill(PANEL_FILL).node(|n| {
+            n.flex_basis = Val::Px(0.0);
+            n.flex_grow = 1.0;
+            n.max_height = Val::Px(LOBBY_NOTICES_HEIGHT);
+            n.justify_content = JustifyContent::FlexEnd;
+            n.overflow = Overflow::clip();
+        });
+        strip.push(said);
+    }
+    let strip = Tree::row(LOBBY_PADDING, strip).wide(LOBBY_SEATS_WIDTH - LOBBY_PADDING).node(|n| n.align_items = AlignItems::FlexEnd);
+    from_the_bottom(strip, LOBBY_LEFT + LOBBY_PADDING)
 }
 
 fn lobby_shown(panels: &PanelState) -> Tree {
-    let boxes = Tree::row(6.0, shown_boxes(panels, LOBBY_SHOWN_HEIGHT)).node(|n| n.align_items = AlignItems::FlexEnd);
-    from_the_bottom(boxes, LOBBY_LEFT + LOBBY_NOTICE_WIDTH + 8.0)
+    let count = panels.shown.len().max(1) as f32;
+    let height = ((LOBBY_SHOWN_HEIGHT + LOBBY_SHOWN_GAP) / count - LOBBY_SHOWN_GAP).floor();
+    let boxes = Tree::column(LOBBY_SHOWN_GAP, shown_boxes(panels, height, Some(LOBBY_GROUP_WIDTH)));
+    from_the_bottom(boxes, LOBBY_LEFT + LOBBY_PADDING + LOBBY_SEATS_WIDTH)
 }
 
 fn hero_base(pack: Pack, kind: &str) -> Option<&'static ui_fill::HeroBase> {
@@ -847,8 +898,7 @@ fn hero_base(pack: Pack, kind: &str) -> Option<&'static ui_fill::HeroBase> {
 }
 
 pub fn hero_label(pack: Pack, kind: &str) -> String {
-    let title = hero_title(pack, kind);
-    if title == kind { words(kind) } else { title }
+    hero_title(pack, kind)
 }
 
 fn hero_tile(look: &LobbyLook, index: usize, kind: &str) -> Tree {
@@ -909,7 +959,7 @@ fn lobby_panel(look: &LobbyLook) -> Tree {
         .zip(1u8..)
         .map(|(name, group)| {
             let tiles = heroes_of(look.pack, group).map(|(index, kind)| hero_tile(look, index, kind)).collect();
-            Tree::column(4.0, vec![Tree::text(*name, BODY, GOLD), Tree::wrapped(3.0, tiles)]).wide(297.0)
+            Tree::column(4.0, vec![Tree::text(*name, BODY, GOLD), Tree::wrapped(3.0, tiles)]).wide(LOBBY_GROUP_WIDTH)
         })
         .collect();
     let row_of = |at: usize| {
@@ -921,7 +971,7 @@ fn lobby_panel(look: &LobbyLook) -> Tree {
         let hero = hero_at(look.pack, look.assigned[at]).map_or_else(|| "no hero yet".to_owned(), |kind| hero_label(look.pack, kind));
         let turn = if look.drafting && look.turn == Some(at as u8) { "  picking" } else { "" };
         let ready = if look.ready[at] { "  ready" } else { "" };
-        let line = Tree::small(format!("{}  {who}  {hero}{turn}{ready}", seat_colours::name_of(at as u8)), rgb(seat_colours::colour_of(at as u8)));
+        let line = Tree::small(format!("{}  {who}  {hero}{turn}{ready}", seat_colours::name_of(at as u8)), readable(rgb(seat_colours::colour_of(at as u8))));
         Tree::row(6.0, [Some(line), seat_control(look, at as u8)].into_iter().flatten().collect())
     };
     let sides = (0..2usize)
@@ -949,12 +999,12 @@ fn lobby_panel(look: &LobbyLook) -> Tree {
     if let Some(pack) = look.other {
         parts.push(Tree::row(0.0, vec![Tree::button(format!("Open this room in {}", pack.title()), UiAct::OtherGame(pack))]));
     }
-    parts.extend([Tree::row(10.0, head), top(Tree::row(8.0, groups))]);
+    parts.extend([Tree::row(10.0, head), top(Tree::row(LOBBY_PADDING, groups))]);
     if !look.drafting {
         parts.push(Tree::wrapped(4.0, modes::BUTTONS.iter().enumerate().map(|(at, code)| mode_button(look, at, code)).collect()));
     }
     parts.push(top(Tree::row(8.0, sides)));
-    Tree::column(8.0, parts).padded(8.0, 8.0).wide(924.0).placed(LOBBY_LEFT, 16.0).fill(PANEL_FILL)
+    Tree::column(8.0, parts).padded(LOBBY_PADDING, 8.0).wide(LOBBY_WIDTH).placed(LOBBY_LEFT, 16.0).fill(PANEL_FILL)
 }
 
 fn watch_hover(mut hover: ResMut<UiHover>, nodes: Query<&Interaction>) {
@@ -1354,7 +1404,8 @@ fn draw_panels(mut commands: Commands, windows: Query<&bevy::window::Window, Wit
         width: window.width(),
         height: window.height(),
     };
-    let window_of = |window: Window, build: fn(&Scene) -> Tree| scene.panels.is_open(window).then(|| build(&scene));
+    let results = scene.over && !scene.panels.post_hidden;
+    let window_of = |window: Window, build: fn(&Scene) -> Tree| (!results && scene.panels.is_open(window)).then(|| build(&scene));
     let bars = !scene.full && !scene.over;
     let own_bars = bars && !drawn.seat.observes();
     let trees = [
@@ -1371,7 +1422,7 @@ fn draw_panels(mut commands: Commands, windows: Query<&bevy::window::Window, Wit
         (PanelId::NetWorth, window_of(Window::NetWorth, net_worth_panel)),
         (PanelId::Settings, window_of(Window::Settings, settings_panel)),
         (PanelId::Controls, window_of(Window::Controls, controls_panel)),
-        (PanelId::Shown, (!scene.panels.shown.is_empty()).then(|| shown_panels(&scene))),
+        (PanelId::Shown, (!results && !scene.panels.shown.is_empty()).then(|| shown_panels(&scene))),
         (PanelId::Post, scene.over.then(|| post_panel(&scene))),
     ];
     for (id, tree) in trees {
@@ -1384,26 +1435,15 @@ fn window_frame(title: &str, close: Option<UiAct>, left: f32, top: f32, width: f
     if let Some(close) = close {
         head.push(Tree::button("Close", close));
     }
-    let head = Tree::row(8.0, head).node(|n| n.justify_content = JustifyContent::SpaceBetween);
+    window_box(Tree::row(8.0, head).node(|n| n.justify_content = JustifyContent::SpaceBetween), left, top, width, body)
+}
+
+fn window_box(head: Tree, left: f32, top: f32, width: f32, body: Vec<Tree>) -> Tree {
     Tree::column(6.0, std::iter::once(head).chain(body).collect()).padded(10.0, 8.0).wide(width).placed(left, top).fill(PANEL_FILL).edge(EDGE).solid()
 }
 
-fn words(name: &str) -> String {
-    let bare = name.strip_prefix("item_").unwrap_or(name);
-    let mut out = String::with_capacity(bare.len());
-    for word in bare.split('_').filter(|w| !w.is_empty()) {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        let mut letters = word.chars();
-        out.extend(letters.next().map(|c| c.to_ascii_uppercase()));
-        out.push_str(letters.as_str());
-    }
-    out
-}
-
 pub fn item_title(name: &str) -> String {
-    words(name)
+    ui_fill::words(name)
 }
 
 pub fn clock(seconds: i64) -> String {
@@ -1732,14 +1772,18 @@ fn controls_panel(scene: &Scene) -> Tree {
     window_frame("Controls", Some(UiAct::Toggle(Window::Controls)), ((scene.width - 640.0) / 2.0).max(0.0), 70.0, 640.0, body)
 }
 
-fn panel_body(panel: &Panel) -> Vec<Tree> {
+fn panel_body(panel: &Panel, room: Option<f32>) -> Vec<Tree> {
     let mut body = Vec::new();
     if !panel.text.is_empty() {
         body.push(Tree::spans(coloured(&panel.text, PLAIN_COLOUR), BODY));
     }
     let columns = panel.rows.iter().map(Vec::len).max().unwrap_or(0).max(panel.columns.len()).max(1);
-    let width = if columns > 6 { 78.0 } else { 150.0 };
-    let line = |cells: &[String], colour: Color| Tree::row(4.0, cells.iter().map(|text| Tree::spans(coloured(text, colour), SMALL).wide(width)).collect());
+    let width = match room {
+        Some(room) => ((room + CELL_GAP) / columns as f32 - CELL_GAP).floor(),
+        None if columns > 6 => 78.0,
+        None => 150.0,
+    };
+    let line = |cells: &[String], colour: Color| Tree::row(CELL_GAP, cells.iter().map(|text| Tree::spans(coloured(text, colour), SMALL).wide(width)).collect());
     if !panel.columns.is_empty() {
         body.push(line(&panel.columns, DIM));
     }
@@ -1747,19 +1791,21 @@ fn panel_body(panel: &Panel) -> Vec<Tree> {
     body
 }
 
-fn shown_boxes(panels: &PanelState, height: f32) -> Vec<Tree> {
+fn shown_boxes(panels: &PanelState, height: f32, width: Option<f32>) -> Vec<Tree> {
+    let room = width.map(|width| width - 2.0 * SHOWN_PADDING - 2.0);
     panels
         .shown
         .values()
         .map(|panel| {
             let head = Tree::row(8.0, vec![Tree::spans(coloured(&panel.title, PLAIN_COLOUR), TITLE), Tree::button("Close", UiAct::CloseShown(panel.id.clone()))]).node(|n| n.justify_content = JustifyContent::SpaceBetween);
-            Tree::column(5.0, std::iter::once(head).chain(panel_body(panel)).collect()).padded(10.0, 8.0).fill(PANEL_FILL).edge(EDGE).solid().scrolling(height)
+            let shown = Tree::column(5.0, std::iter::once(head).chain(panel_body(panel, room)).collect()).padded(SHOWN_PADDING, 8.0).fill(PANEL_FILL).edge(EDGE).solid().scrolling(height);
+            if let Some(width) = width { shown.wide(width) } else { shown }
         })
         .collect()
 }
 
 fn shown_panels(scene: &Scene) -> Tree {
-    Tree::column(6.0, shown_boxes(scene.panels, (scene.height - 260.0).max(200.0))).placed(8.0, 64.0)
+    Tree::column(6.0, shown_boxes(scene.panels, (scene.height - 260.0).max(200.0), None)).placed(8.0, 64.0)
 }
 
 fn tone_colour(tone: Tone) -> Color {
@@ -1827,27 +1873,38 @@ fn section_tree(section: &Section, width: f32) -> Tree {
                 .collect();
             Tree::column(4.0, vec![Tree::text(title.clone(), BODY, side_colour(*side)), Tree::wrapped(5.0, tiles)])
         }
-        Section::Grid { columns, cells } => {
-            let columns = (*columns).max(1);
-            let each = ((width - 40.0) / columns as f32 - 4.0).max(40.0);
-            Tree::column(2.0, cells.chunks(columns).map(|row| Tree::row(4.0, row.iter().map(|shown| section_cell(shown, each)).collect())).collect())
+        Section::Grid { columns, first, cells } => {
+            let (columns, first) = ((*columns).max(1), (*first).max(1));
+            let each = ((width - 40.0) / (columns - 1 + first) as f32 - CELL_GAP).max(40.0);
+            let wide = |at: usize| if at == 0 { (each + CELL_GAP) * first as f32 - CELL_GAP } else { each };
+            let line = |row: &[Cell]| Tree::row(CELL_GAP, row.iter().enumerate().map(|(at, shown)| section_cell(shown, wide(at))).collect());
+            Tree::column(2.0, cells.chunks(columns).map(line).collect())
         }
         Section::Graph { title, series, peak } => graph(title, series, *peak),
         Section::TeamViewButton => Tree::button(TEAM_VIEW, UiAct::TeamView).node(|n| n.align_self = AlignSelf::FlexStart),
     }
 }
 
+fn verdict(won: Option<bool>) -> (&'static str, Color) {
+    match won {
+        Some(true) => ("Victory", Color::srgb(0.4, 1.0, 0.5)),
+        Some(false) => ("Defeat", Color::srgb(1.0, 0.4, 0.35)),
+        None => ("Match over", PLAIN_COLOUR),
+    }
+}
+
 fn post_panel(scene: &Scene) -> Tree {
     let width = 980.0f32.min(scene.width - 16.0);
     let left = ((scene.width - width) / 2.0).max(0.0);
+    let top = 64.0;
     if scene.panels.post_hidden {
-        return Tree::row(0.0, vec![Tree::button("Results", UiAct::ShowPost(true))]).placed(left, 96.0).solid();
+        return Tree::row(0.0, vec![Tree::button("Results", UiAct::ShowPost(true))]).placed(left, top).solid();
     }
-    let verdict = match scene.won {
-        Some(true) => "Victory",
-        Some(false) => "Defeat",
-        None => "Match over",
-    };
+    let winner = scene.panels.info.report.as_ref().map(|report| report.winner).or(scene.hud.winner.map(i64::from));
+    let (word, colour) = verdict(scene.won);
+    let mut head = vec![Tree::text(word, VERDICT, colour)];
+    head.extend(winner.map(|side| Tree::text(format!("{} wins", post_view::team_name(side)), TITLE, side_colour(side))));
+    let head = Tree::row(14.0, head);
     let buttons = Tree::row(
         6.0,
         vec![
@@ -1859,20 +1916,17 @@ fn post_panel(scene: &Scene) -> Tree {
     );
     let Some(report) = &scene.panels.info.report else {
         let lines = scene.hud.post.iter().map(|line| Tree::spans(coloured(line, PLAIN_COLOUR), BODY)).collect();
-        return window_frame(verdict, None, left, 96.0, width, vec![Tree::column(3.0, lines).scrolling((scene.height - 260.0).max(200.0)), buttons]);
+        return window_box(head, left, top, width, vec![Tree::column(3.0, lines).scrolling((scene.height - 260.0).max(200.0)), buttons]);
     };
     let choice = &scene.panels.choice;
     let tabs = TABS.iter().map(|&(tab, label)| Tree::button(label, UiAct::Post(tab)).fill(if tab == choice.tab { ACTIVE_FILL } else { BUTTON_FILL })).collect();
     let sections = post_view::page(report, choice).iter().map(|section| section_tree(section, width)).collect();
-    let title = format!("{verdict}: {} wins", post_view::team_name(report.winner));
     let scrolled = Tree::column(6.0, sections).scrolling((scene.height - 280.0).max(200.0));
-    window_frame(&title, None, left, 96.0, width, vec![Tree::label(post_view::match_length(report)), Tree::row(4.0, tabs), scrolled, buttons])
+    window_box(head, left, top, width, vec![Tree::label(post_view::match_length(report)), Tree::row(4.0, tabs), scrolled, buttons])
 }
 
-#[cfg(test)]
 pub const LETTER_WIDTH_PER_SIZE: f32 = 0.6;
 
-#[cfg(test)]
 pub fn lines_of(text: &str, letters: usize) -> Option<usize> {
     let (mut lines, mut filled) = (1, 0);
     for word in text.split(' ') {
@@ -1892,6 +1946,12 @@ pub fn lines_of(text: &str, letters: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::games::moba::ability_text::{BOTA_ROWS, ROWS};
+    use crate::games::moba::match_stats::Entry;
+    use crate::games::moba::post_view::Line;
+    use crate::shell::match_view::{LatestHud, SeenUnits};
+    use crate::shell::seam::{AbilityHud, EngineHandle};
+    use crate::shell::ui_test::{drawn_rect, settle, ui_app, StillEngine};
     use bevy::ecs::world::CommandQueue;
 
     fn apply(world: &mut World, work: impl FnOnce(&mut Commands)) {
@@ -1918,6 +1978,188 @@ mod tests {
         assert!(world.get_entity(second).is_err());
         apply(&mut world, |c| mounts.show(c, PanelId::Top, None));
         assert!(world.get_entity(first).is_err());
+    }
+
+    fn written<T: Component>(world: &World, entity: Entity) -> bool {
+        world.entity(entity).get_ref::<T>().is_some_and(|held| held.is_changed())
+    }
+
+    #[test]
+    fn only_the_part_of_a_line_that_changed_is_written_again() {
+        let mut world = World::new();
+        let line = |text: &str, colour: Color, tail: &str| Tree::spans(vec![Span { text: text.to_owned(), colour }, Span { text: tail.to_owned(), colour: DIM }], BODY);
+        let mut mounts = Mounts::default();
+        apply(&mut world, |c| mounts.show(c, PanelId::Top, Some(line("cast", GOOD, "Q"))));
+        let entity = mounts.0[&PanelId::Top].entity;
+        let tail_of = |world: &World| world.get::<Children>(entity).map(|kids| kids.to_vec()).expect("the second span");
+        let tail = tail_of(&world);
+        let mut parts = |tree: Tree| {
+            world.clear_trackers();
+            apply(&mut world, |c| mounts.show(c, PanelId::Top, Some(tree)));
+            ([written::<Text>(&world, entity), written::<TextFont>(&world, entity), written::<TextColor>(&world, entity), written::<Node>(&world, entity)], tail_of(&world) == tail)
+        };
+        assert_eq!(parts(line("cast", GOOD, "Q")), ([false; 4], true));
+        assert_eq!(parts(line("cast", BAD, "Q")), ([false, false, true, false], true));
+        assert_eq!(parts(line("wait", BAD, "Q")), ([true, false, false, false], true));
+        assert_eq!(parts(line("wait", BAD, "W")), ([false; 4], false));
+    }
+
+    fn laid_out(trees: Vec<(PanelId, Tree)>) -> (App, Mounts) {
+        let mut app = ui_app();
+        let mut mounts = Mounts::default();
+        for (id, tree) in trees {
+            apply(app.world_mut(), |c| mounts.show(c, id, Some(tree)));
+        }
+        settle(&mut app);
+        (app, mounts)
+    }
+
+    #[test]
+    fn the_draft_box_and_the_chat_lines_leave_the_seats_of_the_lobby_free() {
+        let mut notices = Notices::default();
+        for at in 0..6 {
+            notices.say(coloured(&format!("Line {at}: Crystal Maiden goes to the player in the third seat, who picks again in ten seconds"), PLAIN_COLOUR), 60.0);
+        }
+        let mut panels = PanelState::default();
+        let rows = (0..12).map(|at| ["1", "Radiant", "Ban", "Crystal Maiden"].map(|cell| format!("{cell} {at}")).to_vec()).collect();
+        panels.shown.insert("draft".to_owned(), Panel { id: "draft".to_owned(), title: "Captains mode".to_owned(), text: "Radiant bans, 25 seconds left".to_owned(), columns: ["#", "Team", "Action", "Hero"].map(str::to_owned).to_vec(), rows });
+        for pack in [Pack::Moba, Pack::Bota] {
+            for (drafting, focus) in [(false, None), (true, Some(TextFocus::Chat(Channel::All)))] {
+                let mut lobby = Lobby::server().playing(pack);
+                lobby.act(LOCAL_PEER, Action::Claim(2)).expect("a free seat");
+                lobby.act(LOCAL_PEER, Action::FillBots).expect("bots");
+                lobby.local_seat = Some(2);
+                let look = LobbyLook { drafting, ..LobbyLook::of(&lobby).inviting(true) };
+                panels.focus = focus;
+                let trees = vec![(PanelId::Lobby, lobby_panel(&look)), (PanelId::Notices, lobby_notices(&notices, &panels)), (PanelId::Shown, lobby_shown(&panels))];
+                let (app, mounts) = laid_out(trees);
+                let rect = |entity: Entity| drawn_rect(app.world(), entity);
+                let (said, shown, lobby_area) = (rect(mounts.0[&PanelId::Notices].entity), rect(mounts.0[&PanelId::Shown].entity), rect(mounts.0[&PanelId::Lobby].entity));
+                let seats = &mounts.0[&PanelId::Lobby].kids.last().expect("the seats").kids;
+                assert_eq!(seats.len(), 2);
+                for seat_list in seats.iter().map(|side| rect(side.entity)) {
+                    assert!(seat_list.height() > 60.0, "{seat_list:?}");
+                    assert!(seat_list.intersect(said).is_empty() && seat_list.intersect(shown).is_empty(), "{pack:?}: {seat_list:?} under {said:?} or {shown:?}");
+                }
+                assert!(lobby_area.intersect(said).is_empty(), "{pack:?}: {lobby_area:?} under {said:?}");
+                assert!(said.intersect(shown).is_empty(), "{said:?} under {shown:?}");
+                assert!(shown.max.x <= 1280.0 && shown.max.y <= 720.0 && shown.height() > 100.0, "{shown:?}");
+            }
+        }
+    }
+
+    fn texts(mounted: &Mounted) -> Vec<(Entity, f32, String)> {
+        let own = mounted.own.spans.as_ref().map(|spans| (mounted.entity, mounted.own.size, head_text(spans).to_owned()));
+        own.into_iter().chain(mounted.kids.iter().flat_map(texts)).collect()
+    }
+
+    #[test]
+    fn the_name_the_level_and_every_number_of_a_hero_stand_on_one_line_each() {
+        let hero = crate::shell::seam::HeroHud {
+            name: "Keeper of the Light Everlasting".to_owned(),
+            level: 25,
+            skill_points: 12,
+            hp: 12345,
+            hp_max: 12345,
+            damage: 1250,
+            armor: 100,
+            speed: 550,
+            strength: 250,
+            agility: 125,
+            intelligence: 175,
+            ..Default::default()
+        };
+        let (app, mounts) = laid_out(vec![(PanelId::Hero, super::super::hud::hero_block(&hero))]);
+        let lines = texts(&mounts.0[&PanelId::Hero]);
+        assert!(lines.iter().any(|line| line.2 == "level 25"));
+        for (entity, size, text) in lines {
+            let height = drawn_rect(app.world(), entity).height();
+            assert!(height < size * 1.6, "{text} takes {height} pixels at size {size}");
+        }
+    }
+
+    fn longest_names(pack: Pack, count: usize) -> Vec<String> {
+        let mut names: Vec<String> = pack.roster().heroes.iter().map(|kind| hero_title(pack, kind)).collect();
+        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        names.truncate(count);
+        names
+    }
+
+    fn ended_match(pack: Pack, tab: Tab) -> App {
+        let line = |(at, name): (usize, String)| {
+            let entry = Entry { player: at as u8, team: at as i64 % 2, name, kills: 28, deaths: 19, assists: 31, last_hits: 412, denies: 38, gold: 31_250, experience: 32_400, damage_dealt: 128_400, damage_taken: 96_310, healing: 21_005, items: 6, rating: 10, grade: "A+", ..Default::default() };
+            Line { entry, ..Default::default() }
+        };
+        let mut panels = PanelState::default();
+        panels.info.report = Some(Report { winner: 1, seconds: 3000, lines: longest_names(pack, 10).into_iter().enumerate().map(line).collect(), ..Default::default() });
+        panels.choice.tab = tab;
+        panels.shown.insert("quests".to_owned(), Panel { id: "quests".to_owned(), title: "Quests".to_owned(), rows: vec![vec!["one".to_owned()]], ..Default::default() });
+        panels.open.extend([Window::Scoreboard, Window::Shop, Window::NetWorth]);
+        let mut app = ui_app();
+        app.insert_resource(panels)
+            .insert_resource(State::new(AppState::Over))
+            .insert_resource(LocalSeat(0))
+            .insert_resource(Outcome(Some(false)))
+            .insert_resource(EngineHandle(Box::new(StillEngine)))
+            .init_resource::<LatestHud>()
+            .init_resource::<SeenUnits>()
+            .init_resource::<Controls>()
+            .init_resource::<PingWheel>()
+            .init_resource::<Selection>()
+            .init_resource::<Notices>()
+            .init_resource::<SeatNames>()
+            .init_resource::<BoardArea>()
+            .init_resource::<Mounts>()
+            .add_systems(Update, draw_panels);
+        settle(&mut app);
+        app
+    }
+
+    #[test]
+    fn the_result_is_the_only_window_until_it_is_closed_and_its_lines_never_cross() {
+        for pack in [Pack::Moba, Pack::Bota] {
+            for tab in [Tab::Scoreboard, Tab::Mvp] {
+                let mut app = ended_match(pack, tab);
+                let mounts = app.world().resource::<Mounts>();
+                assert_eq!(mounts.0.keys().copied().collect::<Vec<_>>(), [PanelId::Notices, PanelId::Post], "{pack:?}");
+                let lines: Vec<(Rect, String)> = texts(&mounts.0[&PanelId::Post]).into_iter().filter(|line| !line.2.is_empty()).map(|(entity, _, text)| (drawn_rect(app.world(), entity), text)).collect();
+                assert!(lines.iter().any(|line| line.1 == "Defeat") && lines.iter().any(|line| line.1 == "The Scourge wins"));
+                for (at, (one, said)) in lines.iter().enumerate() {
+                    assert!(one.min.y >= 0.0 && one.max.y <= 720.0, "{said} is drawn at {one:?}");
+                    for (two, other) in &lines[at + 1..] {
+                        assert!(one.inflate(-0.5).intersect(*two).is_empty(), "{pack:?}: {said} at {one:?} crosses {other} at {two:?}");
+                    }
+                }
+                app.world_mut().resource_mut::<PanelState>().post_hidden = true;
+                settle(&mut app);
+                let mounts = app.world().resource::<Mounts>();
+                assert!(mounts.0.contains_key(&PanelId::Shown) && mounts.0.contains_key(&PanelId::Scoreboard), "a closed result gives the other windows back");
+            }
+        }
+    }
+
+    #[test]
+    fn every_ability_name_of_both_packs_and_its_mana_stay_on_their_own_lines() {
+        let names: BTreeSet<&str> = ROWS.iter().chain(&BOTA_ROWS).map(|row| row.name).collect();
+        let tile = |(at, name): (usize, &&str)| {
+            let ability = AbilityHud { title: (*name).to_owned(), key: 'q', rank: 1, max: 4, mana: 110, passive: at % 5 == 0, ready: true, ..Default::default() };
+            super::super::hud::ability_tile(&ability, 500, false, true)
+        };
+        let (app, mounts) = laid_out(vec![(PanelId::Hero, Tree::wrapped(3.0, names.iter().enumerate().map(tile).collect()).wide(1200.0).placed(0.0, 0.0))]);
+        assert_eq!(mounts.0[&PanelId::Hero].kids.len(), names.len());
+        for tile in &mounts.0[&PanelId::Hero].kids {
+            let frame = drawn_rect(app.world(), tile.entity);
+            let lines: Vec<(Rect, String)> = texts(tile).into_iter().map(|(entity, _, text)| (drawn_rect(app.world(), entity), text)).collect();
+            assert_eq!(lines.len(), 3);
+            for (rect, text) in &lines {
+                assert!(frame.contains(rect.min) && frame.contains(rect.max), "{text} at {rect:?} leaves its tile {frame:?}");
+            }
+            let marks = tile.kids.last().map(|row| drawn_rect(app.world(), row.entity)).expect("the rank marks");
+            let (key, title, state) = (&lines[0], &lines[1], &lines[2]);
+            assert!(key.0.max.y <= title.0.min.y + 0.5, "{} covers its key", title.1);
+            assert!(title.0.max.y <= state.0.min.y + 0.5, "{} at {:?} runs into {} at {:?}", title.1, title.0, state.1, state.0);
+            assert!(state.0.height() < SMALL * 1.6 && state.0.max.y <= marks.min.y + 0.5, "{} at {:?} runs into the rank marks at {marks:?}", state.1, state.0);
+        }
     }
 
     #[test]

@@ -21,7 +21,8 @@ const FIELDS: usize = NUMBERS + 8;
 
 pub const TEAM_VIEW: &str = "Back to team view";
 pub const BUTTONS: [&str; 4] = ["Save Replay", "Play Again", "New Game", "Close"];
-pub const WIN_COLUMNS: [&str; 10] = ["Hero", "K", "D", "A", "LH", "Gold", "XP", "DMG", "Heal", "Items"];
+pub const WIN_COLUMNS: [&str; 14] = ["Hero", "K", "D", "A", "LH", "DN", "Gold", "XP", "DMG", "Taken", "Heal", "Items", "Rating", "Grade"];
+const NAME_COLUMNS: usize = 2;
 
 const STYLES: [(&str, &str, &str); 4] = [
     ("supporting", "Supporting", "Assists per minute, % of the best hero this match"),
@@ -124,7 +125,7 @@ pub struct Portrait {
 pub enum Section {
     Text(Cell),
     Portraits { side: i64, title: String, heroes: Vec<Portrait> },
-    Grid { columns: usize, cells: Vec<Cell> },
+    Grid { columns: usize, first: usize, cells: Vec<Cell> },
     Graph { title: &'static str, series: [(String, i64, Vec<i64>); 2], peak: i64 },
     TeamViewButton,
 }
@@ -353,7 +354,7 @@ fn comparison(report: &Report, choice: &Choice) -> Vec<Section> {
         ("Healing", &|e| e.healing.to_string()),
         ("Items", &items_text),
     ];
-    let grid = |cells: Vec<Cell>| Section::Grid { columns: 3, cells };
+    let grid = |cells: Vec<Cell>| Section::Grid { columns: 3, first: 1, cells };
     let compared = rows.iter().flat_map(|(name, of)| [cell(of(a), left), cell(*name, Tone::Muted), cell(of(b), right)]).collect();
     let styles = STYLES
         .iter()
@@ -383,14 +384,20 @@ fn overview(report: &Report, choice: &Choice) -> Vec<Section> {
 }
 
 fn scoreboard(report: &Report) -> Vec<Section> {
-    let mut cells: Vec<Cell> = WIN_COLUMNS.iter().map(|&title| cell(title, Tone::Muted)).collect();
-    for Line { entry: e, .. } in &report.lines {
-        let tone = if e.player == report.viewer { Tone::Me } else { Tone::Plain };
-        cells.push(cell(e.name.as_str(), tone));
-        let values = [e.kills, e.deaths, e.assists, e.last_hits, e.gold, e.experience, e.damage_dealt, e.healing, e.items];
-        cells.extend(values.iter().map(|n| cell(n.to_string(), tone)));
+    let mut out = Vec::new();
+    for side in report.sides() {
+        let mut cells: Vec<Cell> = WIN_COLUMNS.iter().map(|&title| cell(title, Tone::Muted)).collect();
+        for Line { entry: e, .. } in report.members(side) {
+            let tone = if e.player == report.viewer { Tone::Me } else { Tone::Plain };
+            cells.push(cell(e.name.as_str(), tone));
+            let values = [e.kills, e.deaths, e.assists, e.last_hits, e.denies, e.gold, e.experience, e.damage_dealt, e.damage_taken, e.healing, e.items, e.rating];
+            cells.extend(values.iter().map(|n| cell(n.to_string(), tone)));
+            cells.push(cell(e.grade, tone));
+        }
+        out.push(text(team_name(side), Tone::Team(side)));
+        out.push(Section::Grid { columns: WIN_COLUMNS.len(), first: NAME_COLUMNS, cells });
     }
-    vec![Section::Grid { columns: WIN_COLUMNS.len(), cells }]
+    out
 }
 
 fn graphs(report: &Report, choice: &Choice) -> Vec<Section> {
@@ -416,7 +423,7 @@ fn mvp(report: &Report) -> Vec<Section> {
     }
     let podium = report.lines.iter().take(MVP_ROWS).enumerate();
     let mut out: Vec<Section> =
-        podium.map(|(at, Line { entry: e, .. })| text(format!("{} {}  {} {}", at + 1, e.name, e.rating, e.grade), Tone::Team(e.team))).collect();
+        podium.map(|(at, Line { entry: e, .. })| text(format!("{} {} ({})  {} {}", at + 1, e.name, team_name(e.team), e.rating, e.grade), Tone::Team(e.team))).collect();
     out.push(text(MVP_FORMULA, Tone::Muted));
     out
 }
@@ -440,7 +447,7 @@ fn plain(section: &Section, out: &mut Vec<String>) {
         Section::Portraits { title, heroes, .. } => {
             out.push(format!("{title}: {}", heroes.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(", ")));
         }
-        Section::Grid { columns, cells } => {
+        Section::Grid { columns, cells, .. } => {
             out.extend(cells.chunks((*columns).max(1)).map(|row| row.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join("  ")));
         }
         Section::Graph { title, series, .. } => {
@@ -517,6 +524,20 @@ mod tests {
         let shown = texts(&page(&report(), &choice));
         assert!(shown.contains(&"The Sentinel Team totals: 5 kills / 0 deaths / 0 assists, 1200 Gold, 0 XP".to_owned()), "{shown:?}");
         assert!(shown.contains(&"The Scourge Team totals: 2 kills / 0 deaths / 0 assists, 600 Gold, 0 XP".to_owned()));
+    }
+
+    #[test]
+    fn the_scoreboard_lists_each_side_under_its_name_with_every_counter_of_its_heroes() {
+        let choice = Choice { tab: Tab::Scoreboard, ..Choice::default() };
+        let shown = texts(&page(&report(), &choice));
+        let heads: Vec<usize> = ["The Sentinel", "The Scourge"].iter().map(|side| shown.iter().position(|line| line == side).expect("the side is named")).collect();
+        let row = |name: &str| shown.iter().position(|line| line.starts_with(name)).expect("the hero is listed");
+        assert!(heads[0] < row("H0") && row("H0") < heads[1] && row("H1") < heads[1] && heads[1] < row("H5"), "{shown:?}");
+        let sections = page(&report(), &choice);
+        let grids: Vec<&Vec<Cell>> = sections.iter().filter_map(|section| if let Section::Grid { cells, .. } = section { Some(cells) } else { None }).collect();
+        assert_eq!(grids.iter().map(|cells| cells.len()).collect::<Vec<_>>(), [WIN_COLUMNS.len() * 3, WIN_COLUMNS.len() * 2]);
+        let podium = texts(&page(&report(), &Choice { tab: Tab::Mvp, ..Choice::default() }));
+        assert!(podium[0].starts_with("1 H0 (The Sentinel)"), "{podium:?}");
     }
 
     #[test]

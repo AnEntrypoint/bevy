@@ -12,6 +12,7 @@ use super::chat_view::{coloured, Notices, PLAIN_COLOUR};
 use super::controls::{self, courier_key, letter_of, resolve_key, Aimed, Controls, Facts, Intent, KeyAction, Mods, NextClick, Route, Routes, Seen, Selection, DRAG_SLOP_CELLS, DRAG_SLOP_PX};
 use super::fx_view::{OrderMarks, Projector};
 use super::hud::SelectionText;
+use super::map_marks::{MapMarks, Mark};
 use super::panels::{PanelState, UiHover};
 use super::pick3d::{SceneCamera, ScenePick};
 use super::ping_wheel::{kind_of, Opener, PingWheel, Wheel, WHEEL_KEYS};
@@ -20,7 +21,6 @@ use super::seam::{Engine, EngineHandle, HudView, Order, OutEvent, Terrain, UnitV
 use super::scene_math::{clamp_distance, CAMERA_DISTANCE};
 use crate::games::moba::action::{self, RuleAction};
 use crate::games::moba::chat::CAMERA_DISTANCE_EVENT;
-use crate::games::moba::post_view::team_name;
 use crate::net::frames::WireOrder;
 use jayzee_engine::fixed::{from_int, ONE};
 
@@ -40,22 +40,12 @@ const WAYPOINT_REACH: usize = 48;
 const BOARD_LAYER: i32 = 10;
 const DRAG_LAYER: i32 = 40;
 const BOARD_KEY: KeyCode = KeyCode::KeyO;
-const BANNER_LAYER: i32 = 30;
-
-#[derive(Component)]
-pub struct UnitMarker;
 
 #[derive(Component)]
 pub struct MapTerrain;
 
 #[derive(Component)]
 pub struct DragRect;
-
-#[derive(Component)]
-struct ViewFrame;
-
-#[derive(Component)]
-pub struct OverBanner;
 
 #[derive(Resource, Default, Clone, Copy)]
 pub struct MapBounds(pub [f32; 4]);
@@ -114,21 +104,6 @@ pub struct SeenUnits {
 #[derive(Resource, Default)]
 pub struct Intents(pub Vec<Intent>);
 
-#[derive(Resource, Default)]
-struct Markers {
-    root: Option<Entity>,
-    entities: Vec<Entity>,
-    drawn: Vec<Option<Marker>>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-struct Marker {
-    left: f32,
-    top: f32,
-    size: f32,
-    colour: Color,
-}
-
 #[derive(SystemParam)]
 pub struct Sight<'w> {
     pub engine: Res<'w, EngineHandle>,
@@ -179,7 +154,6 @@ impl Plugin for MatchViewPlugin {
             .init_resource::<LatestHud>()
             .init_resource::<SeenUnits>()
             .init_resource::<Intents>()
-            .init_resource::<Markers>()
             .init_resource::<Controls>()
             .init_resource::<ScenePick>()
             .init_resource::<SceneCamera>()
@@ -189,7 +163,7 @@ impl Plugin for MatchViewPlugin {
             .add_systems(Startup, (super::ground::load_textures, super::ground::plan_early))
             .add_systems(OnEnter(AppState::Match), (sync_local_seat, draft_on_start, super::ground::plan_for_match, spawn_terrain, centre_on_start).chain().after(super::plugin::keep_match_terrain))
             .add_systems(Update, (super::ground::work_on_ground, super::ground::show_board.run_if(resource_exists::<super::ground::TerrainImage>)).chain())
-            .add_systems(OnEnter(AppState::Over), (spawn_banner, end_input))
+            .add_systems(OnEnter(AppState::Over), end_input)
             .add_systems(Update, (sync_local_seat, place_board, watch_engine).chain().in_set(ShellSet::Watch).run_if(playing))
             .add_systems(Update, (mouse_input, keyboard_input, step_controls).chain().in_set(ShellSet::Input).run_if(in_state(AppState::Match)))
             .add_systems(Update, (apply_intents, advance_routes, zoom_on_command, check_outcome.run_if(in_state(AppState::Match))).chain().in_set(ShellSet::Apply).run_if(playing))
@@ -415,7 +389,7 @@ fn draft_on_start(mut engine: ResMut<EngineHandle>, lobby: Res<super::lobby::Lob
     }
 }
 
-fn spawn_terrain(mut commands: Commands, terrain: Res<MatchTerrain>, plan: Res<super::ground::GroundPlan>, area: Res<BoardArea>, mut images: ResMut<Assets<Image>>, mut bounds: ResMut<MapBounds>, mut markers: ResMut<Markers>) {
+fn spawn_terrain(mut commands: Commands, terrain: Res<MatchTerrain>, plan: Res<super::ground::GroundPlan>, area: Res<BoardArea>, mut images: ResMut<Assets<Image>>, mut bounds: ResMut<MapBounds>) {
     bounds.0 = bounds_of(&terrain.0);
     if terrain.0.w == 0 || terrain.0.h == 0 {
         return;
@@ -423,8 +397,9 @@ fn spawn_terrain(mut commands: Commands, terrain: Res<MatchTerrain>, plan: Res<s
     let baked = plan.board.is_some();
     let handle = plan.board.clone().unwrap_or_else(|| images.add(terrain_image(&terrain.0)));
     commands.insert_resource(super::ground::TerrainImage { handle: handle.clone(), baked });
-    let root = commands.spawn((MapTerrain, ImageNode::new(handle), board_node(board(area.rect, bounds.0)), GlobalZIndex(BOARD_LAYER))).id();
-    *markers = Markers { root: Some(root), ..Default::default() };
+    let r = board(area.rect, bounds.0);
+    let map = commands.spawn((MapTerrain, ImageNode::new(handle), board_node(r), GlobalZIndex(BOARD_LAYER))).id();
+    commands.spawn((MapMarks { corner: Vec2::new(r[0], r[1]), ..default() }, Node { position_type: PositionType::Absolute, ..default() }, ChildOf(map)));
 }
 
 fn board_node(r: [f32; 4]) -> Node {
@@ -879,92 +854,47 @@ fn zoom_on_command(mut events: MessageReader<GameOut>, seat: Res<LocalSeat>, mut
     }
 }
 
-fn draw_view_frame(mut commands: Commands, projector: Projector, camera: Res<SceneCamera>, area: Res<BoardArea>, bounds: Res<MapBounds>, markers: Res<Markers>, mut frames: Query<&mut Node, With<ViewFrame>>) {
-    let Some(root) = markers.root else { return };
+fn draw_view_frame(projector: Projector, camera: Res<SceneCamera>, area: Res<BoardArea>, bounds: Res<MapBounds>, mut layers: Query<&mut MapMarks>) {
     let r = board(area.rect, bounds.0);
-    let wanted = match projector.view_box(camera.centre) {
-        Some((low, high)) => {
-            let scale = Vec2::new(r[2] / (bounds.0[2] - bounds.0[0]).max(1.0), r[3] / (bounds.0[3] - bounds.0[1]).max(1.0));
-            let (low, high) = ((low * scale).round(), (high * scale).round());
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(low.x),
-                top: Val::Px(low.y),
-                width: Val::Px(high.x - low.x),
-                height: Val::Px(high.y - low.y),
-                border: UiRect::all(Val::Px(1.0)),
-                ..default()
-            }
-        }
-        None => Node { display: Display::None, ..default() },
-    };
-    match frames.single_mut() {
-        Ok(mut node) => {
-            node.set_if_neq(wanted);
-        }
-        Err(_) => {
-            commands.spawn((ViewFrame, wanted, BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.8)), ZIndex(1), ChildOf(root)));
+    let scale = Vec2::new(r[2] / (bounds.0[2] - bounds.0[0]).max(1.0), r[3] / (bounds.0[3] - bounds.0[1]).max(1.0));
+    let view = projector.view_box(camera.centre).map(|(low, high)| Rect { min: (low * scale).round(), max: (high * scale).round() });
+    for mut marks in &mut layers {
+        if marks.view != view {
+            marks.view = view;
         }
     }
 }
 
-fn draw_board(area: Res<BoardArea>, bounds: Res<MapBounds>, mut boards: Query<&mut Node, With<MapTerrain>>) {
+fn draw_board(area: Res<BoardArea>, bounds: Res<MapBounds>, mut boards: Query<&mut Node, With<MapTerrain>>, mut layers: Query<&mut MapMarks>) {
     if !area.is_changed() && !bounds.is_changed() {
         return;
     }
+    let r = board(area.rect, bounds.0);
     for mut node in &mut boards {
-        *node = board_node(board(area.rect, bounds.0));
+        node.set_if_neq(board_node(r));
+    }
+    for mut marks in &mut layers {
+        marks.corner = Vec2::new(r[0], r[1]);
     }
 }
 
-fn draw_units(
-    mut commands: Commands,
-    seen: Res<SeenUnits>,
-    bounds: Res<MapBounds>,
-    area: Res<BoardArea>,
-    seat: Res<LocalSeat>,
-    selection: Res<Selection>,
-    mut markers: ResMut<Markers>,
-    mut nodes: Query<(&mut Node, &mut BackgroundColor), (With<UnitMarker>, Without<MapTerrain>)>,
-) {
+fn draw_units(seen: Res<SeenUnits>, bounds: Res<MapBounds>, area: Res<BoardArea>, seat: Res<LocalSeat>, selection: Res<Selection>, mut layers: Query<&mut MapMarks>) {
     if !(seen.is_changed() || selection.is_changed() || area.is_changed()) {
         return;
     }
-    let Some(root) = markers.root else { return };
     let r = board(area.rect, bounds.0);
     let scale = if area.full { 1.0 } else { MINIMAP_SCALE };
-    let wanted = seen.units.len().max(markers.drawn.len());
-    for i in 0..wanted {
-        let marker = seen.units.get(i).map(|u| {
-            let (sx, sy) = screen_of(area.rect, bounds.0, u.x.floor(), u.y.floor());
-            let picked = selection.0.contains(&u.id);
-            let size = scale * if picked { SELECTED_SIZE } else { UNIT_SIZE };
-            let colour = if picked { Color::srgb(1.0, 1.0, 0.5) } else { player_color(seat.0, u.owner) };
-            Marker { left: sx - r[0] - size / 2.0, top: sy - r[1] - size / 2.0, size, colour }
-        });
-        if i >= markers.entities.len() {
-            let Some(marker) = marker else { break };
-            let entity = commands.spawn((UnitMarker, marker_node(Some(marker)), BackgroundColor(marker.colour), ChildOf(root))).id();
-            markers.entities.push(entity);
-            markers.drawn.push(Some(marker));
-            continue;
+    let mark = |u: &Seen| {
+        let (sx, sy) = screen_of(area.rect, bounds.0, u.x.floor(), u.y.floor());
+        let picked = selection.0.contains(&u.id);
+        let size = scale * if picked { SELECTED_SIZE } else { UNIT_SIZE };
+        let colour = if picked { Color::srgb(1.0, 1.0, 0.5) } else { player_color(seat.0, u.owner) };
+        Mark { left: sx - r[0] - size / 2.0, top: sy - r[1] - size / 2.0, size, colour }
+    };
+    for mut marks in &mut layers {
+        if !marks.units.iter().copied().eq(seen.units.iter().map(mark)) {
+            marks.units = seen.units.iter().map(mark).collect();
         }
-        if markers.drawn[i] == marker {
-            continue;
-        }
-        let Ok((mut node, mut colour)) = nodes.get_mut(markers.entities[i]) else { continue };
-        *node = marker_node(marker);
-        if let Some(marker) = marker {
-            colour.0 = marker.colour;
-        }
-        markers.drawn[i] = marker;
-    }
-}
-
-fn marker_node(marker: Option<Marker>) -> Node {
-    match marker {
-        Some(m) => Node { position_type: PositionType::Absolute, left: Val::Px(m.left), top: Val::Px(m.top), width: Val::Px(m.size), height: Val::Px(m.size), ..default() },
-        None => Node { display: Display::None, ..default() },
     }
 }
 
@@ -998,8 +928,8 @@ fn draw_drag(mut commands: Commands, pointer: Pointer, press: Res<Press>, mut re
     }
 }
 
-fn refresh_selection_text(engine: Res<EngineHandle>, seen: Res<SeenUnits>, seat: Res<LocalSeat>, selection: Res<Selection>, mut text: Query<&mut Text, With<SelectionText>>) {
-    if !(seen.is_changed() || selection.is_changed()) {
+fn refresh_selection_text(engine: Res<EngineHandle>, seen: Res<SeenUnits>, seat: Res<LocalSeat>, selection: Res<Selection>, area: Res<BoardArea>, mut text: Query<&mut Text, With<SelectionText>>) {
+    if !area.full || !(seen.is_changed() || selection.is_changed() || area.is_changed()) {
         return;
     }
     let mine: BTreeMap<u32, UnitView> = if selection.0.is_empty() { BTreeMap::new() } else { engine.0.view(seat.0).into_iter().map(|u| (u.id, u)).collect() };
@@ -1040,37 +970,6 @@ fn check_outcome(engine: Res<EngineHandle>, seat: Res<LocalSeat>, seen: Res<Seen
     }
 }
 
-fn banner_words(won: Option<bool>, winner: Option<u8>) -> (String, Color) {
-    match won {
-        Some(true) => ("VICTORY".to_owned(), Color::srgb(0.4, 1.0, 0.5)),
-        Some(false) => ("DEFEAT".to_owned(), Color::srgb(1.0, 0.4, 0.35)),
-        None => (winner.map_or_else(|| "MATCH OVER".to_owned(), |side| format!("{} WINS", team_name(side.into()).to_uppercase())), PLAIN_COLOUR),
-    }
-}
-
-fn spawn_banner(mut commands: Commands, outcome: Res<Outcome>, latest: Res<LatestHud>) {
-    let (word, colour) = banner_words(outcome.0, latest.0.winner);
-    commands
-        .spawn((
-            OverBanner,
-            GlobalZIndex(BANNER_LAYER),
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(MAP[0]),
-                top: Val::Px(MAP[1]),
-                width: Val::Px(MAP[2]),
-                height: Val::Px(72.0),
-                justify_content: JustifyContent::Center,
-                align_items: AlignItems::Center,
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
-        ))
-        .with_children(|b| {
-            b.spawn((Text::new(word), TextFont { font_size: FontSize::Px(52.0), ..default() }, TextColor(colour)));
-        });
-}
-
 fn scene_cursor(pick: &ScenePick) -> Option<Aimed> {
     pick.ground.map(|(x, y)| Aimed { x, y, unit: pick.unit })
 }
@@ -1082,6 +981,34 @@ fn aim_camera(camera: &mut SceneCamera, x: f32, y: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_map_is_written_again_only_when_a_mark_on_it_moved() {
+        #[derive(Resource, Default)]
+        struct Written(u32);
+        let mut app = App::new();
+        app.insert_resource(MapBounds([0.0, 0.0, 256.0, 256.0]))
+            .init_resource::<BoardArea>()
+            .init_resource::<LocalSeat>()
+            .init_resource::<Selection>()
+            .init_resource::<SeenUnits>()
+            .init_resource::<Written>()
+            .add_systems(Update, (draw_units, |marks: Query<(), Changed<MapMarks>>, mut written: ResMut<Written>| written.0 += marks.iter().count() as u32).chain());
+        let layer = app.world_mut().spawn(MapMarks::default()).id();
+        let seen = |id: u32, x: f32| Seen { id, x, y: 90.0, owner: 0, hostile: false, deniable: false, mobile: true, kind: 1, hp: 10, hp_max: 10 };
+        app.world_mut().resource_mut::<SeenUnits>().units = vec![seen(3, 40.0), seen(9, 80.0)];
+        app.update();
+        let before = app.world().resource::<Written>().0;
+        for _ in 0..30 {
+            app.world_mut().resource_mut::<SeenUnits>().set_changed();
+            app.update();
+        }
+        assert_eq!(app.world().resource::<Written>().0, before);
+        app.world_mut().resource_mut::<SeenUnits>().units[1].x = 83.0;
+        app.update();
+        assert_eq!(app.world().resource::<Written>().0, before + 1);
+        assert_eq!(app.world().get::<MapMarks>(layer).map(|marks| marks.units.len()), Some(2));
+    }
 
     #[test]
     fn a_key_let_go_in_the_frame_of_a_press_still_counts_for_it() {
@@ -1180,8 +1107,6 @@ mod tests {
         world.resource_mut::<super::super::lobby::Lobby>().local_seat = Some(3);
         schedule.run(&mut world);
         assert_eq!(*world.resource::<LocalSeat>(), LocalSeat(3));
-        assert_eq!(banner_words(None, Some(1)).0, "THE SCOURGE WINS");
-        assert_eq!(banner_words(Some(false), Some(1)).0, "DEFEAT");
     }
 
     #[test]
