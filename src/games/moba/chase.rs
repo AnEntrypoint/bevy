@@ -29,6 +29,14 @@ pub struct State {
     aim: BTreeMap<usize, (i32, i32)>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { resume, aim } = self;
+        resume.remove(&unit);
+        aim.remove(&unit);
+    }
+}
+
 pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
     let now = i64::from(w.ticks);
     for u in 0..w.n {

@@ -83,6 +83,30 @@ pub struct State {
     pub bonds: BTreeMap<i64, Bond>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { active, reap, bonds } = self;
+        reap.remove(&unit);
+        active.retain_mut(|mark| {
+            let bearer = match &mut mark.kind {
+                Kind::Sigil { unit: bearer, slowed, .. } => {
+                    slowed.remove(&unit);
+                    Some(*bearer)
+                }
+                Kind::Tomb { unit: bearer, zombies, .. } => {
+                    zombies.retain(|&zombie| zombie != unit);
+                    Some(*bearer)
+                }
+                _ => None,
+            };
+            mark.caster != unit && bearer != Some(unit)
+        });
+        for bond in bonds.values_mut() {
+            bond.members.retain(|&member| member != unit);
+        }
+    }
+}
+
 fn enemies(g: &mut Game, owner: u8, x: i64, y: i64, radius_milli: i64) -> Vec<usize> {
     let mut found = g.units_near(x, y, milli(radius_milli));
     found.retain(|&u| g.alive(u) && !g.is_structure(u) && g.hostile(owner, g.owner(u)) && g.counter(u, "area_summon") == 0);

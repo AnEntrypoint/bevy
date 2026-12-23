@@ -60,6 +60,14 @@ pub struct State {
     approaching: BTreeMap<usize, usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { stored, approaching } = self;
+        stored.remove(&unit);
+        approaching.remove(&unit);
+    }
+}
+
 fn loan_of(name: &str) -> Option<&'static str> {
     LOANS.iter().find(|(base, _)| *base == name).map(|(_, loan)| *loan)
 }

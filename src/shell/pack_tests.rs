@@ -90,7 +90,7 @@ impl Page {
         bind.add_systems(bind_pack);
         bind.run(&mut world);
         let mut schedule = Schedule::default();
-        schedule.add_systems((net_in, lobby_net, drive_draft, super::bots_link::sync_bots, enter, match_tick.run_if(is_playing), net_out).chain());
+        schedule.add_systems((net_in, lobby_net, drive_draft, enter, match_tick.run_if(is_playing), net_out).chain());
         Page { world, schedule }
     }
 

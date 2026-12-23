@@ -89,6 +89,17 @@ pub struct State {
 }
 
 impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { falls, fight: _, visible: _, visible_past: _, fights: _, closed: _, rings } = self;
+        falls.remove(&unit);
+        rings.remove(&unit);
+        for hit in rings.values_mut().flat_map(|ring| &mut ring.items).filter(|hit| hit.attacker == unit as i32) {
+            hit.attacker = -1;
+        }
+    }
+}
+
+impl State {
     pub fn teamfight(&self, now: i64) -> Option<&Fight> {
         let id = self.visible?;
         let fight = self.fight.iter().chain(&self.visible_past).find(|f| f.id == id)?;

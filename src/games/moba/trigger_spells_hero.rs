@@ -96,6 +96,16 @@ pub struct State {
     flying: BTreeSet<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { hasted, duelling, novas, walker_types: _, walkers, pending_calldowns, flying } = self;
+        for units in [hasted, duelling, novas, pending_calldowns, flying] {
+            units.remove(&unit);
+        }
+        walkers.remove(&unit);
+    }
+}
+
 fn state<'s>(g: &'s mut Game<'_>) -> &'s mut State {
     &mut g.r.m.trigger_spells_hero
 }

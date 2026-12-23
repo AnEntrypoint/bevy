@@ -1,0 +1,37 @@
+name: full-match
+
+on:
+  push:
+    branches: [main, 'ci/**', 'match/**']
+  workflow_dispatch:
+
+concurrency:
+  group: full-match-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  full-match:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: full-match
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: System libraries for Bevy
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Ten bots play whole matches and every hero casts every ability, on two peers
+        env:
+          RUSTFLAGS: ""
+          CARGO_INCREMENTAL: "0"
+        run: |
+          cargo test -p bevy-jayzee --lib \
+            --config 'profile.dev.opt-level=2' --config 'profile.dev.debug=0' \
+            --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package."*".debug=0' \
+            --config 'profile.dev.package.jayzee-engine.opt-level=2' \
+            -- full_match --ignored --nocapture --test-threads=2

@@ -1,7 +1,6 @@
 import { replaceableTs } from '../vendor/wireweave/src/dtag.js';
 
 const SLOTS = 8;
-const RESUME_WAIT_MS = 3000;
 const ROOMS_KEPT = 64;
 const STAMP_STEPS_MAX = 3600;
 const INDEX = 'wireweave-seats';
@@ -21,18 +20,47 @@ const under = (storage, prefix) => ({
   removeItem: (key) => storage.removeItem(prefix + key),
 });
 
-const holdLock = (name, options) => new Promise((resolve) => {
-  navigator.locks.request(name, options, (lock) => {
+const holdLock = (locks, name, options) => new Promise((resolve) => {
+  locks.request(name, options, (lock) => {
     resolve(lock !== null);
     return lock === null ? undefined : new Promise(() => {});
   }).catch(() => resolve(false));
 });
 
-async function claimSlot(seat, tab) {
+const lockOf = (seat, slot) => `${seat}:${slot}`;
+
+async function resumeSlot(seat, slot, { locks, openChannel }) {
+  const channel = openChannel(seat);
+  const taken = new AbortController();
+  channel.addEventListener('message', ({ data }) => {
+    if (data.taken === slot) taken.abort();
+  });
+  const resumed = holdLock(locks, lockOf(seat, slot), { signal: taken.signal });
+  channel.postMessage({ asked: slot });
+  const holds = await resumed;
+  channel.close();
+  return holds;
+}
+
+function answerForSlot(seat, slot, { page, openChannel }) {
+  const channel = openChannel(seat);
+  let closing = false;
+  page.addEventListener('pagehide', () => { closing = true; });
+  page.addEventListener('pageshow', () => { closing = false; });
+  channel.addEventListener('message', ({ data }) => {
+    if (data.asked === slot && !closing) channel.postMessage({ taken: slot });
+  });
+  channel.postMessage({ taken: slot });
+  return slot;
+}
+
+const browserParts = () => ({ locks: navigator.locks, openChannel: (name) => new BroadcastChannel(name), page: window });
+
+export async function claimSlot(seat, tab, browser = browserParts()) {
   const kept = Number.parseInt(tab?.getItem(seat) ?? '', 10);
-  if (kept >= 0 && kept < SLOTS && await holdLock(`${seat}:${kept}`, { signal: AbortSignal.timeout(RESUME_WAIT_MS) })) return kept;
+  if (kept >= 0 && kept < SLOTS && await resumeSlot(seat, kept, browser)) return answerForSlot(seat, kept, browser);
   for (let slot = 0; slot < SLOTS; slot += 1) {
-    if (await holdLock(`${seat}:${slot}`, { ifAvailable: true })) return slot;
+    if (await holdLock(browser.locks, lockOf(seat, slot), { ifAvailable: true })) return answerForSlot(seat, slot, browser);
   }
   return null;
 }

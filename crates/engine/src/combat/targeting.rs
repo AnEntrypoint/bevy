@@ -39,10 +39,14 @@ pub fn can_target(w: &EngineWorld, i: usize, j: usize, visible: bool, detected: 
         && targetable(w, j, detected)
 }
 
-pub fn denies(w: &EngineWorld, i: usize, j: usize) -> bool {
-    if i == j || i >= w.n || j >= w.n || w.alive[j] == 0 || hostile(w, w.player[i], w.player[j]) {
+pub fn deniable_by(w: &EngineWorld, player: u8, j: usize) -> bool {
+    if j >= w.n || w.alive[j] == 0 || hostile(w, player, w.player[j]) {
         return false;
     }
     let pct = w.cat.unit_ext.get(w.type_of[j] as usize).map_or(0, |e| i64::from(e.deny_pct));
-    (w.targets[i] & layer_of(w, j)) != 0 && (w.hp[j] as i64) * 100 < pct * (w.hp_max[j] as i64)
+    (w.hp[j] as i64) * 100 < pct * (w.hp_max[j] as i64)
+}
+
+pub fn denies(w: &EngineWorld, i: usize, j: usize) -> bool {
+    i != j && i < w.n && deniable_by(w, w.player[i], j) && (w.targets[i] & layer_of(w, j)) != 0
 }

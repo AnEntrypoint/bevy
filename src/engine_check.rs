@@ -145,7 +145,7 @@ pub fn run_bot_match(ticks: u32) -> Result<BotMatch, String> {
     let mut hashes = Vec::with_capacity(ticks as usize);
     let mut accepted = 0usize;
     for t in 0..ticks {
-        let orders = host_bot_orders(&lobby, &mut world, &mut bots, t);
+        let orders = host_bot_orders(&bot_seats, &mut world, &mut bots, t);
         accepted += orders.len();
         Engine::tick(&mut world, &orders).map_err(|e| format!("tick {t}: {e}"))?;
         hashes.push(world.hash());

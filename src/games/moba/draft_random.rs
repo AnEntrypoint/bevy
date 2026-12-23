@@ -30,9 +30,9 @@ impl RandomDraft {
     pub fn setup(roster: &Roster, rng: &mut u64) -> RandomDraft {
         let mut cards: Vec<&'static str> = Vec::new();
         let barred = roster.barred_from_random();
-        let want = RD_POOL.min(roster.heroes.len() - usize::from(barred.is_some()));
+        let want = RD_POOL.min(roster.drafted().len() - usize::from(barred.is_some()));
         while cards.len() < want {
-            let pick = roster.heroes[rand_below(rng, roster.heroes.len() as u32) as usize];
+            let pick = roster.drafted()[rand_below(rng, roster.drafted().len() as u32) as usize];
             if Some(pick) != barred && !cards.contains(&pick) {
                 cards.push(pick);
             }

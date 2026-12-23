@@ -157,7 +157,7 @@ pub fn net_peer(peer: u32, open: bool) {
 
 #[wasm_bindgen]
 pub fn lobby_action(kind: u8, arg: u8) -> Result<(), JsValue> {
-    let bytes = if matches!(kind, 2 | 4) { vec![kind] } else { vec![kind, arg] };
+    let bytes = if matches!(kind, 2 | 4 | 9) { vec![kind] } else { vec![kind, arg] };
     let action = Action::decode(&bytes).map_err(JsValue::from_str)?;
     PAGE_ACTIONS.lock().expect("page actions").push(PageAction::Act(action));
     Ok(())

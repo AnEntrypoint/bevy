@@ -41,6 +41,19 @@ pub struct State {
     pub auto: BTreeMap<usize, i32>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { seen, holds, redirected, auto } = self;
+        seen.remove(&unit);
+        auto.remove(&unit);
+        for aimed in seen.values_mut().chain(auto.values_mut()).filter(|aimed| **aimed == unit as i32) {
+            *aimed = NO_UNIT;
+        }
+        holds.retain(|&victim, &mut (holder, _)| victim != unit && holder != unit);
+        redirected.retain(|&held, entry| held != unit && entry.hero != unit);
+    }
+}
+
 fn alive(w: &EngineWorld, i: i32) -> bool {
     usize::try_from(i).ok().is_some_and(|k| k < w.n && w.alive[k] != 0)
 }

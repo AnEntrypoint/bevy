@@ -13,6 +13,7 @@ use super::match_view::{BoardArea, Intents, LocalSeat, Outcome, ShellSet, Sight}
 use super::draft::hero_title;
 use super::lobby::{hero_at, Action, Lobby, RANDOM_PICK};
 use super::plugin::{playing, AppState, LOCAL_PEER};
+use super::ping_wheel::{wheel_tree, PingWheel};
 use super::seam::{HudView, Order, ScoreRow, Seat, SeatKind, ShopRow, ACT_BUY, MAX_SEATS};
 use crate::games::moba::action::{ChatCommand, CourierOrder, RuleAction, SettingKey};
 use crate::games::moba::hud::{self as moba_hud, sale_denied, shop_denied, ItemInfo, Offer, CATEGORIES};
@@ -23,6 +24,7 @@ use crate::games::moba::scoreboard::Panel;
 use crate::games::moba::{modes, seat_colours, ui_fill};
 
 pub const PANEL_LAYER: i32 = 20;
+const NOTICE_LAYER: i32 = 25;
 const TIP_LAYER: i32 = 50;
 const SMALL: f32 = 11.0;
 const BODY: f32 = 13.0;
@@ -36,6 +38,9 @@ const ALL_ITEMS: &str = "all";
 const REFUSED_SECONDS: f32 = 3.0;
 const GRAPH_HEIGHT: f32 = 60.0;
 const LOBBY_LEFT: f32 = 340.0;
+const TILE_WIDTH: f32 = 96.0;
+const TILE_HEIGHT: f32 = 19.0;
+const TILE_PADDING: f32 = 4.0;
 const LOBBY_BOTTOM: f32 = 8.0;
 const LOBBY_NOTICE_WIDTH: f32 = 290.0;
 const LOBBY_NOTICES: usize = 6;
@@ -123,23 +128,29 @@ pub enum CourierButton {
     Home,
     Deliver,
     DeliverAndReturn,
+    Drop,
     TakeItems,
     Secret,
     Burst,
     Shield,
+    Ping,
+    Skin,
 }
 
 impl CourierButton {
-    fn order(self) -> CourierOrder {
-        match self {
+    fn action(self) -> RuleAction {
+        RuleAction::Courier(match self {
             CourierButton::Home => CourierOrder::Return,
             CourierButton::Deliver => CourierOrder::Transfer,
             CourierButton::DeliverAndReturn => CourierOrder::TransferAndReturn,
+            CourierButton::Drop => CourierOrder::Drop,
             CourierButton::TakeItems => CourierOrder::TakeItems,
             CourierButton::Secret => CourierOrder::Secret,
             CourierButton::Burst => CourierOrder::Burst,
             CourierButton::Shield => CourierOrder::Shield,
-        }
+            CourierButton::Ping => return RuleAction::CourierPing,
+            CourierButton::Skin => return RuleAction::CourierSkin,
+        })
     }
 }
 
@@ -178,10 +189,14 @@ pub enum UiAct {
     TeamView,
     ShowPost(bool),
     CloseShown(String),
+    CloseFight(u32),
     PickHero(u8),
     Mode(u8),
     OtherGame(Pack),
     CopyInvite,
+    TakeSeat(u8),
+    LeaveSeat,
+    Ready(bool),
     PlayAgain,
     NewGame,
     SaveReplay,
@@ -296,6 +311,7 @@ pub struct PanelState {
     pub shown: BTreeMap<String, Panel>,
     pub dirty: bool,
     pub page: usize,
+    pub closed_fight: Option<u32>,
     open: BTreeSet<Window>,
     held: BTreeSet<Window>,
     category: Option<String>,
@@ -381,6 +397,7 @@ struct Own {
     size: f32,
     solid: bool,
     scrolls: bool,
+    layer: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -391,7 +408,7 @@ pub struct Tree {
 
 impl Tree {
     pub fn new(node: Node, kids: Vec<Tree>) -> Tree {
-        Tree { own: Own { node, fill: Color::NONE, edge: Color::NONE, act: None, tip: None, spans: None, size: BODY, solid: false, scrolls: false }, kids }
+        Tree { own: Own { node, fill: Color::NONE, edge: Color::NONE, act: None, tip: None, spans: None, size: BODY, solid: false, scrolls: false, layer: None }, kids }
     }
 
     pub fn row(gap: f32, kids: Vec<Tree>) -> Tree {
@@ -474,6 +491,11 @@ impl Tree {
     pub fn edge(mut self, colour: Color) -> Tree {
         self.own.edge = colour;
         self.node(|n| n.border = UiRect::all(Val::Px(1.0)))
+    }
+
+    pub fn above_windows(mut self) -> Tree {
+        self.own.layer = Some(NOTICE_LAYER);
+        self
     }
 
     pub fn act(mut self, act: UiAct) -> Tree {
@@ -566,6 +588,17 @@ fn dress(commands: &mut Commands, entity: Entity, old: Option<&Own>, new: &Own) 
     } else if !new.scrolls && old.is_some_and(|old| old.scrolls) {
         target.remove::<Scrolls>();
     }
+    let layer = old.and_then(|old| old.layer);
+    if layer != new.layer {
+        match new.layer {
+            Some(layer) => {
+                target.insert(GlobalZIndex(layer));
+            }
+            None => {
+                target.remove::<GlobalZIndex>();
+            }
+        }
+    }
     if old.map(|old| &old.act) != Some(&new.act) {
         match &new.act {
             Some(act) => {
@@ -633,6 +666,7 @@ pub enum PanelId {
     Notices,
     Fallen,
     Aim,
+    Wheel,
     Shop,
     Skills,
     Scoreboard,
@@ -705,6 +739,9 @@ fn lobby_acts(buttons: Query<(&Interaction, &Click), Changed<Interaction>>, mut 
         let done = match &click.0 {
             UiAct::PickHero(hero) => lobby.act(LOCAL_PEER, Action::Pick(*hero)),
             UiAct::Mode(button) => lobby.act(LOCAL_PEER, Action::Toggle(*button)),
+            UiAct::TakeSeat(seat) => lobby.act(LOCAL_PEER, Action::Claim(*seat)),
+            UiAct::LeaveSeat => lobby.act(LOCAL_PEER, Action::Leave),
+            UiAct::Ready(ready) => lobby.act(LOCAL_PEER, Action::Ready(*ready)),
             UiAct::OtherGame(pack) => {
                 page.other_game = Some(*pack);
                 Ok(())
@@ -733,6 +770,8 @@ struct LobbyLook {
     invite: bool,
     seats: [Seat; MAX_SEATS],
     assigned: [u8; MAX_SEATS],
+    ready: [bool; MAX_SEATS],
+    ready_players: (usize, usize),
     drafting: bool,
     turn: Option<u8>,
     codes: Vec<&'static str>,
@@ -749,6 +788,8 @@ impl LobbyLook {
             invite: false,
             seats: lobby.seats,
             assigned: lobby.assigned,
+            ready: lobby.ready,
+            ready_players: lobby.ready_players(),
             drafting: lobby.drafting,
             turn: lobby.turn,
             codes: lobby.codes.clone(),
@@ -805,18 +846,24 @@ fn hero_base(pack: Pack, kind: &str) -> Option<&'static ui_fill::HeroBase> {
     ui_fill::base(pack, kind).or_else(|| ui_fill::fill(pack, kind))
 }
 
+pub fn hero_label(pack: Pack, kind: &str) -> String {
+    let title = hero_title(pack, kind);
+    if title == kind { words(kind) } else { title }
+}
+
 fn hero_tile(look: &LobbyLook, index: usize, kind: &str) -> Tree {
     let open = look.pickable.iter().any(|&hero| usize::from(hero) == index);
     let own = look.own_hero() == Some(index);
-    let mut tip = hero_title(look.pack, kind);
+    let label = hero_label(look.pack, kind);
+    let mut tip = label.clone();
     for line in [ui_fill::roles(look.pack, kind).map(str::to_owned), hero_base(look.pack, kind).map(ui_fill::base_line)].into_iter().flatten() {
         tip.push('\n');
         tip.push_str(&line);
     }
-    let tile = Tree::row(0.0, vec![Tree::small(hero_title(look.pack, kind), if open || own { PLAIN_COLOUR } else { DIM })])
-        .padded(4.0, 1.0)
-        .sized(96.0, 21.0)
-        .node(|n| n.overflow = Overflow::clip())
+    let tile = Tree::row(0.0, vec![Tree::small(label, if open || own { PLAIN_COLOUR } else { DIM })])
+        .padded(TILE_PADDING, 1.0)
+        .wide(TILE_WIDTH)
+        .node(|n| n.min_height = Val::Px(TILE_HEIGHT))
         .fill(if own { ACTIVE_FILL } else { CELL_FILL })
         .edge(if look.drafting && open { ARMED_EDGE } else { EDGE })
         .tip(tip);
@@ -837,6 +884,25 @@ pub fn heroes_of(pack: Pack, group: u8) -> impl Iterator<Item = (usize, &'static
     pack.roster().heroes.iter().copied().enumerate().filter(move |(_, kind)| ui_fill::hero_group(pack, kind, None) == group)
 }
 
+fn seat_button(text: &str, act: UiAct) -> Tree {
+    Tree::row(0.0, vec![Tree::small(text, PLAIN_COLOUR)]).padded(5.0, 0.0).fill(BUTTON_FILL).edge(EDGE).act(act).node(|n| n.flex_shrink = 0.0)
+}
+
+fn seat_control(look: &LobbyLook, at: u8) -> Option<Tree> {
+    match look.local_seat {
+        Some(own) if own == at => Some(seat_button("Leave seat", UiAct::LeaveSeat)),
+        None if !look.drafting && look.refused.is_none() && look.seats[usize::from(at)].kind != SeatKind::Human => Some(seat_button("Take seat", UiAct::TakeSeat(at))),
+        _ => None,
+    }
+}
+
+fn ready_controls(look: &LobbyLook, own: u8) -> Vec<Tree> {
+    let ready = look.ready[usize::from(own)];
+    let (count, humans) = look.ready_players;
+    let button = Tree::button(if ready { "Not ready" } else { "Ready" }, UiAct::Ready(!ready)).tip("Start waits until every player is ready, unless the host starts anyway");
+    vec![if ready { button } else { button.fill(ACTIVE_FILL) }, Tree::small(format!("{count} of {humans} ready"), if count == humans { GOOD } else { DIM })]
+}
+
 fn lobby_panel(look: &LobbyLook) -> Tree {
     let groups = ui_fill::ATTRIBUTE_NAMES
         .iter()
@@ -852,9 +918,11 @@ fn lobby_panel(look: &LobbyLook) -> Tree {
             SeatKind::Human => "player",
             SeatKind::Bot => "bot",
         };
-        let hero = hero_at(look.pack, look.assigned[at]).map_or_else(|| "no hero yet".to_owned(), |kind| hero_title(look.pack, kind));
+        let hero = hero_at(look.pack, look.assigned[at]).map_or_else(|| "no hero yet".to_owned(), |kind| hero_label(look.pack, kind));
         let turn = if look.drafting && look.turn == Some(at as u8) { "  picking" } else { "" };
-        Tree::small(format!("{}  {who}  {hero}{turn}", seat_colours::name_of(at as u8)), rgb(seat_colours::colour_of(at as u8)))
+        let ready = if look.ready[at] { "  ready" } else { "" };
+        let line = Tree::small(format!("{}  {who}  {hero}{turn}{ready}", seat_colours::name_of(at as u8)), rgb(seat_colours::colour_of(at as u8)));
+        Tree::row(6.0, [Some(line), seat_control(look, at as u8)].into_iter().flatten().collect())
     };
     let sides = (0..2usize)
         .map(|side| {
@@ -867,6 +935,9 @@ fn lobby_panel(look: &LobbyLook) -> Tree {
     let mut head = vec![Tree::title("Heroes")];
     if !look.drafting && !look.pickable.is_empty() {
         head.push(Tree::button("Random hero", UiAct::PickHero(RANDOM_PICK)));
+    }
+    if let Some(own) = look.local_seat {
+        head.extend(ready_controls(look, own));
     }
     if look.invite {
         head.push(Tree::button("Copy invite link", UiAct::CopyInvite).tip("Send it to the players who should join this room"));
@@ -1134,7 +1205,7 @@ impl Hands<'_> {
             UiAct::Buyback => self.rule(RuleAction::Buyback),
             UiAct::Glyph => self.rule(RuleAction::Glyph),
             UiAct::Taunt => self.rule(RuleAction::Taunt),
-            UiAct::Courier(button) => self.rule(RuleAction::Courier(button.order())),
+            UiAct::Courier(button) => self.rule(button.action()),
             UiAct::Command(action) => {
                 let (selection, intents) = (&mut *self.selection, &mut self.intents.0);
                 self.controls.press(action, KeyCode::F24, &facts, selection, None, intents);
@@ -1155,7 +1226,8 @@ impl Hands<'_> {
                     flip_setting(Toggle::QuestLog, facts.seat, &self.panels, &mut self.intents);
                 }
             }
-            UiAct::PickHero(_) | UiAct::Mode(_) | UiAct::OtherGame(_) | UiAct::CopyInvite => {}
+            UiAct::CloseFight(id) => self.panels.closed_fight = Some(id),
+            UiAct::PickHero(_) | UiAct::Mode(_) | UiAct::OtherGame(_) | UiAct::CopyInvite | UiAct::TakeSeat(_) | UiAct::LeaveSeat | UiAct::Ready(_) => {}
             UiAct::PlayAgain => self.page.play_again = true,
             UiAct::NewGame => self.page.new_game = true,
             UiAct::SaveReplay => self.page.save_replay = true,
@@ -1231,6 +1303,7 @@ fn draw_tip(
 struct Drawn<'w> {
     panels: Res<'w, PanelState>,
     controls: Res<'w, Controls>,
+    wheel: Res<'w, PingWheel>,
     selection: Res<'w, Selection>,
     notices: Res<'w, Notices>,
     names: Res<'w, SeatNames>,
@@ -1262,7 +1335,7 @@ fn draw_panels(mut commands: Commands, windows: Query<&bevy::window::Window, Wit
     let Ok(window) = windows.single() else { return };
     let look = (drawn.controls.armed, drawn.controls.next, drawn.controls.one_hand, (window.width() as u32, window.height() as u32));
     let same_look = last.replace(look) == Some(look);
-    let changed = sight.latest.is_changed() || drawn.panels.is_changed() || drawn.selection.is_changed() || drawn.notices.is_changed() || drawn.area.is_changed() || drawn.state.is_changed();
+    let changed = sight.latest.is_changed() || drawn.panels.is_changed() || drawn.wheel.is_changed() || drawn.selection.is_changed() || drawn.notices.is_changed() || drawn.area.is_changed() || drawn.state.is_changed();
     if same_look && !changed {
         return;
     }
@@ -1283,13 +1356,15 @@ fn draw_panels(mut commands: Commands, windows: Query<&bevy::window::Window, Wit
     };
     let window_of = |window: Window, build: fn(&Scene) -> Tree| scene.panels.is_open(window).then(|| build(&scene));
     let bars = !scene.full && !scene.over;
+    let own_bars = bars && !drawn.seat.observes();
     let trees = [
         (PanelId::Top, (!scene.over).then(|| if scene.full { super::hud::leave_map_button() } else { super::hud::top_bar(&scene) })),
-        (PanelId::Hero, bars.then(|| super::hud::hero_bar(&scene))),
-        (PanelId::Courier, bars.then(|| super::hud::courier_box(&scene))),
+        (PanelId::Hero, own_bars.then(|| super::hud::hero_bar(&scene))),
+        (PanelId::Courier, own_bars.then(|| super::hud::courier_box(&scene))),
         (PanelId::Notices, Some(super::hud::notice_area(&scene))),
         (PanelId::Fallen, bars.then(|| super::hud::fallen_panel(&scene)).flatten()),
         (PanelId::Aim, super::hud::aim_hint(&scene)),
+        (PanelId::Wheel, drawn.wheel.0.as_ref().map(wheel_tree)),
         (PanelId::Shop, window_of(Window::Shop, shop_panel)),
         (PanelId::Skills, window_of(Window::Skills, skills_panel)),
         (PanelId::Scoreboard, window_of(Window::Scoreboard, scoreboard_panel)),
@@ -1624,26 +1699,29 @@ fn settings_panel(scene: &Scene) -> Tree {
     window_frame("Settings", Some(UiAct::Toggle(Window::Settings)), ((scene.width - 460.0) / 2.0).max(0.0), 90.0, 460.0, body)
 }
 
-const KEY_HELP: [(&str, &str); 22] = [
-    ("Right click", "move, or attack the enemy under the cursor; shift queues it"),
+const KEY_HELP: [(&str, &str); 25] = [
+    ("Right click", "move, or attack the enemy or the worn-down ally under the cursor; shift queues it"),
     ("Left click", "select; shift adds; drag a box; double click takes every unit of that kind"),
     ("A, then click", "attack-move"),
+    ("M, then click", "move, whatever stands under the cursor"),
     ("P, then click", "patrol"),
     ("S / H", "stop / hold position"),
     ("Q W E R or the ability's own key", "cast; ctrl with it levels the ability up"),
     ("Z X C V B N or numpad 7 8 4 5 1 2", "use an inventory item; alt with it tells allies its state"),
     ("1 or F1", "select your hero; twice centres on it"),
     ("F8", "select your courier; twice centres on it"),
-    ("Courier: E D A R F W", "home, deliver, take items, burst, secret shop, ping it"),
+    ("Courier: E D A R F W G", "home, drop its items, take items, burst, secret shop, ping it, change its look"),
     ("Ctrl+1..9 / 2..9", "set / recall a control group"),
     ("Space", "centre on the selection"),
     ("F", "glyph of fortification"),
-    ("M", "full map"),
+    ("O", "full map"),
     ("Tab / K", "scoreboard / net worth while held"),
     ("F4", "shop"),
     ("F9", "credits and contacts"),
     ("Enter / Shift+Enter", "chat to allies / to all; -commands work here"),
-    ("Alt+click", "ping the ground or the map; with ctrl a danger ping"),
+    ("Hold alt or ctrl + left button", "ping wheel: let go over a kind; without a move alt pings, ctrl warns, alt+shift is on my way"),
+    ("Hold G or V", "the same ping wheel; without a move the key does its usual work"),
+    ("Alt+click the map", "ping there; with ctrl a danger ping, with shift on my way"),
     ("Escape", "cancel a cast, then close windows"),
     ("Click an item", "arm it: click it again to sell, another slot to move it, the ground to drop it, an ally to give it"),
     ("Shift / ctrl / alt + click an item", "use it / lock it / tell allies its state"),
@@ -1765,7 +1843,11 @@ fn post_panel(scene: &Scene) -> Tree {
     if scene.panels.post_hidden {
         return Tree::row(0.0, vec![Tree::button("Results", UiAct::ShowPost(true))]).placed(left, 96.0).solid();
     }
-    let verdict = if scene.won == Some(true) { "Victory" } else { "Defeat" };
+    let verdict = match scene.won {
+        Some(true) => "Victory",
+        Some(false) => "Defeat",
+        None => "Match over",
+    };
     let buttons = Tree::row(
         6.0,
         vec![
@@ -1785,6 +1867,26 @@ fn post_panel(scene: &Scene) -> Tree {
     let title = format!("{verdict}: {} wins", post_view::team_name(report.winner));
     let scrolled = Tree::column(6.0, sections).scrolling((scene.height - 280.0).max(200.0));
     window_frame(&title, None, left, 96.0, width, vec![Tree::label(post_view::match_length(report)), Tree::row(4.0, tabs), scrolled, buttons])
+}
+
+#[cfg(test)]
+pub const LETTER_WIDTH_PER_SIZE: f32 = 0.6;
+
+#[cfg(test)]
+pub fn lines_of(text: &str, letters: usize) -> Option<usize> {
+    let (mut lines, mut filled) = (1, 0);
+    for word in text.split(' ') {
+        let length = word.chars().count();
+        if length > letters {
+            return None;
+        }
+        if filled > 0 && filled + 1 + length > letters {
+            (lines, filled) = (lines + 1, length);
+        } else {
+            filled += length + usize::from(filled > 0);
+        }
+    }
+    Some(lines)
 }
 
 #[cfg(test)]
@@ -1816,6 +1918,22 @@ mod tests {
         assert!(world.get_entity(second).is_err());
         apply(&mut world, |c| mounts.show(c, PanelId::Top, None));
         assert!(world.get_entity(first).is_err());
+    }
+
+    #[test]
+    fn a_refusal_is_drawn_above_an_open_window() {
+        let mut world = World::new();
+        let mut notices = Notices::default();
+        notices.refuse("outofreach");
+        let mut mounts = Mounts::default();
+        let line = |notices: &Notices| Tree::column(0.0, super::super::hud::raised_notices(notices));
+        apply(&mut world, |c| mounts.show(c, PanelId::Notices, Some(line(&notices))));
+        apply(&mut world, |c| mounts.show(c, PanelId::Shop, Some(window_frame("Shop", None, 0.0, 0.0, 100.0, Vec::new()))));
+        let layer = |entity: Entity| world.get::<GlobalZIndex>(entity).map(|z| z.0);
+        let said = mounts.0[&PanelId::Notices].kids[0].entity;
+        assert_eq!(world.get::<Text>(said).map(|t| t.0.as_str()), Some("not near a shop"));
+        assert!(layer(said) > layer(mounts.0[&PanelId::Shop].entity));
+        assert!(world.get::<Interaction>(said).is_none(), "the line takes no click from the window under it");
     }
 
     #[test]
@@ -1892,6 +2010,44 @@ mod tests {
 
     fn words_of(tree: &Tree) -> String {
         format!("{tree:?}")
+    }
+
+    #[test]
+    fn every_hero_name_fits_its_button_on_at_most_two_lines() {
+        let letters = ((TILE_WIDTH - 2.0 * TILE_PADDING - 2.0) / (SMALL * LETTER_WIDTH_PER_SIZE)) as usize;
+        for pack in [Pack::Moba, Pack::Bota] {
+            let look = LobbyLook::of(&Lobby::server().playing(pack));
+            for (index, kind) in pack.roster().heroes.iter().enumerate() {
+                let label = hero_label(pack, kind);
+                assert!(lines_of(&label, letters).is_some_and(|lines| lines <= 2), "{label} does not fit {letters} letters a line");
+                let node = hero_tile(&look, index, kind).own.node;
+                assert!(node.height == Val::Auto && node.overflow == Overflow::visible(), "the button of {label} grows with its name");
+            }
+        }
+    }
+
+    #[test]
+    fn a_guest_takes_and_leaves_a_seat_and_says_ready_in_the_lobby() {
+        let mut host = Lobby::server();
+        host.act(LOCAL_PEER, Action::Claim(0)).expect("a free seat");
+        host.act(LOCAL_PEER, Action::FillBots).expect("bots");
+        host.act(LOCAL_PEER, Action::Remove(4)).expect("a bot goes");
+        let mut guest = Lobby::joiner();
+        guest.set_own_peer(7);
+        guest.adopt(&host.encode()).expect("the lobby state");
+        let acts = |lobby: &Lobby| acts_of(&lobby_panel(&LobbyLook::of(lobby)));
+        let offered = acts(&guest);
+        assert!(offered.contains(&UiAct::TakeSeat(4)) && offered.contains(&UiAct::TakeSeat(1)), "an open seat and a bot's seat");
+        assert!(!offered.contains(&UiAct::TakeSeat(0)) && !offered.contains(&UiAct::LeaveSeat));
+        host.act(7, Action::Claim(1)).expect("the seat of a bot");
+        guest.adopt(&host.encode()).expect("the lobby state");
+        let offered = acts(&guest);
+        assert!(offered.contains(&UiAct::LeaveSeat) && offered.contains(&UiAct::Ready(true)));
+        assert!(!offered.iter().any(|act| matches!(act, UiAct::TakeSeat(_))));
+        host.act(7, Action::Ready(true)).expect("ready");
+        guest.adopt(&host.encode()).expect("the lobby state");
+        assert!(acts(&guest).contains(&UiAct::Ready(false)));
+        assert!(words_of(&lobby_panel(&LobbyLook::of(&host))).contains("1 of 2 ready"));
     }
 
     #[test]

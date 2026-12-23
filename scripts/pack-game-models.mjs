@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { glbBytes, readGlb, rigged, walksLikeAHuman } from './lib/hero-rig.mjs';
+import { slimmed } from './lib/slim-model.mjs';
 
 const root = path.join(import.meta.dirname, '..');
 const source = path.join(root, process.env.GAME_MODELS_SOURCE || 'web/wasm-rts/assets/rts/models');
@@ -141,19 +142,20 @@ try {
   const shipped = files.map((file, at) => {
     const glb = readGlb(file);
     let motion = motionOf(file, glb);
-    let from = file;
+    let drawn = glb;
     if (motion === 'wholeBody' && heroMarks[names[at]]) {
       const hero = rigged(glb, heroMarks[names[at]]);
       if (walksLikeAHuman(hero)) {
-        from = path.join(staging, names[at] + '.glb');
-        fs.writeFileSync(from, glbBytes(hero));
+        drawn = hero;
         motion = 'humanoid';
         heroesRigged++;
       } else unrigged.push(names[at]);
     }
     if (motion !== 'still' && props.has(names[at])) throw new Error(names[at] + ' is a prop with a moving skeleton: scene.rs places props without joints');
     motions[motion] = (motions[motion] || 0) + 1;
-    return from;
+    const slim = path.join(staging, names[at] + '.glb');
+    fs.writeFileSync(slim, glbBytes(slimmed(drawn)));
+    return slim;
   });
   fs.rmSync(dest, { recursive: true, force: true });
   fs.mkdirSync(dest, { recursive: true });

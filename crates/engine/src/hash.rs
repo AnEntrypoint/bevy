@@ -1,5 +1,6 @@
 use super::digest::attr_bytes;
 use super::flow::{pool_bytes, Field, Pool};
+use super::slot_reuse::SlotReuse;
 use super::world::{EngineWorld, DEFAULT_PERCENT};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -148,6 +149,14 @@ fn hash_pool(h: &mut Fnv, p: &Pool) {
             hash_field(h, field);
         }
     }
+}
+
+fn hash_slots(h: &mut Fnv, slots: &SlotReuse) {
+    h.u32s(&slots.dead_since);
+    h.bytes(&slots.vacant);
+    hash_list(h, &slots.free.iter().copied().collect::<Vec<u32>>());
+    hash_list(h, &slots.taken_over);
+    h.u32s(&[slots.reused]);
 }
 
 pub type Trace = Vec<(String, Vec<u8>)>;
@@ -617,6 +626,9 @@ fn walk_state(w: &EngineWorld, reading: Reading) -> (u64, Trace) {
     }
     h.at("stats_last_refusal_as_u8");
     h.bytes(&[w.stats.last_refusal.code()]);
+    if h.live {
+        hash_slots(&mut h, &w.slots);
+    }
     (h.h, h.trace.take().unwrap_or_default())
 }
 

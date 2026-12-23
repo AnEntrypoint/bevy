@@ -862,7 +862,7 @@ const play = async (away) => {
   });
   await step('toggle the full board', MINUTE, async () => {
     const small = await hudNow();
-    const flip = () => (small.hero.abilities.some((ability) => ability.key === 'm') ? clickButton('Board') : key('m'));
+    const flip = () => (small.hero.abilities.some((ability) => ability.key === 'o') ? clickButton('Board') : key('o'));
     await flip();
     const full = await must('the full board', 5000, (hud) => (hud.board.full && hud.board.rect[2] > small.board.rect[2] ? hud.board.rect : null));
     await shoot('full board');

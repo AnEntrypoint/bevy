@@ -17,6 +17,9 @@ use crate::shell::seam::{Engine, Order, ACT_CAST, ACT_CAST_POINT, MAX_SEATS};
 const TILE: i32 = 65_536;
 const TICKS_PER_MINUTE: u32 = 16 * 60;
 const MATCH_MINUTES: u32 = 15;
+const WAVE_MINUTES: u32 = 60;
+const LONGEST_MATCH_MINUTES: u32 = 150;
+const ANCIENT_BIT: u32 = 2048;
 const HASH_EVERY: u32 = 64;
 const STORY_EVERY: u32 = 30 * 16;
 const CAST_TICKS: u32 = 40;
@@ -221,6 +224,84 @@ fn play_a_match(pack: &Pack, mut peers: Peers) {
     assert!(view.scoreboard.iter().any(|row| row.last_hits > 0), "nobody took a last hit");
     assert!(peers.events > 0, "the match announced nothing");
     println!("{} {MATCH_MINUTES} minutes: kills {:?}, structures {standing} to {}, winner {:?}, {} events", pack.name, view.kills, structures(&peers.host), view.winner, peers.events);
+}
+
+fn play_to_a_winner(pack: &Pack) {
+    let mut peers = seated_across_the_list(pack);
+    let seats: Vec<u8> = (0..MAX_SEATS as u8).collect();
+    let mut bots = Bots::default();
+    bots.sync(&seats);
+    let terrain = peers.host.terrain();
+    let mut routes = BotRoutes::default();
+    let ancients = |engine: &MobaEngine| (0..engine.world.n).filter(|&unit| engine.world.alive[unit] != 0 && engine.world.filter_bits(unit) & ANCIENT_BIT != 0).count();
+    let structures = |engine: &MobaEngine| (0..engine.world.n as u32).filter(|&unit| engine.world.alive[unit as usize] != 0 && engine.is_structure(unit)).count();
+    assert_eq!(ancients(&peers.host), 2, "each side of {} has its ancient", pack.name);
+    for tick in 0..LONGEST_MATCH_MINUTES * TICKS_PER_MINUTE {
+        let mut orders = peers.host.bot_orders(&mut bots, tick);
+        route_bot_orders(&peers.host, &terrain, &seats, &mut orders, &mut routes);
+        skip_carried_orders(&peers.host, &seats, &mut orders, &mut routes, tick);
+        peers.tick(&orders);
+        if tick % (10 * TICKS_PER_MINUTE) == 0 {
+            println!("{} minute {}: {} structures", pack.name, tick / TICKS_PER_MINUTE, structures(&peers.host));
+        }
+        if let Some(winner) = peers.host.world.winner() {
+            println!("{} won by {winner} after {} minutes, {} structures stand", pack.name, tick / TICKS_PER_MINUTE, structures(&peers.host));
+            assert_eq!(ancients(&peers.host), 1, "one ancient fell");
+            assert_eq!(peers.joiner.world.winner(), Some(winner), "both peers name the winner");
+            return;
+        }
+    }
+    panic!("nobody won {} in {LONGEST_MATCH_MINUTES} minutes: {} structures, {} ancients", pack.name, structures(&peers.host), ancients(&peers.host));
+}
+
+#[test]
+#[ignore]
+fn ten_bots_play_moba_to_a_winner() {
+    play_to_a_winner(&MOBA);
+}
+
+#[test]
+#[ignore]
+fn ten_bots_play_bota_to_a_winner() {
+    play_to_a_winner(&BOTA);
+}
+
+fn mend_structures(engine: &mut MobaEngine) {
+    for unit in 0..engine.world.n {
+        if engine.world.alive[unit] != 0 && engine.is_structure(unit as u32) {
+            engine.world.hp[unit] = engine.world.hp_max[unit];
+        }
+    }
+}
+
+fn waves_come_for_an_hour(pack: &Pack) {
+    let mut peers = seated_across_the_list(pack);
+    let mut made = 0;
+    for minute in 1..=WAVE_MINUTES {
+        for _ in 0..TICKS_PER_MINUTE {
+            peers.tick(&[]);
+            peers.both(mend_structures);
+        }
+        let world = &peers.host.world;
+        assert!(minute < 3 || world.units_made() > made, "no unit came in minute {minute} of {}", pack.name);
+        made = world.units_made();
+        assert_eq!(world.winner(), None, "the structures hold");
+    }
+    let world = &peers.host.world;
+    assert!(made > world.cap && world.slots.reused > 0, "{made} units in {WAVE_MINUTES} minutes of {}", pack.name);
+    println!("{} {WAVE_MINUTES} minutes: {made} units in {} slots, {} reused", pack.name, world.n, world.slots.reused);
+}
+
+#[test]
+#[ignore]
+fn waves_keep_coming_for_an_hour_of_moba() {
+    waves_come_for_an_hour(&MOBA);
+}
+
+#[test]
+#[ignore]
+fn waves_keep_coming_for_an_hour_of_bota() {
+    waves_come_for_an_hour(&BOTA);
 }
 
 #[test]

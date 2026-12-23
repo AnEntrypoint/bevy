@@ -43,12 +43,10 @@ pub fn fits(w: &mut EngineWorld, kind: u32, x: i32, y: i32) -> bool {
 }
 
 pub fn spawn_for(w: &mut EngineWorld, hooks: &mut impl SpawnHooks, player: u8, kind: u32, x: i32, y: i32) -> Option<usize> {
-    if w.head >= w.cap || !fits(w, kind, x, y) {
+    if !w.has_free_slot() || !fits(w, kind, x, y) {
         return None;
     }
-    let i = w.head;
-    w.head += 1;
-    w.n = w.head;
+    let i = w.take_slot()?;
     init_slot(w, hooks, i, player, kind, x, y);
     Some(i)
 }

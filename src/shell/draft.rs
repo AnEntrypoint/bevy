@@ -334,7 +334,7 @@ fn shown_event(event: Event) -> OutEvent {
     let panel_event = |name: &str, text: String| OutEvent::Event { name: name.to_owned(), player: None, x: 0, y: 0, text };
     match event {
         Event::Message { text, seconds, .. } => OutEvent::Message { to: None, text, seconds: seconds as f64 },
-        Event::Sound { name, .. } => OutEvent::Sound { to: None, name: name.to_owned() },
+        Event::Sound { name, .. } => OutEvent::Sound { to: None, name: name.to_owned(), at: None },
         Event::ClosePanel(id) => panel_event(scoreboard::PANEL_CLOSED_EVENT, id.to_owned()),
         Event::Panel(panel) => {
             let shown = scoreboard::Panel {

@@ -78,6 +78,7 @@ pub enum CourierOrder {
     Burst,
     Shield,
     Move { x: i64, y: i64 },
+    Drop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +198,7 @@ fn courier(order: CourierOrder) -> Wire {
         CourierOrder::Burst => (5, 0, 0),
         CourierOrder::Shield => (6, 0, 0),
         CourierOrder::Move { x, y } => (7, x, y),
+        CourierOrder::Drop => (8, 0, 0),
     };
     Wire { tag: COURIER, extra: code, x: narrow(x), y: narrow(y) }
 }
@@ -211,6 +213,7 @@ fn courier_from(code: u32, x: i32, y: i32) -> Option<CourierOrder> {
         5 => CourierOrder::Burst,
         6 => CourierOrder::Shield,
         7 => CourierOrder::Move { x: i64::from(x), y: i64::from(y) },
+        8 => CourierOrder::Drop,
         _ => return None,
     })
 }
@@ -376,6 +379,7 @@ mod tests {
             CourierOrder::Burst,
             CourierOrder::Shield,
             CourierOrder::Move { x: X, y: Y },
+            CourierOrder::Drop,
         ];
         all.extend(couriers.map(RuleAction::Courier));
         let keys = [
