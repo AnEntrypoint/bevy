@@ -116,6 +116,17 @@ pub struct State {
     seed: Option<i64>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { cfg: _, camps, reg, spots: _, rune_at: _, last_round: _, power_kind: _, aegis_life: _, seed: _ } = self;
+        reg.remove(&unit);
+        for camp in camps {
+            camp.slots.retain(|&slot| slot != unit);
+            camp.dead.retain(|&dead| dead != unit);
+        }
+    }
+}
+
 fn read_config(g: &Game) -> Config {
     Config {
         respawn_s: g.rule("camp_respawn_s"),

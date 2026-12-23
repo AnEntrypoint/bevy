@@ -1,9 +1,11 @@
-use jayzee_engine::aggro::{aggro_target, class_override_of};
+use jayzee_engine::aggro::{aggro_target, class_override_of, Fired};
 use jayzee_engine::combat::issue::strikes_on_move;
 use jayzee_engine::combat::strike::{is_structure, strike_ready};
 use jayzee_engine::combat::targeting::can_target;
+use jayzee_engine::data::types::ACTION_USE_ABILITY;
 use jayzee_engine::native_hooks::sight_of;
 use jayzee_engine::replay_commands::Command;
+use jayzee_engine::spell::{TARGET_UNIT, TARGET_UNIT_OR_POINT};
 use jayzee_engine::status::{self, disarmed, invulnerable, stunned, PHYSICAL_IMMUNE, TAUNT};
 use jayzee_engine::world::EngineWorld;
 
@@ -30,16 +32,37 @@ pub fn on_attacked(rules: &mut MobaRules, w: &EngineWorld, unit: usize) {
     if kind == ORDER_MOVE && dx * dx + dy * dy > FIX * FIX {
         return;
     }
+    if let Some(target) = nearest_enemy(w, unit) {
+        rules.redirect.auto.insert(unit, target as i32);
+        rules.queued.push(Command::Attack { unit, target });
+    }
+}
+
+fn nearest_enemy(w: &EngineWorld, unit: usize) -> Option<usize> {
     let mut best: Option<(usize, i64)> = None;
     for (j, d2) in reach(w, unit, w.range_q[unit]) {
         if best.is_none_or(|(_, bd)| d2 < bd) {
             best = Some((j, d2));
         }
     }
-    if let Some((target, _)) = best {
-        rules.redirect.auto.insert(unit, target as i32);
-        rules.queued.push(Command::Attack { unit, target });
+    best.map(|(target, _)| target)
+}
+
+pub fn on_behaviour(rules: &mut MobaRules, w: &EngineWorld, fired: &Fired) {
+    let unit = fired.unit as usize;
+    if fired.action != ACTION_USE_ABILITY || w.alive[unit] == 0 {
+        return;
     }
+    let Ok(slot) = usize::try_from(fired.slot) else { return };
+    let enemy = match fired.target_kind {
+        TARGET_UNIT | TARGET_UNIT_OR_POINT => nearest_enemy(w, unit),
+        _ => None,
+    };
+    if fired.target_kind == TARGET_UNIT && enemy.is_none() {
+        return;
+    }
+    let target = enemy.map_or(NO_UNIT, |enemy| enemy as i32);
+    rules.queued.push(Command::Cast { unit, slot, target, x: w.pos_x[unit], y: w.pos_y[unit] });
 }
 
 pub(crate) fn hostile_pair(w: &EngineWorld, a: u8, b: u8) -> bool {
@@ -227,7 +250,11 @@ const ORDER_PATROL: u8 = 3;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::games::moba::game::WHOLE;
+    use crate::games::moba::rules::Pack;
+    use crate::games::moba::spells::field::Field;
     use jayzee_engine::adapter::load_native;
+    use jayzee_engine::fixed::from_int;
     use jayzee_engine::native_hooks::{unit_detected, visible_to};
     use jayzee_engine::seam::Engine;
 
@@ -239,6 +266,37 @@ mod tests {
             Engine::tick(&mut w, &[]).expect("tick");
         }
         w
+    }
+
+    #[test]
+    fn neutral_creeps_and_roshan_answer_an_attack_with_their_ability() {
+        const ANSWER_TICKS: usize = 8;
+        let answers = [
+            ("neutral_centaur_khan", "creep_war_stomp"),
+            ("neutral_furbolg_ursa_warrior", "creep_thunder_clap_furbolg"),
+            ("neutral_satyr_hellcaller", "creep_shockwave"),
+            ("neutral_big_thunder_lizard", "creep_frenzy"),
+            ("roshan", "creep_roshan_slam"),
+        ];
+        for (pack, heroes) in [(Pack::Moba, ["sven", "axe"]), (Pack::Bota, ["willie", "lankdad"])] {
+            for (kind, ability) in answers {
+                let mut f = Field::in_pack(pack, heroes[0], heroes[1]);
+                let hero = f.caster;
+                f.toughen(hero);
+                let (x, y) = f.game().position(hero);
+                let creep = f.game().spawn_neutral(kind, x + WHOLE, y, None).expect("the creep spawns");
+                let cooldown = |f: &mut Field| f.game().unit_abilities(creep).into_iter().find(|row| row.name == ability).expect("the creep has the ability").cooldown;
+                assert_eq!(cooldown(&mut f), 0, "{kind}");
+                let answered = (0..ANSWER_TICKS).any(|_| {
+                    f.w.hurt_typed(creep, from_int(5), hero as i32);
+                    Engine::tick(&mut f.w, &[]).expect("tick");
+                    f.r.on_tick(&mut f.w);
+                    cooldown(&mut f) > 0
+                });
+                assert!(answered, "{kind} never used {ability}");
+                assert!(f.w.take_fired().is_empty(), "every fired behaviour is taken in its tick");
+            }
+        }
     }
 
     #[test]

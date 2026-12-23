@@ -8,6 +8,13 @@ pub struct State {
     seen_level: BTreeMap<usize, i64>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { seen_level } = self;
+        seen_level.remove(&unit);
+    }
+}
+
 pub fn on_tick(g: &mut Game) {
     for unit in 0..g.unit_count() {
         if !g.is_hero(unit) {

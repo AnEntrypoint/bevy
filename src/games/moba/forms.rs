@@ -40,6 +40,13 @@ pub struct State {
     pub transformed: BTreeSet<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { transformed } = self;
+        transformed.remove(&unit);
+    }
+}
+
 const WOLF: [&str; 3] = ["lycan_wolf_form", "lycan", "howard"];
 
 pub fn own_kind(pack: Pack, kind: &str) -> &str {

@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use jayzee_engine::replay_commands::Command;
+
 use super::game::{milli, CastRequest, Game};
 use super::{item_forms, spell_lib, trees};
 
@@ -71,6 +73,15 @@ pub struct State {
     pub parked: BTreeMap<usize, ParkedCast>,
     pub last_slot: BTreeMap<usize, usize>,
     pub teleports: BTreeMap<usize, Teleport>,
+}
+
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { parked, last_slot, teleports } = self;
+        last_slot.remove(&unit);
+        parked.retain(|&caster, cast| caster != unit && cast.target != Some(unit));
+        teleports.retain(|&rider, teleport| rider != unit && teleport.receiver != unit);
+    }
 }
 
 struct Images {
@@ -331,6 +342,12 @@ pub fn on_cast_request(g: &mut Game, req: &CastRequest) -> bool {
     g.r.m.spells.parked.remove(&caster);
     g.r.m.spells.last_slot.insert(caster, req.slot);
     true
+}
+
+pub fn forget_parked(g: &mut Game, orderer: u8, caster: usize) {
+    if !g.is_computer(orderer) && g.r.m.spells.parked.remove(&caster).is_some() {
+        g.r.queued.retain(|cmd| !matches!(cmd, Command::Order { unit, .. } if *unit == caster));
+    }
 }
 
 fn walk_parked_casts(g: &mut Game) {

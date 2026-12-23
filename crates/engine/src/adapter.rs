@@ -82,6 +82,10 @@ impl Engine for EngineWorld {
         i < self.n && crate::native_hooks::visible_to(self, seat, i)
     }
 
+    fn is_deniable(&self, seat: PlayerId, unit: u32) -> bool {
+        crate::combat::targeting::deniable_by(self, seat, unit as usize)
+    }
+
     fn hp_max(&self, unit: u32) -> i32 {
         self.hp_max.get(unit as usize).map_or(0, |&most| shown_health(0, most).1)
     }

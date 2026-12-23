@@ -1,4 +1,3 @@
-pub mod bots_link;
 pub mod chat_view;
 pub mod controls;
 pub mod draft;
@@ -9,11 +8,14 @@ pub mod hud;
 pub mod lobby;
 pub mod map_frame;
 pub mod match_view;
+pub mod model_queue;
+pub mod opening;
 #[cfg(test)]
 mod pack_tests;
 pub mod pace;
 pub mod panels;
 pub mod pick3d;
+pub mod ping_wheel;
 pub mod plots;
 pub mod plugin;
 pub mod rules;

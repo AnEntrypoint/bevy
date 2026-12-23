@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { copyInvite } from '../web/game/invite.mjs';
+import { hostAddress, hostChoices } from '../web/game/host-room.mjs';
+import { claimSlot } from '../web/shell/seat-key.mjs';
 import zlib from 'node:zlib';
-import { gameAddress, hostPlanet, inviteAddress, loadGame, watchDevices, webgl2Address, whyNoWebGpu } from '../web/game/renderer.mjs';
+import { gameAddress, hostPlanet, inviteAddress, loadGame, wakeSoundOnInput, watchDevices, webgl2Address, whyNoWebGpu } from '../web/game/renderer.mjs';
 import { fetchPaced, hostGamePlanet, pumpPool, unpacked, workersWanted } from '../web/planet-host.mjs';
 
 const adapterOf = (extra = {}) => ({ requestDevice: async () => ({ destroy() {} }), ...extra });
@@ -101,6 +103,114 @@ test('an invitation names the room, the relay and the game, and nothing of the h
   const address = new URL(inviteAddress(PAGE + '?role=host&relay=wss%3A%2F%2Frelay.test&room=a%20b&renderer=webgl2&hidden-sim=1#x', 'bota'));
   assert.deepEqual(Object.fromEntries(address.searchParams), { role: 'joiner', relay: 'wss://relay.test', room: 'a b', game: 'bota' });
   assert.deepEqual([address.origin + address.pathname, address.hash], [PAGE, '']);
+});
+
+test('the host button opens a new room on the relay of the page, and its invite link leads into that room', () => {
+  const hosted = new URL(hostAddress(PAGE + '?relay=wss%3A%2F%2Frelay.test&renderer=webgl2', 'bota'));
+  const { room, ...rest } = Object.fromEntries(hosted.searchParams);
+  assert.deepEqual(rest, { role: 'host', relay: 'wss://relay.test', game: 'bota', renderer: 'webgl2' });
+  assert.match(room, /^[0-9a-f]{16}$/);
+  assert.equal(new URL(inviteAddress(hosted.href, 'bota')).searchParams.get('room'), room);
+  const plain = new URL(hostAddress(PAGE, 'moba'));
+  assert.equal(new URL(plain.searchParams.get('relay')).protocol, 'wss:');
+  assert.notEqual(plain.searchParams.get('room'), new URL(hostAddress(PAGE, 'moba')).searchParams.get('room'));
+});
+
+test('a page without a game offers to host each game, and a page that names one offers that one', () => {
+  assert.deepEqual(hostChoices(PAGE).map(([text]) => text), ['Host MOBA', 'Host BOTA']);
+  assert.deepEqual(hostChoices(PAGE + '?game=bota').map(([text]) => text), ['Host BOTA']);
+});
+
+const settle = async () => {
+  for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+const oneBrowser = () => {
+  const held = new Set();
+  const waiting = [];
+  const channels = new Set();
+  const openPage = () => {
+    const page = new EventTarget();
+    const own = { locks: [], channels: [] };
+    const grant = (name, use) => {
+      held.add(name);
+      own.locks.push(name);
+      return use({ name });
+    };
+    const locks = {
+      request: (name, { ifAvailable, signal }, use) => {
+        if (!held.has(name)) return Promise.resolve(grant(name, use));
+        if (ifAvailable) return Promise.resolve(use(null));
+        return new Promise((resolve, reject) => {
+          const entry = { name, run: () => resolve(grant(name, use)) };
+          waiting.push(entry);
+          signal.addEventListener('abort', () => {
+            const at = waiting.indexOf(entry);
+            if (at >= 0) waiting.splice(at, 1);
+            reject(signal.reason);
+          });
+        });
+      },
+    };
+    const openChannel = (name) => {
+      const channel = Object.assign(new EventTarget(), {
+        name,
+        postMessage: (data) => {
+          for (const other of channels) {
+            if (other !== channel && other.name === name) setImmediate(() => channels.has(other) && other.dispatchEvent(new MessageEvent('message', { data })));
+          }
+        },
+        close: () => channels.delete(channel),
+      });
+      channels.add(channel);
+      own.channels.push(channel);
+      return channel;
+    };
+    const die = () => {
+      for (const channel of own.channels) channels.delete(channel);
+      for (const name of own.locks) {
+        held.delete(name);
+        const next = waiting.findIndex((entry) => entry.name === name);
+        if (next >= 0) waiting.splice(next, 1)[0].run();
+      }
+    };
+    return { browser: { locks, openChannel, page }, hide: () => page.dispatchEvent(new Event('pagehide')), die };
+  };
+  return { openPage };
+};
+
+const tabOf = (kept) => ({ getItem: () => kept });
+
+test('a reloaded page waits for its own seat however long the old page takes to go', async () => {
+  const { openPage } = oneBrowser();
+  const old = openPage();
+  assert.equal(await claimSlot('room', tabOf(null), old.browser), 0);
+  old.hide();
+  let slot = null;
+  const claim = claimSlot('room', tabOf('0'), openPage().browser).then((got) => { slot = got; });
+  await settle();
+  assert.equal(slot, null, 'it takes no other seat while the old page still goes');
+  old.die();
+  await claim;
+  assert.equal(slot, 0);
+});
+
+test('two open tabs of one browser keep two seats, also when the second is a copy of the first', async () => {
+  const { openPage } = oneBrowser();
+  assert.equal(await claimSlot('room', tabOf(null), openPage().browser), 0);
+  assert.equal(await claimSlot('room', tabOf(null), openPage().browser), 1);
+  assert.equal(await claimSlot('room', tabOf('0'), openPage().browser), 2);
+});
+
+test('a copy made while a page reloads gets its own seat once the reloaded page is back', async () => {
+  const { openPage } = oneBrowser();
+  const old = openPage();
+  await claimSlot('room', tabOf(null), old.browser);
+  old.hide();
+  const both = [claimSlot('room', tabOf('0'), openPage().browser), claimSlot('room', tabOf('0'), openPage().browser)];
+  await settle();
+  old.die();
+  assert.deepEqual(await Promise.all(both), [0, 1]);
 });
 
 test('a page without a relay or a room has no invitation', () => {
@@ -298,6 +408,26 @@ test('the pool gives each worker its glue and its module and answers when the la
     globalThis.Worker = before;
     console.error = quiet;
   }
+});
+
+test('a press or a key wakes every sound context the page made before it', () => {
+  const heard = new Map();
+  const woken = [];
+  class AudioContext {
+    constructor(name) { Object.assign(this, { name, state: 'suspended' }); }
+    async resume() { woken.push(this.name); this.state = 'running'; }
+  }
+  const scope = { AudioContext, addEventListener: (kind, wake) => heard.set(kind, wake) };
+  wakeSoundOnInput(scope);
+  const [first, second] = [new scope.AudioContext('first'), new scope.AudioContext('second')];
+  assert.ok(first instanceof AudioContext);
+  second.state = 'closed';
+  assert.deepEqual(woken, []);
+  heard.get('pointerdown')();
+  assert.deepEqual(woken, ['first']);
+  heard.get('keydown')();
+  assert.deepEqual(woken, ['first']);
+  assert.doesNotThrow(() => wakeSoundOnInput({}));
 });
 
 test('the worker count leaves two cores free and follows the address', () => {

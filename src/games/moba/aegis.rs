@@ -31,6 +31,13 @@ pub struct State {
     pending: BTreeMap<usize, Pending>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { pending } = self;
+        pending.remove(&unit);
+    }
+}
+
 pub fn reincarnating(g: &Game, unit: usize) -> bool {
     g.r.m.aegis.pending.contains_key(&unit)
 }

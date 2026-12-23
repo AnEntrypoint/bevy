@@ -184,7 +184,7 @@ pub fn depot_tags_in_reach(w: &EngineWorld, unit: usize) -> u8 {
     for (kind_name, tag) in DEPOTS {
         let Some(kind) = w.cat.names.prop_kinds.iter().position(|name| name == kind_name) else { continue };
         let Some(reach) = reach_milli(tag) else { continue };
-        if w.props.iter().any(|prop| usize::from(prop.kind) == kind && within_reach(w, unit, prop.x, prop.y, reach)) {
+        if w.props.iter().any(|prop| usize::from(prop.kind) == kind && within_reach(w, unit, from_milli(prop.x), from_milli(prop.y), reach)) {
             mask |= tag;
         }
     }
@@ -314,6 +314,19 @@ struct Job {
 pub struct State {
     jobs: Vec<Job>,
     notes: BTreeMap<u8, &'static str>,
+}
+
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { jobs, notes: _ } = self;
+        jobs.retain(|job| {
+            let party = match job.errand {
+                Errand::Carry { target, .. } => target,
+                Errand::Delivery { hero, .. } => hero,
+            };
+            job.courier != unit && party != unit
+        });
+    }
 }
 
 fn add_job(g: &mut Game, courier: usize, errand: Errand) {

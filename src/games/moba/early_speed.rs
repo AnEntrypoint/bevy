@@ -46,7 +46,7 @@ fn apply_upgrades(rules: &mut MobaRules, unit: usize, names: &[&str], steps: i64
     }
 }
 
-pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
+pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld, reused: &[usize]) {
     let level = i64::from(w.ticks) / UPGRADE_PERIOD_TICKS;
     if rules.upgraded_level != Some(level) {
         rules.upgraded_level = Some(level);
@@ -62,7 +62,7 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
         }
     }
     let early = i64::from(w.ticks) < EARLY_LANE_UNTIL_TICKS;
-    for u in rules.early_next..w.n {
+    for u in reused.iter().copied().chain(rules.early_next..w.n) {
         let kind = waves::kind_name(w, u);
         if is_wave_kind(&kind) && early {
             let owner = w.player[u];

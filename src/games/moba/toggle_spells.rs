@@ -65,6 +65,16 @@ pub struct State {
     pub words: Vec<ShadowWord>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { toggled, relocating, golem_next, words } = self;
+        toggled.remove(&unit);
+        relocating.remove(&unit);
+        golem_next.remove(&unit);
+        words.retain(|word| word.caster != unit && word.target != unit);
+    }
+}
+
 fn toggle(g: &mut Game, caster: usize, on_key: &str, next_key: &str) -> bool {
     if g.counter(caster, on_key) == 1 {
         g.set_counter(caster, on_key, 0);

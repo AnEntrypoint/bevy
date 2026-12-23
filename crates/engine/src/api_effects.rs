@@ -63,7 +63,7 @@ impl EngineWorld {
         let first = ability.effect_first as usize;
         let count = ability.effect_count as usize;
         let spawns = self.cat.effects[first..first + count].iter().any(|e| e.kind == EFFECT_SPAWN);
-        if spawns && self.head >= self.cap { self.refuse(Refusal::NoSpawnSlot); return false; }
+        if spawns && !self.has_free_slot() { self.refuse(Refusal::NoSpawnSlot); return false; }
         let heals = self.cat.effects[first..first + count].iter().any(|e| e.kind == EFFECT_CREATE_HEALER);
         if heals && self.free_healer().is_none() { self.refuse(Refusal::NoHealerSlot); return false; }
         if ability.is_projectile() && self.missiles.free().is_none() { self.refuse(Refusal::NoMissileSlot); return false; }

@@ -13,7 +13,7 @@ pub fn seat_has_hero(w: &EngineWorld, player: u8) -> bool {
 }
 
 pub fn free_heroes(roster: &Roster, taken: &[&str]) -> Vec<&'static str> {
-    roster.heroes.iter().copied().filter(|h| !taken.contains(h)).collect()
+    roster.drafted().iter().copied().filter(|h| !taken.contains(h)).collect()
 }
 
 pub fn random_free_hero(w: &mut EngineWorld, taken: &[&str]) -> Option<&'static str> {

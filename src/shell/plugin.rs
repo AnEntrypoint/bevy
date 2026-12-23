@@ -9,7 +9,7 @@ use super::controls::Selection;
 use super::lobby::{Action, Lobby, OTHER_PACK};
 use super::panels::PageRequest;
 use super::rules;
-use super::seam::{Engine, EngineHandle, Order, OutEvent, PlayerId, SeatKind, Terrain};
+use super::seam::{Engine, EngineHandle, Order, OutEvent, PlayerId, Seat, SeatKind, Terrain};
 use crate::net::client::{ClientHeard, ClientLink};
 use crate::net::follow::{advance, wire_of, BULK_TICKS};
 use crate::net::foretold::Foretold;
@@ -137,7 +137,9 @@ pub fn route_bot_orders(engine: &dyn super::seam::Engine, terrain: &Terrain, bot
         return;
     }
     let at: std::collections::BTreeMap<u32, (i32, i32, PlayerId)> = engine.scene_units().iter().map(|u| (u.id, (u.x.floor() as i32, u.y.floor() as i32, u.owner))).collect();
-    routes.targets.retain(|unit, _| at.contains_key(unit));
+    let played = |unit: &u32| at.get(unit).is_some_and(|(_, _, owner)| bots.contains(owner));
+    routes.targets.retain(|unit, _| played(unit));
+    routes.paths.retain(|unit, _| played(unit));
     let mut ground: Option<Terrain> = None;
     for order in orders.iter_mut() {
         if !bots.contains(&order.player) {
@@ -286,7 +288,6 @@ impl Plugin for ShellPlugin {
             .add_systems(Update, lobby_net.run_if(in_state(AppState::Lobby)))
             .add_systems(Update, super::draft::drive_draft.after(lobby_net))
             .add_systems(Update, (super::editor_view::editor_toggle, super::editor_view::editor_input).run_if(in_state(AppState::Lobby)).run_if(keys_are_free))
-            .add_systems(Update, super::bots_link::sync_bots)
             .add_systems(FixedUpdate, match_tick.run_if(playing));
     }
 }
@@ -381,8 +382,16 @@ fn host_in(
 ) {
     let link = links.host.get_or_insert_with(|| HostLink::new(session));
     let mut heard = HostHeard::default();
+    let mut closed = BTreeSet::new();
     for change in changes {
+        match change {
+            PeerChange::Open(peer) => closed.remove(&peer),
+            PeerChange::Closed(peer) => closed.insert(peer),
+        };
         link.change(change);
+    }
+    for peer in closed {
+        lobby.peer_gone(peer);
     }
     for (peer, frame) in frames {
         if let Some(engine) = engine.filter(|_| link.lacks_hash_for(&frame)) {
@@ -393,6 +402,9 @@ fn host_in(
     stats.refused += heard.refused;
     if heard.error.is_some() {
         stats.last_error = heard.error;
+    }
+    for &peer in &heard.greeted {
+        lobby.peer_back(peer);
     }
     links.lobby_due.extend(heard.greeted);
     if link.is_live() {
@@ -510,6 +522,11 @@ fn presence_orders(lobby: &Lobby, link: &HostLink, engine: &dyn Engine, told_awa
     orders
 }
 
+fn seats_played_by_bots(lobby: &Lobby, told_away: &BTreeSet<u32>) -> Vec<PlayerId> {
+    let by_a_bot = |seat: &Seat| seat.kind == SeatKind::Bot || (seat.kind == SeatKind::Human && told_away.contains(&seat.peer));
+    lobby.seats.iter().zip(0..).filter(|&(seat, _)| by_a_bot(seat)).map(|(_, player)| player).collect()
+}
+
 pub(crate) fn match_tick(
     lobby: Res<Lobby>,
     mut engine: ResMut<EngineHandle>,
@@ -590,8 +607,9 @@ pub(crate) fn match_tick(
     let (mut accepted, refused) = rules::host_accept(&incoming, &lobby, engine.0.as_ref());
     check.refused += refused.len() as u32;
     accepted.extend(presence_orders(&lobby, link, engine.0.as_ref(), told_away));
-    accepted.extend(rules::host_bot_orders(&lobby, engine.0.as_mut(), &mut bots, tick));
-    let bot_seats = lobby.bot_seats();
+    let bot_seats = seats_played_by_bots(&lobby, told_away);
+    bots.sync(&bot_seats);
+    accepted.extend(rules::host_bot_orders(&bot_seats, engine.0.as_mut(), &mut bots, tick));
     route_bot_orders(engine.0.as_ref(), &terrain.0, &bot_seats, &mut accepted, &mut bot_routes);
     skip_carried_orders(engine.0.as_ref(), &bot_seats, &mut accepted, &mut bot_routes, tick);
     if let Some(why) = advance(engine.0.as_mut(), &accepted) {

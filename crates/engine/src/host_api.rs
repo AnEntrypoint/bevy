@@ -1,3 +1,4 @@
+use super::aggro::Fired;
 use super::combat::strike::{dist2, is_structure, strike_ready};
 use super::combat::targeting::hostile;
 use super::data::types::NO_INDEX;
@@ -38,6 +39,10 @@ impl EngineWorld {
 
     pub fn take_procs(&mut self) -> Vec<(usize, usize)> {
         std::mem::take(&mut self.spell.proc_log).into_iter().map(|(u, a)| (u as usize, a as usize)).collect()
+    }
+
+    pub fn take_fired(&mut self) -> Vec<Fired> {
+        std::mem::take(&mut self.aggro.fired)
     }
 
     pub fn recent_hitters(&self, unit: usize, window: u32) -> Vec<usize> {

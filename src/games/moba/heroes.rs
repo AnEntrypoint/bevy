@@ -24,12 +24,21 @@ pub struct State {
     pub stats: hero_stats::State,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { ids, counted: _, fallen, stats } = self;
+        fallen.remove(&unit);
+        ids.retain(|&hero| hero != unit);
+        stats.forget_unit(unit);
+    }
+}
+
 pub fn list(g: &mut Game) -> Vec<usize> {
-    let count = g.unit_count();
-    if g.r.m.heroes.counted != Some(count) {
-        let ids: Vec<usize> = (0..count).filter(|&unit| g.is_hero(unit)).collect();
+    let made = g.units_made();
+    if g.r.m.heroes.counted != Some(made) {
+        let ids: Vec<usize> = (0..g.unit_count()).filter(|&unit| g.is_hero(unit)).collect();
         g.r.m.heroes.ids = ids;
-        g.r.m.heroes.counted = Some(count);
+        g.r.m.heroes.counted = Some(made);
     }
     g.r.m.heroes.ids.clone()
 }
@@ -91,7 +100,7 @@ fn pay_kill(g: &mut Game, d: &Death) {
 }
 
 fn buy_back_unit(g: &mut Game, unit: usize, ticks: i64) {
-    if !g.is_hero(unit) || g.alive(unit) || respawn_terms::buyback_barred(g, unit) || g.counter(unit, BUYBACK_READY) > ticks {
+    if !g.is_hero(unit) || !g.is_fallen(unit) || respawn_terms::buyback_barred(g, unit) || g.counter(unit, BUYBACK_READY) > ticks {
         return;
     }
     let cost = buyback_cost(g, unit);

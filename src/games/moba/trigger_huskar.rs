@@ -40,6 +40,15 @@ pub struct State {
     vital: BTreeSet<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { stricken, vital } = self;
+        for units in [stricken, vital] {
+            units.remove(&unit);
+        }
+    }
+}
+
 fn state<'s>(g: &'s mut Game<'_>) -> &'s mut State {
     &mut g.r.m.trigger_huskar
 }

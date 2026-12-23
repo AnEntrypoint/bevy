@@ -20,6 +20,7 @@ use super::projectiles::Missiles;
 use super::data::types::Prop;
 use super::combat::credit::{HitterTable, KillQueue};
 use super::grid::{Grid, DEFAULT_MAX_FIELDS};
+use super::slot_reuse::SlotReuse;
 
 pub const MAX_PLAYERS: usize = 16;
 pub const ABILITY_SLOTS: usize = 8;
@@ -63,6 +64,7 @@ pub struct EngineWorld {
     pub n: usize,
     pub cap: usize,
     pub head: usize,
+    pub slots: SlotReuse,
 
     pub pos_x: Vec<i32>,
     pub pos_y: Vec<i32>,
@@ -258,6 +260,7 @@ impl EngineWorld {
             n: 0,
             cap,
             head: 0,
+            slots: SlotReuse::new(cap),
             pos_x: vec![0; cap],
             pos_y: vec![0; cap],
             vel_x: vec![0; cap],

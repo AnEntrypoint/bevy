@@ -18,6 +18,15 @@ pub struct State {
     reverting: BTreeSet<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { shifted, reverting } = self;
+        for units in [shifted, reverting] {
+            units.remove(&unit);
+        }
+    }
+}
+
 fn state<'s>(g: &'s mut Game<'_>) -> &'s mut State {
     &mut g.r.m.trigger_lycan
 }

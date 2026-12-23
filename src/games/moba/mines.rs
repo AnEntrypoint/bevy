@@ -97,6 +97,13 @@ pub struct State {
     field: BTreeSet<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { field } = self;
+        field.remove(&unit);
+    }
+}
+
 fn field<'g>(g: &'g mut Game<'_>) -> &'g mut BTreeSet<usize> {
     &mut g.r.m.mines.field
 }

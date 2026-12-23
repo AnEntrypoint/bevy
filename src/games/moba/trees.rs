@@ -91,6 +91,13 @@ pub struct State {
     healing: BTreeMap<usize, Healing>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { registered: _, deaths: _, healing } = self;
+        healing.remove(&unit);
+    }
+}
+
 fn units_q16(war3_units: i64) -> i64 {
     war3_units * WAR3_UNIT
 }

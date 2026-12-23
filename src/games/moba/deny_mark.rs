@@ -8,6 +8,13 @@ pub struct State {
     pub marked: Vec<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { marked } = self;
+        marked.retain(|&held| held != unit);
+    }
+}
+
 fn span_of(ability: &str) -> Option<i64> {
     match ability {
         "doom_bringer_doom_basic" | "queenofpain_shadow_strike_qop" => Some(15 * TICKS),
