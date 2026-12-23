@@ -1,0 +1,55 @@
+name: spawn-crate
+
+on:
+  push:
+    branches: [main, 'compile/spawn-**', 'ci/spawn-**']
+    paths:
+      - 'crates/spawn/**'
+      - 'web/spawn/**'
+      - 'scripts/spawn/**'
+      - '.github/workflows/spawn-crate.yml'
+
+concurrency:
+  group: spawn-crate-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  crate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: spawn
+          cache-on-failure: true
+      - name: System libraries for Bevy
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Tests
+        env:
+          RUSTFLAGS: ""
+          CARGO_INCREMENTAL: "0"
+          CARGO_TERM_COLOR: never
+        run: cargo test -p jayzee-spawn --no-fail-fast --config 'profile.dev.debug=0'
+      - name: Check for wasm32
+        if: ${{ !cancelled() }}
+        env:
+          CARGO_TERM_COLOR: never
+        run: cargo check -p jayzee-spawn --lib --target wasm32-unknown-unknown
+
+  page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Node tests
+        run: node --test 'web/spawn/**/*.test.mjs' 'scripts/spawn/**/*.test.mjs'

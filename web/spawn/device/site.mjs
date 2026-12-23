@@ -1,0 +1,34 @@
+const root = new URL("../../", import.meta.url);
+const inWorker = typeof WorkerGlobalScope !== "undefined" && globalThis instanceof WorkerGlobalScope;
+const none = { id: "game", name: "", description: "", settings: {}, media: {} };
+function handed() {
+  if (!inWorker || typeof globalThis.name !== "string" || !globalThis.name.startsWith('{"spawn":')) return none;
+  return { ...none, ...JSON.parse(globalThis.name).spawn };
+}
+export let site = handed();
+export const setSite = (said) => { site = { ...none, ...said }; };
+export const workerName = () => JSON.stringify({ spawn: { id: site.id, media: site.media } });
+
+const absolute = /^[a-z][a-z0-9+.-]*:|^\/\//i;
+const tidy = (path) => path.replace(/^(\.?\/)+/, "");
+export const siteUrl = (path) => new URL(path, root).href;
+let storedOf = null, storedIn = null;
+const isStored = (path) => {
+  if (storedOf !== site.media) { storedOf = site.media; storedIn = new Set(Object.values(site.media)); }
+  return storedIn.has(path);
+};
+export function placeOf(path) {
+  path = String(path);
+  if (absolute.test(path)) return { url: path, name: path, query: "" };
+  const said = tidy(path), at = said.search(/[?#]/), name = site.media[said] !== undefined || at < 0 ? said : said.slice(0, at);
+  const query = name === said ? "" : /\?([^#]*)/.exec(said)?.[1] ?? "", stored = site.media[name];
+  if (stored !== undefined) return { url: siteUrl(stored), name, query };
+  if (isStored(name)) return { url: siteUrl(name), name, query };
+  return { url: siteUrl("game/world/" + name.split("/").map(encodeURIComponent).join("/")), name, query, missing: name.startsWith("cdn/") };
+}
+export const mediaUrl = (path) => placeOf(path).url;
+export const inSite = (path) => site.media[placeOf(path).name] !== undefined;
+export function codeUrl(path) {
+  path = String(path);
+  return absolute.test(path) ? path : siteUrl("game/world/" + tidy(path));
+}

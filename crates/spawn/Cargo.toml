@@ -1,0 +1,19 @@
+[package]
+name = "jayzee-spawn"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97.1"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+avian3d = { version = "0.8.0", default-features = false, features = ["3d", "parry-f32", "enhanced-determinism"] }
+bevy = { version = "0.20", default-features = false, features = ["bevy_log", "bevy_asset", "bevy_render", "bevy_core_pipeline", "std", "async_executor"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.129"
+
+[dev-dependencies]
+naga = { version = "=30.0.2", features = ["wgsl-in"] }

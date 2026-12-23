@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.97.1"
 
 [workspace]
-members = [".", "crates/engine", "crates/planet", "crates/world"]
+members = [".", "crates/engine", "crates/planet", "crates/spawn", "crates/world"]
 exclude = ["wasm-viewer"]
 resolver = "3"
 

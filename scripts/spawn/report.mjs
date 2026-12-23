@@ -1,0 +1,53 @@
+import { walk } from "./ast.mjs";
+import { staticName } from "./rules.mjs";
+
+const JOBS = { sql: "a database on Spawn's server", playerState: "saves made before Spawn 7", check: "Spawn's check of a player's words", notify: "notifications on a player's phone", savi: "a message to Spawn's agent", request: "a web request made by Spawn's server", odds: "a model's answer", prompt: "a model's answer", voice: "a model's voice", milestone: "achievements", stat: "Spawn's statistics", score: "Spawn's leaderboards", rooms: "Spawn's list of rooms", say: "words said by the world in Spawn's chat" };
+const FILES = { upload: "uploads to Spawn's store", save: "saving a file of the game", list: "the list of a folder on Spawn's server", source: "the lines that made a thing" };
+const PAGE = { cross: "travel to another game", back: "travel back to another game", moment: "clips kept by Spawn" };
+
+export function hostUses(world, paths, evaluator) {
+  const out = [], add = (path, line, what) => out.push({ path, line, what, origin: world.origin(path) });
+  for (const path of paths) {
+    if (world.origin(path) === "ours") continue;
+    const m = world.module(path), job = m.exports.names.get("job");
+    if (job) { const v = evaluator.try(() => evaluator.exported(path, "job")).value, line = (job.node ?? job.declarator)?.loc?.start.line ?? 1, kinds = v && typeof v === "object" ? Object.keys(v).filter((k) => k in JOBS) : []; for (const k of kinds.length ? kinds : ["job"]) add(path, line, JOBS[k] ?? "a job of Spawn's server"); }
+    walk(m.ast, (n) => {
+      if (n.type !== "CallExpression") return;
+      const line = n.loc.start.line, c = n.callee, a = n.arguments[0];
+      if (c.type === "MemberExpression" && c.object.type === "Identifier" && !c.object.binding) { const name = staticName(c); if (c.object.name === "files" && name in FILES) add(path, line, FILES[name]); if (c.object.name === "page" && name in PAGE) add(path, line, PAGE[name]); }
+      if (c.type === "Identifier" && c.name === "open" && !c.binding && a?.type === "Literal" && String(a.value).startsWith("spawn:") && !/^spawn:(invite|share|settings)/.test(a.value)) add(path, line, `Spawn's own page ${a.value}`);
+      if (c.type === "Identifier" && c.name === "on" && !c.binding && a?.type === "Literal" && a.value === "server") add(path, line, "word of Spawn's server");
+    });
+  }
+  return out;
+}
+
+export function unheard(world, paths, events) {
+  const out = [];
+  for (const path of paths) if (world.origin(path) !== "ours") walk(world.module(path).ast, (n) => { if (n.type === "CallExpression" && n.callee.type === "Identifier" && n.callee.name === "on" && !n.callee.binding && n.arguments[0]?.type === "Literal" && !Object.hasOwn(events, n.arguments[0].value)) out.push({ path, line: n.loc.start.line, name: String(n.arguments[0].value) }); });
+  return out;
+}
+
+const place = (x) => (x.line ? `${x.path}:${x.line}` : x.path);
+const list = (items) => items.map((x) => `- \`${place(x)}\` ${x.what}`).join("\n");
+const section = (title, body) => (body ? `## ${title}
+
+${body}
+
+` : "");
+
+export function reportText({ game, gaps, hosts, missing, open, notes, counts }) {
+  const own = hosts.filter((h) => h.origin === "game"), kinds = new Map();
+  for (const h of hosts) if (h.origin !== "game") { const all = kinds.get(h.what) ?? new Set(); kinds.set(h.what, all.add(h.path)); }
+  return `# Conversion of ${game.name}
+
+${gaps.length ? `${gaps.length} thing${gaps.length === 1 ? "" : "s"} the game uses could not be carried over.` : "Everything the game uses was carried over, but for what needs Spawn's own servers."}
+
+`
+    + section("Not carried over", list(gaps))
+    + section("Needs a server of Spawn's", (own.length || kinds.size ? "These calls answer as they do on Spawn when its service is away.\n\n" : "") + [list(own), [...kinds].map(([what, all]) => `- ${what}: library files ${[...all].map((p) => `\`${p}\``).join(", ")}`).join("\n")].filter(Boolean).join("\n"))
+    + section("Assets the store does not have", list(missing))
+    + section("Asset names made as the game runs", list(open))
+    + section("Notes", notes.map((n) => `- ${n}`).join("\n"))
+    + section("Counts", Object.entries(counts).map(([k, v]) => `- ${k}: ${v}`).join("\n"));
+}
