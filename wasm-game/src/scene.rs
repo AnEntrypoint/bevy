@@ -30,7 +30,7 @@ use bevy_jayzee::shell::opening::Opening;
 use bevy_jayzee::shell::panels::{PanelState, UiHover};
 use bevy_jayzee::shell::pick3d::{self, Ground, SceneCamera, ScenePick};
 use bevy_jayzee::shell::plots::{boxed, thrown, Plots, Sight};
-use bevy_jayzee::shell::plugin::{keep_match_terrain, playing, AppState, GameOut, MatchTerrain, TICKS_PER_SECOND};
+use bevy_jayzee::shell::plugin::{keep_match_terrain, past_the_first_frame, playing, AppState, GameOut, MatchTerrain, TICKS_PER_SECOND};
 use bevy_jayzee::shell::scene_math::{self, CameraMove, Fit, ModelSizes, PropPose};
 use bevy_jayzee::shell::seam::{Engine, EngineHandle, OutEvent, SceneUnit};
 use jayzee_engine::fixed;
@@ -393,7 +393,8 @@ impl Plugin for ScenePlugin {
                     .after(paint_ground)
                     .in_set(SceneSet)
                     .after(ShellSet::Apply)
-                    .run_if(playing),
+                    .run_if(playing)
+                    .run_if(past_the_first_frame),
             )
             .add_systems(PostUpdate, publish_scene);
     }

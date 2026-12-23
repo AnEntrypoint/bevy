@@ -19,6 +19,7 @@ pub mod pick3d;
 pub mod ping_wheel;
 pub mod plots;
 pub mod plugin;
+pub mod rehearsal;
 pub mod rules;
 pub mod scene_math;
 pub mod sound_view;
