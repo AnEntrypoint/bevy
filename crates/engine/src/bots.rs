@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::combat::strike::is_structure;
-use super::inventory::{item_def, item_kind, INV_SLOTS};
+use super::inventory::{item_def, item_kind, INV_SLOTS, MAIN_SLOTS};
 use super::native_hooks::visible_to;
 use super::orders::dispatch::attack_is_legal;
 use super::world::{EngineWorld, ABILITY_SLOTS};
@@ -42,7 +42,14 @@ const LANE_OF_SEAT: [Lane; 5] = [Lane::Top, Lane::Mid, Lane::Bot, Lane::Mid, Lan
 
 const HEAL_ITEM: &str = "flask";
 const BLINK_ITEM: &str = "blink";
-const SHOPPING: [&str; 7] = ["boots", HEAL_ITEM, "bracer", "phase_boots", HEAL_ITEM, BLINK_ITEM, "black_king_bar"];
+const OUTGROWN_ITEM: &str = "bracer";
+pub const SHOPPING: [&str; 7] = ["boots", HEAL_ITEM, OUTGROWN_ITEM, "phase_boots", HEAL_ITEM, BLINK_ITEM, "black_king_bar"];
+pub static LATE_SHOPPING: [[&str; 3]; 4] = [
+    ["assault", "heart", "satanic"],
+    ["butterfly", "greater_crit", "satanic"],
+    ["shivas_guard", "ultimate_scepter", "octarine_core"],
+    ["assault", "ultimate_scepter", "heart"],
+];
 const ASKS_PER_ITEM: u32 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +59,7 @@ pub enum BotCmd {
     Cast { unit: usize, slot: u8, target: Option<usize> },
     UseItem { unit: usize, slot: u8, target: Option<usize>, x: i32, y: i32 },
     Buy { unit: usize, item: usize },
+    Sell { unit: usize, slot: u8 },
     SkillUp { unit: usize, slot: u8 },
 }
 
@@ -65,6 +73,8 @@ pub trait BotWorld {
     fn home_of(&self, player: u8) -> Option<(i32, i32)>;
     fn priced_item(&self, name: &str) -> Option<(usize, i32)>;
     fn holds(&self, hero: usize, item: usize) -> bool;
+    fn has_room(&self, hero: usize, item: usize) -> bool;
+    fn late_items(&self, hero: usize) -> &'static [&'static str];
     fn may_attack(&self, hero: usize, target: usize) -> bool;
     fn route_point(&self, player: u8, id: u8, step: usize) -> (i32, i32);
     fn hp(&self, u: usize) -> i32;
@@ -118,6 +128,16 @@ impl BotWorld for EngineWorld {
 
     fn holds(&self, hero: usize, item: usize) -> bool {
         (hero * INV_SLOTS..(hero + 1) * INV_SLOTS).any(|at| self.inv_count[at] > 0 && self.inv_kind[at] == item_kind(item))
+    }
+
+    fn has_room(&self, hero: usize, item: usize) -> bool {
+        let parts = &self.cat.items[item].components;
+        (hero * INV_SLOTS..hero * INV_SLOTS + MAIN_SLOTS).any(|at| self.inv_count[at] == 0 || parts.iter().any(|&part| self.inv_kind[at] == item_kind(usize::from(part))))
+    }
+
+    fn late_items(&self, hero: usize) -> &'static [&'static str] {
+        let primary = self.attributed.kind_def(self.type_of[hero]).map(|def| usize::from(def.primary));
+        primary.and_then(|at| LATE_SHOPPING.get(at)).unwrap_or(&LATE_SHOPPING[LATE_SHOPPING.len() - 1])
     }
 
     fn may_attack(&self, hero: usize, target: usize) -> bool {
@@ -590,12 +610,16 @@ impl Bots {
         }
     }
 
+    fn wanted(w: &dyn BotWorld, hero: usize, at: usize) -> Option<&'static str> {
+        SHOPPING.iter().chain(w.late_items(hero)).nth(at).copied()
+    }
+
     fn trip_price(w: &dyn BotWorld, hero: usize, shopped: usize) -> Option<i32> {
         let mut price = 0;
-        for name in SHOPPING.iter().skip(shopped) {
+        for name in (shopped..).map_while(|at| Self::wanted(w, hero, at)) {
             let Some((_, cost)) = w.priced_item(name).filter(|&(item, _)| !w.holds(hero, item)) else { continue };
             price += cost;
-            if *name != HEAL_ITEM {
+            if name != HEAL_ITEM {
                 return Some(price);
             }
         }
@@ -604,13 +628,17 @@ impl Bots {
 
     fn shop(&mut self, w: &dyn BotWorld, index: usize, hero: usize, player: u8, out: &mut Vec<BotCmd>) -> bool {
         let seat = &mut self.seats[index];
-        let Some(&name) = SHOPPING.get(seat.shopped) else { return false };
+        let Some(name) = Self::wanted(w, hero, seat.shopped) else { return false };
         let Some((item, cost)) = w.priced_item(name).filter(|&(item, _)| seat.asks < ASKS_PER_ITEM && !w.holds(hero, item)) else {
             seat.shopped += 1;
             seat.asks = 0;
             return false;
         };
         if w.gold(player) < cost {
+            return false;
+        }
+        let outgrown = if w.has_room(hero, item) { None } else { Self::ready_item(w, hero, OUTGROWN_ITEM) };
+        if outgrown.is_none() && !w.has_room(hero, item) {
             return false;
         }
         if let Some((x, y)) = w.home_of(player) {
@@ -623,7 +651,7 @@ impl Bots {
             }
         }
         seat.asks += 1;
-        out.push(BotCmd::Buy { unit: hero, item });
+        out.push(outgrown.map_or(BotCmd::Buy { unit: hero, item }, |slot| BotCmd::Sell { unit: hero, slot }));
         true
     }
 
@@ -712,7 +740,7 @@ impl Bots {
             return;
         }
         if self.shop(w, index, hero, player, out) {
-            self.seats[index].decision = if out.iter().any(|cmd| matches!(cmd, BotCmd::Buy { unit, .. } if *unit == hero)) { Decision::Buying } else { Decision::GoingToShop };
+            self.seats[index].decision = if out.iter().any(|cmd| matches!(cmd, BotCmd::Buy { unit, .. } | BotCmd::Sell { unit, .. } if *unit == hero)) { Decision::Buying } else { Decision::GoingToShop };
             return;
         }
 
@@ -828,7 +856,7 @@ mod tests {
     #[test]
     fn every_item_a_bot_shops_for_is_in_the_catalogue_at_a_price() {
         let w = load_native(IMAGE, RULES, 1024).expect("moba loads");
-        for name in SHOPPING {
+        for name in SHOPPING.into_iter().chain(LATE_SHOPPING.into_iter().flatten()) {
             let (item, cost) = w.priced_item(name).unwrap_or_else(|| panic!("{name} is not in the catalogue"));
             assert_eq!(w.cat.name(w.cat.items[item].name), name);
             assert!(cost > 0, "{name} costs nothing");
@@ -880,6 +908,47 @@ mod tests {
             bots.tick(&w, tick);
         }
         assert_eq!(bots.seats[0].shopped, 1);
+    }
+
+    #[test]
+    fn a_rich_bot_buys_on_until_six_strong_items_fill_its_slots() {
+        let (mut w, hero, mut bots) = seated();
+        w.add_resources(0, 100_000, 0);
+        let (mut bought, mut sold) = (Vec::new(), Vec::new());
+        for tick in 0..200 * DECIDE_EVERY {
+            for cmd in bots.tick(&w, tick) {
+                match cmd {
+                    BotCmd::Buy { item, .. } => {
+                        for part in w.cat.items[item].components {
+                            let held = (0..MAIN_SLOTS).find(|&slot| w.inv_kind[hero * INV_SLOTS + slot] == item_kind(usize::from(part)));
+                            if let Some(slot) = held {
+                                w.set_item_charges(hero, slot, 0).expect("a part is used up");
+                            }
+                        }
+                        assert!(w.grant_item(hero, item, 1));
+                        bought.push(w.cat.name(w.cat.items[item].name).to_owned());
+                    }
+                    BotCmd::Sell { slot, .. } => {
+                        let at = hero * INV_SLOTS + usize::from(slot);
+                        sold.push(w.cat.name(w.cat.items[w.inv_kind[at] as usize - 1].name).to_owned());
+                        w.set_item_charges(hero, usize::from(slot), 0).expect("a sold item is gone");
+                    }
+                    _ => {}
+                }
+            }
+            if bots.seats[0].shopped == SHOPPING.len() {
+                if let Some(slot) = BotWorld::ready_item(&w, hero, HEAL_ITEM) {
+                    w.set_item_charges(hero, usize::from(slot), 0).expect("a flask is drunk");
+                }
+            }
+        }
+        let late = w.late_items(hero);
+        assert_eq!(late, LATE_SHOPPING[1], "antimage lives by agility");
+        assert_eq!(sold, [OUTGROWN_ITEM]);
+        assert_eq!(bought[bought.len() - late.len()..], *late);
+        for name in ["phase_boots", BLINK_ITEM, "black_king_bar"].iter().chain(late) {
+            assert!(BotWorld::ready_item(&w, hero, name).is_some_and(|slot| usize::from(slot) < MAIN_SLOTS), "{name} is worn");
+        }
     }
 
     #[test]

@@ -75,6 +75,9 @@ pub fn refresh(g: &mut Game, unit: usize) {
         Some(2) => n,
         _ => ((s + a + n) * g.rule("universal_damage_pct")).div_euclid(100),
     };
+    let mana_regen = (g.rule("mana_regen_per_attr_c_x100") * n).div_euclid(100);
+    let own_mana_regen = g.attr_field(unit, "mana_regen").unwrap_or(0) + mana_regen;
+    let raised_mana_regen = (own_mana_regen * g.item_bonus(unit, "mana_regen_amp")).div_euclid(100);
     let mana_default = if g.attr_field(unit, "mana").is_none() { g.rule("mana_base_default") } else { 0 };
     let targets = [
         (S_HEALTH, (g.rule("hp_per_attr_a") * s).div_euclid(100)),
@@ -83,7 +86,7 @@ pub fn refresh(g: &mut Game, unit: usize) {
         (S_ARMOR_X100, (a * g.rule("armour_per_attr_b_x100")).div_euclid(100) - g.rule("armour_base_penalty_x100")),
         (S_ATTACK_SPEED, a.div_euclid(100)),
         (S_MAX_MANA, mana_default + (g.rule("mana_per_attr_c") * n).div_euclid(100)),
-        (S_MANA_REGEN, (g.rule("mana_regen_per_attr_c_x100") * n).div_euclid(100)),
+        (S_MANA_REGEN, mana_regen + raised_mana_regen),
     ];
     for (code, target) in targets {
         set_bonus(g, unit, code, target);
@@ -92,8 +95,44 @@ pub fn refresh(g: &mut Game, unit: usize) {
 
 #[cfg(test)]
 mod tests {
+    use jayzee_engine::draft_data::HEROES;
+
+    use super::super::dispatch::apply_queued;
     use super::super::stats::fixture;
     use super::*;
+
+    const HEALTH_BEFORE_STRENGTH: i32 = 150;
+
+    #[test]
+    fn every_hero_starts_with_the_same_health_before_its_strength() {
+        let (w, _) = fixture::world(&[0]);
+        for hero in HEROES {
+            let kind = w.cat.unit_index(hero).unwrap_or_else(|| panic!("the catalogue has {hero}"));
+            assert_eq!(w.cat.units[kind].health, HEALTH_BEFORE_STRENGTH, "{hero}");
+        }
+    }
+
+    #[test]
+    fn a_void_stone_doubles_what_a_hero_regenerates_itself_and_leaves_flat_mana_alone() {
+        let (mut w, mut r) = fixture::world(&[0, 1]);
+        let g = &mut Game { w: &mut w, r: &mut r };
+        let hero = fixture::hero(g, 0);
+        let rate = |g: &mut Game| {
+            refresh(g, hero);
+            apply_queued(g);
+            g.w.unit_mana_regen_x100(hero)
+        };
+        let own = rate(g);
+        assert!(own > 0);
+        let give = |g: &mut Game, name: &str| {
+            let item = g.w.cat.item_index(name).expect("an item");
+            assert!(g.w.grant_item(hero, item, 1));
+        };
+        give(g, "void_stone");
+        assert_eq!(rate(g), 2 * own);
+        give(g, "tiara_of_selemene");
+        assert_eq!(rate(g), 2 * own + 600);
+    }
 
     #[test]
     fn every_attribute_point_is_worth_its_rule_and_is_applied_once() {

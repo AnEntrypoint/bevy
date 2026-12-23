@@ -295,7 +295,7 @@ impl EngineWorld {
 
     pub fn cast_range_of(&self, caster: usize, ai: usize) -> i32 {
         let range = self.ability_field(caster, ai, MOD_RANGE, self.ext_of(ai).cast_range).max(0);
-        if range > 0 { range + status::stat(self, caster, S_CAST_RANGE) } else { 0 }
+        if range > 0 { range + status::stat(self, caster, S_CAST_RANGE) + self.worn_cast_range(caster, ai) } else { 0 }
     }
 
     fn slot_cooldown(&self, cd: Slot) -> i32 {

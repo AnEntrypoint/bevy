@@ -7,7 +7,7 @@ use jayzee_engine::facing::{angle_of, FULL_TURN};
 use jayzee_engine::inventory::{self, INV_SLOTS, STASH_SLOTS};
 use jayzee_engine::native_hooks::{sight_of, visible_to};
 use jayzee_engine::replay_commands::Command;
-use jayzee_engine::spell::{spell_type_valid, SPELL_KIND_MASK, STAT_COUNT, S_ARMOR, S_ARMOR_X100};
+use jayzee_engine::spell::{spell_type_valid, SPELL_KIND_MASK, STAT_COUNT, S_ARMOR, S_ARMOR_X100, TMOD_SLOTS};
 use jayzee_engine::status::{self, SLOW, SLOW_NONE, STATUS_NAMES};
 use jayzee_engine::world::{EngineWorld, ABILITY_SLOTS, BUFF_SLOTS};
 use jayzee_engine::{acquire, aggro, chase, combat, fixed, movement, orders, spawn_groups, timed_life};
@@ -29,6 +29,7 @@ const MAX_UNIT_SCALE: i64 = 1000;
 const PACK_TIMED_STAT_KEY: i32 = -1;
 const RANDOM_BITS: u32 = 53;
 const PERCENT: i64 = 100;
+const BOONS: [&str; 5] = ["invisibility", "spell_immunity", "invulnerable", "physical_immunity", "death_prevention"];
 const DEGREES: i64 = 360;
 
 pub struct Game<'a> {
@@ -681,10 +682,6 @@ impl Game<'_> {
         if self.known(unit) { i64::from(acquire::acquire_of(self.w, unit)) } else { 0 }
     }
 
-    pub fn unit_speed(&self, unit: usize) -> i64 {
-        self.value_of(&self.w.speed, unit)
-    }
-
     pub fn type_speed(&self, unit: usize) -> i64 {
         self.unit_def(unit).map_or(0, |def| i64::from(def.speed))
     }
@@ -769,6 +766,14 @@ impl Game<'_> {
             .filter(|&at| self.w.buff_left[at] > 0)
             .map(|at| (i64::from(self.w.buff_kind[at]), i64::from(self.w.buff_left[at])))
             .collect()
+    }
+
+    pub fn is_buffed(&self, unit: usize) -> bool {
+        let spell = &self.w.spell;
+        self.known(unit)
+            && ((unit * TMOD_SLOTS..(unit + 1) * TMOD_SLOTS).any(|at| spell.tmod_code[at] >= 0 && spell.tmod_amt[at] > 0)
+                || BOONS.iter().any(|boon| self.status_left(unit, boon) > 0)
+                || !self.unit_buffs(unit).is_empty())
     }
 
     fn prop_row(prop: &jayzee_engine::data::types::Prop) -> PropRow {
