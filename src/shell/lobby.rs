@@ -1876,6 +1876,41 @@ mod tests {
     }
 
     #[test]
+    fn every_page_ends_the_match_at_the_same_tick_when_a_player_only_ever_reloads() {
+        let load = || MobaEngine::new(load_native(witness::MOBA.image, witness::MOBA.rules, 1024).expect("the pack loads"));
+        let mut host = ready_host(&[(HOST, 0), (RIVAL, 1)]);
+        host.act(HOST, Action::FillBots).unwrap();
+        host.act(HOST, Action::Start).unwrap();
+        let mut pages = [load(), load()];
+        host.open_engine(&mut pages[0]).unwrap();
+        joined(&host).open_engine(&mut pages[1]).unwrap();
+        pages.iter_mut().for_each(|page| page.tick(&[]).unwrap());
+        let world = &pages[0].world;
+        let hero = (0..world.n).find(|&unit| world.alive[unit] != 0 && world.is_hero(unit) && world.owner(unit) == 1).expect("the player has a hero");
+        let mut rounds = 0;
+        while pages[0].world.winner().is_none() {
+            rounds += 1;
+            assert!(rounds <= 4, "a hundred seconds away in each round end the match in the third");
+            for change in [RuleAction::PeerLeft { player: 1 }, RuleAction::PeerBack { player: 1 }] {
+                let order = action::encode(1, hero as u32, &change);
+                for page in &mut pages {
+                    page.tick(&[order]).unwrap();
+                    if change == (RuleAction::PeerLeft { player: 1 }) {
+                        page.world.ticks += ticks_of(RETURN_WITHIN_S / 3.0);
+                    }
+                    for _ in 0..5 * TICKS {
+                        page.tick(&[]).unwrap();
+                    }
+                }
+                assert_eq!(pages[0].world.winner(), pages[1].world.winner());
+                assert_eq!(pages[0].hash(), pages[1].hash());
+            }
+        }
+        assert_eq!(rounds, 3);
+        assert_eq!(pages[0].world.winner().map(i64::from), Some(i64::from(pages[0].world.team(0))));
+    }
+
+    #[test]
     fn a_notice_is_heard_once_and_an_old_one_is_not_heard_by_a_new_page() {
         let mut host = ready_host(&[(HOST, 0), (RIVAL, 5)]);
         let mut client = joined(&host);

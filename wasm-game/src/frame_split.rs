@@ -27,7 +27,7 @@ impl Default for Split {
 #[derive(Resource, Clone, Copy)]
 struct UpdateBegan(Instant);
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "planet")]
 mod planet {
     use bevy::prelude::World;
     use jayzee_planet::frame_clock;
@@ -49,7 +49,7 @@ mod planet {
     }
 }
 
-#[cfg(not(feature = "gpu"))]
+#[cfg(not(feature = "planet"))]
 mod planet {
     use bevy::prelude::World;
 

@@ -5,7 +5,7 @@ const path = require('path');
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wgsl': 'text/plain; charset=utf-8', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm' };
 
-function serve(root) {
+function serve(root, { asked = () => {}, swapped = new Map() } = {}) {
   const server = http.createServer((req, res) => {
     const rel = decodeURIComponent(req.url.split('?')[0]);
     const file = path.join(root, rel);
@@ -14,7 +14,9 @@ function serve(root) {
       res.end();
       return;
     }
-    fs.readFile(file, (err, data) => {
+    asked(rel);
+    const read = swapped.has(rel) ? (_, done) => done(swapped.get(rel) === null, swapped.get(rel)) : fs.readFile;
+    read(file, (err, data) => {
       if (err) {
         res.writeHead(404);
         res.end();

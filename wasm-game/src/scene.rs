@@ -23,6 +23,7 @@ use bevy_jayzee::shell::controls::Selection;
 use bevy_jayzee::shell::ground::GroundPlan;
 use bevy_jayzee::shell::ground_look::{GroundLookPlugin, GroundMaterial};
 use bevy_jayzee::shell::lobby::{hero_at, Lobby};
+use bevy_jayzee::shell::map_edge::land_beyond;
 use bevy_jayzee::shell::map_frame::MapFrame;
 use bevy_jayzee::shell::match_view::{LocalSeat, ShellSet};
 use bevy_jayzee::shell::model_queue::{creep_need, ModelQueue, Need};
@@ -30,7 +31,7 @@ use bevy_jayzee::shell::opening::Opening;
 use bevy_jayzee::shell::panels::{PanelState, UiHover};
 use bevy_jayzee::shell::pick3d::{self, Ground, SceneCamera, ScenePick};
 use bevy_jayzee::shell::plots::{boxed, thrown, Plots, Sight};
-use bevy_jayzee::shell::plugin::{keep_match_terrain, playing, AppState, GameOut, MatchTerrain, TICKS_PER_SECOND};
+use bevy_jayzee::shell::plugin::{keep_match_terrain, past_the_first_frame, playing, AppState, GameOut, MatchTerrain, TICKS_PER_SECOND};
 use bevy_jayzee::shell::scene_math::{self, CameraMove, Fit, ModelSizes, PropPose};
 use bevy_jayzee::shell::seam::{Engine, EngineHandle, OutEvent, SceneUnit};
 use jayzee_engine::fixed;
@@ -54,7 +55,6 @@ compile_error!("build one renderer: --features gpu for WebGPU or --features gl f
 
 const SIZES: &str = include_str!("../../testdata/moba/prop_sizes.json");
 const SKY: Color = Color::srgb(29.0 / 255.0, 37.0 / 255.0, 44.0 / 255.0);
-const SKIRT: Color = Color::srgb(0.13, 0.17, 0.09);
 const BARE_GROUND: Color = Color::srgb(0.2, 0.27, 0.13);
 const BARE_MODEL: [f32; 3] = [0.55, 0.5, 0.42];
 const NEUTRAL_COLOR: Color = Color::srgb(0.75, 0.75, 0.75);
@@ -63,7 +63,6 @@ const SELECT_COLOR: Color = Color::srgb(0.95, 0.85, 0.3);
 const AMBIENT_TINT: Color = Color::srgb(0.85, 0.92, 1.0);
 const AMBIENT_BRIGHTNESS: f32 = 80.0;
 const SUN_ILLUMINANCE: f32 = 3_500.0;
-const SKIRT_SCALE: f32 = 5.0;
 const WARM_SPECK_SCALE: f32 = 1e-4;
 const PROPS_PER_FRAME: usize = 400;
 const TREE_POLL_TICKS: u32 = 8;
@@ -212,7 +211,6 @@ pub struct GroundPaint {
 #[derive(Resource)]
 struct GroundBed {
     material: Handle<GroundMaterial>,
-    skirt: Handle<StandardMaterial>,
     shape: Option<(Arc<Heightfield>, Handle<Mesh>)>,
     warm: Option<Entity>,
     painted: bool,
@@ -261,7 +259,7 @@ impl Library {
         Library { shelves: HashMap::new(), sizes, missing: BTreeSet::new(), loading: 0, queue: ModelQueue::default(), stirred: false }
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "planet")]
     pub fn is_loaded(&self) -> bool {
         self.loading == 0 && self.queue.is_empty()
     }
@@ -393,7 +391,8 @@ impl Plugin for ScenePlugin {
                     .after(paint_ground)
                     .in_set(SceneSet)
                     .after(ShellSet::Apply)
-                    .run_if(playing),
+                    .run_if(playing)
+                    .run_if(past_the_first_frame),
             )
             .add_systems(PostUpdate, publish_scene);
     }
@@ -514,15 +513,14 @@ fn clear_scene(mut commands: Commands, items: Query<Entity, With<SceneItem>>, mu
     *pick = ScenePick::default();
 }
 
-fn make_ground_bed(mut commands: Commands, frame: Option<Res<MapFrame>>, mut meshes: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut grounds: ResMut<Assets<GroundMaterial>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+fn make_ground_bed(mut commands: Commands, frame: Option<Res<MapFrame>>, mut meshes: ResMut<Assets<Mesh>>, mut images: ResMut<Assets<Image>>, mut grounds: ResMut<Assets<GroundMaterial>>) {
     let unlit = frame.is_none();
     let material = grounds.add(GroundMaterial::bare(BARE_GROUND, unlit, &mut images));
-    let skirt = materials.add(StandardMaterial { base_color: SKIRT, unlit, perceptual_roughness: 1.0, reflectance: 0.0, ..default() });
     let speck = terrain::mesh(&Heightfield { w: 1, h: 1, corners: vec![0.0; 4] });
     let place = Transform::from_scale(Vec3::splat(WARM_SPECK_SCALE));
     let place = frame.map_or(place, |frame| frame.place(place));
     let warm = commands.spawn((Mesh3d(meshes.add(speck)), MeshMaterial3d(material.clone()), place, NoFrustumCulling)).id();
-    commands.insert_resource(GroundBed { material, skirt, shape: None, warm: Some(warm), painted: false });
+    commands.insert_resource(GroundBed { material, shape: None, warm: Some(warm), painted: false });
 }
 
 #[cfg(feature = "gpu")]
@@ -586,15 +584,8 @@ fn raise_ground(mut commands: Commands, plan: Res<GroundPlan>, mut bed: ResMut<G
     let Some(field) = &plan.field else { return };
     let Some(mesh) = bed.shape.as_ref().filter(|(shaped, _)| Arc::ptr_eq(shaped, field)).map(|(_, mesh)| mesh.clone()) else { return };
     let ground = Ground::new(Heightfield::clone(field));
-    let size = ground.size();
     commands.spawn((SceneItem, Mesh3d(mesh), MeshMaterial3d(bed.material.clone()), Transform::default()));
-    commands.spawn((
-        SceneItem,
-        Skirt,
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(size.x * SKIRT_SCALE, size.y * SKIRT_SCALE))),
-        MeshMaterial3d(bed.skirt.clone()),
-        Transform::from_xyz(size.x / 2.0, -0.02, size.y / 2.0),
-    ));
+    commands.spawn((SceneItem, Skirt, Mesh3d(meshes.add(land_beyond(field))), MeshMaterial3d(bed.material.clone()), Transform::default()));
     if let Some(warm) = bed.warm.take() {
         commands.entity(warm).despawn();
     }

@@ -26,13 +26,14 @@ use bevy_jayzee::shell::plugin::{AppState, EngineMaker, HashCheck, Incarnation, 
 use bevy_jayzee::shell::seam::{Engine, EngineHandle, MAX_SEATS};
 use wasm_bindgen::prelude::*;
 
-#[cfg(feature = "gpu")]
+mod catch_up;
+#[cfg(feature = "planet")]
 mod environment;
 mod frame_split;
 mod models;
 mod pack_sum;
 mod page_state;
-#[cfg(feature = "gpu")]
+#[cfg(feature = "planet")]
 mod planet_worker;
 mod scene;
 #[cfg(feature = "gpu")]
@@ -440,7 +441,7 @@ fn run(lobby: Lobby, net: Net) -> Result<(), JsValue> {
     let world = load_world().map_err(|e| JsValue::from_str(&e))?;
     let source = scene::SceneSource::of(&world);
     let kits = page_state::requested().then(|| page_state::Kits::of(&world));
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "planet")]
     let cells = (world.grid.w, world.grid.h);
     let engine = MobaEngine::new(world);
     let mut app = App::new();
@@ -469,10 +470,12 @@ fn run(lobby: Lobby, net: Net) -> Result<(), JsValue> {
         .insert_resource(lobby)
         .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin, models::ModelPlugin, scene::ScenePlugin, frame_split::FrameSplitPlugin))
         .add_systems(Update, (apply_page_actions, (apply_pause, apply_script, publish_status).chain().run_if(page_state_due), publish_known_host, publish_invite_area, answer_page_request).chain());
-    #[cfg(feature = "gpu")]
+    #[cfg(all(feature = "gpu", not(feature = "planet")))]
+    app.add_plugins(shader_warm::ShaderWarmPlugin { keys: shader_warm::BARE_MAP_KEYS });
+    #[cfg(feature = "planet")]
     {
         let environment = environment::EnvironmentPlugin::around(cells);
-        app.add_plugins(shader_warm::ShaderWarmPlugin { planet: environment.is_some() });
+        app.add_plugins(shader_warm::ShaderWarmPlugin { keys: if environment.is_some() { shader_warm::PLANET_MAP_KEYS } else { shader_warm::BARE_MAP_KEYS } });
         if let Some(environment) = environment {
             app.add_plugins(environment);
         }

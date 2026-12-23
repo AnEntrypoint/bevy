@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use jayzee_world::stream::{TickReceiver, Uplink};
 
-use super::follow::Follow;
+use super::follow::{Follow, BULK_TICKS};
 use super::frames::{put_orders, Frame, WireOrder, GAME_PROTOCOL, ROLE_HOST, ROLE_JOINER};
 use super::host::life_of;
 use super::past::{take_recorded, Part, Tick};
@@ -11,6 +11,9 @@ use super::transport::{Net, PeerChange};
 
 const HELLO_EVERY_MS: f64 = 2000.0;
 const STALL_MS: f64 = 10_000.0;
+const PART_STALL_MS: f64 = 60_000.0;
+const STALL_TURNS: u32 = 3;
+const STALL_DOUBLINGS_MAX: u32 = 4;
 const ORDERS_PER_ASK: usize = 40;
 const ASKS_IN_FLIGHT: usize = 16;
 const ORDERS_WAITING_MAX: usize = 256;
@@ -35,10 +38,42 @@ struct Want {
 }
 
 #[derive(Default)]
+struct Silence {
+    since: Option<f64>,
+    turns: u32,
+    stalls: u32,
+}
+
+impl Silence {
+    fn is_broken(&mut self) {
+        *self = Silence::default();
+    }
+
+    fn starts_again(&mut self) {
+        (self.since, self.turns) = (None, 0);
+    }
+
+    fn is_a_stall(&mut self, now_ms: f64, patience_ms: f64) -> bool {
+        self.turns += 1;
+        let lasts_ms = now_ms - *self.since.get_or_insert(now_ms);
+        let stalled = self.turns > STALL_TURNS && lasts_ms > patience_ms * f64::from(1 << self.stalls);
+        self.stalls = (self.stalls + u32::from(stalled)).min(STALL_DOUBLINGS_MAX);
+        stalled
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatchingUp {
+    Unheard,
+    Behind { at: u64, until: u64 },
+}
+
+#[derive(Default)]
 pub struct ClientHeard {
     pub lobby: Vec<Vec<u8>>,
     pub chats: Vec<Vec<u8>>,
     pub welcomed: Option<u32>,
+    pub live: bool,
     pub host_restarted: bool,
     pub notices: Vec<String>,
     pub refused: u32,
@@ -63,7 +98,8 @@ pub struct ClientLink {
     want: Option<Want>,
     want_id: u32,
     history_due: bool,
-    heard_at: Option<f64>,
+    silence: Silence,
+    newest: u64,
 }
 
 impl ClientLink {
@@ -86,7 +122,8 @@ impl ClientLink {
             want: None,
             want_id: 0,
             history_due: false,
-            heard_at: None,
+            silence: Silence::default(),
+            newest: 0,
         }
     }
 
@@ -107,8 +144,17 @@ impl ClientLink {
         if self.follow.is_none() {
             self.follow = Some(Follow::new(first));
             self.receiver = Some(TickReceiver::with_epoch(self.epoch(), first));
-            self.heard_at = None;
+            self.silence.is_broken();
         }
+    }
+
+    pub fn catching_up(&self) -> Option<CatchingUp> {
+        let Some(follow) = &self.follow else { return Some(CatchingUp::Unheard) };
+        let (at, until) = (follow.next(), follow.heard_until().max(self.newest));
+        if until == 0 {
+            return Some(CatchingUp::Unheard);
+        }
+        (until > at + BULK_TICKS).then_some(CatchingUp::Behind { at, until })
     }
 
     fn epoch(&self) -> u32 {
@@ -229,6 +275,7 @@ impl ClientLink {
                 self.session = Some(session);
                 self.history_due |= live && !self.welcomed;
                 self.welcomed = true;
+                heard.live |= live;
                 heard.welcomed = Some(peer);
             }
             Frame::Lobby { body } if self.welcomed => heard.lobby.push(body),
@@ -257,7 +304,7 @@ impl ClientLink {
     fn take_ticks(&mut self, body: &[u8]) -> Result<(), String> {
         let (Some(receiver), Some(follow)) = (&mut self.receiver, &mut self.follow) else { return Ok(()) };
         receiver.accept(body)?;
-        self.heard_at = None;
+        self.silence.is_broken();
         let read = receiver.by_ref().try_for_each(|(tick, bytes)| Tick::decode(&bytes).map(|record| follow.stream(tick, record)));
         if read.is_err() {
             self.receiver = None;
@@ -268,11 +315,12 @@ impl ClientLink {
 
     fn take_past(&mut self, part: Part) -> Result<(), String> {
         let epoch = self.epoch();
+        self.newest = self.newest.max(part.until);
         let (Some(want), Some(follow)) = (&mut self.want, &mut self.follow) else { return Ok(()) };
         if part.id != want.id || part.part != want.next_part {
             return Ok(());
         }
-        self.heard_at = None;
+        self.silence.is_broken();
         if want.fresh && part.part == 0 {
             self.receiver = Some(TickReceiver::with_epoch(epoch, part.until));
         }
@@ -308,12 +356,18 @@ impl ClientLink {
         }
         self.send_asks(host, now_ms, net);
         let Some(follow) = &mut self.follow else { return };
-        let stalled = now_ms - *self.heard_at.get_or_insert(now_ms) > STALL_MS;
+        let is_underway = self.want.as_ref().is_some_and(|want| want.next_part > 0);
+        let stalled = self.silence.is_a_stall(now_ms, if is_underway { PART_STALL_MS } else { STALL_MS });
         let mends = follow.take_history_due();
+        if let Some(want) = self.want.as_ref().filter(|want| stalled && want.next_part == 0 && !self.history_due && !mends) {
+            self.silence.starts_again();
+            net.send_frame_to(host, &Frame::Want { from: want.from, id: want.id, fresh: want.fresh });
+            return;
+        }
         if self.history_due || stalled || mends {
             let fresh = self.history_due || stalled || self.want.as_ref().is_some_and(|want| want.fresh);
             self.history_due = false;
-            self.heard_at = None;
+            self.silence.starts_again();
             self.want_id += 1;
             let from = follow.known_until();
             self.want = Some(Want { id: self.want_id, from, fresh, next_part: 0, told: 0, done: false, tail: Vec::new() });

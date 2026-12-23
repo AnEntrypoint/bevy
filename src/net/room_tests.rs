@@ -5,7 +5,9 @@ use jayzee_engine::bots::Bots;
 use jayzee_world::hash;
 use jayzee_world::lossy::{Profile, AWFUL, FLAP, GOOD, LOSSY, MEASURED};
 
+use super::client::CatchingUp;
 use super::frames::{encode, Frame, WireOrder, GAME_PROTOCOL, ROLE_HOST};
+use super::host::{ABSENT_TICKS_MAX, STAYS_TICKS};
 use super::transport::{room::Room, Net, Transport};
 use crate::games::moba::action::{self, RuleAction};
 use crate::games::moba::live::MobaEngine;
@@ -106,9 +108,15 @@ fn is_playing(playing: Res<Playing>) -> bool {
     playing.0
 }
 
+const TICKS_PER_FRAME_MAX: u32 = 80;
+
 struct Page {
     world: World,
-    schedule: Schedule,
+    before: Schedule,
+    tick: Schedule,
+    after: Schedule,
+    steps_per_frame: u32,
+    waited: u32,
 }
 
 impl Page {
@@ -137,9 +145,11 @@ impl Page {
         world.init_resource::<Messages<GameOut>>();
         world.init_resource::<Time<Real>>();
         world.init_resource::<Playing>();
-        let mut schedule = Schedule::default();
-        schedule.add_systems((net_in, lobby_net, enter, match_tick.run_if(is_playing), net_out).chain());
-        Page { world, schedule }
+        let [mut before, mut tick, mut after] = [(); 3].map(|()| Schedule::default());
+        before.add_systems((net_in, lobby_net, enter).chain());
+        tick.add_systems(match_tick.run_if(is_playing));
+        after.add_systems(net_out);
+        Page { world, before, tick, after, steps_per_frame: 1, waited: 0 }
     }
 
     fn host(room: &Room, peer: u32, make: Make) -> Page {
@@ -151,6 +161,25 @@ impl Page {
 
     fn joiner(room: &Room, peer: u32, life: u64, make: Make) -> Page {
         Page::new(Lobby::joiner(), room.enter(peer), life, make)
+    }
+
+    fn drawing_every(mut self, steps: u32) -> Page {
+        self.steps_per_frame = steps;
+        self
+    }
+
+    fn step(&mut self) {
+        self.waited += 1;
+        if self.waited < self.steps_per_frame {
+            return;
+        }
+        let steps = std::mem::take(&mut self.waited);
+        self.world.resource_mut::<Time<Real>>().advance_by(Duration::from_secs_f64(f64::from(steps) * STEP_MS / 1000.0));
+        self.before.run(&mut self.world);
+        for _ in 0..steps.min(TICKS_PER_FRAME_MAX) {
+            self.tick.run(&mut self.world);
+        }
+        self.after.run(&mut self.world);
     }
 
     fn act(&mut self, action: Action) {
@@ -239,8 +268,7 @@ impl Table {
         self.now_ms += STEP_MS;
         self.room.at(self.now_ms);
         for page in &mut self.pages {
-            page.world.resource_mut::<Time<Real>>().advance_by(Duration::from_secs_f64(STEP_MS / 1000.0));
-            page.schedule.run(&mut page.world);
+            page.step();
         }
     }
 
@@ -346,6 +374,36 @@ fn a_page_that_joins_at_tick_2000_reaches_the_hosts_hash() {
 }
 
 #[test]
+fn a_page_with_very_long_frames_gains_on_a_host_that_draws_seldom_too() {
+    for (joins_every, host_draws_every) in [(40, 16), (192, 16), (192, 240), (480, 80)] {
+        let mut table = Table::started(27, GOOD, 1, toy);
+        table.play(2000);
+        table.pages[0].steps_per_frame = host_draws_every;
+        let late = Page::joiner(&table.room, 9, 40, toy).drawing_every(joins_every);
+        table.pages.push(late);
+        table.until("the slow page plays along", |pages| pages[2].engine().tick_number() > 2000 && pages[2].engine().tick_number() + 2 * joins_every + 160 > pages[0].engine().tick_number());
+        table.meet();
+        assert_eq!(table.pages[2].check().mismatches, 0, "a frame every {joins_every} steps, the host's every {host_draws_every}");
+    }
+}
+
+#[test]
+fn a_page_knows_how_far_it_is_from_the_first_part_of_the_history_on() {
+    let mut table = Table::started(28, GOOD, 1, toy);
+    table.play(2000);
+    let mut late = Page::joiner(&table.room, 9, 40, toy);
+    late.world.resource_mut::<SimPaused>().0 = true;
+    table.pages.push(late);
+    let far = |page: &Page| page.world.resource::<Links>().catching_up();
+    table.until("the first part", |pages| matches!(far(&pages[2]), Some(CatchingUp::Behind { .. })));
+    let Some(CatchingUp::Behind { at, until }) = far(&table.pages[2]) else { panic!("behind") };
+    assert!(at == 0 && until >= 2000, "{at} of {until}");
+    table.pages[2].world.resource_mut::<SimPaused>().0 = false;
+    table.until("the late page plays along", |pages| far(&pages[2]).is_none());
+    table.meet();
+}
+
+#[test]
 fn a_reloaded_page_gets_its_seat_and_the_match_back() {
     let mut table = Table::started(8, LOSSY, 2, toy);
     table.play(300);
@@ -392,6 +450,85 @@ fn a_page_that_is_still_loading_has_returned_and_a_bot_plays_its_seat_until_it_i
     assert!(by_the_bot(linked) > 100, "a bot plays the seat while the page loads");
     assert_eq!(by_the_bot(resumed), 0, "and only until the page is ready");
     assert_eq!(table.pages[1].check().mismatches, 0);
+}
+
+#[test]
+fn a_page_that_never_finishes_loading_is_told_as_gone_until_it_is_ready() {
+    let mut table = Table::started(24, LOSSY, 2, toy);
+    table.play(300);
+    table.room.leave(HOST + 1);
+    table.pages.remove(1);
+    table.until("the host tells everyone", |pages| pages[0].engine().status(1) == "left");
+    let left = table.pages[0].engine().tick_number();
+    let end = table.room.enter(HOST + 1);
+    table.until("the open link counts as a return", |pages| pages[0].engine().status(1) == "here");
+    while table.pages[0].engine().tick_number() < left + ABSENT_TICKS_MAX - 64 {
+        table.step();
+    }
+    assert_eq!(table.pages[0].engine().status(1), "here", "a slow page has its time");
+    table.until("the time to load is over", |pages| pages.iter().all(|page| page.engine().status(1) == "left"));
+    let ended = table.pages[0].engine().tick_number();
+    assert!(ended <= left + ABSENT_TICKS_MAX + 64, "{ended} is late after {left}");
+    table.meet();
+    table.pages.insert(1, Page::new(Lobby::joiner(), end, 50, toy));
+    table.until("a ready page is back", |pages| pages.iter().all(|page| page.engine().status(1) == "here"));
+    table.meet();
+    assert!(table.pages.iter().all(|page| page.check().mismatches == 0));
+}
+
+#[test]
+fn a_page_that_reloads_over_and_over_does_not_start_its_time_to_load_again() {
+    let mut table = Table::started(25, LOSSY, 2, toy);
+    table.play(300);
+    table.room.leave(HOST + 1);
+    table.pages.remove(1);
+    let left = table.pages[0].engine().tick_number();
+    let mut ends = Vec::new();
+    while table.pages[0].engine().tick_number() < left + ABSENT_TICKS_MAX + 64 {
+        ends.push(table.room.enter(HOST + 1));
+        for _ in 0..200 {
+            table.step();
+        }
+        table.room.leave(HOST + 1);
+        for _ in 0..40 {
+            table.step();
+        }
+    }
+    let _end = table.room.enter(HOST + 1);
+    for _ in 0..400 {
+        table.step();
+        assert_eq!(table.pages[0].engine().status(1), "left", "an open link is no return any more");
+    }
+    table.meet();
+    assert!(table.pages.iter().all(|page| page.engine().status(1) == "left" && page.check().mismatches == 0));
+}
+
+#[test]
+fn only_a_stay_gives_a_player_the_time_to_load_back() {
+    for (stay, status) in [(STAYS_TICKS / 2, "left"), (STAYS_TICKS + 64, "here")] {
+        let mut table = Table::started(26, GOOD, 1, toy);
+        table.play(300);
+        table.room.leave(HOST + 1);
+        table.pages.truncate(1);
+        for _ in 0..ABSENT_TICKS_MAX + 64 {
+            table.step();
+        }
+        let back = Page::joiner(&table.room, HOST + 1, 50, toy);
+        table.pages.push(back);
+        table.until("the ready page is back", |pages| pages[0].engine().status(1) == "here");
+        for _ in 0..stay {
+            table.step();
+        }
+        table.meet();
+        table.room.leave(HOST + 1);
+        table.pages.truncate(1);
+        table.until("the host tells everyone", |pages| pages[0].engine().status(1) == "left");
+        let _end = table.room.enter(HOST + 1);
+        for _ in 0..200 {
+            table.step();
+        }
+        assert_eq!(table.pages[0].engine().status(1), status, "after a stay of {stay} ticks");
+    }
 }
 
 #[test]

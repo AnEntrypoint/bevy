@@ -35,12 +35,16 @@ def setup():
             os.makedirs(path)
             sh("tar -xzf %s -C %s" % (bundle, path))
     sh("cd %s && npm ci --silent --ignore-scripts" % WORK)
+    if PLANET == "0":
+        with open(WORK + "/build/site.mjs", "w") as handle:
+            handle.write("export const site = { planet: false };\n")
 
 
 def name_profile(profile):
-    names = WORK + "/build/bevy-game-wasm.names"
+    drawn = "bevy-game-gl" if RENDERER == "webgl2" else "bevy-game-bare" if PLANET == "0" else "bevy-game-wasm"
+    names = WORK + "/build/%s.names" % drawn
     if not os.path.exists(names):
-        sh("WASM_STRIP_SAVE_NAMES=%s node %s/scripts/wasm-strip.cjs %s/build/bevy-game-wasm_bg.wasm /tmp/stripped.wasm name" % (names, WORK, WORK), check=False)
+        sh("WASM_STRIP_SAVE_NAMES=%s node %s/scripts/wasm-strip.cjs %s/build/%s_bg.wasm /tmp/stripped.wasm name" % (names, WORK, WORK, drawn), check=False)
     sh("cd %s && node scripts/profile-systems.cjs %s %s %d 90 > %s.systems.json" % (WORK, profile, names, 20 if "play" in profile else 45, profile), check=False)
 
 

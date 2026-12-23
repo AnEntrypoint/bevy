@@ -1,5 +1,6 @@
 use bevy::prelude::*;
 
+use super::catch_up::CatchUpPlugin;
 use super::chat_view::Notices;
 use super::lobby::{Action, Lobby};
 use super::plugin::{AppState, LOCAL_PEER};
@@ -70,6 +71,7 @@ pub struct OpeningPlugin;
 impl Plugin for OpeningPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Opening>()
+            .add_plugins(CatchUpPlugin)
             .add_systems(Startup, spawn_line)
             .add_systems(OnExit(AppState::Lobby), |mut opening: ResMut<Opening>| opening.let_go())
             .add_systems(Update, (start_when_loaded.run_if(in_state(AppState::Lobby)), show_line).chain());

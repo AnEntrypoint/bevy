@@ -33,6 +33,8 @@ jobs:
             args: --manifest-path wasm-viewer/Cargo.toml --target wasm32-unknown-unknown
           - name: game-webgpu
             args: --manifest-path wasm-game/Cargo.toml --lib --target wasm32-unknown-unknown
+          - name: game-webgpu-bare
+            args: --manifest-path wasm-game/Cargo.toml --lib --target wasm32-unknown-unknown --no-default-features --features gpu
           - name: game-webgl2
             args: --manifest-path wasm-game/Cargo.toml --lib --target wasm32-unknown-unknown --no-default-features --features gl
           - name: game-tests

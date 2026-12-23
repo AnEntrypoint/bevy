@@ -24,7 +24,8 @@ jayzee-planet = { path = "../crates/planet", optional = true }
 wgpu = { version = "=30.0.2", default-features = false, optional = true }
 
 [features]
-default = ["gpu"]
+default = ["planet"]
+planet = ["gpu"]
 gpu = ["bevy/webgpu", "dep:jayzee-planet", "dep:wgpu"]
 gl = ["bevy/webgl2"]
 

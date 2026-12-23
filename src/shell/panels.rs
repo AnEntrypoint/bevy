@@ -48,11 +48,14 @@ const LOBBY_WIDTH: f32 = 924.0;
 const LOBBY_PADDING: f32 = 8.0;
 const LOBBY_GROUP_WIDTH: f32 = 297.0;
 const LOBBY_NOTICES: usize = 3;
-const LOBBY_NOTICES_HEIGHT: f32 = 51.0;
+const LOBBY_NOTICES_HEIGHT: f32 = 57.0;
 const LOBBY_SEATS_WIDTH: f32 = 2.0 * (LOBBY_GROUP_WIDTH + LOBBY_PADDING);
 const LOBBY_SHOWN_HEIGHT: f32 = 165.0;
 const LOBBY_SHOWN_GAP: f32 = 6.0;
 const SHOWN_PADDING: f32 = 10.0;
+const SCORE_HEAD_WIDTH: f32 = 260.0;
+const SCORE_NOTICES: usize = 3;
+const SCORE_NOTICES_HEIGHT: f32 = 54.0;
 const SIDE_COLOURS: [Color; 2] = [Color::srgb(0.55, 0.75, 1.0), Color::srgb(1.0, 0.6, 0.5)];
 
 pub const DIM: Color = Color::srgb(0.6, 0.62, 0.65);
@@ -871,17 +874,10 @@ fn lobby_notices(notices: &Notices, panels: &PanelState) -> Tree {
         Some(TextFocus::Chat(_)) => super::hud::typing_line("Command", &panels.draft).node(|n| n.max_width = Val::Percent(50.0)),
         _ => Tree::button("Type a command", UiAct::Chat).tip("Enter opens it too: -random, -repick, -swap, -switch, -roll").node(|n| n.flex_shrink = 0.0),
     };
-    let lines = super::hud::notice_lines(notices, LOBBY_NOTICES).into_iter().map(|line| line.node(|n| n.flex_shrink = 0.0)).collect::<Vec<_>>();
+    let lines: Vec<Tree> = super::hud::notice_lines(notices, LOBBY_NOTICES, SMALL).into_iter().map(|line| line.fill(PANEL_FILL)).collect();
     let mut strip = vec![command];
     if !lines.is_empty() {
-        let said = Tree::column(1.0, lines).padded(6.0, 0.0).fill(PANEL_FILL).node(|n| {
-            n.flex_basis = Val::Px(0.0);
-            n.flex_grow = 1.0;
-            n.max_height = Val::Px(LOBBY_NOTICES_HEIGHT);
-            n.justify_content = JustifyContent::FlexEnd;
-            n.overflow = Overflow::clip();
-        });
-        strip.push(said);
+        strip.push(super::hud::whole_lines(lines, LOBBY_NOTICES_HEIGHT));
     }
     let strip = Tree::row(LOBBY_PADDING, strip).wide(LOBBY_SEATS_WIDTH - LOBBY_PADDING).node(|n| n.align_items = AlignItems::FlexEnd);
     from_the_bottom(strip, LOBBY_LEFT + LOBBY_PADDING)
@@ -941,8 +937,7 @@ fn seat_button(text: &str, act: UiAct) -> Tree {
 
 fn seat_control(look: &LobbyLook, at: u8) -> Option<Tree> {
     match look.local_seat {
-        Some(own) if own == at => Some(seat_button("Leave seat", UiAct::LeaveSeat)),
-        None if !look.drafting && look.refused.is_none() && look.seats[usize::from(at)].kind != SeatKind::Human => Some(seat_button("Take seat", UiAct::TakeSeat(at))),
+        None if !look.drafting && look.refused.is_none() && look.seats[usize::from(at)].kind != SeatKind::Human => Some(seat_button("Take", UiAct::TakeSeat(at)).tip("Sit here")),
         _ => None,
     }
 }
@@ -964,15 +959,15 @@ fn lobby_panel(look: &LobbyLook) -> Tree {
         })
         .collect();
     let row_of = |at: usize| {
-        let who = match look.seats[at].kind {
+        let state = match look.seats[at].kind {
+            _ if look.drafting && look.turn == Some(at as u8) => "picking",
+            _ if look.ready[at] => "ready",
             SeatKind::Empty => "open",
             SeatKind::Human => "player",
             SeatKind::Bot => "bot",
         };
         let hero = hero_at(look.pack, look.assigned[at]).map_or_else(|| "no hero yet".to_owned(), |kind| hero_label(look.pack, kind));
-        let turn = if look.drafting && look.turn == Some(at as u8) { "  picking" } else { "" };
-        let ready = if look.ready[at] { "  ready" } else { "" };
-        let line = Tree::small(format!("{}  {who}  {hero}{turn}{ready}", seat_colours::name_of(at as u8)), readable(rgb(seat_colours::colour_of(at as u8))));
+        let line = Tree::small(format!("{}  {state}  {hero}", seat_colours::name_of(at as u8)), readable(rgb(seat_colours::colour_of(at as u8))));
         Tree::row(6.0, [Some(line), seat_control(look, at as u8)].into_iter().flatten().collect())
     };
     let sides = (0..2usize)
@@ -989,6 +984,7 @@ fn lobby_panel(look: &LobbyLook) -> Tree {
     }
     if let Some(own) = look.local_seat {
         head.extend(ready_controls(look, own));
+        head.push(Tree::button("Leave seat", UiAct::LeaveSeat));
     }
     if look.invite {
         head.push(Tree::button("Copy invite link", UiAct::CopyInvite).tip("Send it to the players who should join this room"));
@@ -1409,17 +1405,18 @@ fn draw_panels(mut commands: Commands, windows: Query<&bevy::window::Window, Wit
     let window_of = |window: Window, build: fn(&Scene) -> Tree| (!results && scene.panels.is_open(window)).then(|| build(&scene));
     let bars = !scene.full && !scene.over;
     let own_bars = bars && !drawn.seat.observes();
+    let scoreboard = window_of(Window::Scoreboard, scoreboard_panel);
     let trees = [
         (PanelId::Top, (!scene.over).then(|| if scene.full { super::hud::leave_map_button() } else { super::hud::top_bar(&scene) })),
         (PanelId::Hero, own_bars.then(|| super::hud::hero_bar(&scene))),
         (PanelId::Courier, own_bars.then(|| super::hud::courier_box(&scene))),
-        (PanelId::Notices, Some(super::hud::notice_area(&scene))),
+        (PanelId::Notices, Some(super::hud::notice_area(&scene, scoreboard.is_some()))),
         (PanelId::Fallen, bars.then(|| super::hud::fallen_panel(&scene)).flatten()),
         (PanelId::Aim, super::hud::aim_hint(&scene)),
         (PanelId::Wheel, drawn.wheel.0.as_ref().map(wheel_tree)),
         (PanelId::Shop, window_of(Window::Shop, shop_panel)),
         (PanelId::Skills, window_of(Window::Skills, skills_panel)),
-        (PanelId::Scoreboard, window_of(Window::Scoreboard, scoreboard_panel)),
+        (PanelId::Scoreboard, scoreboard),
         (PanelId::NetWorth, window_of(Window::NetWorth, net_worth_panel)),
         (PanelId::Settings, window_of(Window::Settings, settings_panel)),
         (PanelId::Controls, window_of(Window::Controls, controls_panel)),
@@ -1672,9 +1669,13 @@ fn side_colour(side: i64) -> Color {
 fn score_table(scene: &Scene) -> Vec<Tree> {
     let table = &scene.panels.info.scores;
     let rows = &scene.hud.scoreboard;
-    let widths = |at: usize| if at < 2 { 116.0 } else { 54.0 };
+    let widths = |at: usize| match at {
+        0 => 116.0,
+        1 => 140.0,
+        _ => 54.0,
+    };
     let line = |cells: Vec<Tree>| Tree::row(4.0, cells);
-    let mut out = vec![Tree::small(table.text.clone(), DIM)];
+    let mut out = Vec::new();
     let mut headers: Vec<Tree> = table.columns.iter().enumerate().map(|(at, name)| cell(name.clone(), widths(at), DIM)).collect();
     headers.push(cell("items", 220.0, DIM));
     out.push(line(headers));
@@ -1710,9 +1711,18 @@ fn score_table(scene: &Scene) -> Vec<Tree> {
 }
 
 fn scoreboard_panel(scene: &Scene) -> Tree {
-    let close = scene.panels.open.contains(&Window::Scoreboard).then_some(UiAct::Toggle(Window::Scoreboard));
+    let mut said = super::hud::notice_lines(scene.notices, SCORE_NOTICES, BODY);
+    said.extend(super::hud::chat_line(scene));
+    let title = Tree::column(4.0, vec![Tree::title("Scoreboard"), Tree::small(scene.panels.info.scores.text.clone(), DIM)]).node(|n| {
+        n.width = Val::Px(SCORE_HEAD_WIDTH);
+        n.flex_shrink = 0.0;
+    });
+    let mut head = vec![title, super::hud::whole_lines(said, SCORE_NOTICES_HEIGHT)];
+    if scene.panels.open.contains(&Window::Scoreboard) {
+        head.push(Tree::button("Close", UiAct::Toggle(Window::Scoreboard)));
+    }
     let width = 1270.0f32.min(scene.width);
-    window_frame("Scoreboard", close, ((scene.width - width) / 2.0).max(0.0), 90.0, width, score_table(scene))
+    window_box(Tree::row(8.0, head).node(|n| n.align_items = AlignItems::FlexStart), ((scene.width - width) / 2.0).max(0.0), 90.0, width, score_table(scene))
 }
 
 fn net_worth_panel(scene: &Scene) -> Tree {
@@ -2096,18 +2106,22 @@ mod tests {
         panels.choice.tab = tab;
         panels.shown.insert("quests".to_owned(), Panel { id: "quests".to_owned(), title: "Quests".to_owned(), rows: vec![vec!["one".to_owned()]], ..Default::default() });
         panels.open.extend([Window::Scoreboard, Window::Shop, Window::NetWorth]);
+        page_of(AppState::Over, panels, HudView::default(), Notices::default())
+    }
+
+    fn page_of(state: AppState, panels: PanelState, hud: HudView, notices: Notices) -> App {
         let mut app = ui_app();
         app.insert_resource(panels)
-            .insert_resource(State::new(AppState::Over))
+            .insert_resource(State::new(state))
             .insert_resource(LocalSeat(0))
             .insert_resource(Outcome(Some(false)))
             .insert_resource(EngineHandle(Box::new(StillEngine)))
-            .init_resource::<LatestHud>()
+            .insert_resource(LatestHud(hud))
             .init_resource::<SeenUnits>()
             .init_resource::<Controls>()
             .init_resource::<PingWheel>()
             .init_resource::<Selection>()
-            .init_resource::<Notices>()
+            .insert_resource(notices)
             .init_resource::<SeatNames>()
             .init_resource::<BoardArea>()
             .init_resource::<Mounts>()
@@ -2137,6 +2151,98 @@ mod tests {
                 assert!(mounts.0.contains_key(&PanelId::Shown) && mounts.0.contains_key(&PanelId::Scoreboard), "a closed result gives the other windows back");
             }
         }
+    }
+
+    fn whole_ones(app: &App, strip: &Mounted) -> usize {
+        let area = drawn_rect(app.world(), strip.entity);
+        let (inside, outside): (Vec<Rect>, Vec<Rect>) = strip.kids.iter().map(|line| drawn_rect(app.world(), line.entity)).partition(|line| line.min.x < area.max.x - 0.5);
+        for line in &inside {
+            assert!(line.height() > 10.0 && line.min.y >= area.min.y - 0.5 && line.max.y <= area.max.y + 0.5, "a line at {line:?} is cut by {area:?}");
+        }
+        assert!(outside.iter().all(|line| line.min.x >= area.max.x), "{outside:?} beside {area:?}");
+        inside.len()
+    }
+
+    #[test]
+    fn the_lobby_shows_whole_notices_only_and_the_newest_first() {
+        let offer = "Three hero choices are now available at your Circle of Power";
+        let long = "Crystal Maiden goes to the player in the third seat, who picks again in ten seconds and may still swap the new hero with a friend on the same side until the match starts";
+        for (texts, shown) in [([offer; 3], 3), ([long; 3], 1), ([offer, long, offer], 2), ([long, offer, offer], 2)] {
+            let mut notices = Notices::default();
+            for text in texts {
+                notices.say(coloured(text, PLAIN_COLOUR), 60.0);
+            }
+            let (app, mounts) = laid_out(vec![(PanelId::Notices, lobby_notices(&notices, &PanelState::default()))]);
+            let strip = &mounts.0[&PanelId::Notices].kids[1];
+            assert_eq!(strip.kids.len(), 3);
+            assert_eq!(whole_ones(&app, strip), shown, "{texts:?}");
+            let newest = drawn_rect(app.world(), strip.kids[0].entity);
+            assert!((newest.max.y - drawn_rect(app.world(), strip.entity).max.y).abs() < 0.5, "the newest line stands at the bottom: {newest:?}");
+        }
+    }
+
+    #[test]
+    fn every_seat_of_the_lobby_stands_on_one_line_whoever_holds_it() {
+        for pack in [Pack::Moba, Pack::Bota] {
+            let heroes = pack.roster().heroes.len() as u8;
+            let longest = (1..=heroes).max_by_key(|&code| hero_at(pack, code).map_or(0, |kind| hero_label(pack, kind).len())).expect("a hero");
+            for (local_seat, drafting, ready) in [(None, false, false), (Some(9), true, true), (Some(9), false, true), (Some(8), false, false)] {
+                let mut lobby = Lobby::server().playing(pack);
+                lobby.act(LOCAL_PEER, Action::Claim(local_seat.unwrap_or(0))).expect("a free seat");
+                lobby.act(LOCAL_PEER, Action::FillBots).expect("bots");
+                let look = LobbyLook { local_seat, drafting, turn: Some(9), assigned: [longest; MAX_SEATS], ready: [ready; MAX_SEATS], ..LobbyLook::of(&lobby) };
+                let (app, mounts) = laid_out(vec![(PanelId::Lobby, lobby_panel(&look))]);
+                for (entity, size, text) in texts(mounts.0[&PanelId::Lobby].kids.last().expect("the seats")) {
+                    let height = drawn_rect(app.world(), entity).height();
+                    assert!(height < size * 1.6, "{pack:?}: {text} takes {height} pixels");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_line_of_the_chat_covers_the_scoreboard() {
+        let names = longest_names(Pack::Moba, 10);
+        let items = ["Boots Of Travel", "Black King Bar", "Monkey King Bar", "Scythe Of Vyse", "Heart Of Tarrasque", "Assault Cuirass"].map(str::to_owned).to_vec();
+        for held in [Vec::new(), items] {
+            let mut rows = Vec::new();
+            for side in 0..2i64 {
+                rows.push(vec![post_view::team_name(side)]);
+                let of_side = names.iter().enumerate().filter(|(at, _)| *at as i64 % 2 == side);
+                rows.extend(of_side.map(|(at, hero)| [format!("Player {}", at + 1), hero.clone()].into_iter().chain((0..13).map(|_| "12345".to_owned())).collect::<Vec<String>>()));
+            }
+            let columns = ["player", "hero", "level", "K", "D", "A", "gold", "net worth", "creeps", "denies", "neutrals", "towers", "streak", "kill gold", "gold lost"].map(str::to_owned).to_vec();
+            let scoreboard = (0..10u8).map(|at| ScoreRow { seat: at, team: at % 2, name: format!("Player {}", at + 1), items: held.clone(), ..Default::default() }).collect();
+            let mut panels = PanelState { focus: Some(TextFocus::Chat(Channel::Allies)), draft: "wait for me".to_owned(), ..Default::default() };
+            panels.info.scores = Panel { id: "scores".to_owned(), text: "Mode: Single Draft".to_owned(), columns, rows, ..Default::default() };
+            panels.open.insert(Window::Scoreboard);
+            let mut notices = Notices::default();
+            for at in 0..12 {
+                notices.say(coloured(&format!("[Allies] Player 1: line {at}, good luck everyone"), PLAIN_COLOUR), 60.0);
+            }
+            let mut app = page_of(AppState::Match, panels, HudView { scoreboard, ..Default::default() }, notices);
+            let mounts = app.world().resource::<Mounts>();
+            let window = &mounts.0[&PanelId::Scoreboard];
+            let strip = &window.kids[0].kids[1];
+            assert_eq!(whole_ones(&app, strip), SCORE_NOTICES);
+            assert!(words_of_mounted(strip).contains("line 11") && words_of_mounted(strip).contains("wait for me"));
+            let said = drawn_rect(app.world(), strip.entity);
+            let table: Vec<(Entity, f32, String)> = window.kids[1..].iter().flat_map(texts).filter(|line| !line.2.is_empty()).collect();
+            assert!(table.iter().any(|line| line.2 == "Player 10"));
+            for (entity, _, text) in &table {
+                let drawn = drawn_rect(app.world(), *entity);
+                assert!(drawn.intersect(said).is_empty(), "{text} at {drawn:?} under {said:?}");
+                assert!(!names.contains(text) || drawn.height() < SMALL * 1.6, "{text} takes {} pixels", drawn.height());
+            }
+            assert!(!words_of_mounted(&mounts.0[&PanelId::Notices]).contains("line"), "the lines are drawn once, not over the table");
+            app.world_mut().resource_mut::<PanelState>().open.clear();
+            settle(&mut app);
+            assert!(words_of_mounted(&app.world().resource::<Mounts>().0[&PanelId::Notices]).contains("line 11"), "without the table the lines stand over the map again");
+        }
+    }
+
+    fn words_of_mounted(mounted: &Mounted) -> String {
+        texts(mounted).into_iter().map(|line| line.2).collect::<Vec<_>>().join("\n")
     }
 
     #[test]
