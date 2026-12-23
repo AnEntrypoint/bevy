@@ -1,7 +1,6 @@
 use std::f32::consts::TAU;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::ecs::entity::EntityIndexMap;
 use bevy::ecs::system::SystemParam;
 use bevy::image::ImageSampler;
 use bevy::math::Affine2;
@@ -9,15 +8,18 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::sync_world::MainEntity;
 use bevy::render::{Extract, ExtractSchedule, RenderApp};
-use bevy::ui::{ComputedStackIndex, ComputedUiRenderTargetInfo, ComputedUiTargetCamera};
+use bevy::text::{EmSize, RemSize};
+use bevy::ui::{ComputedStackIndex, ComputedUiRenderTargetInfo, ComputedUiTargetCamera, UiSystems};
 use bevy::ui_render::{stack_z_offsets, ExtractedGlyph, ExtractedUiItem, ExtractedUiNode, ExtractedUiNodes, RenderUiSystems, UiCameraMap};
 
 use super::chat_view::rgb;
 use super::map_frame::{on_map, MapFrame};
+use super::map_marks::extract_marks;
 use super::match_view::{board, screen_of, BoardArea, LocalSeat, MapBounds, SeenUnits, ShellSet};
 use super::pick3d::Ground;
 use super::plugin::{playing, AppState, GameOut};
 use super::seam::{Fx, OutEvent};
+use super::ui_layer::swap_items;
 use crate::games::moba::buff_fx;
 use crate::games::moba::pings::{Note, PING_EVENT};
 
@@ -56,6 +58,10 @@ impl Projector<'_, '_> {
         camera.world_to_viewport(&on_map(self.frame.as_deref(), at), Vec3::new(x, floor + lift, y)).ok()
     }
 
+    fn screen(&self) -> Option<Vec2> {
+        self.cameras.iter().next()?.0.logical_viewport_size()
+    }
+
     pub fn view_box(&self, centre: Vec2) -> Option<(Vec2, Vec2)> {
         let (camera, at) = self.cameras.iter().next()?;
         let at = on_map(self.frame.as_deref(), at);
@@ -75,6 +81,10 @@ impl Projector<'_, '_> {
         }
         Some((low, high))
     }
+}
+
+fn overlaps(screen: Option<Vec2>, low: Vec2, high: Vec2) -> bool {
+    screen.is_none_or(|screen| high.cmpge(Vec2::ZERO).all() && low.cmple(screen).all())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -236,6 +246,9 @@ struct FloatLayer;
 #[derive(Component)]
 struct FloatText;
 
+#[derive(Component, Clone, Copy, Default, PartialEq)]
+struct FloatPlace(Vec2);
+
 pub struct FxViewPlugin;
 
 impl Plugin for FxViewPlugin {
@@ -245,12 +258,13 @@ impl Plugin for FxViewPlugin {
             .init_resource::<DotSheet>()
             .add_systems(Startup, spread_layers)
             .add_systems(OnEnter(AppState::Lobby), clear_effects)
-            .add_systems(Update, (take_events, draw_effects).chain().in_set(ShellSet::Draw).run_if(playing));
+            .add_systems(Update, (take_events, draw_effects).chain().in_set(ShellSet::Draw).run_if(playing))
+            .add_systems(PostUpdate, move_floats.after(UiSystems::Layout).before(UiSystems::PostLayout));
         if app.world().contains_resource::<Assets<Image>>() {
             app.add_systems(PostUpdate, cut_dot_image);
         }
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
-            render.add_systems(ExtractSchedule, extract_dots.in_set(RenderUiSystems::ExtractBackgrounds).after(RenderUiSystems::ExtractChanges).run_if(resource_exists::<ExtractedUiNodes>));
+            render.add_systems(ExtractSchedule, (extract_dots, extract_marks).in_set(RenderUiSystems::ExtractBackgrounds).after(RenderUiSystems::ExtractChanges).run_if(resource_exists::<ExtractedUiNodes>));
         }
     }
 }
@@ -324,31 +338,34 @@ type DotLayerParts = (Entity, &'static ComputedStackIndex, &'static ComputedUiRe
 fn extract_dots(mut commands: Commands, mut nodes: ResMut<ExtractedUiNodes>, sheet: Extract<Res<DotSheet>>, layer: Extract<Query<DotLayerParts, With<DotLayer>>>, cameras: Extract<UiCameraMap>) {
     let Ok((layer, stack, target, camera, visible)) = layer.single() else { return };
     let layer = MainEntity::from(layer);
-    if let Some((_, mut gone)) = nodes.uinodes.remove(&layer) {
-        for (item, _) in gone.drain(..) {
-            commands.entity(item).despawn();
-        }
-    }
-    if sheet.pixels.is_empty() || sheet.texels == 0.0 || !visible.get() {
+    if !sheet.is_changed() && !nodes.changed.contains(&layer) {
         return;
     }
+    let shown = sheet.texels != 0.0 && visible.get();
     let mut cameras = cameras.get_mapper();
-    let Some(camera) = cameras.map(camera) else { return };
-    let mut items: EntityIndexMap<ExtractedUiNode> = EntityIndexMap::default();
-    for run in dot_runs(&sheet.pixels, target.scale_factor(), sheet.texels) {
+    let runs = if shown { dot_runs(&sheet.pixels, target.scale_factor(), sheet.texels) } else { Vec::new() };
+    let items = runs.into_iter().map(|run| {
         let zoom = run.size * target.scale_factor() / sheet.texels;
-        items.insert(
-            commands.spawn_empty().id(),
-            ExtractedUiNode {
-                z_order: stack.0 as f32 + stack_z_offsets::BACKGROUND_COLOR,
-                image: sheet.image.id(),
-                clip: None,
-                item: ExtractedUiItem::Glyphs { glyphs: run.glyphs },
-                transform: Affine2::from_scale(Vec2::splat(zoom)),
-            },
-        );
+        ExtractedUiNode {
+            z_order: stack.0 as f32 + stack_z_offsets::BACKGROUND_COLOR,
+            image: sheet.image.id(),
+            clip: None,
+            item: ExtractedUiItem::Glyphs { glyphs: run.glyphs },
+            transform: Affine2::from_scale(Vec2::splat(zoom)),
+        }
+    });
+    swap_items(&mut commands, &mut nodes, layer, cameras.map(camera), items);
+}
+
+type FloatParts = (&'static UiTransform, &'static ComputedNode, &'static ComputedUiRenderTargetInfo, &'static ChildOf, &'static mut UiGlobalTransform);
+
+fn move_floats(mut floats: Query<FloatParts, (With<FloatText>, Changed<FloatPlace>)>, layers: Query<(&ComputedNode, &UiGlobalTransform), Without<FloatText>>) {
+    for (own, node, target, layer, mut placed) in &mut floats {
+        let Ok((layer_node, layer_middle)) = layers.get(layer.parent()) else { continue };
+        let mut local = own.compute_affine(target.scale_factor(), node.size(), target.physical_size().as_vec2(), EmSize(FLOAT_PX), RemSize::default());
+        local.translation += 0.5 * (node.size() - layer_node.size());
+        placed.set_if_neq(UiGlobalTransform::from(Affine2::from(layer_middle) * local));
     }
-    nodes.uinodes.insert(layer, (camera, items));
 }
 
 fn unit_at(seen: &SeenUnits, id: Option<u32>) -> Option<Vec2> {
@@ -550,7 +567,7 @@ fn take_events(
                 if let (Shape::Rising { text }, Ok(layer)) = (effect.kind.shape, floats.single()) {
                     let shown = if fx.text.is_empty() { text } else { fx.text.as_str() };
                     let label = commands.spawn((
-                        FloatText,
+                        (FloatText, FloatPlace::default()),
                         Text::new(shown),
                         TextFont { font_size: FontSize::Px(FLOAT_PX), ..default() },
                         TextColor(effect.colour),
@@ -606,10 +623,14 @@ fn draw_effects(
     bounds: Res<MapBounds>,
     effects: Res<Effects>,
     mut sheet: ResMut<DotSheet>,
-    mut labels: Query<(&mut UiTransform, &mut Visibility), With<FloatText>>,
+    mut labels: Query<(&mut UiTransform, &mut FloatPlace, &mut Visibility, &ComputedNode), With<FloatText>>,
 ) {
+    if effects.pings.is_empty() && effects.live.is_empty() && sheet.pixels.is_empty() {
+        return;
+    }
     let board_rect = board(area.rect, bounds.0);
     let covered = |p: Vec2| p.x >= board_rect[0] && p.y >= board_rect[1] && p.x <= board_rect[0] + board_rect[2] && p.y <= board_rect[1] + board_rect[3];
+    let screen = projector.screen();
     let pixels = &mut sheet.pixels;
     pixels.clear();
     let mut scratch: Vec<Dot> = Vec::new();
@@ -618,7 +639,7 @@ fn draw_effects(
             if pixels.len() >= MAX_DOTS {
                 continue;
             }
-            if let Some(at) = projector.pixel(dot.x, dot.y, dot.lift).filter(|&p| !covered(p)) {
+            if let Some(at) = projector.pixel(dot.x, dot.y, dot.lift).filter(|&p| !covered(p) && overlaps(screen, p - dot.size, p + dot.size)) {
                 pixels.push(Pixel { at, size: dot.size, colour: colour.with_alpha(dot.alpha.clamp(0.0, 1.0)) });
             }
         }
@@ -642,18 +663,65 @@ fn draw_effects(
         }
     }
     for effect in &effects.live {
-        let Some((mut transform, mut visibility)) = effect.label.and_then(|label| labels.get_mut(label).ok()) else { continue };
-        let place = if area.full { None } else { projector.pixel(effect.to.x, effect.to.y, CHEST * 2.0).filter(|&p| !covered(p)) };
+        let Some((mut transform, mut held, mut visibility, node)) = effect.label.and_then(|label| labels.get_mut(label).ok()) else { continue };
+        let above = if area.full { None } else { projector.pixel(effect.to.x, effect.to.y, CHEST * 2.0).filter(|&p| !covered(p)) };
+        let place = above.map(|at| Vec2::new(at.x - FLOAT_PX, at.y - RISE_PX * effect.age / effect.seconds)).filter(|&place| overlaps(screen, place, place + node.size() * node.inverse_scale_factor()));
         visibility.set_if_neq(if place.is_some() { Visibility::Inherited } else { Visibility::Hidden });
-        if let Some(at) = place {
-            transform.translation = Val2::px(at.x - FLOAT_PX, at.y - RISE_PX * effect.age / effect.seconds);
+        if let Some(place) = place {
+            transform.bypass_change_detection().translation = Val2::px(place.x, place.y);
+            held.set_if_neq(FloatPlace(place));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+
     use super::*;
+    use crate::shell::map_frame::tests::{hills, page};
+    use crate::shell::ui_idle::UiIdlePlugin;
+    use crate::shell::ui_test::{set_scale, settle, ui_app_with};
+
+    #[derive(Resource, Default)]
+    struct Layouts(u32);
+
+    fn float_app(scale: f32) -> (App, Entity) {
+        let mut app = ui_app_with(|app| {
+            app.add_plugins(UiIdlePlugin);
+        });
+        set_scale(&mut app, scale);
+        app.init_resource::<Layouts>()
+            .add_systems(Startup, spread_layers)
+            .add_systems(PostUpdate, (|mut layouts: ResMut<Layouts>| layouts.0 += 1).in_set(UiSystems::Layout))
+            .add_systems(PostUpdate, move_floats.after(UiSystems::Layout).before(UiSystems::PostLayout));
+        app.update();
+        let world = app.world_mut();
+        let layer = world.query_filtered::<Entity, With<FloatLayer>>().single(world).expect("the layer of the floats");
+        let label = world.spawn((FloatText, FloatPlace::default(), Text::new("+63"), TextFont { font_size: FontSize::Px(FLOAT_PX), ..default() }, TextLayout::no_wrap(), Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), ..default() }, ChildOf(layer))).id();
+        settle(&mut app);
+        (app, label)
+    }
+
+    #[test]
+    fn a_rising_number_moves_without_a_layout_to_where_a_layout_would_put_it() {
+        for scale in [1.0, 1.5] {
+            let ((mut moved, moved_label), (mut laid, laid_label)) = (float_app(scale), float_app(scale));
+            let before = moved.world().resource::<Layouts>().0;
+            for step in 0..20 {
+                let place = Vec2::new(400.3 + step as f32 * 7.1, 300.8 - step as f32 * 2.3);
+                let translation = Val2::px(place.x, place.y);
+                let world = moved.world_mut();
+                world.get_mut::<UiTransform>(moved_label).expect("a transform").bypass_change_detection().translation = translation;
+                world.get_mut::<FloatPlace>(moved_label).expect("a place").set_if_neq(FloatPlace(place));
+                laid.world_mut().get_mut::<UiTransform>(laid_label).expect("a transform").translation = translation;
+                moved.update();
+                laid.update();
+                assert_eq!(moved.world().get::<UiGlobalTransform>(moved_label), laid.world().get::<UiGlobalTransform>(laid_label), "step {step} at scale {scale}");
+            }
+            assert_eq!(moved.world().resource::<Layouts>().0, before);
+        }
+    }
 
     fn places(id: Option<u32>) -> Option<Vec2> {
         match id? {
@@ -699,6 +767,26 @@ mod tests {
         assert_eq!(aura.seconds, 5.0);
         assert!(matches!(aura.kind.shape, Shape::Aura { motes: 10, .. }));
         assert_eq!(aura.colour, colour_of("holy").expect("a school"));
+    }
+
+    #[test]
+    fn an_effect_out_of_view_draws_no_dot_and_no_number() {
+        let centre = Vec2::splat(32.0);
+        for (at, seen) in [(centre, true), (Vec2::new(2.0, 32.0), false)] {
+            let mut world = page(hills(), centre, None);
+            let pixel = world.run_system_once(move |projector: Projector| projector.pixel(at.x, at.y, 0.0)).expect("the projector runs").expect("the point is in front of the camera");
+            assert_eq!(pixel.x >= 0.0, seen, "{at} falls on {pixel}");
+            let label = world.spawn((FloatText, FloatPlace::default(), UiTransform::default(), Visibility::Hidden, ComputedNode::default())).id();
+            let place = |kind: &str| live_from(&Fx { x: (at.x * CELL) as i64, y: (at.y * CELL) as i64, ..effect(kind) }, places).expect("a known kind");
+            let number = Live { label: Some(label), ..place("damage_text") };
+            world.insert_resource(Effects { live: vec![place("fx_aura"), number], pings: Vec::new() });
+            world.insert_resource(MapBounds([0.0, 0.0, 64.0, 64.0]));
+            world.init_resource::<BoardArea>();
+            world.init_resource::<DotSheet>();
+            world.run_system_once(draw_effects).expect("the effects are drawn");
+            assert_eq!(world.resource::<DotSheet>().pixels.len(), if seen { 12 } else { 0 });
+            assert_eq!(world.get::<Visibility>(label).copied(), Some(if seen { Visibility::Inherited } else { Visibility::Hidden }));
+        }
     }
 
     #[test]

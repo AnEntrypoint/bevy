@@ -34,7 +34,7 @@ pub fn on_map(frame: Option<&MapFrame>, in_world: &GlobalTransform) -> GlobalTra
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use bevy::camera::{CameraProjection, ComputedCameraValues, PerspectiveProjection, RenderTargetInfo};
     use bevy::ecs::system::RunSystemOnce;
     use bevy::prelude::*;
@@ -55,7 +55,7 @@ mod tests {
         Ground::new(Heightfield { w: SIDE, h: SIDE, corners })
     }
 
-    fn hills() -> Ground {
+    pub fn hills() -> Ground {
         field(|x, z| 0.8 * (x * 0.3).sin() * (z * 0.2).cos())
     }
 
@@ -84,7 +84,7 @@ mod tests {
         Transform::from_translation(camera_eye(target, CAMERA_DISTANCE)).with_rotation(camera_rotation())
     }
 
-    fn page(ground: Ground, centre: Vec2, frame: Option<MapFrame>) -> World {
+    pub fn page(ground: Ground, centre: Vec2, frame: Option<MapFrame>) -> World {
         let mut world = World::new();
         let view = looking_at(&ground, centre);
         let view = frame.map_or(view, |frame| frame.place(view));

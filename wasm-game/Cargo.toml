@@ -40,4 +40,5 @@ incremental = true
 bevy_render = { path = "../vendor/bevy_render" }
 bevy_core_pipeline = { path = "../vendor/bevy_core_pipeline" }
 bevy_pbr = { path = "../vendor/bevy_pbr" }
+bevy_ui_render = { path = "../vendor/bevy_ui_render" }
 wgpu = { path = "../vendor/wgpu" }

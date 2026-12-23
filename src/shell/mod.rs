@@ -7,6 +7,7 @@ pub mod ground_look;
 pub mod hud;
 pub mod lobby;
 pub mod map_frame;
+pub mod map_marks;
 pub mod match_view;
 pub mod model_queue;
 pub mod opening;
@@ -21,6 +22,10 @@ pub mod plugin;
 pub mod rules;
 pub mod scene_math;
 pub mod sound_view;
+pub mod ui_idle;
+pub mod ui_layer;
+#[cfg(test)]
+mod ui_test;
 pub use jayzee_engine::seam;
 pub mod editor;
 pub mod editor_view;

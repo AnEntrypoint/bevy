@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use super::announce;
 use super::bounty;
 use super::game::{Game, PLAYERS};
-use super::hero_acronyms;
 use super::modes;
 use super::stats;
+use super::ui_fill;
 
 const PANEL: &str = "scoreboard_688g";
 const TITLE: &str = "DotA Scores";
@@ -96,14 +96,14 @@ fn clock(seconds: i64) -> String {
     format!("{}:{:02}", seconds.div_euclid(60), seconds.rem_euclid(60))
 }
 
-fn acronym(g: &Game, row: Row) -> String {
-    hero_acronyms::shown(g.r.pack, &g.unit_kind(row.hero))
+fn hero_title(g: &Game, row: Row) -> String {
+    ui_fill::hero_name(g.r.pack, &g.unit_kind(row.hero))
 }
 
 fn duel(g: &Game, row: Row, other: Row) -> String {
     let kills = g.counter(row.hero, &format!("st_pk{}", other.player)).max(0);
     let deaths = g.counter(row.hero, &format!("st_pd{}", other.player)).max(0);
-    format!("{} {kills}/{deaths}", acronym(g, other))
+    format!("{} {kills}/{deaths}", hero_title(g, other))
 }
 
 fn line(name: &str, all: &[Row], cell: impl Fn(Row) -> String) -> Vec<String> {
@@ -149,7 +149,7 @@ pub fn build(g: &mut Game, viewer: u8) -> Panel {
     let all: Vec<Row> = sentinel.iter().chain(&scourge).copied().collect();
     let columns = std::iter::once(BLANK.to_owned()).chain(all.iter().map(|row| announce::tag(g, Some(row.player)))).collect();
     let mut rows = vec![
-        line(BLANK, &all, |row| format!("({}) {}", g.character_level(row.hero), acronym(g, row))),
+        line(BLANK, &all, |row| format!("({}) {}", g.character_level(row.hero), hero_title(g, row))),
         line("Bonus Gold", &all, |row| own(g, viewer, "st_bonus_gold", row)),
         line("Bonus XP", &all, |row| own(g, viewer, "st_bonus_xp", row)),
         line("Time Dead", &all, |row| clock(g.counter(row.hero, "st_time_dead"))),
