@@ -1,0 +1,10 @@
+you:
+  per: player
+  walk: {}
+  motion/move: {}
+  physics/body: { shape: capsule, kinematic: true, upright: true }
+  at: [1, 0, 1, 8]
+  size: [.6, 1.8, .6]
+  rotation: [0, 0, 0]
+  color: [.7, .1, 200]
+  shape/box: true

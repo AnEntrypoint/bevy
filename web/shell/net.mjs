@@ -3,13 +3,15 @@ import { createFSM } from '../vendor/wireweave/src/fsm.js';
 import { createDataSession } from '../vendor/wireweave/src/data.js';
 import { NostrAuth } from '../vendor/wireweave/src/auth.js';
 import { RelayPool } from '../vendor/wireweave/src/relay-pool.js';
+import { PeerLinks } from './peer-links.mjs';
 import { claimKey } from './seat-key.mjs';
 
 const BACKLOG_MAX_BYTES = 32768;
 const SIGNALS = 'data-signals-';
 
 class RoomPool extends RelayPool {
-  subscribe(subId, filters, onEvent, onEose) {
+  subscribe(subId, filters, listener, onEose) {
+    const onEvent = this.links.guard(subId, listener);
     if (!this.returning || !subId.startsWith(SIGNALS)) return super.subscribe(subId, filters, onEvent, onEose);
     let caughtUp = false;
     return super.subscribe(subId, filters, (event) => {
@@ -37,6 +39,7 @@ export class WireweaveTransport {
     this.auth.generateKey();
     this.pool = new RoomPool({ relays: [relay], verifyEvent: window.NostrTools.verifyEvent });
     this.session = createDataSession({ fsm: createFSM(xstate), xstate, relayPool: this.pool, auth: this.auth, namespace, iceServers: [] });
+    this.pool.links = new PeerLinks(this.session);
     this.session.addEventListener('data', ({ detail }) => {
       this.inbox.push([this.idFor(detail.peerPubkey), new Uint8Array(detail.data)]);
     });
@@ -49,8 +52,13 @@ export class WireweaveTransport {
     this.session.addEventListener('peer-closed', ({ detail }) => this.closed(detail.peerPubkey));
   }
 
+  forget(id) {
+    this.inbox = this.inbox.filter(([from]) => from !== id);
+  }
+
   opened(key) {
     const id = this.idFor(key);
+    this.forget(id);
     if (this.peerKeys.has(key)) this.changes.push([id, false]);
     this.peerKeys.set(key, id);
     this.changes.push([id, true]);
@@ -58,6 +66,7 @@ export class WireweaveTransport {
 
   closed(key) {
     if (!this.peerKeys.has(key) || this.session.peers.get(key)?.dc?.readyState === 'open') return;
+    this.forget(this.peerKeys.get(key));
     this.changes.push([this.peerKeys.get(key), false]);
     this.peerKeys.delete(key);
   }

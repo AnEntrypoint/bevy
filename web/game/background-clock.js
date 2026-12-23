@@ -27,6 +27,11 @@ window.cancelAnimationFrame = (id) => {
   pending.delete(id);
 };
 
+export function stopFrames() {
+  pending.clear();
+  clock.terminate();
+}
+
 export function setBackgroundTick(fn) {
   backgroundTick = fn;
 }

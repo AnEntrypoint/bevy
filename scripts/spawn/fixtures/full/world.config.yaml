@@ -1,0 +1,5 @@
+name: Full
+description: One of each thing the core and the library do.
+places: { yard: { at: [1, 0, 0, 0], size: [20, 4, 20], is: start } }
+engine:
+  core: 2

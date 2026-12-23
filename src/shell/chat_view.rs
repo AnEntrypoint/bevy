@@ -136,17 +136,21 @@ pub fn rgb(code: u32) -> Color {
     Color::srgb_u8(r, g, b)
 }
 
-fn contrast(text: Color, behind: Color) -> f32 {
+pub(super) fn contrast(text: Color, behind: Color) -> f32 {
     let [text, behind] = [text, behind].map(|colour| colour.to_linear().luminance() + 0.05);
     text.max(behind) / text.min(behind)
 }
 
 pub fn readable(colour: Color) -> Color {
-    if contrast(colour, PANEL_FILL) >= READABLE_CONTRAST {
+    readable_on(colour, PANEL_FILL)
+}
+
+pub fn readable_on(colour: Color, behind: Color) -> Color {
+    if contrast(colour, behind) >= READABLE_CONTRAST {
         return colour;
     }
     let mut lighter = Hsla::from(colour);
-    while contrast(lighter.into(), PANEL_FILL) < READABLE_CONTRAST && lighter.lightness < 1.0 {
+    while contrast(lighter.into(), behind) < READABLE_CONTRAST && lighter.lightness < 1.0 {
         lighter.lightness += LIGHTER_STEP;
     }
     Srgba::from(lighter).into()

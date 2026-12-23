@@ -103,7 +103,7 @@ pub struct Totals {
     pub gold: i64,
     pub experience: i64,
     pub kills: i64,
-    pub buffs: i64,
+    pub buffed: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,7 +111,7 @@ pub enum Series {
     Gold,
     Experience,
     Kills,
-    Buffs,
+    Buffed,
 }
 
 impl Totals {
@@ -120,7 +120,7 @@ impl Totals {
             Series::Gold => self.gold,
             Series::Experience => self.experience,
             Series::Kills => self.kills,
-            Series::Buffs => self.buffs,
+            Series::Buffed => self.buffed,
         }
     }
 }
@@ -132,6 +132,7 @@ pub struct State {
     pub minutes: i64,
     history: BTreeMap<u8, BTreeMap<i64, Totals>>,
     next_minute: i64,
+    buffed: BTreeMap<u8, i64>,
 }
 
 impl State {
@@ -255,15 +256,26 @@ pub fn roster(g: &mut Game) -> Vec<Seated> {
 
 fn record(g: &mut Game, minute: i64, heroes: &[Seated]) {
     for h in heroes {
-        let totals =
-            Totals { gold: bounty::earned(g, h.hero), experience: g.xp(h.hero), kills: stats::hero_kills(g, h.hero), buffs: g.unit_buffs(h.hero).len() as i64 };
+        let buffed = g.r.m.match_stats.buffed.get(&h.player).copied().unwrap_or(0);
+        let totals = Totals { gold: bounty::earned(g, h.hero), experience: g.xp(h.hero), kills: stats::hero_kills(g, h.hero), buffed };
         g.r.m.match_stats.history.entry(h.player).or_default().insert(minute, totals);
+    }
+}
+
+fn count_buffed(g: &mut Game) {
+    for player in 0..PLAYERS {
+        if bounty::hero_of(g, player).is_some_and(|hero| g.is_buffed(hero)) {
+            *g.r.m.match_stats.buffed.entry(player).or_default() += 1;
+        }
     }
 }
 
 pub fn sample_clock(g: &mut Game) {
     if g.r.m.match_stats.seconds.is_some() {
         return;
+    }
+    if g.ticks() % TICKS == 0 {
+        count_buffed(g);
     }
     let minute = g.ticks() / (MINUTE_SECONDS * TICKS);
     if minute < g.r.m.match_stats.next_minute || minute > SAMPLE_CAP {
@@ -322,6 +334,29 @@ mod tests {
         assert_eq!(entries[0].style[3], ("farming", 100));
         assert_eq!(entries[1].style[3], ("farming", 25));
         assert_eq!(entries[1].style[0], ("supporting", 0));
+    }
+
+    #[test]
+    fn the_seconds_a_hero_carries_a_boost_are_counted_minute_by_minute_and_a_weakness_is_no_boost() {
+        let (mut w, mut r) = fixture::world(&[0, 1]);
+        let g = &mut Game { w: &mut w, r: &mut r };
+        let (hero, other) = (fixture::hero(g, 0), fixture::hero(g, 1));
+        for second in 1..=120 {
+            g.w.ticks = second * TICKS as u32;
+            match second {
+                10 | 70 => assert!(g.w.pack_timed_stat(hero, 0, 25, 4000, -1) && g.w.pack_timed_stat(other, 0, -25, 4000, -1)),
+                15 | 90 => g.clear_timed_mods(hero, 1),
+                100 => g.apply_status(hero, "invisibility", 4000),
+                104 => g.clear_status(hero, "invisibility"),
+                _ => {}
+            }
+            sample_clock(g);
+        }
+        let heroes = roster(g);
+        publish(g, &heroes);
+        let state = &g.r.m.match_stats;
+        assert_eq!(state.minute_rates(0, Series::Buffed), [5, 24]);
+        assert_eq!(state.minute_rates(1, Series::Buffed), [0, 0]);
     }
 
     #[test]

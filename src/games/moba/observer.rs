@@ -2,6 +2,7 @@ use super::announce;
 use super::game::{Game, PLAYERS, TICKS};
 use super::modes;
 use super::scoreboard::{close_panel, sides, Panel, Row};
+use super::seat_colours::SIDE_OPEN;
 use super::stats;
 use super::store;
 
@@ -9,8 +10,6 @@ const PANEL: &str = "observer_info_688g";
 const TITLE: &str = "Observer Info";
 const FIRST_OBSERVER_SEAT: u8 = 10;
 const SPECTATOR_SEAT: u8 = 255;
-const SENTINEL_OPEN: &str = "|c00ED2323";
-const SCOURGE_OPEN: &str = "|c00067A06";
 const CLOSE: &str = "|r";
 
 #[derive(Default)]
@@ -45,8 +44,8 @@ fn side_lines(g: &Game, name: &str, colour: &str, rows: &[Row]) -> Vec<Vec<Strin
 
 pub fn build(g: &mut Game) -> Panel {
     let (sentinel, scourge) = sides(g);
-    let mut rows = side_lines(g, "The Sentinel", SENTINEL_OPEN, &sentinel);
-    rows.extend(side_lines(g, "The Scourge", SCOURGE_OPEN, &scourge));
+    let mut rows = side_lines(g, "The Sentinel", SIDE_OPEN[0], &sentinel);
+    rows.extend(side_lines(g, "The Scourge", SIDE_OPEN[1], &scourge));
     Panel {
         id: PANEL.to_owned(),
         title: TITLE.to_owned(),
@@ -97,7 +96,7 @@ mod tests {
         stats::add(g, hero, "st_creep", 12);
         stats::add(g, hero, "st_deny", 3);
         let panel = build(g);
-        assert_eq!(panel.rows[0][0], format!("{SENTINEL_OPEN}The Sentinel (0/0 | 12-3){CLOSE}"));
+        assert_eq!(panel.rows[0][0], format!("{}The Sentinel (0/0 | 12-3){CLOSE}", SIDE_OPEN[0]));
         assert!(panel.rows[1][0].ends_with("(0/0 | 12-3)"), "{:?}", panel.rows[1]);
     }
 

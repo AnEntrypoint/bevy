@@ -1,17 +1,19 @@
+use jayzee_engine::seam::{RULE_SELL, RULE_TAG_BITS};
+
 use crate::shell::seam::{Order, ACT_RULE, ORDER_ATTACK_MOVE, ORDER_MOVE};
 
 use super::game::ItemTarget;
 
 pub const QUEUE_ATTACK: u8 = 255;
 
-const TAG_BITS: u32 = 8;
+const TAG_BITS: u32 = RULE_TAG_BITS;
 const QUEUE_UNIT_BITS: u32 = 12;
 const QUEUE_UNIT_MASK: u32 = (1 << QUEUE_UNIT_BITS) - 1;
 
 const GLYPH: u8 = 0;
 const BUYBACK: u8 = 1;
 const TALENT: u8 = 2;
-const SELL: u8 = 3;
+const SELL: u8 = RULE_SELL as u8;
 const MOVE_ITEM: u8 = 4;
 const STASH_ITEM: u8 = 5;
 const UNSTASH: u8 = 6;
@@ -340,6 +342,13 @@ mod tests {
     const X: i64 = -7 * 65_536 + 3;
     const Y: i64 = 300 * 65_536 + 41_000;
     const CHAT_CODES: u8 = 36;
+
+    #[test]
+    fn a_bot_sells_with_the_order_a_player_sells_with() {
+        let sale = jayzee_engine::seam::command_to_order(&jayzee_engine::bots::BotCmd::Sell { unit: 7, slot: 5 }, 2);
+        assert_eq!(sale, encode(2, 7, &RuleAction::Sell { slot: 5 }));
+        assert_eq!(decode(&sale), Some(RuleAction::Sell { slot: 5 }));
+    }
 
     fn every_action() -> Vec<RuleAction> {
         let mut all = vec![

@@ -1,0 +1,5 @@
+name: Yard
+description: One corner for each thing the physics does.
+places: { yard: { at: [1, 0, 0, 0], size: [60, 10, 40], is: start } }
+engine:
+  core: 2

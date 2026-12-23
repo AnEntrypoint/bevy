@@ -1,11 +1,16 @@
+import { site } from './site.mjs';
+
 const BUILDS = {
   webgpu: () => import('./bevy-game-wasm.js'),
+  bare: () => import('./bevy-game-bare.js'),
   webgl2: () => import('./bevy-game-gl.js'),
 };
 const compileGame = async (get = (address) => globalThis.fetch(address)) => WebAssembly.compileStreaming(get(new URL('./bevy-game-wasm_bg.wasm', import.meta.url).href));
 const ANSWER_MS = 10000;
+const ASKED_ANSWER_MS = 60000;
 export const GAMES = { moba: 'MOBA', bota: 'BOTA' };
-const PACK_TRIES = 4;
+const PACK_TRIES = 6;
+const PACK_REFUSALS = 2;
 const PACK_RETRY_MS = 1000;
 
 const words = (error) => String((error && error.message) || error);
@@ -21,7 +26,7 @@ async function openDevice(gpu, softwareAllowed) {
   return null;
 }
 
-export async function whyNoWebGpu(gpu, softwareAllowed = false, answerMs = ANSWER_MS) {
+export async function whyNoWebGpu(gpu, softwareAllowed = false, answerMs = softwareAllowed ? ASKED_ANSWER_MS : ANSWER_MS) {
   if (!gpu) return 'the browser has no WebGPU';
   let timer;
   const late = new Promise((resolve) => {
@@ -52,6 +57,28 @@ export function wakeSoundOnInput(scope = globalThis) {
   for (const kind of ['pointerdown', 'pointerup', 'touchend', 'keydown']) scope.addEventListener(kind, wake, { capture: true, passive: true });
 }
 
+const devices = new Set();
+
+export function releaseDrawing(scope = globalThis) {
+  scope.requestAnimationFrame = () => 0;
+  if (devices.size === 0) return;
+  try {
+    scope.document.getElementById('bevy-canvas')?.getContext('webgpu')?.unconfigure();
+  } finally {
+    for (const device of devices) device.destroy();
+    devices.clear();
+  }
+}
+
+export function releaseOnLeave({ scope = globalThis, reopens = false, stop = () => {} } = {}) {
+  scope.addEventListener('pagehide', ({ persisted }) => {
+    if (persisted && !reopens) return;
+    stop();
+    releaseDrawing(scope);
+  });
+  if (reopens) scope.addEventListener('pageshow', ({ persisted }) => persisted && scope.location.reload());
+}
+
 export function watchDevices(Adapter, onLost) {
   const requestDevice = Adapter.prototype.requestDevice;
   Adapter.prototype.requestDevice = async function (...args) {
@@ -62,7 +89,9 @@ export function watchDevices(Adapter, onLost) {
       onLost(words(error));
       throw error;
     }
+    devices.add(device);
     device.lost.then(({ reason, message }) => {
+      devices.delete(device);
       if (reason !== 'destroyed') onLost(message || 'the GPU device was lost');
     });
     return device;
@@ -115,20 +144,38 @@ export function showNotice(id, message, links = []) {
 
 const showGameNotice = (message, links) => showNotice('game-notice', message, links);
 
-async function fetchFile(name, get, retryMs) {
-  for (let left = PACK_TRIES - 1; ; left -= 1) {
+const growingPause = (retryMs, tries) => new Promise((resolve) => setTimeout(resolve, retryMs * 2 ** tries));
+
+async function fetchFile(name, get, retryMs, cache) {
+  for (let tries = 0; ; tries += 1) {
     try {
-      const answer = await get(new URL(name, import.meta.url).href, { cache: 'no-cache' });
+      const answer = await get(new URL(name, import.meta.url).href, { cache });
       if (!answer.ok) throw new Error(name + ' answered ' + answer.status);
-      return new Uint8Array(await answer.arrayBuffer());
+      const bytes = new Uint8Array(await answer.arrayBuffer());
+      if (bytes.length === 0) throw new Error(name + ' came empty');
+      return bytes;
     } catch (error) {
-      if (left === 0) throw error;
-      await new Promise((resolve) => setTimeout(resolve, retryMs));
+      if (tries === PACK_TRIES - 1) throw error;
+      await growingPause(retryMs, tries);
     }
   }
 }
 
-const fetchPack = (game, get, retryMs) => Promise.all([game + '.osdt', 'attr_rules.txt'].map((name) => fetchFile('./packs/' + game + '/' + name, get, retryMs)));
+const fetchPack = (game, get, retryMs, cache = 'no-cache') => Promise.all([game + '.osdt', 'attr_rules.txt'].map((name) => fetchFile('./packs/' + game + '/' + name, get, retryMs, cache)));
+
+async function loadPack(game, pack, files, get, retryMs) {
+  for (let tries = 0; ; tries += 1) {
+    const [image, rules] = await files;
+    try {
+      game.load_pack(pack, image, new TextDecoder().decode(rules));
+      return;
+    } catch (error) {
+      if (tries === PACK_REFUSALS) throw error;
+      await growingPause(retryMs, tries);
+      files = fetchPack(pack, get, retryMs, 'reload');
+    }
+  }
+}
 
 async function open(build, compile = async () => null) {
   const [game, module] = await Promise.all([build(), compile().catch(() => null)]);
@@ -136,9 +183,11 @@ async function open(build, compile = async () => null) {
   return { game, module };
 }
 
-export async function hostPlanet({ game, module, renderer, href = globalThis.location.href, busy = null, load = () => import('./planet-host.mjs'), told = globalThis.document.body.dataset }) {
+export const allowsPlanet = (settings = site) => settings?.planet === true;
+
+export async function hostPlanet({ game, module, renderer, planet = allowsPlanet(), href = globalThis.location.href, busy = null, load = () => import('./planet-host.mjs'), told = globalThis.document.body.dataset }) {
   const { searchParams: query } = new URL(href);
-  if (renderer !== 'webgpu' || query.get('planet') === '0' || !game.planet_playable) return () => {};
+  if (!planet || renderer !== 'webgpu' || query.get('planet') === '0' || !game.planet_playable) return () => {};
   try {
     const { hostGamePlanet } = await load();
     const open = hostGamePlanet({ app: game, module, glue: new URL('./bevy-game-wasm.js', import.meta.url), worker: new URL('./pump-worker.js', import.meta.url), base: import.meta.url, query, busy });
@@ -158,6 +207,7 @@ export async function loadGame({
   compile = compileGame,
   get = (address, options) => globalThis.fetch(address, options),
   retryMs = PACK_RETRY_MS,
+  planet = allowsPlanet(),
   tell = showGameNotice,
   onLost = () => {},
 } = {}) {
@@ -181,7 +231,7 @@ export async function loadGame({
   let module = null;
   if (reason === null) {
     try {
-      ({ game, module } = await open(builds.webgpu, compile));
+      ({ game, module } = await (planet ? open(builds.webgpu, compile) : open(builds.bare)));
     } catch (error) {
       reason = 'the WebGPU build did not load: ' + words(error);
     }
@@ -195,13 +245,12 @@ export async function loadGame({
   }
   if (!game) ({ game } = await open(builds.webgl2));
   try {
-    const [image, rules] = await files;
-    game.load_pack(pack, image, new TextDecoder().decode(rules));
+    await loadPack(game, pack, files, get, retryMs);
   } catch (error) {
     throw fail(GAMES[pack] + ' did not load: ' + words(error) + '.', [['Try again', gameAddress(href, pack)]]);
   }
   report.game = pack;
   report.renderer = renderer;
   report.rendererReason = reason ?? '';
-  return { game, module, renderer, reason, pack };
+  return { game, module, renderer, reason, pack, planet };
 }

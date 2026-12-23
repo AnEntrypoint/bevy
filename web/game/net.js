@@ -1,10 +1,11 @@
-import { hostPlanet, inviteAddress, loadGame, showNotice, webgl2Address } from './renderer.mjs';
+import { hostPlanet, inviteAddress, loadGame, releaseOnLeave, showNotice, webgl2Address } from './renderer.mjs';
+import { showCatchingUp } from './boot.mjs';
 import { copyInvite, ROOM_IS_OPEN, showInvite } from './invite.mjs';
 import { offerToHost, SHOW_INVITE } from './host-room.mjs';
 import { WireweaveTransport } from '../shell/net.mjs';
 import { knownHost, rememberHost } from '../shell/host-key.mjs';
 import { steady } from '../shell/steady-clock.mjs';
-import './background-clock.js';
+import { stopFrames } from './background-clock.js';
 
 const params = new URLSearchParams(location.search);
 if (!params.get('relay') || !params.get('room')) {
@@ -28,6 +29,8 @@ const UNRELIABLE = 0x80000000;
 const roomKey = 'bevy-game:' + params.get('room');
 let hostNumber = 0;
 const PUMP_MS = 8;
+const CATCH_UP_EVERY_MS = 250;
+let caughtUpAt = 0;
 const QUIET_BACKLOG_BYTES = 4096;
 const HOST_SILENT_MS = 1500;
 let heardAt = performance.now();
@@ -88,6 +91,7 @@ let line = null;
 const openLine = () => { line = transport.connect().catch(note); };
 const leaveRoom = () => transport.leave().catch(note);
 window.addEventListener('pagehide', leaveRoom);
+releaseOnLeave({ reopens: true, stop: stopFrames });
 if (role !== 'host') openLine();
 const loaded = await loadGame({ onLost }).catch(async (error) => {
   await line;
@@ -97,7 +101,7 @@ const loaded = await loadGame({ onLost }).catch(async (error) => {
 const { game: page, pack } = loaded;
 const openPlanet = await hostPlanet({ ...loaded, busy: peersNeedTheLine });
 game.invite = inviteAddress(location.href, pack);
-const { start_networked: startNetworked, net_take: netTake, net_put: netPut, net_peer: netPeer, net_host: netHost, net_remember_host: netRememberHost, lobby_action: lobbyAction, lobby_typed: lobbyTyped, set_render_hidden: setRenderHidden, offer_invite: offerInvite, invite_at: inviteAt, invite_copied: inviteCopied } = page;
+const { start_networked: startNetworked, net_take: netTake, net_put: netPut, net_peer: netPeer, net_host: netHost, net_remember_host: netRememberHost, lobby_action: lobbyAction, lobby_typed: lobbyTyped, set_render_hidden: setRenderHidden, offer_invite: offerInvite, invite_at: inviteAt, invite_copied: inviteCopied, catching_up: catchingUp } = page;
 if (game.invite) {
   if (role === 'host' && location.hash === SHOW_INVITE) {
     showInvite(game.invite, ROOM_IS_OPEN);
@@ -123,9 +127,15 @@ if (known) {
 }
 document.addEventListener('visibilitychange', applyRenderVisibility);
 if (role === 'host') openLine();
+const tellHowFar = () => {
+  if (performance.now() - caughtUpAt < CATCH_UP_EVERY_MS) return;
+  caughtUpAt = performance.now();
+  showCatchingUp(catchingUp());
+};
 steady(() => {
   try {
     pump();
+    tellHowFar();
   } catch (error) {
     game.errors.push(String(error && error.stack ? error.stack : error));
   }

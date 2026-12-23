@@ -1,0 +1,7 @@
+you:
+  per: player
+  motion/move: {}
+  physics/body: { shape: capsule, kinematic: true, upright: true }
+  at: [1, 0, 1, 6]
+  size: [.6, 1.8, .6]
+  rotation: [0, 0, 0]

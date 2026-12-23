@@ -9,17 +9,16 @@ const LIST: &str = ",";
 const PERCENT_MAX: i64 = 100;
 const MVP_ROWS: usize = 3;
 const NOT_TRACKED: &str = "not tracked";
-const NO_PICK: &str = "Click a hero portrait to compare it.";
+const NO_PICK: &str = "Click a hero to compare them with one of the other side.";
 const NO_ITEMS: &str = "none";
 const NO_SAMPLES: &str = "No full minute yet.";
-const GRAPHS_NOTE: &str = "One point per full match minute, each graph scaled to its highest value. The history keeps the first 60 minutes.";
+const GRAPHS_NOTE: &str = "One bar per minute of the match, the last for the minute it ended in. Each graph is scaled to its highest value. The history keeps the first 60 minutes.";
 const MVP_FORMULA: &str = "MVP is the highest match rating: weighted counters, each scaled to the best hero this match.";
-const AVERAGES_NOTE: &str = "Not tracked: a hero's average needs a history across matches";
 const COMMEND_USED: &str = "You have already commended a player this match";
 const NUMBERS: usize = 17;
 const FIELDS: usize = NUMBERS + 8;
 
-pub const TEAM_VIEW: &str = "Back to team view";
+pub const TEAM_VIEW: &str = "Team totals";
 pub const BUTTONS: [&str; 4] = ["Save Replay", "Play Again", "New Game", "Close"];
 pub const WIN_COLUMNS: [&str; 14] = ["Hero", "K", "D", "A", "LH", "DN", "Gold", "XP", "DMG", "Taken", "Heal", "Items", "Rating", "Grade"];
 const NAME_COLUMNS: usize = 2;
@@ -30,8 +29,8 @@ const STYLES: [(&str, &str, &str); 4] = [
     ("fighting", "Fighting", "Damage dealt per minute, % of the best hero this match"),
     ("farming", "Farming", "Last hits per minute, % of the best hero this match"),
 ];
-const AVERAGES: [&str; 5] = ["Gold per minute", "XP per minute", "Kills", "Deaths", "Assists"];
-const GRAPHS: [&str; 4] = ["Gold over time", "Active buffs over time", "XP per minute", "Kills per minute"];
+const GRAPHS: [&str; 4] = ["Gold over time", "Seconds with a buff per minute", "XP per minute", "Kills per minute"];
+const BUFF_GRAPH: usize = 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -225,7 +224,7 @@ impl Report {
                 entry: entry.clone(),
                 graphs: [
                     stats.minute_levels(entry.player, Series::Gold),
-                    stats.minute_levels(entry.player, Series::Buffs),
+                    stats.minute_rates(entry.player, Series::Buffed),
                     stats.minute_rates(entry.player, Series::Experience),
                     stats.minute_rates(entry.player, Series::Kills),
                 ],
@@ -310,7 +309,7 @@ fn team_totals(report: &Report) -> impl Iterator<Item = Section> + '_ {
     report.sides().into_iter().map(move |side| {
         let sum = |of: fn(&Entry) -> i64| report.members(side).map(|l| of(&l.entry)).sum::<i64>();
         let line = format!(
-            "{} Team totals: {} kills / {} deaths / {} assists, {} Gold, {} XP",
+            "{}: {} kills / {} deaths / {} assists, {} Gold, {} XP",
             team_name(side),
             sum(|e| e.kills),
             sum(|e| e.deaths),
@@ -360,15 +359,11 @@ fn comparison(report: &Report, choice: &Choice) -> Vec<Section> {
         .iter()
         .flat_map(|&(key, name, formula)| [style_cell(a, key, left), Cell { tip: formula, ..cell(name, Tone::Accent) }, style_cell(b, key, right)])
         .collect();
-    let averages = AVERAGES.iter().flat_map(|&name| [cell(NOT_TRACKED, left), cell(name, Tone::Muted), cell(NOT_TRACKED, right)]).collect();
     vec![
         grid(vec![cell(a.name.as_str(), left), cell("vs", Tone::Muted), cell(b.name.as_str(), right)]),
         grid(compared),
         text("Play style in this match", Tone::Accent),
         grid(styles),
-        text("Vs their averages for this hero", Tone::Accent),
-        text(AVERAGES_NOTE, Tone::Muted),
-        grid(averages),
     ]
 }
 
@@ -376,9 +371,10 @@ fn overview(report: &Report, choice: &Choice) -> Vec<Section> {
     let mut out: Vec<Section> = portraits(report).collect();
     if choice.team {
         out.extend(team_totals(report));
+        out.push(text(NO_PICK, Tone::Muted));
     } else {
-        out.extend(comparison(report, choice));
         out.push(Section::TeamViewButton);
+        out.extend(comparison(report, choice));
     }
     out
 }
@@ -410,6 +406,9 @@ fn graphs(report: &Report, choice: &Choice) -> Vec<Section> {
             out.push(text(NO_SAMPLES, Tone::Muted));
             continue;
         }
+        if at == BUFF_GRAPH && report.lines.iter().all(|line| line.graphs[at].iter().all(|&seconds| seconds == 0)) {
+            continue;
+        }
         let peak = left.iter().chain(right).copied().max().unwrap_or(0).max(0);
         let series = |line: &Line, values: &[i64]| (line.entry.name.clone(), line.entry.team, values.to_vec());
         out.push(Section::Graph { title, series: [series(a, left), series(b, right)], peak });
@@ -423,7 +422,7 @@ fn mvp(report: &Report) -> Vec<Section> {
     }
     let podium = report.lines.iter().take(MVP_ROWS).enumerate();
     let mut out: Vec<Section> =
-        podium.map(|(at, Line { entry: e, .. })| text(format!("{} {} ({})  {} {}", at + 1, e.name, team_name(e.team), e.rating, e.grade), Tone::Team(e.team))).collect();
+        podium.map(|(at, Line { entry: e, .. })| text(format!("{} {} ({})  rating {}, grade {}", at + 1, e.name, team_name(e.team), e.rating, e.grade), Tone::Team(e.team))).collect();
     out.push(text(MVP_FORMULA, Tone::Muted));
     out
 }
@@ -522,8 +521,8 @@ mod tests {
     fn the_team_view_sums_each_side() {
         let choice = Choice { team: true, ..Choice::default() };
         let shown = texts(&page(&report(), &choice));
-        assert!(shown.contains(&"The Sentinel Team totals: 5 kills / 0 deaths / 0 assists, 1200 Gold, 0 XP".to_owned()), "{shown:?}");
-        assert!(shown.contains(&"The Scourge Team totals: 2 kills / 0 deaths / 0 assists, 600 Gold, 0 XP".to_owned()));
+        assert!(shown.contains(&"The Sentinel: 5 kills / 0 deaths / 0 assists, 1200 Gold, 0 XP".to_owned()), "{shown:?}");
+        assert!(shown.contains(&"The Scourge: 2 kills / 0 deaths / 0 assists, 600 Gold, 0 XP".to_owned()));
     }
 
     #[test]
@@ -541,6 +540,15 @@ mod tests {
     }
 
     #[test]
+    fn the_comparison_shows_nothing_that_was_never_measured() {
+        let mut report = report();
+        report.lines.iter_mut().for_each(|line| line.entry.style = STYLES.iter().map(|style| (style.0, 50)).collect());
+        let shown = texts(&page(&report, &Choice::default()));
+        assert!(shown.iter().any(|line| line.contains("Farming")), "{shown:?}");
+        assert!(shown.iter().all(|line| !line.contains(NOT_TRACKED)), "{shown:?}");
+    }
+
+    #[test]
     fn a_player_commends_once_and_never_themselves() {
         let mut report = report();
         assert_eq!([1, 5, 0].map(|p| report.commend_of(p)), [Commend::Own, Commend::Given, Commend::Used]);
@@ -554,5 +562,21 @@ mod tests {
         let shown = texts(&page(&report(), &choice));
         assert_eq!(shown.iter().filter(|line| *line == NO_SAMPLES).count(), GRAPHS.len());
         assert_eq!(match_length(&report()), "Match length 2:05");
+    }
+
+    #[test]
+    fn a_match_in_which_no_hero_had_a_buff_draws_no_buff_graph() {
+        let choice = Choice { tab: Tab::Graphs, ..Choice::default() };
+        let mut report = report();
+        for line in &mut report.lines {
+            line.graphs = [0; GRAPHS.len()].map(|_| vec![0, 0]);
+        }
+        let titles = |report: &Report| {
+            let titled = |section: &Section| if let Section::Graph { title, .. } = section { Some(*title) } else { None };
+            page(report, &choice).iter().filter_map(titled).collect::<Vec<_>>()
+        };
+        assert_eq!(titles(&report), [GRAPHS[0], GRAPHS[2], GRAPHS[3]]);
+        report.lines[0].graphs[BUFF_GRAPH][1] = 7;
+        assert_eq!(titles(&report), GRAPHS);
     }
 }

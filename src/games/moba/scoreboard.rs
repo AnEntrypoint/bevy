@@ -4,6 +4,7 @@ use super::announce;
 use super::bounty;
 use super::game::{Game, PLAYERS};
 use super::modes;
+use super::seat_colours::SIDE_OPEN;
 use super::stats;
 use super::ui_fill;
 
@@ -11,8 +12,6 @@ const PANEL: &str = "scoreboard_688g";
 const TITLE: &str = "DotA Scores";
 const LABEL_OPEN: &str = "|cff99ccff";
 const OWN_OPEN: &str = "|c00FF6600";
-const SENTINEL_OPEN: &str = "|c00ff0303";
-const SCOURGE_OPEN: &str = "|c0020c000";
 const CLOSE: &str = "|r";
 const BLANK: &str = " ";
 const REFRESH_TICKS: i64 = 4;
@@ -124,9 +123,11 @@ fn team_kills(g: &Game, side: &[Row]) -> i64 {
 
 fn title(g: &Game, sentinel: &[Row], scourge: &[Row]) -> String {
     format!(
-        "{TITLE}  - {} - {SENTINEL_OPEN}{}{CLOSE}/{SCOURGE_OPEN}{}{CLOSE}",
+        "{TITLE}  - {} - {}{}{CLOSE}/{}{}{CLOSE}",
         modes::codes(g).concat(),
+        SIDE_OPEN[0],
         team_kills(g, sentinel),
+        SIDE_OPEN[1],
         team_kills(g, scourge)
     )
 }

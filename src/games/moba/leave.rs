@@ -10,10 +10,17 @@ const SHARE_PERIOD_S: f64 = 2.0;
 const SHARE_FLOOR: i64 = 20;
 const MESSAGE_SECONDS: f64 = 25.0;
 pub const RETURN_WITHIN_S: f64 = 300.0;
+const STAYS_S: f64 = 60.0;
+
+struct Return {
+    at: i64,
+    time_left: i64,
+}
 
 #[derive(Default)]
 pub struct State {
     given_up_at: BTreeMap<u8, i64>,
+    returned: BTreeMap<u8, Return>,
     winner: Option<u8>,
 }
 
@@ -58,14 +65,20 @@ fn on_left(g: &mut Game, player: u8) {
     if player >= PLAYERS || g.ticks() == 0 || !is_human_seat(g, player) || g.r.m.leave.given_up_at.contains_key(&player) {
         return;
     }
-    let at = g.ticks() + i64::from(ticks_of(RETURN_WITHIN_S));
+    let now = g.ticks();
+    let short_stay = g.r.m.leave.returned.remove(&player).filter(|back| now - back.at < i64::from(ticks_of(STAYS_S)));
+    let at = now + short_stay.map_or(i64::from(ticks_of(RETURN_WITHIN_S)), |back| back.time_left);
     g.r.m.leave.given_up_at.insert(player, at);
     g.r.m.units.left.insert(player);
+    tell_of(g, player, "has left the game");
+}
+
+fn tell_of(g: &mut Game, player: u8, what: &str) {
     let who = match hero_kind(g, player) {
         Some(kind) => format!("{} ({})", g.player_name(player), ui_fill::hero_name(g.r.pack, &kind)),
         None => g.player_name(player),
     };
-    g.message(None, &format!("{who} has left the game"), MESSAGE_SECONDS);
+    g.message(None, &format!("{who} {what}"), MESSAGE_SECONDS);
 }
 
 pub fn give_up(g: &mut Game, player: u8) {
@@ -90,8 +103,14 @@ fn concede_for(g: &mut Game, player: u8) {
 }
 
 fn on_back(g: &mut Game, player: u8) {
-    if g.r.m.leave.winner.is_none() && g.r.m.leave.given_up_at.remove(&player).is_some() {
+    if g.r.m.leave.winner.is_some() {
+        return;
+    }
+    if let Some(gives_up_at) = g.r.m.leave.given_up_at.remove(&player) {
+        let at = g.ticks();
+        g.r.m.leave.returned.insert(player, Return { at, time_left: (gives_up_at - at).max(0) });
         g.r.m.units.left.remove(&player);
+        tell_of(g, player, "is back in the game");
     }
 }
 
@@ -169,11 +188,20 @@ mod tests {
         g.w.controller[1] = CONTROLLER_HUMAN;
         let kind = hero_kind(g, 1).expect("a hero");
         on_action(g, 1, &RuleAction::PeerLeft { player: 1 });
-        let said = g.r.out.iter().find_map(|out| match out {
-            Out::Message { text, .. } => Some(text.clone()),
-            _ => None,
-        });
-        assert_eq!(said, Some(format!("Player 2 ({}) has left the game", ui_fill::hero_name(g.r.pack, &kind))));
+        for _ in 0..2 {
+            on_action(g, 1, &RuleAction::PeerBack { player: 1 });
+        }
+        let said: Vec<String> = g
+            .r
+            .out
+            .iter()
+            .filter_map(|out| match out {
+                Out::Message { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        let who = format!("Player 2 ({})", ui_fill::hero_name(g.r.pack, &kind));
+        assert_eq!(said, [format!("{who} has left the game"), format!("{who} is back in the game")]);
     }
 
     #[test]
@@ -189,6 +217,36 @@ mod tests {
         g.w.ticks += 2 * ticks_of(RETURN_WITHIN_S);
         assert!(!has_given_up(g, 0));
         assert_eq!(on_check_win(g), None);
+    }
+
+    #[test]
+    fn short_returns_do_not_start_the_five_minutes_again_and_a_stay_does() {
+        let (mut w, mut r) = fixture::world(&[0, 1]);
+        let g = &mut Game { w: &mut w, r: &mut r };
+        for player in 0..PLAYERS {
+            g.w.controller[usize::from(player)] = if player == 0 { CONTROLLER_HUMAN } else { CONTROLLER_COMPUTER };
+        }
+        let (left, back) = (RuleAction::PeerLeft { player: 0 }, RuleAction::PeerBack { player: 0 });
+        let away = ticks_of(RETURN_WITHIN_S / 3.0);
+        for _ in 0..2 {
+            on_action(g, 0, &left);
+            g.w.ticks += away;
+            on_action(g, 0, &back);
+            g.w.ticks += ticks_of(STAYS_S) - 1;
+            assert_eq!(on_check_win(g), None);
+        }
+        on_action(g, 0, &left);
+        g.w.ticks += away - 1;
+        assert_eq!(on_check_win(g), None);
+        on_action(g, 0, &back);
+        g.w.ticks += ticks_of(STAYS_S);
+        on_action(g, 0, &left);
+        g.w.ticks += ticks_of(RETURN_WITHIN_S) - 1;
+        assert_eq!(on_check_win(g), None, "a player who stayed has the whole time again");
+        on_action(g, 0, &back);
+        on_action(g, 0, &left);
+        g.w.ticks += 1;
+        assert!(on_check_win(g).is_some_and(|side| i64::from(side) != g.team(0)), "one tick was left");
     }
 
     #[test]

@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { copyInvite } from '../web/game/invite.mjs';
 import fs from 'node:fs';
-import { hostAddress, hostChoices, offerOnline, ONLINE_RECT, onlineAddress } from '../web/game/host-room.mjs';
+import { boot, countFetches, Downloads, gameLinks, showCatchingUp } from '../web/game/boot.mjs';
+import { GAMES_RECT, hostAddress, hostChoices, offerOnline, ONLINE_RECT, onlineAddress } from '../web/game/host-room.mjs';
 import { claimSlot } from '../web/shell/seat-key.mjs';
 import zlib from 'node:zlib';
-import { gameAddress, hostPlanet, inviteAddress, loadGame, wakeSoundOnInput, watchDevices, webgl2Address, whyNoWebGpu } from '../web/game/renderer.mjs';
+import { allowsPlanet, gameAddress, hostPlanet, inviteAddress, loadGame, releaseOnLeave, wakeSoundOnInput, watchDevices, webgl2Address, whyNoWebGpu } from '../web/game/renderer.mjs';
 import { fetchPaced, hostGamePlanet, pumpPool, unpacked, workersWanted } from '../web/planet-host.mjs';
 
 const adapterOf = (extra = {}) => ({ requestDevice: async () => ({ destroy() {} }), ...extra });
@@ -29,7 +30,7 @@ const page = ({ search = '', ...extra } = {}) => {
   };
   const tell = (message, links = []) => told.push([message, links]);
   const report = {};
-  return { loaded, asked, packs, told, started, report, options: { compile: async () => 'module', href: PAGE + search, get, tell, retryMs: 0, gpu: gpuOf(adapterOf()), Adapter: undefined, report, builds: { webgpu: build('webgpu'), webgl2: build('webgl2') }, ...extra } };
+  return { loaded, asked, packs, told, started, report, options: { compile: async () => 'module', href: PAGE + search, get, tell, retryMs: 0, gpu: gpuOf(adapterOf()), Adapter: undefined, report, builds: { webgpu: build('webgpu'), bare: build('bare'), webgl2: build('webgl2') }, ...extra } };
 };
 
 test('a working WebGPU device loads the WebGPU build and nothing else', async () => {
@@ -37,6 +38,41 @@ test('a working WebGPU device loads the WebGPU build and nothing else', async ()
   const { game, renderer, reason } = await loadGame(options);
   assert.deepEqual([loaded, game.name, renderer, reason], [['webgpu'], 'webgpu', 'webgpu', null]);
   assert.deepEqual(report, { renderer: 'webgpu', rendererReason: '', game: 'moba' });
+});
+
+const badLine = (options, spoil) => {
+  const { get } = options;
+  const modes = [];
+  options.get = async (address, asked) => {
+    const answer = await get(address, asked);
+    const whole = new Uint8Array(await answer.arrayBuffer());
+    modes.push(asked.cache);
+    return { ...answer, arrayBuffer: async () => spoil(whole, modes.length).slice().buffer };
+  };
+  return modes;
+};
+
+test('a pack that comes empty is asked for again until it is there', async () => {
+  const { packs, told, options } = page();
+  const modes = badLine(options, (whole, asked) => (asked <= 6 ? whole.subarray(0, 0) : whole));
+  await loadGame(options);
+  assert.deepEqual(packs, [['webgpu', 'moba', [...new TextEncoder().encode('image')], 'rules']]);
+  assert.equal(modes.length, 8);
+  assert.deepEqual(told, []);
+});
+
+test('a pack that comes cut is refused by the game and fetched anew past the cache', async () => {
+  const { packs, told, options } = page();
+  const modes = badLine(options, (whole, asked) => (asked <= 2 ? whole.subarray(0, 3) : whole));
+  const { webgpu } = options.builds;
+  options.builds.webgpu = async () => {
+    const game = await webgpu();
+    return { ...game, load_pack: (name, image, rules) => { if (image.length < 5) throw 'the MOBA files do not belong to this version of the page'; game.load_pack(name, image, rules); } };
+  };
+  await loadGame(options);
+  assert.equal(packs.length, 1);
+  assert.deepEqual(modes, ['no-cache', 'no-cache', 'reload', 'reload']);
+  assert.deepEqual(told, []);
 });
 
 test('no WebGPU, no adapter or a refused device loads only the WebGL2 build', async () => {
@@ -95,6 +131,31 @@ test('a lost or refused device is reported and a destroyed one is not', async ()
   assert.deepEqual(heard, ['driver reset', 'no such limit']);
 });
 
+test('a page that leaves stops drawing and gives its graphics device back, unless the browser keeps it to show it again', async () => {
+  const leaving = async (persisted, options) => {
+    const done = [];
+    class Adapter {
+      async requestDevice() {
+        return { lost: new Promise(() => {}), destroy: () => done.push('destroyed') };
+      }
+    }
+    watchDevices(Adapter, () => done.push('told as lost'));
+    await new Adapter().requestDevice();
+    const scope = new EventTarget();
+    scope.requestAnimationFrame = () => 7;
+    scope.location = { reload: () => done.push('opened again') };
+    scope.document = { getElementById: () => ({ getContext: () => ({ unconfigure: () => done.push('unconfigured') }) }) };
+    releaseOnLeave({ scope, stop: () => done.push('stopped'), ...options });
+    scope.dispatchEvent(Object.assign(new Event('pagehide'), { persisted }));
+    scope.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }));
+    return [done, scope.requestAnimationFrame()];
+  };
+  assert.deepEqual(await leaving(true, {}), [[], 7], 'a kept offline match goes on');
+  const [first, frame] = await leaving(false, {});
+  assert.deepEqual([first.slice(0, 3), frame], [['stopped', 'unconfigured', 'destroyed'], 0]);
+  assert.deepEqual(await leaving(true, { reopens: true }), [['stopped', 'unconfigured', 'destroyed', 'opened again'], 0], 'a page that left its room joins it anew');
+});
+
 test('the fallback address keeps the role, room and game', () => {
   const address = new URL(webgl2Address('https://game.test/net.html?role=joiner&room=a&game=bota&renderer=webgpu'));
   assert.deepEqual(Object.fromEntries(address.searchParams), { role: 'joiner', room: 'a', game: 'bota', renderer: 'webgl2' });
@@ -132,36 +193,127 @@ test('the offline page leads to hosting its own game online', () => {
   }
 });
 
-test('the online button stands in the lobby only and opens a room of the chosen game', () => {
-  const button = Object.assign(new EventTarget(), { style: {} });
-  const body = { dataset: {}, shown: [], append: (node) => body.shown.push(node) };
+const element = () => Object.assign(new EventTarget(), { style: {}, held: {}, setAttribute(name, value) { this.held[name] = value; }, removeAttribute(name) { delete this.held[name]; delete this[name]; } });
+
+test('the lobby lets a player choose the game and host it online, and a match shows none of the buttons', () => {
+  const body = { dataset: {}, shown: [], append: (...nodes) => body.shown.push(...nodes) };
   let changed;
   const Observer = class { constructor(told) { changed = told; } observe() {} };
   const went = [];
-  offerOnline(PAGE.replace('net', 'index'), 'bota', { page: { body, createElement: () => button }, go: (address) => went.push(address), Observer });
-  const isShown = () => button.style.cssText.endsWith('display:block');
+  offerOnline(PAGE.replace('net', 'index'), 'bota', { page: { body, createElement: element }, go: (address) => went.push(address), Observer });
+  const isShown = () => body.shown.every(({ style }) => style.cssText.endsWith('display:block'));
   const seen = [isShown()];
   for (const state of ['Lobby', 'Match', 'Over']) {
     body.dataset.appState = state;
     changed();
     seen.push(isShown());
   }
-  assert.deepEqual([body.shown, seen], [[button], [false, true, false, false]]);
-  button.dispatchEvent(new Event('click'));
-  assert.equal(new URL(went[0]).searchParams.get('game'), 'bota');
+  assert.deepEqual(seen, [false, true, false, false]);
+  assert.deepEqual(body.shown.map(({ textContent, held }) => [textContent, held['aria-pressed']]), [['MOBA', 'false'], ['BOTA', 'true'], ['Play with friends', undefined]]);
+  for (const node of body.shown) node.dispatchEvent(new Event('click'));
+  const [other, room] = went.map((address) => new URL(address));
+  assert.deepEqual([went.length, other.pathname, other.searchParams.get('game')], [2, '/game/index.html', 'moba']);
+  assert.deepEqual([room.pathname, room.searchParams.get('role'), room.searchParams.get('game')], ['/game/net.html', 'host', 'bota']);
+  assert.equal(new URL(inviteAddress(room.href, 'bota')).searchParams.get('game'), 'bota');
 });
 
-test('the online button covers no control of the lobby', () => {
+test('the page buttons cover no control of the lobby and not each other', () => {
   const hud = fs.readFileSync(new URL('../src/shell/hud.rs', import.meta.url), 'utf8');
   const fixed = [...hud.matchAll(/pub const (\w+_RECT): \[f32; 4\] = \[([^\]]+)\]/g)].map(([, name, sides]) => [name, sides.split(',').map(Number)]);
   const rows = [...hud.matchAll(/pub fn (\w+_rect)\(\w+: usize\) -> \[f32; 4\] \{\s*\[([^\]]+)\]/g)].map(([, name, sides]) => [name, sides.split(',').map((side) => (/^\s*[\d.]+/.exec(side) ? parseFloat(side) : null))]);
   const chatTop = Number(/CHAT_TOP: f32 = ([\d.]+)/.exec(hud)[1]);
   const controls = [...fixed, ...rows.map(([name, [left, top, , height]]) => [name, [left, top ?? chatTop, 330, height]])];
   assert.ok(['FILL_RECT', 'START_RECT', 'MODE_RECT', 'chat_rect', 'pick_rect'].every((name) => controls.some(([held]) => held === name)), controls.map(([name]) => name).join(' '));
-  const [left, top, width, height] = ONLINE_RECT;
-  const covered = controls.filter(([, [x, y, w, h]]) => left < x + w && x < left + width && top < y + h && y < top + height);
-  assert.deepEqual(covered, []);
-  assert.ok(left + width <= Number(/PANEL_WIDTH: f32 = ([\d.]+)/.exec(hud)[1]));
+  const covers = ([left, top, width, height], [x, y, w, h]) => left < x + w && x < left + width && top < y + h && y < top + height;
+  for (const rect of [GAMES_RECT, ONLINE_RECT]) {
+    assert.deepEqual(controls.filter(([, sides]) => covers(rect, sides)), []);
+    assert.ok(rect[0] + rect[2] <= Number(/PANEL_WIDTH: f32 = ([\d.]+)/.exec(hud)[1]));
+  }
+  assert.ok(!covers(GAMES_RECT, ONLINE_RECT));
+});
+
+const SIZES = { 'bevy-game-wasm_bg.wasm': [60e6, 18e6], 'bevy-game-gl_bg.wasm': [50e6, 15e6], 'bota.osdt': [1e6, 4e5] };
+const sentAs = (fields) => new Headers(fields);
+
+test('the progress counts what crosses the wire, whether the site packs its files or not', () => {
+  const downloads = new Downloads();
+  assert.deepEqual([downloads.line(), downloads.total], ['Connecting', null]);
+  const wasm = downloads.begin('bevy-game-wasm_bg.wasm', sentAs({ 'content-encoding': 'gzip', 'content-length': '18000000' }));
+  wasm.add(30e6);
+  assert.equal(downloads.line(), '30.0 MB downloaded', 'without the sizes file there is no total');
+  downloads.sizes = SIZES;
+  assert.equal(downloads.line(), '9.0 of 18.0 MB downloaded');
+  const pack = downloads.begin('bota.osdt', sentAs({ 'content-length': '1000000' }));
+  pack.add(5e5);
+  assert.equal(downloads.line(), '9.5 of 19.0 MB downloaded');
+  wasm.add(30e6);
+  wasm.end();
+  assert.ok(!downloads.over);
+  pack.end();
+  assert.ok(downloads.over && downloads.done === downloads.total);
+});
+
+test('the total counts the files to come, and the other build once it is the one that loads', () => {
+  const downloads = new Downloads(SIZES);
+  for (const name of ['bevy-game-wasm_bg.wasm', 'bota.osdt', 'unknown.osdt']) downloads.expect(name);
+  assert.equal(downloads.line(), '0.0 of 18.4 MB downloaded');
+  downloads.begin('bevy-game-gl_bg.wasm', sentAs({ 'content-encoding': 'gzip', 'content-length': '15000000' }));
+  assert.equal(downloads.total, 15.4e6);
+  downloads.expect('bevy-game-wasm_bg.wasm');
+  assert.equal(downloads.total, 15.4e6);
+});
+
+test('the page still gets the answer it asked for, and a file the browser holds is not read twice', async () => {
+  const kept = new Map();
+  const storage = { getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) };
+  const load = async () => {
+    const answers = [];
+    const downloads = new Downloads();
+    const scope = { fetch: async () => {
+      const answer = new Response(new Uint8Array(3000), { headers: { etag: '"a"', 'content-length': '3000' } });
+      const clone = answer.clone.bind(answer);
+      answers.push(answer);
+      answer.copies = 0;
+      answer.clone = () => { answer.copies += 1; return clone(); };
+      return answer;
+    } };
+    countFetches(scope, downloads, () => {}, storage);
+    const got = await scope.fetch(new URL('https://game.test/game/bevy-game-wasm_bg.wasm'));
+    assert.equal(got, answers[0]);
+    assert.equal((await got.arrayBuffer()).byteLength, 3000);
+    await scope.fetch('https://game.test/game/assets/axe.glb');
+    await settle();
+    assert.deepEqual([downloads.files.size, downloads.over, downloads.done], [1, true, 3000]);
+    return answers.map(({ copies }) => copies);
+  };
+  assert.deepEqual([await load(), await load()], [[1, 0], [0, 0]]);
+});
+
+test('the first paint shows the progress and the choice of the game, and the lobby takes its place', async () => {
+  for (const name of ['index.html', 'net.html']) {
+    const html = fs.readFileSync(new URL('../web/game/' + name, import.meta.url), 'utf8');
+    const scripts = [...html.matchAll(/<script[^>]*>/g)].map(([tag]) => tag);
+    assert.ok(html.indexOf('id="boot-line"') < html.indexOf('<script'), name + ' paints before any script');
+    assert.match(scripts[0], /src="\.\/boot\.mjs"/);
+    assert.ok(scripts.every((tag) => /type="module"|\bdefer\b/.test(tag)), name + ' waits for no script');
+  }
+  const [box, bar, line, games] = [element(), element(), element(), element()];
+  const links = [];
+  games.append = (link) => links.push(link);
+  box.remove = () => { box.gone = true; };
+  const body = { dataset: {} };
+  let changed;
+  const Observer = class { constructor(told) { changed = told; } observe() {} disconnect() {} };
+  const scope = { location: { href: 'https://game.test/game/index.html?game=bota&planet=0' }, navigator: { gpu: {} }, fetch: async () => new Response(JSON.stringify(SIZES)) };
+  await boot({ page: { body, createElement: element, getElementById: (id) => ({ boot: box, 'boot-bar': bar, 'boot-line': line, 'boot-games': games })[id] }, scope, Observer });
+  assert.equal(line.textContent, '0.0 of 18.4 MB downloaded');
+  assert.deepEqual(links.map(({ textContent, held }) => [textContent, held['aria-current']]), [['MOBA', undefined], ['BOTA', 'page']]);
+  assert.equal(gameLinks(scope.location.href)[0].address, 'https://game.test/game/index.html?game=moba&planet=0');
+  changed();
+  assert.ok(!box.gone);
+  body.dataset.appState = 'Lobby';
+  changed();
+  assert.ok(box.gone);
 });
 
 const settle = async () => {
@@ -363,6 +515,23 @@ test('only a WebGPU page that wants the planet loads its host', async () => {
   assert.equal(told.planetError, '404');
 });
 
+test('a site without the planet loads the build that has none, whatever the address asks', async () => {
+  for (const search of ['', '?planet=1', '?planet=1&renderer=webgpu&workers=4']) {
+    const { loaded, started, options } = page({ search, planet: false, compile: async () => assert.fail('the full build was compiled') });
+    const held = await loadGame(options);
+    assert.deepEqual([loaded, started, held.renderer, held.planet], [['bare'], [['bare', undefined]], 'webgpu', false]);
+    await (await hostPlanet({ ...held, game: { planet_playable: () => true }, href: PAGE + search, load: async () => assert.fail('the planet was loaded'), told: {} }))();
+  }
+  const old = page({ planet: false, search: '?planet=1&renderer=webgl2' });
+  await loadGame(old.options);
+  assert.deepEqual(old.loaded, ['webgl2']);
+});
+
+test('only a plain true in the site file lets the planet in', () => {
+  assert.equal(allowsPlanet({ planet: true }), true);
+  for (const settings of [{ planet: false }, { planet: 'off' }, { planet: 'false' }, { planet: 0 }, {}, null]) assert.equal(allowsPlanet(settings), false);
+});
+
 const FILE = Uint8Array.from({ length: 300001 }, (_, at) => (at * 31) % 251);
 const rangeServer = (bytes, { drop = () => false } = {}) => {
   const asked = [];
@@ -451,6 +620,21 @@ test('the pool gives each worker its glue and its module and answers when the la
     globalThis.Worker = before;
     console.error = quiet;
   }
+});
+
+test('the page itself says how far a late page is, and hides the line once it follows', () => {
+  const made = [];
+  const page = {
+    body: { append: (node) => made.push(node) },
+    createElement: () => ({ style: {}, textContent: '', setAttribute(name, value) { this[name] = value; } }),
+    getElementById: (id) => made.find((node) => node.id === id) ?? null,
+  };
+  showCatchingUp('', page);
+  assert.equal(made.length, 0);
+  showCatchingUp('Catching up with the match: 0:10 of 1:24', page);
+  assert.deepEqual([made.length, made[0].textContent, made[0].style.display, made[0].role], [1, 'Catching up with the match: 0:10 of 1:24', 'block', 'status']);
+  showCatchingUp('', page);
+  assert.deepEqual([made.length, made[0].style.display], [1, 'none']);
 });
 
 test('a press or a key wakes every sound context the page made before it', () => {

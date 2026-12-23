@@ -13,7 +13,7 @@ use super::controls::{self, courier_key, letter_of, resolve_key, Aimed, Controls
 use super::fx_view::{OrderMarks, Projector};
 use super::hud::SelectionText;
 use super::map_marks::{MapMarks, Mark};
-use super::panels::{PanelState, UiHover};
+use super::panels::{side_colour, PanelState, UiHover};
 use super::pick3d::{SceneCamera, ScenePick};
 use super::ping_wheel::{kind_of, Opener, PingWheel, Wheel, WHEEL_KEYS};
 use super::plugin::{playing, AppState, GameOut, HashCheck, MatchTerrain, Outbox};
@@ -378,7 +378,13 @@ fn wire(order: &Order) -> WireOrder {
 }
 
 fn player_color(seat: u8, player: u8) -> Color {
-    if player == seat { Color::srgb(0.3, 0.95, 0.45) } else { Color::srgb(0.95, 0.35, 0.3) }
+    if player == seat {
+        Color::srgb(0.3, 0.95, 0.45)
+    } else if usize::from(player) < MAX_SEATS {
+        side_colour(i64::from(player % 2))
+    } else {
+        Color::srgb(0.75, 0.75, 0.75)
+    }
 }
 
 fn draft_on_start(mut engine: ResMut<EngineHandle>, lobby: Res<super::lobby::Lobby>, mut check: ResMut<HashCheck>, mut notices: ResMut<Notices>) {
@@ -1008,6 +1014,15 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<Written>().0, before + 1);
         assert_eq!(app.world().get::<MapMarks>(layer).map(|marks| marks.units.len()), Some(2));
+    }
+
+    #[test]
+    fn a_mark_on_the_map_has_the_colour_of_its_side_except_the_players_own() {
+        for seat in [0, 1] {
+            assert_eq!([2, 4, 8].map(|player| player_color(seat, player)), [side_colour(0); 3]);
+            assert_eq!([3, 5, 9].map(|player| player_color(seat, player)), [side_colour(1); 3]);
+            assert!([side_colour(0), side_colour(1), player_color(seat, 255)].iter().all(|other| *other != player_color(seat, seat)));
+        }
     }
 
     #[test]
