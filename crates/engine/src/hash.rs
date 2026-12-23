@@ -33,7 +33,11 @@ impl Fnv {
             t.push((self.label.clone(), b.to_vec()));
         }
         if self.live {
-            self.words(b.chunks(8).map(|chunk| chunk.iter().rev().fold(0, |word, &byte| word << 8 | u64::from(byte))));
+            let (whole, rest) = b.as_chunks::<8>();
+            self.words(whole.iter().map(|chunk| u64::from_le_bytes(*chunk)));
+            if !rest.is_empty() {
+                self.words(std::iter::once(rest.iter().rev().fold(0, |word, &byte| word << 8 | u64::from(byte))));
+            }
             return;
         }
         self.h = mix(self.h, b);
@@ -45,7 +49,9 @@ impl Fnv {
 
     fn i32s(&mut self, v: &[i32]) {
         if self.live {
-            self.words(v.chunks(2).map(|pair| pair.iter().rev().fold(0, |word, &x| word << 32 | u64::from(x as u32))));
+            let (pairs, rest) = v.as_chunks::<2>();
+            self.words(pairs.iter().map(|&[low, high]| u64::from(high as u32) << 32 | u64::from(low as u32)));
+            self.words(rest.iter().map(|&x| u64::from(x as u32)));
         } else if self.trace.is_some() {
             for x in v {
                 self.bytes(&x.to_le_bytes());
@@ -57,7 +63,9 @@ impl Fnv {
 
     fn u32s(&mut self, v: &[u32]) {
         if self.live {
-            self.words(v.chunks(2).map(|pair| pair.iter().rev().fold(0, |word, &x| word << 32 | u64::from(x))));
+            let (pairs, rest) = v.as_chunks::<2>();
+            self.words(pairs.iter().map(|&[low, high]| u64::from(high) << 32 | u64::from(low)));
+            self.words(rest.iter().map(|&x| u64::from(x)));
         } else if self.trace.is_some() {
             for x in v {
                 self.bytes(&x.to_le_bytes());
@@ -719,6 +727,29 @@ mod live_hash_tests {
 #[cfg(test)]
 mod pool_hash_tests {
     use super::*;
+
+    fn little_endian_words(bytes: &[u8]) -> u64 {
+        let mut h = Fnv::new(Reading::Live);
+        h.words(bytes.chunks(8).map(|chunk| chunk.iter().rev().fold(0, |word, &byte| word << 8 | u64::from(byte))));
+        h.h
+    }
+
+    #[test]
+    fn the_live_hash_reads_every_slice_as_little_endian_words() {
+        for length in 0..20usize {
+            let bytes: Vec<u8> = (0..length).map(|at| (at * 37 + 129) as u8).collect();
+            let mut h = Fnv::new(Reading::Live);
+            h.bytes(&bytes);
+            assert_eq!(h.h, little_endian_words(&bytes), "{length} bytes");
+            let numbers: Vec<i32> = (0..length).map(|at| (at as i32 * 77_777_777).wrapping_mul(if at % 2 == 0 { -1 } else { 1 })).collect();
+            let unsigned: Vec<u32> = numbers.iter().map(|&x| x as u32).collect();
+            let written: Vec<u8> = numbers.iter().flat_map(|x| x.to_le_bytes()).collect();
+            let (mut signed, mut plain) = (Fnv::new(Reading::Live), Fnv::new(Reading::Live));
+            signed.i32s(&numbers);
+            plain.u32s(&unsigned);
+            assert_eq!((signed.h, plain.h), (little_endian_words(&written), little_endian_words(&written)), "{length} numbers");
+        }
+    }
 
     #[test]
     fn the_streamed_pool_hash_equals_the_hash_of_the_serialized_pool() {

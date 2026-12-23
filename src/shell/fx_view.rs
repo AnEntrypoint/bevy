@@ -1,13 +1,22 @@
 use std::f32::consts::TAU;
 
+use bevy::asset::RenderAssetUsages;
+use bevy::ecs::entity::EntityIndexMap;
 use bevy::ecs::system::SystemParam;
+use bevy::image::ImageSampler;
+use bevy::math::Affine2;
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::sync_world::MainEntity;
+use bevy::render::{Extract, ExtractSchedule, RenderApp};
+use bevy::ui::{ComputedStackIndex, ComputedUiRenderTargetInfo, ComputedUiTargetCamera};
+use bevy::ui_render::{stack_z_offsets, ExtractedGlyph, ExtractedUiItem, ExtractedUiNode, ExtractedUiNodes, RenderUiSystems, UiCameraMap};
 
 use super::chat_view::rgb;
 use super::map_frame::{on_map, MapFrame};
 use super::match_view::{board, screen_of, BoardArea, LocalSeat, MapBounds, SeenUnits, ShellSet};
 use super::pick3d::Ground;
-use super::plugin::{playing, GameOut};
+use super::plugin::{playing, AppState, GameOut};
 use super::seam::{Fx, OutEvent};
 use crate::games::moba::buff_fx;
 use crate::games::moba::pings::{Note, PING_EVENT};
@@ -15,6 +24,7 @@ use crate::games::moba::pings::{Note, PING_EVENT};
 const MAX_DOTS: usize = 768;
 const MAX_LIVE: usize = 160;
 const DOT_PX: f32 = 6.0;
+const DOT_TEXELS_PER_PIXEL: f32 = 4.0;
 const FLOAT_PX: f32 = 16.0;
 const RISE_PX: f32 = 48.0;
 const BURST_SECONDS: f32 = 0.55;
@@ -207,12 +217,21 @@ struct PingMark {
 struct Effects {
     live: Vec<Live>,
     pings: Vec<PingMark>,
-    pool: Vec<Entity>,
-    shown: usize,
+}
+
+#[derive(Resource, Default)]
+struct DotSheet {
+    image: Handle<Image>,
+    texels: f32,
+    scale: f32,
+    pixels: Vec<Pixel>,
 }
 
 #[derive(Component)]
-struct FxDot;
+struct DotLayer;
+
+#[derive(Component)]
+struct FloatLayer;
 
 #[derive(Component)]
 struct FloatText;
@@ -223,8 +242,113 @@ impl Plugin for FxViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<OrderMarks>()
             .init_resource::<Effects>()
+            .init_resource::<DotSheet>()
+            .add_systems(Startup, spread_layers)
+            .add_systems(OnEnter(AppState::Lobby), clear_effects)
             .add_systems(Update, (take_events, draw_effects).chain().in_set(ShellSet::Draw).run_if(playing));
+        if app.world().contains_resource::<Assets<Image>>() {
+            app.add_systems(PostUpdate, cut_dot_image);
+        }
+        if let Some(render) = app.get_sub_app_mut(RenderApp) {
+            render.add_systems(ExtractSchedule, extract_dots.in_set(RenderUiSystems::ExtractBackgrounds).after(RenderUiSystems::ExtractChanges).run_if(resource_exists::<ExtractedUiNodes>));
+        }
     }
+}
+
+fn spread_layers(mut commands: Commands) {
+    commands.spawn((DotLayer, Node { position_type: PositionType::Absolute, ..default() }, GlobalZIndex(FX_LAYER)));
+    commands.spawn((FloatLayer, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(FLOAT_LAYER)));
+}
+
+fn clear_effects(mut commands: Commands, mut effects: ResMut<Effects>, mut sheet: ResMut<DotSheet>) {
+    for label in effects.live.drain(..).filter_map(|effect| effect.label) {
+        commands.entity(label).despawn();
+    }
+    effects.pings.clear();
+    sheet.pixels.clear();
+}
+
+fn dot_coverage(from_middle: Vec2, radius: f32) -> f32 {
+    let past_the_edge = (from_middle.length_squared() - radius * radius) / (2.0 * from_middle.length()).max(f32::EPSILON);
+    (0.5 - past_the_edge).clamp(0.0, 1.0)
+}
+
+fn dot_image(scale: f32) -> Image {
+    let across = DOT_PX * scale;
+    let side = (across * DOT_TEXELS_PER_PIXEL).ceil().max(1.0) as u32;
+    let place = |texel: u32| ((texel as f32 + 0.5) / side as f32 - 0.5) * across;
+    let texels = (0..side)
+        .flat_map(|y| (0..side).map(move |x| Vec2::new(place(x), place(y))))
+        .flat_map(|at| [255, 255, 255, (dot_coverage(at, across / 2.0) * 255.0).round() as u8])
+        .collect();
+    let mut image = Image::new(Extent3d { width: side, height: side, depth_or_array_layers: 1 }, TextureDimension::D2, texels, TextureFormat::Rgba8Unorm, RenderAssetUsages::RENDER_WORLD);
+    image.sampler = ImageSampler::linear();
+    image
+}
+
+fn cut_dot_image(layer: Query<&ComputedUiRenderTargetInfo, With<DotLayer>>, mut sheet: ResMut<DotSheet>, mut images: ResMut<Assets<Image>>) {
+    let Ok(target) = layer.single() else { return };
+    if sheet.scale == target.scale_factor() {
+        return;
+    }
+    let image = dot_image(target.scale_factor());
+    sheet.scale = target.scale_factor();
+    sheet.texels = image.width() as f32;
+    sheet.image = images.add(image);
+}
+
+struct DotRun {
+    colour: LinearRgba,
+    size: f32,
+    glyphs: Vec<ExtractedGlyph>,
+}
+
+fn dot_runs(pixels: &[Pixel], scale: f32, texels: f32) -> Vec<DotRun> {
+    let mut runs: Vec<DotRun> = Vec::new();
+    for pixel in pixels {
+        let paint = pixel.colour.to_linear();
+        let colour = paint.with_alpha(1.0);
+        let same = runs.iter().rposition(|run| run.colour != colour).map_or(0, |other| other + 1);
+        let at = runs[same..].iter().position(|run| run.size == pixel.size).map_or(runs.len(), |found| same + found);
+        if at == runs.len() {
+            runs.push(DotRun { colour, size: pixel.size, glyphs: Vec::new() });
+        }
+        let zoom = pixel.size * scale / texels;
+        runs[at].glyphs.push(ExtractedGlyph { color: paint, translation: pixel.at * scale / zoom, rect: Rect::from_corners(Vec2::ZERO, Vec2::splat(texels)) });
+    }
+    runs
+}
+
+type DotLayerParts = (Entity, &'static ComputedStackIndex, &'static ComputedUiRenderTargetInfo, &'static ComputedUiTargetCamera, &'static InheritedVisibility);
+
+fn extract_dots(mut commands: Commands, mut nodes: ResMut<ExtractedUiNodes>, sheet: Extract<Res<DotSheet>>, layer: Extract<Query<DotLayerParts, With<DotLayer>>>, cameras: Extract<UiCameraMap>) {
+    let Ok((layer, stack, target, camera, visible)) = layer.single() else { return };
+    let layer = MainEntity::from(layer);
+    if let Some((_, mut gone)) = nodes.uinodes.remove(&layer) {
+        for (item, _) in gone.drain(..) {
+            commands.entity(item).despawn();
+        }
+    }
+    if sheet.pixels.is_empty() || sheet.texels == 0.0 || !visible.get() {
+        return;
+    }
+    let mut cameras = cameras.get_mapper();
+    let Some(camera) = cameras.map(camera) else { return };
+    let mut items: EntityIndexMap<ExtractedUiNode> = EntityIndexMap::default();
+    for run in dot_runs(&sheet.pixels, target.scale_factor(), sheet.texels) {
+        let zoom = run.size * target.scale_factor() / sheet.texels;
+        items.insert(
+            commands.spawn_empty().id(),
+            ExtractedUiNode {
+                z_order: stack.0 as f32 + stack_z_offsets::BACKGROUND_COLOR,
+                image: sheet.image.id(),
+                clip: None,
+                item: ExtractedUiItem::Glyphs { glyphs: run.glyphs },
+                transform: Affine2::from_scale(Vec2::splat(zoom)),
+            },
+        );
+    }
+    nodes.uinodes.insert(layer, (camera, items));
 }
 
 fn unit_at(seen: &SeenUnits, id: Option<u32>) -> Option<Vec2> {
@@ -380,13 +504,14 @@ fn take_events(
     time: Res<Time>,
     seat: Res<LocalSeat>,
     seen: Res<SeenUnits>,
+    floats: Query<Entity, With<FloatLayer>>,
     mut events: MessageReader<GameOut>,
     mut marks: ResMut<OrderMarks>,
     mut effects: ResMut<Effects>,
 ) {
     let find = |id: Option<u32>| unit_at(&seen, id);
     let seconds = time.delta_secs();
-    let Effects { live, pings, .. } = &mut *effects;
+    let Effects { live, pings } = &mut *effects;
     for ping in pings.iter_mut() {
         ping.left -= seconds;
     }
@@ -422,7 +547,7 @@ fn take_events(
         match event {
             OutEvent::Effect(fx) if live.len() < MAX_LIVE => {
                 let Some(mut effect) = live_from(fx, find) else { continue };
-                if let Shape::Rising { text } = effect.kind.shape {
+                if let (Shape::Rising { text }, Ok(layer)) = (effect.kind.shape, floats.single()) {
                     let shown = if fx.text.is_empty() { text } else { fx.text.as_str() };
                     let label = commands.spawn((
                         FloatText,
@@ -431,8 +556,8 @@ fn take_events(
                         TextColor(effect.colour),
                         TextLayout::no_wrap(),
                         Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), ..default() },
-                        GlobalZIndex(FLOAT_LAYER),
                         Visibility::Hidden,
+                        ChildOf(layer),
                     ));
                     effect.label = Some(label.id());
                 }
@@ -476,17 +601,17 @@ struct Pixel {
 }
 
 fn draw_effects(
-    mut commands: Commands,
     projector: Projector,
     area: Res<BoardArea>,
     bounds: Res<MapBounds>,
-    mut effects: ResMut<Effects>,
-    mut dots: Query<(&mut UiTransform, &mut BackgroundColor, &mut Visibility), (With<FxDot>, Without<FloatText>)>,
-    mut labels: Query<(&mut UiTransform, &mut Visibility), (With<FloatText>, Without<FxDot>)>,
+    effects: Res<Effects>,
+    mut sheet: ResMut<DotSheet>,
+    mut labels: Query<(&mut UiTransform, &mut Visibility), With<FloatText>>,
 ) {
     let board_rect = board(area.rect, bounds.0);
     let covered = |p: Vec2| p.x >= board_rect[0] && p.y >= board_rect[1] && p.x <= board_rect[0] + board_rect[2] && p.y <= board_rect[1] + board_rect[3];
-    let mut pixels: Vec<Pixel> = Vec::new();
+    let pixels = &mut sheet.pixels;
+    pixels.clear();
     let mut scratch: Vec<Dot> = Vec::new();
     let flush = |scratch: &mut Vec<Dot>, colour: Color, pixels: &mut Vec<Pixel>| {
         for dot in scratch.drain(..) {
@@ -509,11 +634,11 @@ fn draw_effects(
     if !area.full {
         for ping in &effects.pings {
             ping_dots(ping, &mut scratch);
-            flush(&mut scratch, ping.colour, &mut pixels);
+            flush(&mut scratch, ping.colour, &mut *pixels);
         }
         for effect in &effects.live {
             effect.dots(&mut scratch);
-            flush(&mut scratch, effect.colour, &mut pixels);
+            flush(&mut scratch, effect.colour, &mut *pixels);
         }
     }
     for effect in &effects.live {
@@ -524,42 +649,6 @@ fn draw_effects(
             transform.translation = Val2::px(at.x - FLOAT_PX, at.y - RISE_PX * effect.age / effect.seconds);
         }
     }
-    let before = effects.shown;
-    for i in 0..before.max(pixels.len()) {
-        let pixel = pixels.get(i).copied();
-        if i >= effects.pool.len() {
-            let Some(pixel) = pixel else { break };
-            let node = Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                top: Val::Px(0.0),
-                width: Val::Px(DOT_PX),
-                height: Val::Px(DOT_PX),
-                border_radius: BorderRadius::all(Val::Px(DOT_PX / 2.0)),
-                ..default()
-            };
-            let dot = commands.spawn((FxDot, node, dot_transform(pixel), BackgroundColor(pixel.colour), Visibility::Inherited, GlobalZIndex(FX_LAYER)));
-            effects.pool.push(dot.id());
-            continue;
-        }
-        let Ok((mut transform, mut colour, mut visibility)) = dots.get_mut(effects.pool[i]) else { continue };
-        match pixel {
-            Some(pixel) => {
-                *transform = dot_transform(pixel);
-                colour.set_if_neq(BackgroundColor(pixel.colour));
-                visibility.set_if_neq(Visibility::Inherited);
-            }
-            None => {
-                visibility.set_if_neq(Visibility::Hidden);
-            }
-        }
-    }
-    effects.shown = pixels.len();
-}
-
-fn dot_transform(pixel: Pixel) -> UiTransform {
-    let corner = pixel.at - Vec2::splat(DOT_PX / 2.0);
-    UiTransform { translation: Val2::px(corner.x, corner.y), scale: Vec2::splat(pixel.size / DOT_PX), ..default() }
 }
 
 #[cfg(test)]
@@ -616,5 +705,42 @@ mod tests {
     fn an_unknown_effect_or_one_without_a_place_draws_nothing() {
         assert!(live_from(&effect("no_such_kind"), places).is_none());
         assert!(live_from(&Fx { target: Some(77), ..effect("cast_ring") }, places).is_none());
+    }
+
+    #[test]
+    fn a_dot_is_round_soft_at_its_rim_and_as_wide_as_its_node_was() {
+        for scale in [1.0, 1.5, 2.0] {
+            let image = dot_image(scale);
+            let side = image.width() as usize;
+            let texels = image.data.as_ref().expect("the image is painted here");
+            let alpha = |x: usize, y: usize| texels[(y * side + x) * 4 + 3];
+            assert_eq!(alpha(side / 2, side / 2), 255);
+            assert_eq!(alpha(0, 0), 0);
+            assert!((150..=170).contains(&alpha(0, side / 2)), "the rim at scale {scale} is {}", alpha(0, side / 2));
+            let covered: f32 = (0..side * side).map(|at| f32::from(texels[at * 4 + 3]) / 255.0).sum::<f32>() * (DOT_PX / side as f32).powi(2);
+            assert!((covered - std::f32::consts::PI * 9.0).abs() < 1.5, "a dot covers {covered} square pixels at scale {scale}");
+        }
+    }
+
+    #[test]
+    fn the_runs_of_a_sheet_put_every_dot_where_and_as_large_as_asked_in_an_order_that_looks_the_same() {
+        let (red, blue) = (Color::srgb(1.0, 0.0, 0.0), Color::srgb(0.0, 0.0, 1.0));
+        let pixel = |x: f32, size: f32, colour: Color, alpha: f32| Pixel { at: Vec2::new(x, 40.0), size, colour: colour.with_alpha(alpha) };
+        let pixels = [pixel(10.0, 6.0, red, 1.0), pixel(20.0, 3.0, red, 0.5), pixel(30.0, 6.0, red, 0.25), pixel(40.0, 6.0, blue, 1.0), pixel(50.0, 6.0, red, 1.0)];
+        let (scale, texels) = (1.5, 36.0);
+        let drawn: Vec<Vec<(f32, f32, f32)>> = dot_runs(&pixels, scale, texels)
+            .iter()
+            .map(|run| {
+                let zoom = run.size * scale / texels;
+                run.glyphs
+                    .iter()
+                    .map(|glyph| {
+                        assert!((glyph.translation.y * zoom - 60.0).abs() < 1e-3);
+                        ((glyph.translation.x * zoom / scale).round(), (glyph.rect.width() * zoom / scale).round(), glyph.color.alpha)
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(drawn, [vec![(10.0, 6.0, 1.0), (30.0, 6.0, 0.25)], vec![(20.0, 3.0, 0.5)], vec![(40.0, 6.0, 1.0)], vec![(50.0, 6.0, 1.0)]], "dots of one colour may change places, dots of two colours may not");
     }
 }

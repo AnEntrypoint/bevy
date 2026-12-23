@@ -5,7 +5,7 @@ use jayzee_engine::data::types::{Item, Unit, NO_INDEX};
 use jayzee_engine::diplomacy::CONTROLLER_COMPUTER;
 use jayzee_engine::facing::{angle_of, FULL_TURN};
 use jayzee_engine::inventory::{self, INV_SLOTS, STASH_SLOTS};
-use jayzee_engine::native_hooks::{unit_detected, visible_to};
+use jayzee_engine::native_hooks::{sight_of, visible_to};
 use jayzee_engine::replay_commands::Command;
 use jayzee_engine::spell::{spell_type_valid, SPELL_KIND_MASK, STAT_COUNT, S_ARMOR, S_ARMOR_X100};
 use jayzee_engine::status::{self, SLOW, SLOW_NONE, STATUS_NAMES};
@@ -632,7 +632,8 @@ impl Game<'_> {
             return false;
         }
         let player = self.w.player[unit];
-        can_target(self.w, unit, target, visible_to(self.w, player, target), unit_detected(self.w, player, target))
+        let (visible, detected) = sight_of(self.w, player, target);
+        can_target(self.w, unit, target, visible, detected)
     }
 
     pub fn strike_lands(&self, target: usize) -> bool {

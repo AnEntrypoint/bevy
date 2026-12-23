@@ -1,7 +1,7 @@
 const fs = require('fs');
 const { execFileSync } = require('child_process');
 const [pageUrl, dbgPort, outDir] = process.argv.slice(2);
-const { withRenderer } = require('./lib/game-renderer.cjs');
+const { watchPage, withRenderer } = require('./lib/game-renderer.cjs');
 const wanted = process.env.GAME_RENDERER || '';
 const url = wanted ? withRenderer(pageUrl, wanted) : pageUrl;
 const { chromium } = require('/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
@@ -11,6 +11,7 @@ const MIN_FRACTION = 0.02;
   const browser = await chromium.connectOverCDP(`http://127.0.0.1:${dbgPort}`);
   const context = browser.contexts()[0] ?? await browser.newContext();
   const page = await context.newPage();
+  await watchPage(page);
   const errors = [];
   page.on('pageerror', (e) => errors.push('pageerror ' + e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push('console ' + m.text()); });

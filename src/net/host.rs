@@ -50,14 +50,14 @@ pub struct HostLink {
     guests: BTreeMap<u32, Guest>,
     sender: Option<TickSender>,
     index: Index,
-    hash: u64,
+    hash: Option<u64>,
     held: Vec<Asked>,
     turned_at: Option<f64>,
 }
 
 impl HostLink {
     pub fn new(session: u64) -> HostLink {
-        HostLink { session, guests: BTreeMap::new(), sender: None, index: Index::default(), hash: 0, held: Vec::new(), turned_at: None }
+        HostLink { session, guests: BTreeMap::new(), sender: None, index: Index::default(), hash: None, held: Vec::new(), turned_at: None }
     }
 
     fn paused(&self, now_ms: f64) -> f64 {
@@ -93,7 +93,19 @@ impl HostLink {
         }
         self.sender = Some(sender);
         self.index = Index::new(first);
-        self.hash = hash;
+        self.hash = Some(hash);
+    }
+
+    pub fn tells_hash_of(tick: u64) -> bool {
+        (tick + 1).is_multiple_of(HASH_EVERY)
+    }
+
+    pub fn lacks_hash_for(&self, frame: &Result<Frame, String>) -> bool {
+        self.is_live() && self.hash.is_none() && matches!(frame, Ok(Frame::Want { .. }))
+    }
+
+    pub fn hashed(&mut self, hash: u64) {
+        self.hash = Some(hash);
     }
 
     pub fn take_orders(&mut self, now_ms: f64, net: &mut Net) -> Vec<(u32, WireOrder)> {
@@ -108,10 +120,10 @@ impl HostLink {
         sifted.orders
     }
 
-    pub fn push(&mut self, tick: u64, orders: Vec<WireOrder>, hash: u64, replay: &mut Vec<u8>) -> bool {
+    pub fn push(&mut self, tick: u64, orders: Vec<WireOrder>, hash: Option<u64>, replay: &mut Vec<u8>) -> bool {
         self.hash = hash;
         self.index.next = tick + 1;
-        let told = Tick { orders, hash: ((tick + 1) % HASH_EVERY == 0).then_some(hash) };
+        let told = Tick { orders, hash: hash.filter(|_| HostLink::tells_hash_of(tick)) };
         let sent = self.sender.as_mut().is_some_and(|sender| sender.push(tick, told.encode()));
         if !told.orders.is_empty() {
             self.index.note(tick, replay.len());
@@ -180,10 +192,11 @@ impl HostLink {
                 if from > until {
                     return Err("history asked from a tick that has not run".to_owned());
                 }
+                let hash = self.hash.ok_or_else(|| "history asked before the world was hashed".to_owned())?;
                 if fresh {
                     sender.leave(peer);
                 }
-                guest.past = Some(Past { transfer: Transfer::new(id, from, until, self.hash, self.index.since(from, replay)), joins_at: fresh.then_some(until) });
+                guest.past = Some(Past { transfer: Transfer::new(id, from, until, hash, self.index.since(from, replay)), joins_at: fresh.then_some(until) });
             }
             Frame::PastAck { id, parts } => {
                 if let Some(past) = guest.past.as_mut().filter(|past| past.transfer.id == id) {

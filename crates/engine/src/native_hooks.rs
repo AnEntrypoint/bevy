@@ -6,6 +6,7 @@ use super::combat::issue;
 use super::combat::strike::dist2;
 use super::combat::strike_damage::{strike_pct_stealing, StrikeRuntime};
 use super::combat::swing::{self, StrikeHook};
+use super::combat::targeting::hidden;
 use super::fixed;
 use super::fog::bump_vision_generation;
 use super::inventory::{change_items, item_stat, smod_add, STAT_TRUE_SIGHT};
@@ -44,6 +45,10 @@ pub fn unit_detected(w: &EngineWorld, player: u8, unit: usize) -> bool {
 
 pub fn visible_to(w: &EngineWorld, player: u8, unit: usize) -> bool {
     w.visible(player, unit, &|q: u8, j: usize| unit_detected(w, q, j))
+}
+
+pub fn sight_of(w: &EngineWorld, player: u8, unit: usize) -> (bool, bool) {
+    (visible_to(w, player, unit), hidden(w, unit) && unit_detected(w, player, unit))
 }
 
 fn mechanic_keep_pct(w: &EngineWorld, j: usize) -> i32 {
@@ -254,7 +259,7 @@ impl StrikeHook for NativeHooks {
 
     fn sees(&self, w: &EngineWorld, attacker: usize, victim: usize) -> (bool, bool) {
         let player = w.player[attacker];
-        (visible_to(w, player, victim), unit_detected(w, player, victim))
+        sight_of(w, player, victim)
     }
 }
 

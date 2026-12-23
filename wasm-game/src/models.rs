@@ -8,7 +8,8 @@ use bevy::image::{CompressedImageFormats, ImageAddressMode, ImageFilterMode, Ima
 use bevy::mesh::skinning::SkinnedMeshInverseBindposes;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
-use bevy_jayzee::shell::scene_math::unpack;
+use bevy_jayzee::shell::pace::{grant_slice, rest};
+use bevy_jayzee::shell::scene_math::Unpacking;
 
 use rig::{Corner, Palette, Rig, Skeleton};
 
@@ -57,7 +58,14 @@ impl AssetLoader for GlbLoader {
     async fn load(&self, reader: &mut dyn Reader, _settings: &(), load_context: &mut LoadContext<'_>) -> Result<GlbScene, Failure> {
         let mut packed = Vec::new();
         reader.read_to_end(&mut packed).await?;
-        build(&unpack(packed)?, load_context)
+        let mut unpacking = Unpacking::new(&packed)?;
+        loop {
+            rest().await;
+            if !unpacking.step()? {
+                break;
+            }
+        }
+        build(&unpacking.out, load_context).await
     }
 
     fn extensions(&self) -> &[&str] {
@@ -65,7 +73,8 @@ impl AssetLoader for GlbLoader {
     }
 }
 
-fn build(bytes: &[u8], load_context: &mut LoadContext<'_>) -> Result<GlbScene, Failure> {
+async fn build(bytes: &[u8], load_context: &mut LoadContext<'_>) -> Result<GlbScene, Failure> {
+    rest().await;
     let gltf = gltf::Gltf::from_slice(bytes)?;
     let blob = gltf.blob.as_deref().ok_or("glb has no BIN chunk")?;
     let globals = node_globals(&gltf);
@@ -73,6 +82,7 @@ fn build(bytes: &[u8], load_context: &mut LoadContext<'_>) -> Result<GlbScene, F
     let skeleton = Skeleton::read(&gltf, &names.nodes);
     let borrowed = rig::retarget(&skeleton);
     let humanoid = borrowed.is_some();
+    rest().await;
     let clips = borrowed.or_else(|| rig::own_clips(&gltf, &names.animations, &skeleton, blob));
     let mut palette = Palette::default();
     let mut surfaces: BTreeMap<Option<usize>, Surface> = BTreeMap::new();
@@ -82,6 +92,7 @@ fn build(bytes: &[u8], load_context: &mut LoadContext<'_>) -> Result<GlbScene, F
         let placed = placement(&node, &globals, blob);
         let slots = if clips.is_some() { slots_of(&node, placed, &skeleton, blob, &mut palette) } else { Vec::new() };
         for primitive in mesh.primitives().filter(|p| p.mode() == gltf::mesh::Mode::Triangles) {
+            rest().await;
             let material = primitive.material();
             add_primitive(&primitive, placed, blob, &slots, surfaces.entry(material.index()).or_default())?;
             looks.insert(material.index(), material);
@@ -96,6 +107,7 @@ fn build(bytes: &[u8], load_context: &mut LoadContext<'_>) -> Result<GlbScene, F
     if !(min.is_finite() && max.is_finite()) {
         return Err("glb has no triangles".into());
     }
+    rest().await;
     let skin = clips.filter(|_| surfaces.values().all(|surface| surface.joints.len() == surface.positions.len()) && !palette.bones.is_empty() && palette.bones.len() <= rig::MAX_JOINTS).and_then(|clips| {
         let corners: Vec<Corner> = surfaces
             .values()
@@ -111,6 +123,7 @@ fn build(bytes: &[u8], load_context: &mut LoadContext<'_>) -> Result<GlbScene, F
     let mut textures = HashMap::new();
     let mut parts = Vec::with_capacity(surfaces.len());
     for (part, (key, surface)) in surfaces.into_iter().enumerate() {
+        rest().await;
         let (material, external_texture) = match looks.get(&key) {
             Some(look) => material_of(look, blob, load_context, &mut textures)?,
             None => (StandardMaterial::default(), None),
@@ -325,7 +338,7 @@ pub struct ModelPlugin;
 
 impl Plugin for ModelPlugin {
     fn build(&self, app: &mut App) {
-        app.init_asset::<GlbScene>().init_asset_loader::<GlbLoader>();
+        app.init_asset::<GlbScene>().init_asset_loader::<GlbLoader>().add_systems(First, grant_slice);
     }
 }
 

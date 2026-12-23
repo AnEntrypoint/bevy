@@ -2,7 +2,6 @@
 
 use bevy::asset::{AssetMetaCheck, AssetPlugin};
 use bevy::prelude::*;
-use bevy::time::common_conditions::on_real_timer;
 use bevy::window::{Window, WindowPlugin, WindowResolution};
 use jayzee_engine::adapter::load_native;
 use jayzee_engine::world::EngineWorld;
@@ -42,6 +41,7 @@ mod terrain;
 
 const MAX_UNITS: usize = 1024;
 const PAGE_STATE_EVERY: Duration = Duration::from_millis(100);
+const UNWATCHED_PAGE_STATE_EVERY: Duration = Duration::from_secs(2);
 const BROADCAST: u32 = u32::MAX;
 const UNRELIABLE: u32 = 0x8000_0000;
 const REPLAY_FILE: &str = "match.replay";
@@ -225,6 +225,16 @@ fn seat_kinds(lobby: &Lobby) -> String {
             bevy_jayzee::shell::seam::SeatKind::Bot => 'B',
         })
         .collect()
+}
+
+fn page_state_due(time: Res<Time<Real>>, mut last: Local<Option<Duration>>) -> bool {
+    let now = time.elapsed();
+    let waited = last.map_or(Duration::MAX, |last| now.saturating_sub(last));
+    if waited < PAGE_STATE_EVERY || (waited < UNWATCHED_PAGE_STATE_EVERY && !page_state::watched()) {
+        return false;
+    }
+    *last = Some(now);
+    true
 }
 
 fn apply_script(mut engine: ResMut<EngineHandle>, mut outbox: ResMut<Outbox>, seat: Res<LocalSeat>) {
@@ -455,7 +465,7 @@ fn run(lobby: Lobby, net: Net) -> Result<(), JsValue> {
         .insert_resource(net)
         .insert_resource(lobby)
         .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin, models::ModelPlugin, scene::ScenePlugin, frame_split::FrameSplitPlugin))
-        .add_systems(Update, (apply_page_actions, (apply_pause, apply_script, publish_status).chain().run_if(on_real_timer(PAGE_STATE_EVERY)), publish_known_host, publish_invite_area, answer_page_request).chain());
+        .add_systems(Update, (apply_page_actions, (apply_pause, apply_script, publish_status).chain().run_if(page_state_due), publish_known_host, publish_invite_area, answer_page_request).chain());
     #[cfg(feature = "gpu")]
     if let Some(environment) = environment::EnvironmentPlugin::around(cells) {
         app.add_plugins(environment);

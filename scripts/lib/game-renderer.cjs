@@ -43,6 +43,8 @@ const withRenderer = (url, renderer) => {
   return address.href;
 };
 
+const watchPage = (pages) => pages.addInitScript(() => { window.__watchPage = true; });
+
 const readRenderer = (page) => page.evaluate(() => ({
   renderer: document.body.dataset.renderer || null,
   reason: document.body.dataset.rendererReason || '',
@@ -57,4 +59,4 @@ const rendererFault = (seen, wanted) => {
   return null;
 };
 
-module.exports = { SOFTWARE_ARGS, packOf, rendererOf, missingBuildFiles, withRenderer, readRenderer, rendererFault };
+module.exports = { SOFTWARE_ARGS, packOf, rendererOf, missingBuildFiles, withRenderer, watchPage, readRenderer, rendererFault };

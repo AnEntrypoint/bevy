@@ -1,6 +1,6 @@
 const fs = require('fs');
 const [pageUrl, dbgPort, outDir] = process.argv.slice(2);
-const { withRenderer } = require('./lib/game-renderer.cjs');
+const { watchPage, withRenderer } = require('./lib/game-renderer.cjs');
 const wanted = process.env.GAME_RENDERER || '';
 const url = wanted ? withRenderer(pageUrl, wanted) : pageUrl;
 const { chromium } = require('/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
@@ -31,6 +31,7 @@ const snapCell = (flags, cx, cy) => {
   const context = browser.contexts()[0] ?? await browser.newContext();
   await require('./blank-pages.cjs').closeBlankPages(context);
   const page = await context.newPage();
+  await watchPage(page);
   const errors = [];
   page.on('pageerror', (e) => errors.push('pageerror ' + e.message));
   page.on('response', (r) => { if (r.status() >= 400) errors.push(`http ${r.status()} ${r.url()}`); });
