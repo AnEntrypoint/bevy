@@ -59,6 +59,15 @@ pub struct State {
     pyres: BTreeSet<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { paths, pyres } = self;
+        for units in [paths, pyres] {
+            units.remove(&unit);
+        }
+    }
+}
+
 fn state<'s>(g: &'s mut Game<'_>) -> &'s mut State {
     &mut g.r.m.trigger_jakiro
 }

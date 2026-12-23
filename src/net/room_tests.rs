@@ -13,7 +13,7 @@ use crate::shell::chat_view::{ChatInbox, ChatOutbox};
 use crate::shell::lobby::{Action, Lobby};
 use crate::shell::match_view::LocalSeat;
 use crate::shell::plugin::*;
-use crate::shell::seam::{Engine, EngineHandle, HeroHud, HudView, Order, OutEvent, PlayerId, UnitView, ACT_BUY, ACT_CAST, ORDER_MOVE};
+use crate::shell::seam::{Engine, EngineHandle, HeroHud, HudView, Order, OutEvent, PlayerId, SeatKind, UnitView, ACT_BUY, ACT_CAST, ORDER_MOVE, ORDER_STOP};
 
 const HOST: u32 = 1;
 const STEP_MS: f64 = 62.5;
@@ -76,7 +76,7 @@ impl Engine for Toy {
         vec![seat.into()]
     }
     fn bot_orders(&mut self, _: &mut Bots, _: u32) -> Vec<Order> {
-        Vec::new()
+        (0..10).map(|seat| Order::new(seat, seat.into(), ORDER_STOP, 0, 0)).collect()
     }
 }
 
@@ -194,10 +194,14 @@ impl Page {
     }
 
     fn recorded(&self, seat: PlayerId, from: u32) -> Vec<(u8, i32)> {
+        self.recorded_kinds(seat, from, &[ORDER_MOVE, ACT_CAST, ACT_BUY])
+    }
+
+    fn recorded_kinds(&self, seat: PlayerId, from: u32, kinds: &[u8]) -> Vec<(u8, i32)> {
         let bytes = &self.world.resource::<Replay>().0;
         let (mut at, mut found) = (0, Vec::new());
         while let Some((tick, orders, length)) = super::past::take_recorded(&bytes[at..]).expect("a whole recording") {
-            let own = orders.iter().filter(|order| order.player == seat && matches!(order.cmd, ORDER_MOVE | ACT_CAST | ACT_BUY));
+            let own = orders.iter().filter(|order| order.player == seat && kinds.contains(&order.cmd));
             found.extend(own.filter(|_| tick >= u64::from(from)).map(|order| (order.cmd, order.x)));
             at += length;
         }
@@ -345,6 +349,7 @@ fn a_page_that_joins_at_tick_2000_reaches_the_hosts_hash() {
 fn a_reloaded_page_gets_its_seat_and_the_match_back() {
     let mut table = Table::started(8, LOSSY, 2, toy);
     table.play(300);
+    let left = table.pages[0].engine().tick_number();
     table.room.leave(HOST + 1);
     table.pages.remove(1);
     table.until("the host tells everyone", |pages| pages[0].engine().status(1) == "left");
@@ -354,10 +359,36 @@ fn a_reloaded_page_gets_its_seat_and_the_match_back() {
     let back = Page::joiner(&table.room, HOST + 1, 50, toy);
     table.pages.insert(1, back);
     table.until("the seat is taken up again", |pages| pages[1].seat() == Some(1) && pages[0].engine().status(1) == "here");
+    let resumed = table.pages[0].engine().tick_number();
     table.play(200);
     table.meet();
+    let by_the_bot = |seat: PlayerId, from: u32| table.pages[0].recorded_kinds(seat, from, &[ORDER_STOP]).len();
+    assert!(by_the_bot(1, left) > 100, "a bot plays the seat while its player is gone");
+    assert_eq!((by_the_bot(1, 0), by_the_bot(1, resumed), by_the_bot(2, 0)), (by_the_bot(1, left), 0, 0), "and only then");
     assert_eq!(table.pages[1].engine().status(1), "here");
     assert_eq!(table.pages[1].check().mismatches, 0);
+}
+
+#[test]
+fn a_player_who_leaves_the_lobby_frees_the_seat_and_a_reloaded_page_gets_it_back() {
+    let mut table = Table::new(31, LOSSY, 2, toy);
+    let host_seat = |pages: &[Page], seat: usize| pages[0].world.resource::<Lobby>().seats[seat].kind;
+    table.room.leave(HOST + 1);
+    table.pages.remove(1);
+    table.until("the host frees the seat", |pages| host_seat(pages, 1) == SeatKind::Empty);
+    assert_eq!(host_seat(&table.pages, 2), SeatKind::Human);
+    table.pages[0].act(Action::FillBots);
+    let back = Page::joiner(&table.room, HOST + 1, 50, toy);
+    table.pages.insert(1, back);
+    table.until("the same player has the seat again", |pages| pages[1].seat() == Some(1));
+    assert_eq!(host_seat(&table.pages, 1), SeatKind::Human);
+    table.pages[1].act(Action::Leave);
+    table.until("a player can leave the seat", |pages| pages[1].seat().is_none() && host_seat(pages, 1) == SeatKind::Empty);
+    table.pages[1].act(Action::Claim(3));
+    table.until("and take the place of a bot", |pages| pages[1].seat() == Some(3) && host_seat(pages, 3) == SeatKind::Human);
+    table.pages[0].act(Action::Start);
+    table.until("the match runs", |pages| pages.iter().all(|page| page.engine().tick_number() > 50));
+    table.meet();
 }
 
 #[test]

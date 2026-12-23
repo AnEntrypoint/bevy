@@ -4,6 +4,7 @@ use jayzee_engine::hits::HitRecord;
 
 use super::announce_sounds as sounds;
 use super::bounty;
+use super::forms;
 use super::game::{milli, Death, Game, NEUTRAL, PLAYERS, TICKS};
 use super::pings::{self, Note};
 use super::stats;
@@ -31,6 +32,7 @@ const RUNES: [(&str, &str); 5] = [
     ("|c0000ff00", "Regeneration"),
     ("|c00652DC1", "Invisibility"),
 ];
+const FIRST_TICK: i64 = 1;
 const AEGIS_REMINDER: &str = "Roshan will reclaim Aegis of the Immortal in |c00ff0303 1 minute|r";
 
 struct Shout {
@@ -86,6 +88,14 @@ pub struct State {
     scan_next: usize,
     was_dead: BTreeSet<usize>,
     bought_at: BTreeMap<usize, i64>,
+}
+
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { pending: _, rax: _, rax_announced: _, scan_next: _, was_dead, bought_at } = self;
+        was_dead.remove(&unit);
+        bought_at.remove(&unit);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -303,7 +313,7 @@ pub fn aegis_reminder(g: &mut Game, holder: Option<usize>) {
 pub fn rune(g: &mut Game, hero: usize, kind: i64) {
     let Some((colour, name)) = usize::try_from(kind - 1).ok().and_then(|i| RUNES.get(i)) else { return };
     let p = g.owner(hero);
-    let text = format!("{}{}|r has acquired a |r {colour}{name}|r rune", seat_colour(g, p), g.unit_kind(hero));
+    let text = format!("{}{}|r has acquired a |r {colour}{name}|r rune", seat_colour(g, p), forms::own_kind(g.r.pack, &g.unit_kind(hero)));
     say_allies(g, p, &text, 2.0);
     sound_allies(g, p, "rune");
 }
@@ -388,7 +398,7 @@ fn watch_revivals(g: &mut Game) {
 
 pub fn on_died(g: &mut Game, d: &Death) {
     if g.is_hero(d.victim) {
-        sounds::death(g);
+        sounds::death(g, d.victim);
         return;
     }
     let kind = g.unit_kind(d.victim);
@@ -416,6 +426,9 @@ pub fn on_cast(g: &mut Game, caster: usize, ability: &str) {
 }
 
 pub fn on_tick(g: &mut Game) {
+    if g.ticks() == FIRST_TICK {
+        sounds::play(g, "horn", None);
+    }
     scan_barracks(g);
     show_due(g);
     watch_revivals(g);
@@ -507,6 +520,20 @@ mod tests {
         let heard = said(g);
         assert_eq!(heard.len(), 1);
         assert!(heard[0].ends_with("The Sentinel now has Mega Creeps."), "{heard:?}");
+    }
+
+    #[test]
+    fn the_horn_sounds_once_when_the_match_starts() {
+        let (mut w, mut r) = fixture::world(&[0]);
+        let horns = |r: &mut crate::games::moba::rules::MobaRules| std::mem::take(&mut r.out).iter().filter(|out| matches!(out, Out::Sound { name, .. } if name == "horn")).count();
+        w.ticks = 0;
+        let mut heard = Vec::new();
+        for _ in 0..3 {
+            w.ticks += 1;
+            on_tick(&mut Game { w: &mut w, r: &mut r });
+            heard.push(horns(&mut r));
+        }
+        assert_eq!(heard, [1, 0, 0]);
     }
 
     #[test]

@@ -35,6 +35,26 @@ pub struct State {
     pub glyph: Window,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { built: _, gates, fountains, sent, ticks: _, peak, last_in, healing, glyph: _ } = self;
+        gates.remove(&unit);
+        fountains.remove(&unit);
+        if let Some(held) = sent.get_mut(unit) {
+            *held = None;
+        }
+        if let Some(held) = peak.get_mut(unit) {
+            *held = 0;
+        }
+        if let Some(held) = last_in.get_mut(unit) {
+            *held = None;
+        }
+        if let Some(held) = healing.get_mut(unit) {
+            *held = 0;
+        }
+    }
+}
+
 fn kind_of(w: &EngineWorld, u: usize) -> &str {
     usize::try_from(w.type_of[u]).ok().and_then(|k| w.cat.units.get(k)).map_or("", |d| w.cat.name(d.name))
 }

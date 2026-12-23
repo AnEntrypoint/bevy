@@ -7,7 +7,7 @@ Queue item 2 (specs/queue/bevy.md) asks for the app shell, render, input and con
 | part | where | status |
 | --- | --- | --- |
 | lobby seats: claim, fill with bots, remove bot (host only), start, encode and adopt | src/shell/lobby.rs | written; unit tests for fill and host-only removal |
-| bot seats synced into the engine's bots | src/shell/bots_link.rs | written |
+| bot seats synced into the engine's bots | src/shell/plugin.rs | written |
 | HUD: fill and remove buttons, start button, lobby and match text | src/shell/hud.rs | written, native Bevy UI |
 | selection and move orders as pure functions | src/shell/controls.rs | written; unit tests |
 | shell plugin wiring and the seam to the engine | src/shell/plugin.rs, seam.rs, mod.rs | written |

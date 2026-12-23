@@ -130,7 +130,7 @@ Avian owns body integration and collision queries where the sim does them by han
 ## Status note (bevy side, 2026-12-01 13:03): bots and fill-with-bots
 
 - src/engine/bots.rs: the Lua bot (mods/bot_lib.lua, scenarios/moba/bots.lua at 73ddd41d) ported as f64 functions over BotWorld, with EngineWorld implementing BotWorld. Decision every 2 ticks by seat, in roster order, as the Lua does. Output: BotCmd (order, attack, cast, use item, buy, skill up).
-- Seats: Bots::seat, Bots::remove, Bots::sync (to the lobby's bot seats). The shell syncs the Bots resource to the Lobby on every change (src/shell/bots_link.rs).
+- Seats: Bots::seat, Bots::remove, Bots::sync (to the lobby's bot seats). The host's match_tick syncs the Bots resource each tick to the seats bots play: the lobby's bot seats and the seats of players who are gone (src/shell/plugin.rs).
 - Open, for the engine adapter (EngineHandle::bot_orders): map BotCmd to the shell's Order (attack and move to the order kinds; cast, use item, buy and skill up join with spells, items and the economy). Until then bot seats issue no commands.
 - Open in the world: gold per player (economy) and the hero's item slots (items); both return empty values in BotWorld for now. The Bots state (targets, retreats, shop index, cast timers, seen maximum hp) is not hashed. Replay needs only the recorded commands, but a live host and client must each run the bots from the same state, so the state has to be carried in both.
 

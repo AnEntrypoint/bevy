@@ -41,6 +41,13 @@ pub struct State {
     tracked: BTreeMap<usize, [bool; DEBUFF_KINDS]>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { tracked } = self;
+        tracked.remove(&unit);
+    }
+}
+
 fn state<'s>(g: &'s mut Game<'_>) -> &'s mut State {
     &mut g.r.m.stack_spells
 }

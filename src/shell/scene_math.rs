@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
-use std::io::Read;
 
 use bevy::prelude::{Quat, Vec2, Vec3};
+use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
 use super::seam::Terrain;
 
@@ -89,10 +89,35 @@ pub fn unpack(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     if !bytes.starts_with(&ZSTD_MAGIC) {
         return Ok(bytes);
     }
-    let mut decoder = ruzstd::decoding::StreamingDecoder::new(bytes.as_slice()).map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    decoder.read_to_end(&mut out).map_err(|e| e.to_string())?;
-    Ok(out)
+    let mut unpacking = Unpacking::new(&bytes)?;
+    while unpacking.step()? {}
+    Ok(unpacking.out)
+}
+
+pub struct Unpacking<'a> {
+    source: &'a [u8],
+    decoder: Option<FrameDecoder>,
+    pub out: Vec<u8>,
+}
+
+impl<'a> Unpacking<'a> {
+    pub fn new(mut source: &'a [u8]) -> Result<Unpacking<'a>, String> {
+        if !source.starts_with(&ZSTD_MAGIC) {
+            return Ok(Unpacking { source, decoder: None, out: source.to_vec() });
+        }
+        let mut decoder = FrameDecoder::new();
+        decoder.init(&mut source).map_err(|e| e.to_string())?;
+        Ok(Unpacking { source, decoder: Some(decoder), out: Vec::new() })
+    }
+
+    pub fn step(&mut self) -> Result<bool, String> {
+        let Some(decoder) = &mut self.decoder else { return Ok(false) };
+        if !decoder.is_finished() {
+            decoder.decode_blocks(&mut self.source, BlockDecodingStrategy::UptoBlocks(1)).map_err(|e| e.to_string())?;
+        }
+        self.out.extend(decoder.collect().unwrap_or_default());
+        Ok(!decoder.is_finished())
+    }
 }
 
 pub struct ModelSizes(BTreeMap<String, f32>);
@@ -312,6 +337,20 @@ mod tests {
         assert_eq!(unpack(packed).expect("unpacks"), plain);
         assert_eq!(unpack(plain.clone()).expect("passes"), plain);
         assert!(unpack(ZSTD_MAGIC.to_vec()).is_err(), "a cut file is an error");
+    }
+
+    #[test]
+    fn a_large_model_unpacks_in_many_short_steps() {
+        let plain: Vec<u8> = (0..600_000u32).map(|at| (at.wrapping_mul(2_654_435_761) >> (at % 19)) as u8).collect();
+        let packed = ruzstd::encoding::compress_to_vec(plain.as_slice(), ruzstd::encoding::CompressionLevel::Fastest);
+        let mut unpacking = Unpacking::new(&packed).expect("a zstd file");
+        let mut steps = 1;
+        while unpacking.step().expect("a whole block") {
+            steps += 1;
+        }
+        assert!(steps >= 4, "{steps} steps");
+        assert_eq!(unpacking.out, plain);
+        assert!(unpack(packed[..packed.len() / 2].to_vec()).is_err(), "half a file is an error");
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::game::Game;
+use super::rules::Pack;
 use super::spells::by_rank;
 
 const S_SPEED: usize = 3;
@@ -37,6 +38,23 @@ static FORMS: [Form; 2] = [
 #[derive(Default)]
 pub struct State {
     pub transformed: BTreeSet<usize>,
+}
+
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { transformed } = self;
+        transformed.remove(&unit);
+    }
+}
+
+const WOLF: [&str; 3] = ["lycan_wolf_form", "lycan", "howard"];
+
+pub fn own_kind(pack: Pack, kind: &str) -> &str {
+    let worn = FORMS.iter().map(|form| [form.form, form.moba_base, form.bota_base]).chain([WOLF]).find(|[form, _, _]| *form == kind);
+    match (worn, pack) {
+        (Some([_, own, _]), Pack::Moba) | (Some([_, _, own]), Pack::Bota) => own,
+        (None, _) => kind,
+    }
 }
 
 fn base_kind(g: &Game, form: &Form) -> &'static str {
@@ -113,7 +131,9 @@ pub fn on_tick(g: &mut Game) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::games::moba::hero_acronyms;
     use crate::games::moba::spells::field::Field;
+    use crate::games::moba::turn_rates::turn_rate;
 
     #[test]
     fn a_form_ends_when_it_is_due_and_gives_back_its_speed_and_kind() {
@@ -134,6 +154,29 @@ mod tests {
         assert_eq!(f.game().stat_value(caster, S_SPEED), base);
         assert_eq!(f.game().unit_kind(caster), "terrorblade");
         assert!(f.r.m.forms.transformed.is_empty());
+    }
+
+    #[test]
+    fn each_pack_has_both_forms_and_a_hero_takes_them_keeping_its_abilities_and_name() {
+        for (pack, heroes) in [(Pack::Moba, ["terrorblade", "troll_warlord"]), (Pack::Bota, ["lankdad", "ecce"])] {
+            for (form, own) in FORMS.iter().zip(heroes) {
+                let mut f = Field::in_pack(pack, own, heroes[usize::from(own == heroes[0])]);
+                let hero = f.caster;
+                f.teach(hero, form.ability, 1);
+                let held = f.game().unit_abilities(hero).len();
+                on_cast(&mut f.game(), hero, form.ability);
+                let g = f.game();
+                assert_eq!(g.unit_kind(hero), form.form, "{own}");
+                assert_eq!(g.unit_abilities(hero).len(), held, "{own}");
+                assert_eq!(g.rank_of(hero, form.ability), 1, "{own}");
+                assert_eq!(g.unit_info(form.form).expect("the form is in the catalogue").melee, form.speed.is_some(), "{own}");
+                assert_eq!(own_kind(pack, form.form), own);
+                assert_eq!(hero_acronyms::shown(pack, form.form), hero_acronyms::shown(pack, own));
+                assert_eq!(turn_rate(pack, form.form), turn_rate(pack, own));
+                revert(&mut f.game(), hero);
+                assert_eq!(f.game().unit_kind(hero), own);
+            }
+        }
     }
 
     #[test]

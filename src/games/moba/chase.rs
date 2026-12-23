@@ -6,7 +6,7 @@ use jayzee_engine::chase::chase_get;
 use jayzee_engine::combat::strike::{dist2, is_structure};
 use jayzee_engine::combat::targeting::{can_target, hostile};
 use jayzee_engine::fixed::from_milli;
-use jayzee_engine::native_hooks::{unit_detected, visible_to};
+use jayzee_engine::native_hooks::sight_of;
 use jayzee_engine::orders::{ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_MOVE, ORDER_STOP};
 use jayzee_engine::replay_commands::Command;
 use jayzee_engine::world::EngineWorld;
@@ -27,6 +27,14 @@ pub struct Resume {
 pub struct State {
     resume: BTreeMap<usize, Resume>,
     aim: BTreeMap<usize, (i32, i32)>,
+}
+
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { resume, aim } = self;
+        resume.remove(&unit);
+        aim.remove(&unit);
+    }
 }
 
 pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
@@ -70,7 +78,11 @@ fn units_near(w: &EngineWorld, x: i32, y: i32, radius: i32) -> Vec<usize> {
 
 fn can_target_now(w: &EngineWorld, u: usize, j: usize) -> bool {
     let p = w.player[u];
-    can_target(w, u, j, visible_to(w, p, j), unit_detected(w, p, j))
+    if !can_target(w, u, j, true, true) {
+        return false;
+    }
+    let (visible, detected) = sight_of(w, p, j);
+    can_target(w, u, j, visible, detected)
 }
 
 fn nearest_creep_target(w: &EngineWorld, u: usize, range: i32) -> Option<usize> {

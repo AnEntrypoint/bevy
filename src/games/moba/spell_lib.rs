@@ -13,7 +13,6 @@ pub const S_ATTACK_SPEED: usize = 12;
 const S_STRENGTH: usize = 22;
 const S_AGILITY: usize = 23;
 const S_INTELLIGENCE: usize = 24;
-const SCAN_CAP: usize = 400;
 const SCEPTER_BIT: i64 = 1;
 const DISPELLED: [&str; 7] = ["slow", "silence", "root", "taunt", "disarm", "mute", "break"];
 
@@ -109,22 +108,13 @@ pub fn reset_heroes(g: &mut Game) {
     bounty::forget(g);
 }
 
-fn units_with_counter(g: &Game, name: &str, below: usize, wanted: impl Fn(i64) -> bool) -> Vec<usize> {
-    let end = below.min(g.unit_count());
+pub fn counted(g: &Game, name: &str) -> Vec<usize> {
     g.w.counters
         .iter()
-        .take_while(|((unit, _), _)| *unit < end)
-        .filter(|((_, counter), value)| counter == name && wanted(**value))
+        .take_while(|((unit, _), _)| *unit < g.unit_count())
+        .filter(|((_, counter), value)| counter == name && **value > 0)
         .map(|((unit, _), _)| *unit)
         .collect()
-}
-
-pub fn counter_units(g: &Game, name: &str) -> Vec<usize> {
-    units_with_counter(g, name, SCAN_CAP, |value| value != 0)
-}
-
-pub fn counted(g: &Game, name: &str) -> Vec<usize> {
-    units_with_counter(g, name, usize::MAX, |value| value > 0)
 }
 
 fn attribute_hundredths(g: &Game, unit: usize, attribute: &Attribute) -> i64 {
@@ -212,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn counted_units_hold_a_positive_counter_and_counter_units_any_but_zero() {
+    fn counted_units_hold_a_positive_counter() {
         let mut w = fixture::drafted(&[0, 1]);
         let mut r = MobaRules::default();
         let mut g = Game { w: &mut w, r: &mut r };
@@ -220,11 +210,8 @@ mod tests {
             g.w.counters.insert((unit, "marks".to_owned()), value);
         }
         g.w.counters.insert((4, "other".to_owned()), 9);
-        assert_eq!(counter_units(&g, "marks"), [3, 5]);
         let far = if g.unit_count() > 401 { vec![3, 401] } else { vec![3] };
         assert_eq!(counted(&g, "marks"), far);
-        g.set_counter(3, "marks", 0);
-        assert_eq!(counter_units(&g, "marks"), [5]);
     }
 
     #[test]

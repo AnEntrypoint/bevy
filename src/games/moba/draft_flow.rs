@@ -190,12 +190,12 @@ fn random_index(rng: &mut u64, span: usize) -> usize {
 
 fn draw_hero(roster: &Roster, rng: &mut u64) -> &'static str {
     let split = roster.sentinel_last;
-    let at = if random_index(rng, 2) == 0 { random_index(rng, split) } else { split + random_index(rng, roster.heroes.len() - split) };
-    roster.heroes[at]
+    let at = if random_index(rng, 2) == 0 { random_index(rng, split) } else { split + random_index(rng, roster.drafted().len() - split) };
+    roster.drafted()[at]
 }
 
 fn deal(roster: &Roster, rng: &mut u64, want: usize, barred: Option<&str>) -> Vec<&'static str> {
-    let want = want.min(roster.heroes.iter().filter(|&&hero| Some(hero) != barred).count());
+    let want = want.min(roster.drafted().iter().filter(|&&hero| Some(hero) != barred).count());
     let mut cards = Vec::with_capacity(want);
     while cards.len() < want {
         let hero = draw_hero(roster, rng);
@@ -282,7 +282,7 @@ impl CaptainTurns {
 
     fn auto(&mut self, roster: &Roster, rng: &mut u64) {
         let before = self.draft.taken.len();
-        self.draft.auto_turn(roster.heroes, rng);
+        self.draft.auto_turn(roster.drafted(), rng);
         self.log.push(Step { hero: self.draft.taken.get(before).copied(), auto: true });
     }
 }
@@ -469,11 +469,11 @@ impl Flow {
             return self.side_picks(0).contains(&hero) || self.side_picks(1).contains(&hero);
         }
         match &self.model {
-            Model::Captains(turns) => self.roster.find(hero).is_some() && !turns.draft.taken.contains(&hero),
+            Model::Captains(turns) => self.roster.find_drafted(hero).is_some() && !turns.draft.taken.contains(&hero),
             Model::Cards(draft) => draft.cards.contains(&hero) && !draft.taken.contains(&hero),
             Model::Random(draft) => draft.cards.contains(&hero) && !draft.taken.contains_key(hero),
             Model::Single(draft) => draft.offers.values().any(|offered| offered.contains(&hero)),
-            Model::Reverse(vote) => self.roster.find(hero).is_some() && (self.options.duplicates || !vote.used.contains(&hero)),
+            Model::Reverse(vote) => self.roster.find_drafted(hero).is_some() && (self.options.duplicates || !vote.used.contains(&hero)),
         }
     }
 
@@ -500,7 +500,7 @@ impl Flow {
             Model::Single(draft) => draft.offers.get(&seat).cloned().unwrap_or_default(),
             Model::Cards(draft) => draft.cards.iter().copied().filter(|&hero| self.allows(hero)).collect(),
             Model::Random(draft) => draft.cards.iter().copied().filter(|&hero| self.allows(hero)).collect(),
-            _ => self.roster.heroes.iter().copied().filter(|&hero| self.allows(hero)).collect(),
+            _ => self.roster.drafted().iter().copied().filter(|&hero| self.allows(hero)).collect(),
         }
     }
 
@@ -673,8 +673,8 @@ impl Flow {
         if seat != captain_seat(side) {
             return Err("draft-turn");
         }
-        let hero = roster.find(hero).ok_or("draft-taken")?;
-        turns.draft.press(seat, hero, roster.heroes)?;
+        let hero = roster.find_drafted(hero).ok_or("draft-taken")?;
+        turns.draft.press(seat, hero, roster.drafted())?;
         turns.log.push(Step { hero: Some(hero), auto: false });
         self.captains_enter();
         Ok(())
@@ -818,7 +818,7 @@ impl Flow {
             vote.closed = true;
         }
         if self.clock >= VOTE_WINDOW_S * TPS {
-            self.heroes = vote.finish(&seated, self.roster.heroes, self.roster.sentinel_last, &mut self.rng);
+            self.heroes = vote.finish(&seated, self.roster.drafted(), self.roster.sentinel_last, &mut self.rng);
             self.finish();
         }
     }
@@ -834,11 +834,11 @@ impl Flow {
         if vote.picked.contains_key(&seat) {
             return Err("draft-picked");
         }
-        let hero = roster.find(hero).ok_or("draft-taken")?;
+        let hero = roster.find_drafted(hero).ok_or("draft-taken")?;
         if !seated.contains(&partner(seat)) {
             return Err("draft-taken");
         }
-        vote.press(seat, hero, roster.heroes, &seated)?;
+        vote.press(seat, hero, roster.drafted(), &seated)?;
         if duplicates {
             vote.used.clear();
         }

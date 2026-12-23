@@ -1,9 +1,11 @@
-use jayzee_engine::aggro::{aggro_target, class_override_of};
+use jayzee_engine::aggro::{aggro_target, class_override_of, Fired};
 use jayzee_engine::combat::issue::strikes_on_move;
 use jayzee_engine::combat::strike::{is_structure, strike_ready};
 use jayzee_engine::combat::targeting::can_target;
-use jayzee_engine::native_hooks::{unit_detected, visible_to};
+use jayzee_engine::data::types::ACTION_USE_ABILITY;
+use jayzee_engine::native_hooks::sight_of;
 use jayzee_engine::replay_commands::Command;
+use jayzee_engine::spell::{TARGET_UNIT, TARGET_UNIT_OR_POINT};
 use jayzee_engine::status::{self, disarmed, invulnerable, stunned, PHYSICAL_IMMUNE, TAUNT};
 use jayzee_engine::world::EngineWorld;
 
@@ -30,16 +32,37 @@ pub fn on_attacked(rules: &mut MobaRules, w: &EngineWorld, unit: usize) {
     if kind == ORDER_MOVE && dx * dx + dy * dy > FIX * FIX {
         return;
     }
+    if let Some(target) = nearest_enemy(w, unit) {
+        rules.redirect.auto.insert(unit, target as i32);
+        rules.queued.push(Command::Attack { unit, target });
+    }
+}
+
+fn nearest_enemy(w: &EngineWorld, unit: usize) -> Option<usize> {
     let mut best: Option<(usize, i64)> = None;
     for (j, d2) in reach(w, unit, w.range_q[unit]) {
         if best.is_none_or(|(_, bd)| d2 < bd) {
             best = Some((j, d2));
         }
     }
-    if let Some((target, _)) = best {
-        rules.redirect.auto.insert(unit, target as i32);
-        rules.queued.push(Command::Attack { unit, target });
+    best.map(|(target, _)| target)
+}
+
+pub fn on_behaviour(rules: &mut MobaRules, w: &EngineWorld, fired: &Fired) {
+    let unit = fired.unit as usize;
+    if fired.action != ACTION_USE_ABILITY || w.alive[unit] == 0 {
+        return;
     }
+    let Ok(slot) = usize::try_from(fired.slot) else { return };
+    let enemy = match fired.target_kind {
+        TARGET_UNIT | TARGET_UNIT_OR_POINT => nearest_enemy(w, unit),
+        _ => None,
+    };
+    if fired.target_kind == TARGET_UNIT && enemy.is_none() {
+        return;
+    }
+    let target = enemy.map_or(NO_UNIT, |enemy| enemy as i32);
+    rules.queued.push(Command::Cast { unit, slot, target, x: w.pos_x[unit], y: w.pos_y[unit] });
 }
 
 pub(crate) fn hostile_pair(w: &EngineWorld, a: u8, b: u8) -> bool {
@@ -57,13 +80,19 @@ fn kind_of(w: &EngineWorld, u: usize) -> u8 {
 }
 
 fn can_target_pair(w: &EngineWorld, i: usize, j: usize) -> bool {
-    let player = w.player[i];
-    can_target(w, i, j, visible_to(w, player, j), unit_detected(w, player, j))
+    if !can_target(w, i, j, true, true) {
+        return false;
+    }
+    let (visible, detected) = sight_of(w, w.player[i], j);
+    can_target(w, i, j, visible, detected)
 }
 
 pub(crate) fn can_strike_pair(w: &EngineWorld, i: usize, j: usize) -> bool {
-    let player = w.player[i];
-    !stunned(w, i) && !disarmed(w, i) && strike_ready(w, i, j, visible_to(w, player, j), unit_detected(w, player, j))
+    if stunned(w, i) || disarmed(w, i) {
+        return false;
+    }
+    let (visible, detected) = sight_of(w, w.player[i], j);
+    strike_ready(w, i, j, visible, detected)
 }
 
 fn reach(w: &EngineWorld, unit: usize, range: i32) -> Vec<(usize, i64)> {
@@ -217,3 +246,89 @@ pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
 
 const ORDER_ATTACK_MOVE: u8 = 2;
 const ORDER_PATROL: u8 = 3;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::games::moba::game::WHOLE;
+    use crate::games::moba::rules::Pack;
+    use crate::games::moba::spells::field::Field;
+    use jayzee_engine::adapter::load_native;
+    use jayzee_engine::fixed::from_int;
+    use jayzee_engine::native_hooks::{unit_detected, visible_to};
+    use jayzee_engine::seam::Engine;
+
+    fn world() -> EngineWorld {
+        let image = include_bytes!("../../../testdata/moba/moba.osdt");
+        let rules = include_str!("../../../testdata/moba/attr_rules.txt");
+        let mut w = load_native(image, rules, 1024).expect("moba loads");
+        for _ in 0..4 {
+            Engine::tick(&mut w, &[]).expect("tick");
+        }
+        w
+    }
+
+    #[test]
+    fn neutral_creeps_and_roshan_answer_an_attack_with_their_ability() {
+        const ANSWER_TICKS: usize = 8;
+        let answers = [
+            ("neutral_centaur_khan", "creep_war_stomp"),
+            ("neutral_furbolg_ursa_warrior", "creep_thunder_clap_furbolg"),
+            ("neutral_satyr_hellcaller", "creep_shockwave"),
+            ("neutral_big_thunder_lizard", "creep_frenzy"),
+            ("roshan", "creep_roshan_slam"),
+        ];
+        for (pack, heroes) in [(Pack::Moba, ["sven", "axe"]), (Pack::Bota, ["willie", "lankdad"])] {
+            for (kind, ability) in answers {
+                let mut f = Field::in_pack(pack, heroes[0], heroes[1]);
+                let hero = f.caster;
+                f.toughen(hero);
+                let (x, y) = f.game().position(hero);
+                let creep = f.game().spawn_neutral(kind, x + WHOLE, y, None).expect("the creep spawns");
+                let cooldown = |f: &mut Field| f.game().unit_abilities(creep).into_iter().find(|row| row.name == ability).expect("the creep has the ability").cooldown;
+                assert_eq!(cooldown(&mut f), 0, "{kind}");
+                let answered = (0..ANSWER_TICKS).any(|_| {
+                    f.w.hurt_typed(creep, from_int(5), hero as i32);
+                    Engine::tick(&mut f.w, &[]).expect("tick");
+                    f.r.on_tick(&mut f.w);
+                    cooldown(&mut f) > 0
+                });
+                assert!(answered, "{kind} never used {ability}");
+                assert!(f.w.take_fired().is_empty(), "every fired behaviour is taken in its tick");
+            }
+        }
+    }
+
+    #[test]
+    fn the_quick_choice_of_targets_equals_the_full_one_with_cloaks_and_detectors() {
+        let mut w = world();
+        let kinds: Vec<usize> = (0..w.n).filter(|&u| w.alive[u] != 0).map(|u| w.type_of[u] as usize).collect();
+        let cloaked = kinds[0];
+        let (mut allowed, mut unseen, mut found) = (0, 0, 0);
+        for detector in [0, 400_000] {
+            for (kind, ext) in w.cat.unit_ext.iter_mut().enumerate() {
+                if kind == cloaked {
+                    ext.cloak |= 1;
+                } else {
+                    ext.detector_radius = detector;
+                }
+            }
+            for i in 0..w.n {
+                for j in 0..w.n {
+                    let player = w.player[i];
+                    let (visible, detected) = (visible_to(&w, player, j), unit_detected(&w, player, j));
+                    let full = can_target(&w, i, j, visible, detected);
+                    assert_eq!(can_target_pair(&w, i, j), full, "{i} at {j}, detectors reach {detector}");
+                    let strikes = !stunned(&w, i) && !disarmed(&w, i) && strike_ready(&w, i, j, visible, detected);
+                    assert_eq!(can_strike_pair(&w, i, j), strikes, "{i} strikes {j}, detectors reach {detector}");
+                    allowed += u32::from(full);
+                    if can_target(&w, i, j, true, true) && w.type_of[j] as usize == cloaked {
+                        unseen += u32::from(!detected);
+                        found += u32::from(detected);
+                    }
+                }
+            }
+        }
+        assert!(allowed > 0 && unseen > 0 && found > 0, "{allowed} allowed, {unseen} cloaked pairs unseen, {found} detected");
+    }
+}

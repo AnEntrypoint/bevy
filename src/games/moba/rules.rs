@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jayzee_engine::draft_data::{Roster, BOTA_ROSTER, MOBA_ROSTER};
 use jayzee_engine::replay_commands::Command;
@@ -33,7 +33,7 @@ impl Pack {
     }
 
     pub fn of_roster(roster: &Roster) -> Pack {
-        if roster.find(BOTA_ONLY_HERO).is_some() { Pack::Bota } else { Pack::Moba }
+        if roster.heroes.contains(&BOTA_ONLY_HERO) { Pack::Bota } else { Pack::Moba }
     }
 
     pub fn roster(self) -> &'static Roster {
@@ -148,7 +148,8 @@ pub struct MobaRules {
     pub loaded: bool,
     pub loading: bool,
     pub live: bool,
-    pub last_seen: Vec<(i32, bool)>,
+    pub last_seen: Vec<Option<(i32, bool)>>,
+    pub hidden: BTreeSet<usize>,
     pub errands: BTreeMap<usize, Errand>,
     pub hold_at: BTreeMap<usize, i64>,
 }
@@ -169,6 +170,22 @@ impl MobaRules {
         dispatch::load(&mut Game { w, r: self });
         self.loading = false;
         std::mem::take(&mut self.issued)
+    }
+
+    pub fn forget_unit(&mut self, unit: usize) {
+        self.forms.forget_unit(unit);
+        self.redirect.forget_unit(unit);
+        self.chase.forget_unit(unit);
+        self.m.forget_unit(unit);
+        self.applied.remove(&unit);
+        for table in [&mut self.upgraded, &mut self.died_at, &mut self.picked_at, &mut self.hold_at] {
+            table.remove(&unit);
+        }
+        self.hidden.remove(&unit);
+        self.errands.retain(|&hero, errand| hero != unit && !matches!(errand, Errand::Give { target, .. } if *target == unit));
+        if let Some(seen) = self.last_seen.get_mut(unit) {
+            *seen = None;
+        }
     }
 
     pub fn on_tick(&mut self, w: &mut EngineWorld) {

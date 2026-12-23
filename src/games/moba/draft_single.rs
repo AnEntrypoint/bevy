@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn single_draft_offers_one_hero_per_group_to_each_seat_and_settles_at_the_window() {
-        assert_eq!(MOBA_ROSTER.groups.len(), HEROES.len(), "the group string covers the roster");
+        assert_eq!(MOBA_ROSTER.groups.len(), MOBA_ROSTER.drafted().len(), "the group string covers the drafted heroes");
         assert_eq!(MOBA_ROSTER.barred_from_random(), Some("techies"), "the roster index matches oscraft's list");
         let mut rng = 0xD1CE_u64;
         let seated = [1usize, 6];

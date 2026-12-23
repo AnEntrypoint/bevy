@@ -74,6 +74,7 @@ pub mod load;
 pub mod draft;
 pub mod draft_data;
 pub mod spawn;
+pub mod slot_reuse;
 pub mod buckets;
 pub mod native_hooks;
 pub mod api_drive;

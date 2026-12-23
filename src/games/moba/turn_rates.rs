@@ -1,3 +1,4 @@
+use super::forms;
 use super::rules::Pack;
 
 pub const TURN_RATES: &[(&str, i64)] = &[
@@ -182,11 +183,12 @@ pub const TURN_RATES_BOTA: &[(&str, i64)] = &[
 ];
 
 pub fn turn_rate(pack: Pack, kind: &str) -> i64 {
+    let own = forms::own_kind(pack, kind);
     let table = match pack {
         Pack::Moba => TURN_RATES,
         Pack::Bota => TURN_RATES_BOTA,
     };
-    table.binary_search_by(|(name, _)| (*name).cmp(kind)).map_or(0, |at| table[at].1)
+    table.binary_search_by(|(name, _)| (*name).cmp(own)).map_or(0, |at| table[at].1)
 }
 
 #[cfg(test)]

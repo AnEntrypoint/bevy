@@ -3,7 +3,12 @@ use std::collections::BTreeMap;
 use super::ability_fx;
 use super::game::{Game, TICKS};
 
-const SOUNDS: [(&str, &str); 14] = [
+const SOUNDS: [(&str, &str); 24] = [
+    ("aegis_acquired", "aegis_acquired"),
+    ("barracks_destroyed", "barracks_destroyed"),
+    ("buyback", "buyback"),
+    ("courier_killed", "courier_killed"),
+    ("courier_purchased", "courier_purchased"),
     ("dominating", "dominating"),
     ("double_kill", "double_kill"),
     ("first_blood", "firstblood"),
@@ -14,6 +19,11 @@ const SOUNDS: [(&str, &str); 14] = [
     ("megakill", "megakill"),
     ("monsterkill", "monsterkill"),
     ("rampage", "rampage"),
+    ("respawn", "respawn"),
+    ("roshan_slain", "roshan_slain"),
+    ("rune", "rune"),
+    ("tower_denied", "tower_denied"),
+    ("tower_destroyed", "tower_destroyed"),
     ("triple_kill", "triple_kill"),
     ("ultrakill", "ultrakill"),
     ("unstoppable", "unstoppable"),
@@ -30,6 +40,13 @@ const HIT_GAP: i64 = TICKS / 4;
 #[derive(Default)]
 pub struct State {
     last_hit: BTreeMap<usize, i64>,
+}
+
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { last_hit } = self;
+        last_hit.remove(&unit);
+    }
 }
 
 pub fn name_of(event: &str) -> Option<&'static str> {
@@ -72,7 +89,7 @@ pub fn hit(g: &mut Game, attacker: i32, victim: usize) {
     last.insert(attacker, now);
     let family: &[&'static str] = if g.is_structure(victim) { &HIT_METAL } else { &HIT_FLESH };
     let owner = g.owner(attacker);
-    g.sound(pick(family, now + attacker as i64), Some(owner));
+    g.sound_from(victim, pick(family, now + attacker as i64), Some(owner));
 }
 
 pub fn cast(g: &mut Game, caster: usize, ability: &str) {
@@ -81,12 +98,12 @@ pub fn cast(g: &mut Game, caster: usize, ability: &str) {
         return;
     }
     let (turn, owner) = (g.ticks() + caster as i64, g.owner(caster));
-    g.sound(pick(cast_family(school), turn), Some(owner));
+    g.sound_from(caster, pick(cast_family(school), turn), Some(owner));
 }
 
-pub fn death(g: &mut Game) {
+pub fn death(g: &mut Game, victim: usize) {
     let turn = g.ticks();
-    g.sound(pick(&DEATH, turn), None);
+    g.sound_from(victim, pick(&DEATH, turn), None);
 }
 
 #[cfg(test)]
@@ -99,7 +116,7 @@ mod tests {
         g.r.out
             .iter()
             .filter_map(|out| match out {
-                Out::Sound { to, name } => Some((*to, name.clone())),
+                Out::Sound { to, name, .. } => Some((*to, name.clone())),
                 _ => None,
             })
             .collect()
@@ -120,6 +137,19 @@ mod tests {
     }
 
     #[test]
+    fn a_blow_and_a_death_sound_from_where_they_happen() {
+        let (mut w, mut r) = fixture::world(&[0, 1]);
+        let g = &mut Game { w: &mut w, r: &mut r };
+        let (hero, victim) = (fixture::hero(g, 0), fixture::hero(g, 1));
+        hit(g, hero as i32, victim);
+        death(g, victim);
+        let there = g.position(victim);
+        assert_ne!(there, g.position(hero));
+        let places: Vec<_> = g.r.out.iter().filter_map(|out| if let Out::Sound { at, .. } = out { Some(*at) } else { None }).collect();
+        assert_eq!(places, [Some(there), Some(there)]);
+    }
+
+    #[test]
     fn a_cast_sounds_by_its_school() {
         let (mut w, mut r) = fixture::world(&[0]);
         let g = &mut Game { w: &mut w, r: &mut r };
@@ -127,7 +157,8 @@ mod tests {
         cast(g, hero, "lina_dragon_slave");
         cast(g, hero, "no_such_ability");
         assert_eq!(sounds(g), [(Some(0), "cast_fire_1".to_owned())]);
-        assert!(!play(g, "tower_destroyed", None));
+        assert!(!play(g, "no_such_event", None));
+        assert!(play(g, "tower_destroyed", None));
         assert!(play(g, "first_blood", None));
         assert_eq!(sounds(g).last().map(|s| s.1.as_str()), Some("firstblood"));
     }

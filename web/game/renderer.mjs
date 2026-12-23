@@ -4,7 +4,7 @@ const BUILDS = {
 };
 const compileGame = async (get = (address) => globalThis.fetch(address)) => WebAssembly.compileStreaming(get(new URL('./bevy-game-wasm_bg.wasm', import.meta.url).href));
 const ANSWER_MS = 10000;
-const GAMES = { moba: 'MOBA', bota: 'BOTA' };
+export const GAMES = { moba: 'MOBA', bota: 'BOTA' };
 const PACK_TRIES = 4;
 const PACK_RETRY_MS = 1000;
 
@@ -31,6 +31,25 @@ export async function whyNoWebGpu(gpu, softwareAllowed = false, answerMs = ANSWE
   const reason = await Promise.race([answer, late]);
   clearTimeout(timer);
   return reason;
+}
+
+export function wakeSoundOnInput(scope = globalThis) {
+  const Made = scope.AudioContext;
+  if (!Made || !scope.addEventListener) return;
+  const contexts = new Set();
+  scope.AudioContext = class extends Made {
+    constructor(...args) {
+      super(...args);
+      contexts.add(this);
+    }
+  };
+  const wake = () => {
+    for (const context of contexts) {
+      if (context.state === 'closed') contexts.delete(context);
+      else if (context.state !== 'running') context.resume().catch(() => {});
+    }
+  };
+  for (const kind of ['pointerdown', 'pointerup', 'touchend', 'keydown']) scope.addEventListener(kind, wake, { capture: true, passive: true });
 }
 
 export function watchDevices(Adapter, onLost) {
@@ -153,6 +172,7 @@ export async function loadGame({
   if (!pack) {
     throw fail('There is no game called "' + query.get('game') + '". Choose a game:', Object.entries(GAMES).map(([name, title]) => [title, gameAddress(href, name)]));
   }
+  wakeSoundOnInput();
   const files = fetchPack(pack, get, retryMs);
   files.catch(() => {});
   if (query.get('labels') === '1') globalThis.__keepGpuLabels = true;

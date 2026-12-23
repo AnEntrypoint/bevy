@@ -7,7 +7,7 @@ use crate::shell::seam::{Order, ACT_ATTACK, ACT_BUY, ACT_CAST, ACT_CAST_POINT, A
 use super::action::{self, RuleAction, SettingKey};
 use super::game::{CastRequest, Death, Game, ItemTarget, PLAYERS};
 use super::{
-    aegis, announce, area_spells, attack_spells, bottle, camps, chase, chat, clock, commend, courier, deny_mark, early_speed, effects, forms, glyph,
+    aegis, announce, area_spells, attack_spells, bottle, camps, chase, chat, clock, commend, courier, deny_mark, early_speed, effects, forget, forms, glyph,
     hero_spells, heroes, hud, item_forms, kill_gold, leave, levelup, march, mines, mode_rules, modes, night_stalker, observer, patrol, pings,
     projectile_spells, protection, questlog, recap, revival, runes, scoreboard, seat_colours, skills, spells, stack_spells, stats, store, super_creeps, talents,
     targeting, taunt, toggle_spells, tome, treant, trees, trigger_earthshaker, trigger_huskar, trigger_jakiro, trigger_lycan, trigger_spells,
@@ -70,6 +70,9 @@ pub fn tick(g: &mut Game) {
             on_proc(g, caster, &name);
         }
     }
+    for fired in g.w.take_fired() {
+        targeting::on_behaviour(g.r, g.w, &fired);
+    }
     check_win(g);
     let mut local = Vec::new();
     for event in collect(g) {
@@ -91,6 +94,7 @@ pub fn tick(g: &mut Game) {
         action(g);
     }
     on_tick(g);
+    forget::vacate_long_dead_units(g);
 }
 
 fn ability_name(g: &Game, index: usize) -> Option<String> {
@@ -107,17 +111,23 @@ fn settle_requests(g: &mut Game) {
 fn collect(g: &mut Game) -> Vec<Event> {
     let mut events = Vec::new();
     for unit in 0..g.w.n {
+        if g.r.last_seen.len() <= unit {
+            g.r.last_seen.push(None);
+        }
+        if g.w.is_vacant(unit) {
+            continue;
+        }
         let now = (g.w.hp[unit], g.w.alive[unit] != 0);
-        let Some(seen) = g.r.last_seen.get_mut(unit) else {
-            g.r.last_seen.push(now);
+        let Some((hp, alive)) = g.r.last_seen[unit].replace(now) else {
             events.push(Event::Spawned(unit));
             continue;
         };
-        let (hp, alive) = std::mem::replace(seen, now);
         if now.0 < hp {
             events.push(Event::Attacked(unit));
         }
-        if alive && !now.1 {
+        if now.1 {
+            g.end_hiding(unit);
+        } else if alive && g.is_fallen(unit) {
             events.push(Event::Died(unit, g.w.killer_of(unit)));
         }
     }
@@ -299,6 +309,7 @@ fn rest_fire(g: &mut Game, player: u8, unit: usize) {
 }
 
 fn replace_orders(g: &mut Game, player: u8, unit: usize) {
+    spells::forget_parked(g, player, unit);
     g.queue_clear(unit);
     rest_fire(g, player, unit);
 }
@@ -306,6 +317,7 @@ fn replace_orders(g: &mut Game, player: u8, unit: usize) {
 fn hold(g: &mut Game, player: u8, unit: usize) -> bool {
     let now = g.ticks();
     let before = g.r.hold_at.insert(unit, now);
+    spells::forget_parked(g, player, unit);
     g.queue_clear(unit);
     let again = g.setting(player, "doublehold") == 1 && before.is_some_and(|before| now - before <= DOUBLE_HOLD_TICKS);
     if again && g.order_of(unit).kind == ORDER_HOLD {
@@ -563,7 +575,28 @@ fn on_died(g: &mut Game, death: &Death) {
     unit_rules::on_died(g, death);
 }
 
+fn keep_one_hand_heroes_striking_on_the_move(g: &mut Game) {
+    for player in 0..PLAYERS {
+        if g.setting(player, ONE_HAND) == 0 {
+            continue;
+        }
+        let hero = super::bounty::hero_of(g, player).filter(|&hero| g.alive(hero) && !g.strikes_on_move(hero));
+        if let Some(hero) = hero {
+            g.set_strike_on_move(hero, true);
+        }
+    }
+}
+
+fn show_units_in_reused_slots(g: &mut Game) -> Vec<usize> {
+    let slots = g.w.take_reused_slots();
+    for &slot in &slots {
+        g.end_hiding(slot);
+    }
+    slots
+}
+
 fn on_tick(g: &mut Game) {
+    keep_one_hand_heroes_striking_on_the_move(g);
     run_errands(g);
     aegis::on_tick(g);
     heroes::on_tick(g);
@@ -572,11 +605,12 @@ fn on_tick(g: &mut Game) {
     courier::on_tick(g);
     modes::on_tick(g);
     trees::on_tick(g);
-    night_stalker::on_tick(g);
     camps::on_tick(g);
     bottle::on_tick(g);
     clock::on_tick(g);
-    early_speed::on_tick(g.r, g.w);
+    night_stalker::on_tick(g);
+    let reused = show_units_in_reused_slots(g);
+    early_speed::on_tick(g.r, g.w, &reused);
     item_forms::on_tick(g.r, g.w);
     chase::on_tick(g.r, g.w);
     protection::on_tick(g);
@@ -616,6 +650,7 @@ fn on_tick(g: &mut Game) {
 mod tests {
     use super::*;
     use crate::games::moba::spells::field::Field;
+    use jayzee_engine::diplomacy::CONTROLLER_COMPUTER;
 
     #[test]
     fn units_are_reported_once_in_unit_order_and_a_hit_comes_before_the_death_it_caused() {
@@ -653,6 +688,112 @@ mod tests {
         f.w.alive[foe] = 0;
         apply(&mut f.game(), Command::Hold { unit: foe });
         assert_eq!(f.r.issued.len(), 1);
+    }
+
+    fn walks(g: &Game, hero: usize) -> bool {
+        g.r.queued.iter().any(|cmd| matches!(cmd, Command::Order { unit, .. } if *unit == hero))
+    }
+
+    fn walking_into_cast_range() -> Field {
+        const STORM_BOLT: &str = "sven_storm_bolt";
+        const FAR: i32 = 60 * 65_536;
+        let mut f = Field::duel();
+        f.learn(STORM_BOLT, 1);
+        let (caster, foe) = (f.caster, f.foe);
+        let slot = f.game().slot_of(caster, STORM_BOLT).expect("sven has storm bolt");
+        let (x, y) = (f.w.pos_x[foe], f.w.pos_y[foe]);
+        assert!(f.w.set_position(foe, if x > 100 * 65_536 { x - FAR } else { x + FAR }, y));
+        let g = &mut f.game();
+        order(g, &Order { player: 0, unit: caster as u32, kind: ACT_CAST, x: slot as i32, y: 0, aux: foe as i32 }).expect("the cast is taken");
+        spells::on_tick(g);
+        assert!(g.r.m.spells.parked.contains_key(&caster) && walks(g, caster), "the hero walks into range");
+        f
+    }
+
+    #[test]
+    fn a_bots_later_orders_leave_its_cast_waiting_and_it_is_cast_in_range() {
+        let mut f = walking_into_cast_range();
+        let (caster, foe) = (f.caster, f.foe);
+        f.w.add_player(0, CONTROLLER_COMPUTER).expect("the seat is a computer's");
+        let (x, y) = (f.w.pos_x[caster], f.w.pos_y[caster]);
+        for kind in [ORDER_MOVE, ACT_ATTACK] {
+            order(&mut f.game(), &Order { player: 0, unit: caster as u32, kind, x, y, aux: foe as i32 }).expect("the order is taken");
+            assert!(f.r.m.spells.parked.contains_key(&caster), "order {kind} drops the cast of a bot");
+            assert!(walks(&f.game(), caster), "order {kind} ends the walk of a bot");
+        }
+        assert!(f.w.set_position(foe, x + 2 * 65_536, y));
+        spells::on_tick(&mut f.game());
+        assert!(f.r.m.spells.parked.is_empty());
+        assert!(f.r.queued.iter().any(|cmd| matches!(cmd, Command::Cast { unit, .. } if *unit == caster)), "the bot casts in range");
+    }
+
+    #[test]
+    fn every_new_order_of_the_player_drops_the_cast_that_walks_into_range() {
+        let plain = [ORDER_MOVE, ORDER_STOP, ORDER_ATTACK_MOVE, ORDER_HOLD, ACT_ATTACK].map(Some);
+        for kind in plain.into_iter().chain([None]) {
+            let mut f = walking_into_cast_range();
+            let (caster, foe) = (f.caster, f.foe);
+            let g = &mut f.game();
+            let (x, y) = (g.w.pos_x[caster], g.w.pos_y[caster]);
+            let next = match kind {
+                Some(kind) => Order { player: 0, unit: caster as u32, kind, x, y, aux: foe as i32 },
+                None => action::encode(0, caster as u32, &RuleAction::Patrol { unit: caster, x: i64::from(x), y: i64::from(y) }),
+            };
+            order(g, &next).expect("the order is taken");
+            assert!(g.r.m.spells.parked.is_empty(), "order {kind:?} leaves the cast waiting");
+            assert!(!walks(g, caster), "order {kind:?} leaves the walk to the target queued");
+        }
+    }
+
+    #[test]
+    fn a_one_handed_hero_strikes_on_the_move_again_after_its_death() {
+        for chosen in [true, false] {
+            let mut f = Field::duel();
+            let hero = f.caster;
+            let (x, y) = (f.w.pos_x[hero], f.w.pos_y[hero]);
+            let action = RuleAction::Setting { key: SettingKey::OneHand, value: i32::from(chosen) };
+            order(&mut f.game(), &action::encode(0, hero as u32, &action)).expect("the setting is taken");
+            f.r.on_tick(&mut f.w);
+            assert_eq!(f.game().strikes_on_move(hero), chosen);
+            f.w.hp[hero] = 0;
+            f.w.alive[hero] = 0;
+            f.r.on_tick(&mut f.w);
+            assert!(f.w.revive_at_point(hero, x, y), "the engine returns the hero");
+            assert!(!f.game().strikes_on_move(hero), "a returned hero starts without it");
+            f.r.on_tick(&mut f.w);
+            assert_eq!(f.game().strikes_on_move(hero), chosen);
+        }
+    }
+
+    #[test]
+    fn an_item_is_stashed_and_taken_out_and_sold_at_the_home_shop_and_nowhere_else() {
+        let mut f = Field::duel();
+        let hero = f.caster;
+        let boots = f.w.cat.item_index("boots").expect("the catalogue has boots");
+        assert!(f.w.grant_item(hero, boots, 1));
+        let g = &mut f.game();
+        let send = |g: &mut Game, action: RuleAction| {
+            order(g, &action::encode(0, hero as u32, &action)).expect("the order is taken");
+            apply_queued(g);
+        };
+        let held = |g: &Game| g.unit_items(hero).into_iter().find(|row| row.name == "boots").map(|row| row.slot as u8);
+        let stashed = |g: &Game| g.unit_stash(hero).into_iter().find(|row| row.name == "boots").map(|row| row.slot as u8);
+        let slot = held(g).expect("the hero holds the boots");
+        send(g, RuleAction::StashItem { slot });
+        assert_eq!(held(g), None);
+        let slot = stashed(g).expect("the boots are in the stash");
+        send(g, RuleAction::Unstash { slot });
+        assert_eq!(stashed(g), None);
+        let slot = held(g).expect("the boots are back");
+        let home = (g.w.pos_x[hero], g.w.pos_y[hero]);
+        assert!(g.w.set_position(hero, 160 * 65_536, 160 * 65_536));
+        send(g, RuleAction::StashItem { slot });
+        assert_eq!(held(g), Some(slot), "no shop is near the middle of the map");
+        assert!(g.w.set_position(hero, home.0, home.1));
+        let gold = g.gold(0);
+        send(g, RuleAction::Sell { slot });
+        assert_eq!(held(g), None);
+        assert!(g.gold(0) > gold);
     }
 
     #[test]

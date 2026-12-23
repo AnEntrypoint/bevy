@@ -41,6 +41,55 @@ pub struct State {
     splits: Vec<Split>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State {
+            hungry,
+            atrophy,
+            missing,
+            sleepers,
+            frozen,
+            shielded,
+            borrowing,
+            ruptured,
+            tracked,
+            gripping,
+            gooed,
+            fluxed,
+            firing,
+            trails,
+            pits,
+            boosted,
+            wraiths,
+            lassoed,
+            axes,
+            rifts,
+            raging,
+            splits,
+        } = self;
+        for units in [missing, sleepers, frozen, shielded, borrowing, ruptured, tracked, gripping, gooed, fluxed, firing, boosted, lassoed, raging] {
+            units.remove(&unit);
+        }
+        atrophy.remove(&unit);
+        trails.remove(&unit);
+        hungry.retain(|&held, other| held != unit && *other != unit);
+        pits.retain(|pit| pit.caster != unit);
+        for pit in pits {
+            pit.hit.remove(&unit);
+        }
+        wraiths.retain(|wraith| wraith.caster != unit);
+        axes.retain(|pair| pair.caster != unit);
+        for pair in axes {
+            pair.hit.remove(&unit);
+        }
+        rifts.retain(|rift| rift.caster != unit);
+        splits.retain(|split| split.caster != unit);
+        for split in splits {
+            split.units.retain(|&part| part != unit);
+        }
+    }
+}
+
 fn state<'g>(g: &'g mut Game<'_>) -> &'g mut State {
     &mut g.r.m.trigger_spells_a_b
 }
@@ -1558,8 +1607,12 @@ mod tests {
     use jayzee_engine::world::EngineWorld;
 
     use super::*;
-    use crate::games::moba::rules::MobaRules;
+    use crate::games::moba::aegis;
+    use crate::games::moba::rules::{MobaRules, Pack};
+    use crate::games::moba::spells::field::Field;
+    use crate::games::moba::store::catalog_index_of;
     use crate::games::moba::witness::MOBA;
+    use crate::shell::seam::Engine;
 
     const PLAYER: u8 = 0;
 
@@ -1593,6 +1646,102 @@ mod tests {
 
     fn hit(attacker: usize, victim: usize, whole: i64) -> HitRecord {
         HitRecord { attacker: attacker as i32, victim: victim as u32, dealt: (whole * WHOLE) as i32, attack: true }
+    }
+
+    #[test]
+    fn a_hero_returns_from_primal_split_with_the_health_it_had() {
+        const SETTLE_TICKS: i64 = 4;
+        for (pack, brewer, other) in [(Pack::Moba, "brewmaster", "axe"), (Pack::Bota, "willie", "lankdad")] {
+            let mut f = Field::in_pack(pack, brewer, other);
+            f.learn(PRIMAL_SPLIT, 1);
+            let (hero, foe) = (f.caster, f.foe);
+            assert!(f.w.remove_unit(foe));
+            let run = |f: &mut Field, ticks: i64| {
+                for _ in 0..ticks {
+                    Engine::tick(&mut f.w, &[]).expect("tick");
+                    f.r.on_tick(&mut f.w);
+                }
+            };
+            run(&mut f, SETTLE_TICKS);
+            let full = f.w.hp_max[hero];
+            on_cast(&mut f.game(), hero, PRIMAL_SPLIT);
+            run(&mut f, SETTLE_TICKS);
+            assert_eq!(f.w.alive[hero], 0, "{brewer} is split");
+            run(&mut f, PRIMAL_SPLIT_TICKS[0] + SETTLE_TICKS);
+            assert_ne!(f.w.alive[hero], 0, "{brewer} is back");
+            assert_eq!(f.w.hp_max[hero], full, "{brewer}");
+        }
+    }
+
+    fn split_brewmaster(live: bool) -> Field {
+        let mut f = Field::in_pack(Pack::Moba, "brewmaster", "axe");
+        f.r.live = live;
+        f.learn(PRIMAL_SPLIT, 1);
+        let (hero, foe) = (f.caster, f.foe);
+        assert!(f.w.remove_unit(foe));
+        let aegis = catalog_index_of(&f.w, "aegis").expect("the catalogue has the aegis");
+        assert!(f.w.grant_item(hero, aegis, 1));
+        run_ticks(&mut f, 4);
+        on_cast(&mut f.game(), hero, PRIMAL_SPLIT);
+        run_ticks(&mut f, 1);
+        assert_eq!(f.w.alive[hero], 0, "the hero is split");
+        f
+    }
+
+    fn run_ticks(f: &mut Field, ticks: i64) {
+        for _ in 0..ticks {
+            Engine::tick(&mut f.w, &[]).expect("tick");
+            f.r.on_tick(&mut f.w);
+        }
+    }
+
+    fn holds_aegis(f: &mut Field) -> bool {
+        let hero = f.caster;
+        f.game().unit_items(hero).iter().any(|row| row.name == "aegis" && row.count > 0)
+    }
+
+    #[test]
+    fn a_split_hero_of_a_live_match_has_not_died_and_comes_back_once() {
+        let mut f = split_brewmaster(true);
+        let (hero, foe) = (f.caster, f.foe);
+        let (mut returns, mut stood) = (0, false);
+        for _ in 0..PRIMAL_SPLIT_TICKS[0] + 4 {
+            assert!(holds_aegis(&mut f), "the aegis is kept");
+            assert!(!aegis::reincarnating(&f.game(), hero));
+            assert_eq!(f.w.attributed.waiting[hero], 0, "no respawn starts");
+            run_ticks(&mut f, 1);
+            let stands = f.w.alive[hero] != 0;
+            returns += u32::from(stands && !stood);
+            stood = stands;
+        }
+        assert!(stood && returns == 1, "the hero came back {returns} times");
+        assert_eq!((f.w.unit_deaths[hero], f.w.unit_kills[foe]), (0, 0));
+        assert_eq!(f.game().counter(hero, "st_time_dead"), 0);
+        assert!(!f.r.died_at.contains_key(&hero) && f.r.hidden.is_empty());
+        f.w.hp[hero] = 0;
+        f.w.alive[hero] = 0;
+        run_ticks(&mut f, 1);
+        assert!(aegis::reincarnating(&f.game(), hero), "a real death afterwards spends the aegis");
+    }
+
+    #[test]
+    fn a_split_hero_returns_unharmed_when_all_its_elements_fall() {
+        let mut f = split_brewmaster(true);
+        let hero = f.caster;
+        let elements = state(&mut f.game()).splits[0].units.clone();
+        for unit in elements {
+            assert!(f.w.remove_unit(unit));
+        }
+        run_ticks(&mut f, 1);
+        assert_ne!(f.w.alive[hero], 0);
+        assert!(holds_aegis(&mut f) && f.r.hidden.is_empty() && !f.r.died_at.contains_key(&hero));
+    }
+
+    #[test]
+    fn a_split_hero_of_a_recording_still_counts_as_fallen() {
+        let mut f = split_brewmaster(false);
+        let hero = f.caster;
+        assert!(!holds_aegis(&mut f) && aegis::reincarnating(&f.game(), hero));
     }
 
     #[test]

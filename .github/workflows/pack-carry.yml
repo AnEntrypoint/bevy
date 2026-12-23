@@ -1,0 +1,45 @@
+name: pack-carry
+
+on:
+  push:
+    branches: ['packs/**']
+
+concurrency:
+  group: pack-carry-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  carry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: compile-app
+          save-if: false
+      - name: System libraries for Bevy
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Carry the recordings over
+        env:
+          RUSTFLAGS: ""
+          CARGO_INCREMENTAL: "0"
+          CARGO_TERM_COLOR: never
+        run: |
+          set -eu
+          git fetch --depth 1 origin main
+          cargo build --locked --bin bevy-jayzee
+          mkdir -p out old
+          for pack in moba bota; do
+            dir=testdata/$pack
+            for name in $pack.osdt attr_rules.txt $pack-mod-hosted.replay; do git show "FETCH_HEAD:$dir/$name" > "old/$pack-$name"; done
+            target/debug/bevy-jayzee pack-carry "old/$pack-$pack.osdt" "old/$pack-attr_rules.txt" "old/$pack-$pack-mod-hosted.replay" "$dir/$pack.osdt" "$dir/attr_rules.txt" "out/$pack-mod-hosted.replay"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: recordings
+          path: out

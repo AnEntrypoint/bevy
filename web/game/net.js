@@ -1,11 +1,16 @@
 import { hostPlanet, inviteAddress, loadGame, showNotice, webgl2Address } from './renderer.mjs';
-import { copyInvite } from './invite.mjs';
+import { copyInvite, ROOM_IS_OPEN, showInvite } from './invite.mjs';
+import { offerToHost, SHOW_INVITE } from './host-room.mjs';
 import { WireweaveTransport } from '../shell/net.mjs';
 import { knownHost, rememberHost } from '../shell/host-key.mjs';
 import { steady } from '../shell/steady-clock.mjs';
 import './background-clock.js';
 
 const params = new URLSearchParams(location.search);
+if (!params.get('relay') || !params.get('room')) {
+  offerToHost(location.href);
+  await new Promise(() => {});
+}
 const role = params.get('role') || 'joiner';
 const BROADCAST = 0xffffffff;
 const game = (window.__game = { role, peers: 0, sent: 0, received: 0, pumps: 0, errors: [], events: [], lobbyAction: (kind, arg = 0) => lobbyAction(kind, arg), lobbyTyped: (text) => lobbyTyped(text) });
@@ -84,6 +89,10 @@ const openPlanet = await hostPlanet({ ...loaded, busy: peersNeedTheLine });
 game.invite = inviteAddress(location.href, pack);
 const { start_networked: startNetworked, net_take: netTake, net_put: netPut, net_peer: netPeer, net_host: netHost, net_remember_host: netRememberHost, lobby_action: lobbyAction, lobby_typed: lobbyTyped, set_render_hidden: setRenderHidden, offer_invite: offerInvite, invite_at: inviteAt, invite_copied: inviteCopied } = page;
 if (game.invite) {
+  if (role === 'host' && location.hash === SHOW_INVITE) {
+    showInvite(game.invite, ROOM_IS_OPEN);
+    history.replaceState(null, '', location.pathname + location.search);
+  }
   offerInvite();
   document.getElementById('bevy-canvas').addEventListener('click', ({ offsetX, offsetY }) => {
     if (inviteAt(offsetX, offsetY)) copyInvite(game.invite, { copied: inviteCopied });

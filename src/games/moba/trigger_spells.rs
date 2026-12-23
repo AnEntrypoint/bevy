@@ -226,6 +226,49 @@ pub struct State {
     clones_of: BTreeMap<usize, Vec<usize>>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State {
+            pacts,
+            fiery,
+            warpath,
+            reactive,
+            flesh,
+            marked,
+            rotting,
+            reflected,
+            sadist,
+            links,
+            cursed,
+            purges,
+            cog_sources,
+            clone_owner,
+            clones_of,
+        } = self;
+        for units in [fiery, flesh, rotting] {
+            units.remove(&unit);
+        }
+        warpath.remove(&unit);
+        reactive.remove(&unit);
+        cog_sources.remove(&unit);
+        reflected.remove(&unit);
+        clones_of.remove(&unit);
+        pacts.retain(|pact| pact.unit != unit);
+        marked.retain(|&held, mark| held != unit && mark.source != unit);
+        for foes in reflected.values_mut() {
+            foes.remove(&unit);
+        }
+        sadist.retain(|feast| feast.unit != unit);
+        links.retain(|link| link.razor != unit && link.target != unit);
+        cursed.retain(|curse| curse.source != unit && curse.unit != unit);
+        purges.retain(|purge| purge.source != unit && purge.unit != unit);
+        clone_owner.retain(|&clone, owner| clone != unit && *owner != unit);
+        for clones in clones_of.values_mut() {
+            clones.retain(|&clone| clone != unit);
+        }
+    }
+}
+
 pub fn kind_of<'s>(g: &'s Game<'_>, unit: usize) -> &'s str {
     g.w.type_of
         .get(unit)

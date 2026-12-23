@@ -5,7 +5,7 @@ use jayzee_engine::data::types::{Item, Unit, NO_INDEX};
 use jayzee_engine::diplomacy::CONTROLLER_COMPUTER;
 use jayzee_engine::facing::{angle_of, FULL_TURN};
 use jayzee_engine::inventory::{self, INV_SLOTS, STASH_SLOTS};
-use jayzee_engine::native_hooks::{unit_detected, visible_to};
+use jayzee_engine::native_hooks::{sight_of, visible_to};
 use jayzee_engine::replay_commands::Command;
 use jayzee_engine::spell::{spell_type_valid, SPELL_KIND_MASK, STAT_COUNT, S_ARMOR, S_ARMOR_X100};
 use jayzee_engine::status::{self, SLOW, SLOW_NONE, STATUS_NAMES};
@@ -22,6 +22,7 @@ pub const WHOLE: i64 = 65_536;
 pub const NEUTRAL: u8 = 255;
 pub const PLAYERS: u8 = 16;
 
+const ANCIENT_BIT: i64 = 2048;
 const MAX_DAMAGE: i64 = 32_767;
 const MAX_RAISED_HP: i64 = 30_000;
 const MAX_UNIT_SCALE: i64 = 1000;
@@ -285,6 +286,10 @@ impl Game<'_> {
         self.w.n
     }
 
+    pub fn units_made(&self) -> usize {
+        self.w.units_made()
+    }
+
     pub fn alive(&self, unit: usize) -> bool {
         self.known(unit) && self.w.alive[unit] != 0
     }
@@ -344,8 +349,8 @@ impl Game<'_> {
         self.known(unit) && is_structure(self.w, unit)
     }
 
-    pub fn is_building(&self, unit: usize) -> bool {
-        self.is_structure(unit)
+    pub fn is_ancient(&self, unit: usize) -> bool {
+        self.filter_bits(unit) & ANCIENT_BIT != 0
     }
 
     pub fn is_attributed(&self, unit: usize) -> bool {
@@ -632,7 +637,8 @@ impl Game<'_> {
             return false;
         }
         let player = self.w.player[unit];
-        can_target(self.w, unit, target, visible_to(self.w, player, target), unit_detected(self.w, player, target))
+        let (visible, detected) = sight_of(self.w, player, target);
+        can_target(self.w, unit, target, visible, detected)
     }
 
     pub fn strike_lands(&self, target: usize) -> bool {
@@ -1015,18 +1021,38 @@ impl Game<'_> {
         let Some((x, y)) = point(x, y) else { return false };
         let revived = self.known(unit) && !self.alive(unit) && self.is_attributed(unit) && self.w.revive_at_point(unit, x, y);
         if revived {
+            self.end_hiding(unit);
             super::revival::returned(self, unit);
         }
         revived
     }
 
     pub fn hide_unit(&mut self, unit: usize) -> bool {
-        self.alive(unit) && self.emit(Command::Remove { unit })
+        let hid = self.alive(unit) && self.emit(Command::Remove { unit });
+        if hid && self.r.live {
+            self.r.hidden.insert(unit);
+        }
+        hid
+    }
+
+    pub fn end_hiding(&mut self, unit: usize) {
+        self.r.hidden.remove(&unit);
+    }
+
+    pub fn is_fallen(&self, unit: usize) -> bool {
+        !self.alive(unit) && !self.r.hidden.contains(&unit)
     }
 
     pub fn unhide_unit(&mut self, unit: usize, x: i64, y: i64) -> bool {
         match point(x, y) {
-            Some((x, y)) if self.known(unit) => self.emit(Command::Revive { unit, x, y }),
+            Some((x, y)) if self.known(unit) => {
+                self.end_hiding(unit);
+                let back = self.emit(Command::Revive { unit, x, y });
+                if back {
+                    self.r.m.heroes.fallen.remove(&unit);
+                }
+                back
+            }
             _ => false,
         }
     }
@@ -1536,7 +1562,12 @@ impl Game<'_> {
     }
 
     pub fn sound(&mut self, name: &str, to: Option<u8>) {
-        self.r.out.push(Out::Sound { to, name: name.to_owned() });
+        self.r.out.push(Out::Sound { to, name: name.to_owned(), at: None });
+    }
+
+    pub fn sound_from(&mut self, unit: usize, name: &str, to: Option<u8>) {
+        let at = Some(self.position(unit));
+        self.r.out.push(Out::Sound { to, name: name.to_owned(), at });
     }
 
     pub fn effect(&mut self, fx: Fx) {

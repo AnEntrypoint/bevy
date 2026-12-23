@@ -35,7 +35,7 @@ pub struct Fx {
 #[derive(Clone, Debug, PartialEq)]
 pub enum OutEvent {
     Message { to: Option<u8>, text: String, seconds: f64 },
-    Sound { to: Option<u8>, name: String },
+    Sound { to: Option<u8>, name: String, at: Option<(i64, i64)> },
     Effect(Fx),
     Event { name: String, player: Option<u8>, x: i64, y: i64, text: String },
     Camera { player: u8, x: i64, y: i64, zoom: f64, seconds: f64 },
@@ -65,6 +65,7 @@ pub struct AbilityHud {
     pub learnable: bool,
     pub ready: bool,
     pub one_hand: Option<OneHandAim>,
+    pub range: f32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -76,6 +77,13 @@ pub struct ItemHud {
     pub target: u8,
     pub locked: bool,
     pub one_hand: Option<OneHandAim>,
+    pub range: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FightHud {
+    pub id: u32,
+    pub lines: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,6 +114,7 @@ pub struct HeroHud {
     pub agility: i64,
     pub intelligence: i64,
     pub alive: bool,
+    pub hidden: bool,
     pub respawn_s: i64,
     pub skill_points: i64,
     pub abilities: Vec<AbilityHud>,
@@ -162,12 +171,14 @@ pub struct HudView {
     pub reliable: i64,
     pub buyback_cost: i64,
     pub buyback_ready: bool,
+    pub buyback_wait_s: i64,
     pub glyph_left_s: i64,
     pub courier: Option<CourierHud>,
     pub shop: Vec<ShopRow>,
     pub scoreboard: Vec<ScoreRow>,
     pub kills: [i64; 2],
     pub winner: Option<u8>,
+    pub fight: Option<FightHud>,
     pub recap: Vec<String>,
     pub post: Vec<String>,
 }
@@ -304,6 +315,9 @@ pub trait Engine: Send + Sync + 'static {
     fn is_visible(&self, _seat: PlayerId, _unit: u32) -> bool {
         true
     }
+    fn is_deniable(&self, _seat: PlayerId, _unit: u32) -> bool {
+        false
+    }
     fn status(&self, _seat: PlayerId) -> String {
         String::new()
     }
@@ -329,6 +343,7 @@ pub trait Engine: Send + Sync + 'static {
         &MOBA_ROSTER
     }
     fn draft_heroes(&mut self, _seats: &[PlayerId]) {}
+    fn seat_computers(&mut self, _seats: &[PlayerId]) {}
     fn open_match(&mut self, _codes: &[&str], _calls: i64, _debts: &[(PlayerId, i64)]) -> Result<(), &'static str> {
         Ok(())
     }

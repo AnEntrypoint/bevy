@@ -13,7 +13,9 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 ## The live game (handed over by oscraft, 2026-12-22)
 
 17. Written, in verification: the live game draws the 3D scene with the unit models its packs name (279, fetched on demand). Written, not yet compiled or seen: the models idle, walk, run, swing, cast, channel and die on their skeletons, timed by the swing and cast state the engine hands the scene. The 24 bota heroes came with binds that hold no pose, so `scripts/pack-game-models.mjs` rigs them again from the joints marked in `scripts/hero-joints.json`; all 24 pass the walk test and play the clips within the bounds of the models that already animate, measured by script. Left: 12 animal shapes on human rigs move by the whole-body motion (bob, recoil, topple) instead.
-18. Written, in verification: every rule module of `docs/OSCRAFT_HANDOFF.md`, the draft and lobby modes, and the HUD. Left: talents have no texts in the source, items and abilities show as text because the packs have no icons, and only one sound file is packaged.
+18. Written, in verification: every rule module of `docs/OSCRAFT_HANDOFF.md`, the draft and lobby modes, and the HUD. oscraft's 26 findings of 2026-12-23 are written: endless spawning, the win by the ancient, seats and reloads, hosting from the page, denies, the ping wheel, creep spells, 127 heroes, 50 sounds, models fetched from the lobby on. Left: talents have no texts in the source, items and abilities show as text because the packs have no icons, and the program is 18 MB.
+
+19. The release game holds 60 fps on a Kaggle T4 with and without the planet (59.9 and 60.0 fps, p50 16.3-16.5 ms, p99 34 ms; 27.9 fps before the GPU ground and the quick live hash), and Start opens the match in 4-6 s (over 20 s before). The main thread is 54-62% busy. In progress: the UI (about 110 ms/s, every effect dot is its own layout root), the page state for the checks (31), transforms and shadow culling with the planet (about 75 more than without), the match tick (95), one 490 ms frame.
 
 ## Main thread
 
@@ -64,5 +66,13 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 - A bucket of water puts out 1.5 m around it, was 0.9: a burning log stayed alight at both ends.
 - A live match is compared by a hash over 8-byte words without the path-field arrays; oscraft's byte hash took 43 of every 62 ms on a 2 GHz core, and is kept for its recordings.
 - The game blends its ground on the GPU; painting 31 million texels on the CPU held the page for over 20 s at Start. The board and minimap keep a small painted picture.
+- Dead units' slots are used again in a live match: oscraft never did, so spawning stopped after about 17 minutes and no match could be won.
+- A player who drops has 5 minutes to return before the gold is shared or the side loses; oscraft did both at once, so a reload on a slow link lost the match.
+- A hero in Primal Split has not died in a live match: in oscraft it spent an aegis, gave a bounty and started a respawn.
+- The shell orders a cast once, when it is in range, instead of repeating it for 10 s: a refused cast made the hero walk to the target.
 - The page state the checks read is published every 100 ms instead of every frame.
 - The tools in the hand are drawn after the picture the water refracts, and nearer to the eye: their outline showed in the water, and the water cut them.
+- Both packs hold the two worn forms the rules name, `terrorblade_demon_form` and `troll_warlord_melee_form` (decided by the orchestrating session, 2026-12-23): without them Metamorphosis and Berserker's Rage gave their numbers but the hero never changed kind. They reuse the hero's model, because no model of the forms exists, and the demon's missile speed (900) is chosen, not sourced. bevy's packs, rules and recordings now differ from oscraft's copies.
+- A range bonus survives a change of kind and ends without a debt: `morph` reset the range, so when the timed bonus ended the hero was left with less than its own range.
+- A click keeps the modifier keys that were down when the button went down: Alt let go in the frame of the click turned a ping into a plain click, and Shift a queued order into an immediate one.
+- An ability without a charge left shows the time to its next charge: it looked ready and the cast was refused.

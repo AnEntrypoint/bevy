@@ -21,7 +21,7 @@ pub enum Kind {
 
 pub const ROLE_HOST: u8 = 1;
 pub const ROLE_JOINER: u8 = 2;
-pub const GAME_PROTOCOL: u32 = 2;
+pub const GAME_PROTOCOL: u32 = 3;
 
 impl Kind {
     fn from_byte(b: u8) -> Option<Kind> {

@@ -293,7 +293,7 @@ impl EngineWorld {
     }
 
     pub fn revive_unit(&mut self, i: usize, x: i32, y: i32) -> bool {
-        if i >= self.n || self.alive[i] != 0 {
+        if i >= self.n || self.alive[i] != 0 || self.is_vacant(i) {
             return false;
         }
         let (x, y) = dispatch::clamp_to_grid(self, x, y);

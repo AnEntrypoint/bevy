@@ -21,6 +21,14 @@ pub struct State {
     barred: BTreeSet<usize>,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { marked, barred } = self;
+        marked.remove(&unit);
+        barred.remove(&unit);
+    }
+}
+
 fn holds(g: &Game, unit: usize) -> bool {
     g.unit_items(unit).iter().any(|row| row.name == BLOODSTONE)
 }

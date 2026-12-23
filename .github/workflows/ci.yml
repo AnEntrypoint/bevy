@@ -220,7 +220,7 @@ jobs:
           RTS_OUT: ${{ runner.temp }}/game-web
         run: bash scripts/game-wasm-build.sh
       - name: Hero rig tests
-        run: node --test scripts/lib/hero-rig.test.mjs
+        run: node --test scripts/lib/hero-rig.test.mjs scripts/lib/slim-model.test.mjs
       - name: Game page and planet host tests
         run: node --test scripts/check-game-renderer.mjs web/planet-room.test.mjs
       - name: Fetch and pack the models the game draws

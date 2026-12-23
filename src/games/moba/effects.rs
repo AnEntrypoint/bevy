@@ -28,6 +28,15 @@ pub struct State {
     buff_cursor: usize,
 }
 
+impl State {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let State { heroes, counted_units: _, seen, buffs, buff_cursor: _ } = self;
+        seen.remove(&unit);
+        buffs.remove(&unit);
+        heroes.retain(|&hero| hero != unit);
+    }
+}
+
 fn state<'g>(g: &'g mut Game<'_>) -> &'g mut State {
     &mut g.r.m.effects
 }
@@ -187,12 +196,12 @@ fn in_melee_reach(g: &Game, a: usize, b: usize) -> bool {
 }
 
 fn refresh_heroes(g: &mut Game) {
-    let count = g.unit_count();
-    if count != state(g).counted_units {
-        let heroes = (0..count).filter(|&unit| g.is_hero(unit)).collect();
+    let made = g.units_made();
+    if made != state(g).counted_units {
+        let heroes = (0..g.unit_count()).filter(|&unit| g.is_hero(unit)).collect();
         let state = state(g);
         state.heroes = heroes;
-        state.counted_units = count;
+        state.counted_units = made;
     }
 }
 

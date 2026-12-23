@@ -9,7 +9,7 @@ pub struct State {
 fn standing_owners(g: &Game) -> [bool; PLAYERS as usize] {
     let mut standing = [false; PLAYERS as usize];
     for unit in 0..g.unit_count() {
-        if g.alive(unit) && g.is_building(unit) {
+        if g.alive(unit) && g.is_ancient(unit) {
             if let Some(owned) = standing.get_mut(usize::from(g.owner(unit))) {
                 *owned = true;
             }
@@ -43,20 +43,46 @@ pub fn on_check_win(g: &mut Game) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::stats::fixture;
+    use super::super::rules::Pack;
+    use super::super::spells::field::Field;
     use super::*;
 
-    #[test]
-    fn a_side_loses_only_after_its_last_building_fell() {
-        let (mut w, mut r) = fixture::world(&[0, 1]);
-        let g = &mut Game { w: &mut w, r: &mut r };
-        assert_eq!(on_check_win(g), None);
-        let loser = (0..PLAYERS).find(|&p| g.r.m.win.had_ancient[usize::from(p)]).expect("a side with buildings");
-        let mine: Vec<usize> = (0..g.unit_count()).filter(|&u| g.is_building(u) && g.owner(u) == loser).collect();
-        for unit in mine {
+    const DUELS: [(Pack, [&str; 2]); 2] = [(Pack::Moba, ["sven", "axe"]), (Pack::Bota, ["willie", "lankdad"])];
+
+    fn structures_of(g: &Game, player: u8, ancient: bool) -> Vec<usize> {
+        (0..g.unit_count()).filter(|&u| g.alive(u) && g.is_structure(u) && g.owner(u) == player && g.is_ancient(u) == ancient).collect()
+    }
+
+    fn fell(g: &mut Game, units: &[usize]) {
+        for &unit in units {
             g.w.alive[unit] = 0;
         }
-        let foe = (0..PLAYERS).find(|&p| p != loser && g.hostile(loser, p)).expect("an enemy");
-        assert_eq!(on_check_win(g), u8::try_from(g.team(foe)).ok());
+    }
+
+    #[test]
+    fn a_side_loses_when_its_ancient_falls_whatever_else_of_it_still_stands() {
+        for (pack, heroes) in DUELS {
+            for loser in 0..2 {
+                let mut f = Field::in_pack(pack, heroes[0], heroes[1]);
+                let g = &mut f.game();
+                assert_eq!(on_check_win(g), None);
+                let (ancient, others) = (structures_of(g, loser, true), structures_of(g, loser, false));
+                assert!(!ancient.is_empty() && !others.is_empty(), "{}: side {loser} has an ancient and other structures", pack.name());
+                fell(g, &ancient);
+                assert_eq!(on_check_win(g), u8::try_from(g.team(1 - loser)).ok(), "{}: side {loser}", pack.name());
+            }
+        }
+    }
+
+    #[test]
+    fn a_side_that_keeps_only_its_ancient_has_not_lost() {
+        for (pack, heroes) in DUELS {
+            let mut f = Field::in_pack(pack, heroes[0], heroes[1]);
+            let g = &mut f.game();
+            assert_eq!(on_check_win(g), None);
+            let others = structures_of(g, 0, false);
+            fell(g, &others);
+            assert_eq!(on_check_win(g), None, "{}", pack.name());
+        }
     }
 }

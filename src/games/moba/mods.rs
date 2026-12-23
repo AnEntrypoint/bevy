@@ -104,3 +104,95 @@ pub struct Mods {
     pub upgrades: upgrades::State,
     pub win: win::State,
 }
+
+impl Mods {
+    pub fn forget_unit(&mut self, unit: usize) {
+        let Mods {
+            aegis,
+            announce,
+            announce_sounds,
+            area_spells,
+            attack_spells,
+            bottle,
+            bounty: _,
+            camps,
+            chat: _,
+            courier,
+            deny_mark,
+            effects,
+            forms,
+            glyph: _,
+            hero_spells,
+            hero_stats,
+            heroes,
+            hud: _,
+            leave: _,
+            levelup,
+            match_stats: _,
+            mines,
+            mode_rules: _,
+            modes: _,
+            night_stalker,
+            observer: _,
+            projectile_spells,
+            protection,
+            questlog: _,
+            recap,
+            respawn_terms,
+            runes,
+            scoreboard: _,
+            seat_colours: _,
+            spells,
+            stack_spells,
+            store,
+            super_creeps: _,
+            toggle_spells,
+            trees,
+            trigger_huskar,
+            trigger_jakiro,
+            trigger_lycan,
+            trigger_spells,
+            trigger_spells_a_b,
+            trigger_spells_c_d,
+            trigger_spells_hero,
+            units: _,
+            upgrades,
+            win: _,
+        } = self;
+        aegis.forget_unit(unit);
+        announce.forget_unit(unit);
+        announce_sounds.forget_unit(unit);
+        area_spells.forget_unit(unit);
+        attack_spells.forget_unit(unit);
+        bottle.forget_unit(unit);
+        camps.forget_unit(unit);
+        courier.forget_unit(unit);
+        deny_mark.forget_unit(unit);
+        effects.forget_unit(unit);
+        forms.forget_unit(unit);
+        hero_spells.forget_unit(unit);
+        hero_stats.forget_unit(unit);
+        heroes.forget_unit(unit);
+        levelup.forget_unit(unit);
+        mines.forget_unit(unit);
+        night_stalker.forget_unit(unit);
+        projectile_spells.forget_unit(unit);
+        protection.forget_unit(unit);
+        recap.forget_unit(unit);
+        respawn_terms.forget_unit(unit);
+        runes.forget_unit(unit);
+        spells.forget_unit(unit);
+        stack_spells.forget_unit(unit);
+        store.forget_unit(unit);
+        toggle_spells.forget_unit(unit);
+        trees.forget_unit(unit);
+        trigger_huskar.forget_unit(unit);
+        trigger_jakiro.forget_unit(unit);
+        trigger_lycan.forget_unit(unit);
+        trigger_spells.forget_unit(unit);
+        trigger_spells_a_b.forget_unit(unit);
+        trigger_spells_c_d.forget_unit(unit);
+        trigger_spells_hero.forget_unit(unit);
+        upgrades.forget_unit(unit);
+    }
+}

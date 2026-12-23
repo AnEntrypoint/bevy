@@ -17,6 +17,7 @@ use crate::shell::seam::{Engine, Order, ACT_CAST, ACT_CAST_POINT, MAX_SEATS};
 const TILE: i32 = 65_536;
 const TICKS_PER_MINUTE: u32 = 16 * 60;
 const MATCH_MINUTES: u32 = 15;
+const WAVE_MINUTES: u32 = 60;
 const HASH_EVERY: u32 = 64;
 const STORY_EVERY: u32 = 30 * 16;
 const CAST_TICKS: u32 = 40;
@@ -221,6 +222,44 @@ fn play_a_match(pack: &Pack, mut peers: Peers) {
     assert!(view.scoreboard.iter().any(|row| row.last_hits > 0), "nobody took a last hit");
     assert!(peers.events > 0, "the match announced nothing");
     println!("{} {MATCH_MINUTES} minutes: kills {:?}, structures {standing} to {}, winner {:?}, {} events", pack.name, view.kills, structures(&peers.host), view.winner, peers.events);
+}
+
+fn mend_structures(engine: &mut MobaEngine) {
+    for unit in 0..engine.world.n {
+        if engine.world.alive[unit] != 0 && engine.is_structure(unit as u32) {
+            engine.world.hp[unit] = engine.world.hp_max[unit];
+        }
+    }
+}
+
+fn waves_come_for_an_hour(pack: &Pack) {
+    let mut peers = seated_across_the_list(pack);
+    let mut made = 0;
+    for minute in 1..=WAVE_MINUTES {
+        for _ in 0..TICKS_PER_MINUTE {
+            peers.tick(&[]);
+            peers.both(mend_structures);
+        }
+        let world = &peers.host.world;
+        assert!(minute < 3 || world.units_made() > made, "no unit came in minute {minute} of {}", pack.name);
+        made = world.units_made();
+        assert_eq!(world.winner(), None, "the structures hold");
+    }
+    let world = &peers.host.world;
+    assert!(made > world.cap && world.slots.reused > 0, "{made} units in {WAVE_MINUTES} minutes of {}", pack.name);
+    println!("{} {WAVE_MINUTES} minutes: {made} units in {} slots, {} reused", pack.name, world.n, world.slots.reused);
+}
+
+#[test]
+#[ignore]
+fn waves_keep_coming_for_an_hour_of_moba() {
+    waves_come_for_an_hour(&MOBA);
+}
+
+#[test]
+#[ignore]
+fn waves_keep_coming_for_an_hour_of_bota() {
+    waves_come_for_an_hour(&BOTA);
 }
 
 #[test]

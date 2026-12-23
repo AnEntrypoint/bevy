@@ -29,6 +29,7 @@ pub mod draft_vote;
 pub mod early_speed;
 pub mod effects;
 pub mod externals;
+pub mod forget;
 pub mod forms;
 #[cfg(test)]
 mod full_match;
