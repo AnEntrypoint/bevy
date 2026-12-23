@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fetchAssets, worldFiles } from "./assets.mjs";
+import { analyse, parse } from "./ast.mjs";
+import { convert, readArguments, ROOT } from "./convert.mjs";
+import { Evaluator } from "./evaluate.mjs";
+import { Library } from "./library.mjs";
+import { literal } from "./literal.mjs";
+import { AssetNames } from "./names.mjs";
+import { ask, keep, sha } from "./net.mjs";
+import { Reach } from "./reach.mjs";
+import { readGame } from "./read.mjs";
+import { writeSite } from "./site.mjs";
+import { functionToWgsl } from "./wgsl.mjs";
+import { World } from "./world.mjs";
+
+const lay = (files) => { const root = mkdtempSync(join(tmpdir(), "spawn-convert-")); for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); } return root; };
+const opened = (files, library = {}) => { const game = lay(files), held = lay(library), world = new World(game, Library.local(held)); return { game, world, evaluator: new Evaluator(world), done: () => { rmSync(game, { recursive: true }); rmSync(held, { recursive: true }); } }; };
+
+test("the small fixture converts, and only parts of the page itself may lack", async () => {
+  const out = mkdtempSync(join(tmpdir(), "spawn-site-"));
+  const { gaps } = await convert(join(ROOT, "scripts/spawn/fixtures/small"), out, { offline: true, "without-engine": true, library: join(ROOT, "scripts/spawn/fixtures/small") });
+  assert.deepEqual(gaps.filter((g) => !g.path.startsWith("web/")), []);
+  for (const path of ["index.html", ".nojekyll", ".github/workflows/pages.yml", "README.md", "CONVERSION.md", "game/site.mjs", "game/media.mjs", "game/world.mjs", "game/world/block.js", "spawn/device/page.mjs"]) assert.ok(existsSync(join(out, path)), path);
+  const page = readFileSync(join(out, "index.html"), "utf8");
+  assert.doesNotMatch(page, /\{\{|(?:src|href)="\//);
+  for (const name of JSON.parse(readFileSync(join(out, "spawn-files.json"), "utf8"))) if (/^game\/.*\.m?js$/.test(name)) { const free = analyse(parse(readFileSync(join(out, name), "utf8"), name)).free; assert.deepEqual([...free.keys()].filter((k) => k.startsWith("$") || !(k in globalThis)), [], name); }
+  rmSync(out, { recursive: true });
+});
+
+test("a game's file stands in the place of the library's", () => {
+  const g = opened({ "world.yml": "tools: [lib/a, b, later c, deep/part]\n", "b.js": "", "c.js": "", "a/a.js": "", "lib/size.js": "" }, { "a/a.js": "", "size.js": "", "deep/part.js": "", "eye.mjs": "" });
+  assert.equal(g.world.origin(g.world.resolve("lib/a", "world.yml")), "game");
+  assert.equal(g.world.resolve("lib/eye", "b.js"), "lib/eye.mjs");
+  assert.equal(g.world.origin(g.world.property("size")), "game");
+  assert.deepEqual(readGame(g.world).tools.map((t) => [t.path, t.later]), [["a/a.js", false], ["b.js", false], ["c.js", true], ["deep/part.js", false]]);
+  g.done();
+});
+
+test("only what a game reaches comes, and what is only asked for does not", async () => {
+  const g = opened({ "world.yml": "tools: [lib/a]\n", "you.yml": "you:\n  on/given: 1\n" },
+    { "a/a.js": 'import "./near.js"; export function step(dt) { for (const t of having("on/asked")) spawn({ "on/made": 1 }); import("./late.js"); new Worker("a/thread.js"); }', "a/near.js": "", "a/late.js": 'export const f = (t) => { t["on/later"] = 1; };', "a/thread.js": 'import "./deep.js";', "a/deep.js": "", "a/never.js": "", "on/given.js": 'export const schema = "f32"; export const requires = ["on/needed"];', "on/made.js": 'export const schema = "f32";', "on/asked.js": 'export const schema = "f32";', "on/later.js": 'export const schema = "f32";', "on/needed.js": 'export const schema = "bool";' });
+  const said = readGame(g.world), reach = await new Reach(g.world, g.evaluator, said).run();
+  assert.deepEqual([...reach.eager].sort(), ["a/a.js", "a/near.js", "on/given.js", "on/made.js", "on/needed.js"]);
+  assert.deepEqual([...reach.lazies.get("a/late.js")].sort(), ["a/late.js", "on/later.js"]);
+  assert.deepEqual(reach.brings("a/late.js"), ["on/later.js"]);
+  assert.deepEqual([...reach.threads.get("a/thread.js")].sort(), ["a/deep.js", "a/thread.js"]);
+  assert.deepEqual([...reach.absent().keys()], ["on/asked"]);
+  g.done();
+});
+
+test("a word of a shader brings the folder that lists it, unless a reached file says it", async () => {
+  const g = opened({ "world.yml": "tools: [a, b]\n", "a.js": 'export const shader = `fn fragment(c: VertexOutput) -> vec4f { let s = Paint(1.0); return own(s) + inner(s) + told_said(); }`;', "b.js": 'export const shader = "fn own(s: Paint) -> vec4f { return vec4f(); }";' },
+    { "paint/paint.js": 'export const listed = ["Paint"]; export const shader = "struct Paint { a: f32 }";', "own/own.js": 'export const listed = ["own"]; export const shader = "fn own(a: f32) -> f32 { return a; }";', "told/told.js": 'export const listed = ["told"]; export const shader = "fn told() -> f32 { return 1.0; } fn inner(a: f32) -> f32 { return a; }";' });
+  const reach = await new Reach(g.world, g.evaluator, readGame(g.world)).run();
+  assert.deepEqual([...reach.eager].sort(), ["a.js", "b.js", "paint/paint.js"]);
+  g.done();
+});
+
+test("asset names are read from text, tables and functions of a table", () => {
+  const g = opened({ "a.js": 'const T = { one: "aa", two: "bb" };\nexport const at = (k) => "cdn/lib." + T[k] + ".bin";\nexport const all = ["x", "y"].map((n) => `cdn/${n}.png?q=1`);\nexport const css = "background:url(cdn/c.png) no-repeat";\nexport const why = "say it as cdn/name.glb";\nexport const open = (w) => files.bytes("cdn/" + w + ".mp3");\nconst b = () => files.bytes("notes/a.txt");\n', "notes/a.txt": "hello", "notes/b.txt": "no" });
+  const names = new AssetNames(g.world, g.evaluator);
+  names.module("a.js");
+  assert.deepEqual([...names.found.keys()].sort(), ["cdn/c.png", "cdn/lib.aa.bin", "cdn/lib.bb.bin", "cdn/x.png?q=1", "cdn/y.png?q=1"]);
+  assert.deepEqual(names.open.map((o) => o.line), [6]);
+  assert.deepEqual([...worldFiles(g.world, ["a.js"], []).keys()], ["notes/a.txt"]);
+  g.done();
+});
+
+test("a busy door is asked again, an empty answer is a missing asset", async () => {
+  let asked = 0;
+  const server = createServer((_, answer) => { asked++; if (asked === 1) { answer.writeHead(503); answer.end(); } else { answer.writeHead(200); answer.end("ok"); } });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const got = await ask(`http://127.0.0.1:${server.address().port}/`);
+  assert.equal(got.bytes.toString(), "ok"); assert.equal(asked, 2);
+  server.close();
+  const cache = mkdtempSync(join(tmpdir(), "spawn-assets-")), key = (name) => join(cache, sha(name).slice(0, 2), sha(name));
+  keep(key("cdn/a.png"), Buffer.from("a")); keep(key("cdn/b.png"), Buffer.alloc(0));
+  const held = await fetchAssets(new Map([["cdn/a.png", 1], ["cdn/b.png", 1], ["cdn/c.png", 1]]), { cache, offline: true });
+  assert.deepEqual([Object.keys(held.media), held.missing, held.failed.map((f) => f.name), held.files.size], [["cdn/a.png"], ["cdn/b.png"], ["cdn/c.png"], 1]);
+  rmSync(cache, { recursive: true });
+});
+
+test("a second conversion takes away what the first left and nothing else", () => {
+  const out = lay({ "mine.txt": "keep" });
+  assert.equal(writeSite(out, new Map([["a.js", "1"], ["b/c.js", "2"]])), 2);
+  assert.equal(writeSite(out, new Map([["a.js", "1"]])), 0);
+  assert.ok(existsSync(join(out, "a.js")) && existsSync(join(out, "mine.txt")) && !existsSync(join(out, "b/c.js")));
+  rmSync(out, { recursive: true });
+});
+
+test("values are written as they are, and numbers in WGSL keep their bits", () => {
+  assert.equal(literal({ a: [1, -0, Infinity, undefined], "b/c": 'x"', d: null }), '{a:[1,-0,Infinity,undefined],"b/c":"x\\"",d:null}');
+  assert.throws(() => literal({ f() {} }));
+  assert.match(functionToWgsl("(a, b) => Math.imul(a, b) ^ 7", "mixed"), /-> i32/);
+  assert.throws(() => readArguments(["a"]), /node scripts/);
+  assert.throws(() => readArguments(["a", "b", "--media=some"]), /all or remote/);
+  assert.throws(() => readArguments(["a", "b", "--at-once", "0"]), /count/);
+});

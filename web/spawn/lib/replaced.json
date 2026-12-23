@@ -1,0 +1,18 @@
+{
+  "lib/physics/core.js": {
+    "file": "web/spawn/lib/physics/core.js",
+    "keeps": "lib/physics/core.library.js"
+  },
+  "lib/physics/joints.js": {
+    "file": "web/spawn/lib/physics/joints.js",
+    "keeps": "lib/physics/joints.library.js"
+  },
+  "lib/physics/layout.js": {
+    "file": "web/spawn/lib/physics/layout.js",
+    "adds": true
+  },
+  "lib/physics/rest.js": {
+    "file": "web/spawn/lib/physics/rest.js",
+    "adds": true
+  }
+}

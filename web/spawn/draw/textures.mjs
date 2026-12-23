@@ -1,0 +1,265 @@
+import { desk, newId, dropId, bytesOf, isView, isCanvas, isVideo, isBitmap, tell, joinPath } from "./desk.mjs";
+import { buffers, ownBuffer } from "./buffers.mjs";
+import { generic, makeGroup, bufferRow, viewRow, drawPass, drawCorners } from "./programs.mjs";
+import { sampledAs } from "./link.mjs";
+import { files } from "../device/device.mjs";
+
+export const textures = new Map();
+const USE = { from: 1, to: 2, read: 4, store: 8, draw: 16 };
+const PLAIN = new Set(["r8unorm", "rg8unorm", "rgba8unorm", "rgba8unorm-srgb", "bgra8unorm", "bgra8unorm-srgb", "r16float", "rg16float", "rgba16float", "rg11b10ufloat", "rgb10a2unorm"]);
+const NO_TARGET = /snorm|rgb9e5|^bc|^etc|^astc|^r16unorm|^rg16unorm/;
+const WIDE = { r8: 1, rg8: 2, rgba8: 4, bgra8: 4, r16: 2, rg16: 4, rgba16: 8, r32: 4, rg32: 8, rgba32: 16, rgb9e5: 4, rgb10a2: 4, rg11b10: 4, depth16: 2, depth24: 4, depth32: 4 };
+export const texelBytes = (format) => WIDE[/^[a-z]+\d+(?:[a-z]\d+)?/.exec(format)?.[0]] ?? 4;
+export const isFiltered = (format) => PLAIN.has(format);
+const canDraw = (format) => !NO_TARGET.test(format) && (format !== "rg11b10ufloat" || desk.features.has("rg11b10ufloat-renderable"));
+const mipsFor = (w, h) => 1 + Math.floor(Math.log2(Math.max(w, h, 1)));
+const flying = new Set();
+export const pendingPictures = () => flying.size;
+
+export function fly(promise) { const one = promise.finally(() => flying.delete(one)); flying.add(one); return one; }
+
+export async function bitmapOf(path) {
+  const bytes = await files.bytes(path); if (!bytes) throw new Error(path + ": no such picture in this game");
+  return createImageBitmap(new Blob([bytes], { type: /\.svg/.test(path) ? "image/svg+xml" : "" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+}
+
+const isAlike = (a, b) => { if (a.dimension !== b.dimension) return false; if (a.given === b.given) return true; for (const k of new Set([...Object.keys(a.given), ...Object.keys(b.given)])) if (a.given[k] !== b.given[k]) return false; return true; };
+export function addTextures(path) {
+  const table = desk.registry.world.textures;
+  for (const [name, said] of table) {
+    if (said.model !== undefined || name === "surface" || name === "display") continue;
+    const had = textures.get(name); if (had && isAlike(had.said, said)) { had.said = said; continue; }
+    if (had) forget(had);
+    textures.set(name, { name, path: said.file?.path ?? path, said, id: 0, w: 0, h: 0, d: 0, mips: 1, format: "", gen: 0, stores: false, asked: undefined, layers: null, cut: null, video: null, copy: null, wants: false, mipDue: false });
+  }
+  for (const [name, t] of textures) if (!table.has(name) && !t.own) { forget(t); textures.delete(name); }
+}
+function forget(t) { if (t.id) dropId("texture", t.id); if (t.copy) dropId("texture", t.copy.id); t.id = 0; t.copy = null; t.video?.pause?.(); desk.gen++; }
+
+export function formatOf(t) {
+  const said = t.said.format;
+  if (said === "rg11b10ufloat" && (!canDraw(said) || (desk.alpha && t.said.through))) return t.said.through ?? "rgba16float";
+  return said;
+}
+
+function sizeNow(t) { const size = askedSize(t); t.tile = size; return t.said.tiled && t.room ? [Math.max(size[0], t.room[0]), Math.max(size[1], t.room[1]), size[2]] : size; }
+export function widen(t, w, h) { if (w <= t.w && h <= t.h) return; t.room = [Math.max(w, t.w), Math.max(h, t.h)]; const [wide, high, d] = sizeNow(t); make(t, wide, high, d, mipped(t, wide, high, false)); }
+export function pack(sizes) {
+  const order = sizes.map((_, i) => i).sort((a, b) => sizes[b][1] - sizes[a][1] || sizes[b][0] - sizes[a][0] || a - b), area = sizes.reduce((sum, [w, h]) => sum + w * h, 0); let wide = 1; for (const [w] of sizes) wide = Math.max(wide, w); while (wide * wide < area) wide *= 2;
+  const at = new Array(sizes.length); let x = 0, y = 0, row = 0; for (const i of order) { const [w, h] = sizes[i]; if (x + w > wide) { x = 0; y += row; row = 0; } at[i] = [x, y]; x += w; row = Math.max(row, h); }
+  return { w: wide, h: y + row, at };
+}
+function askedSize(t) {
+  let size = t.said.size; if (typeof size === "function") size = size(desk.detail);
+  if (size === undefined) size = 1;
+  if (typeof size === "number") return [Math.max(1, Math.ceil(size * desk.wide)), Math.max(1, Math.ceil(size * desk.high)), 1];
+  const [w = 1, h = 1, d = 1] = size; return [w, h, d].map((n) => Math.max(1, Math.round(typeof n === "function" ? n() : n)));
+}
+
+function make(t, w, h, d, mips, carries = false) {
+  const format = formatOf(t), solid = t.said.dimension === "3d";
+  const most = solid ? desk.limits.maxTextureDimension3D : desk.limits.maxTextureDimension2D;
+  if (w > most || h > most || d > (solid ? most : desk.limits.maxTextureArrayLayers)) { tell(new Error("textures." + t.name + " is " + [w, h, d].join(" x ") + " and this device's end at " + most), t.path); w = Math.min(w, most); h = Math.min(h, most); d = Math.min(d, most); }
+  t.stores = desk.registry.stored?.has(t.name) ?? false;
+  const usage = USE.from | USE.to | USE.read | (canDraw(format) ? USE.draw : 0) | (t.stores ? USE.store : 0);
+  const old = carries ? t.id : 0; if (old) t.id = 0;
+  t.id ||= newId("texture"); t.w = w; t.h = h; t.d = d; t.mips = mips; t.format = format; t.solid = solid;
+  if (!desk.engine.draw_texture(t.id, new Uint32Array([w, h, d]), mips, format, solid, usage)) tell(new Error("textures." + t.name + ": '" + format + "' is no format of this device"), t.path);
+  if (old) { desk.engine.draw_submit(); desk.engine.draw_copy(false, old, t.id); desk.engine.draw_submit(); dropId("texture", old); }
+  t.gen = ++desk.gen; t.isNew = true;
+  if (t.copy) { dropId("texture", t.copy.id); t.copy = null; }
+}
+
+const mipped = (t, w, h, given) => { const asked = t.said.mipLevelCount; const format = formatOf(t); if (asked !== undefined) return Math.min(asked, mipsFor(w, h)); return given && isFiltered(format) && t.said.dimension !== "3d" ? mipsFor(w, h) : 1; };
+
+function begin(t) {
+  const source = t.said.source; t.asked = source;
+  if (source === undefined) { const [w, h, d] = sizeNow(t); make(t, w, h, d, mipped(t, w, h, false)); return; }
+  if (isView(source)) { const [w, h, d] = sizeNow(t); make(t, w, h, d, mipped(t, w, h, false)); sendArray(t, source); return; }
+  if (typeof source === "string" && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(source)) { hold(t); film(t, source); return; }
+  if (isVideo(source)) { hold(t); t.video = source; return; }
+  if (isCanvas(source) || isBitmap(source)) { lay(t, [source]); return; }
+  const list = Array.isArray(source) ? source : [source];
+  t.count = list.length;
+  if (list.every((one) => isCanvas(one) || isBitmap(one))) { list.length ? lay(t, list.slice()) : hold(t); return; }
+  hold(t);
+  fly(Promise.all(list.map((one) => (typeof one === "string" ? bitmapOf(joinPath(t.path, one)) : one))).then((all) => { if (textures.get(t.name) === t) { lay(t, all.filter(Boolean)); for (const one of all) if (isBitmap(one) && !list.includes(one)) one.close(); } }, (error) => tell(error, t.path + ": textures." + t.name)));
+}
+
+function hold(t) {
+  const layers = t.said.dimension === "2d-array" ? Math.max(1, t.count ?? 1) : 1; make(t, 1, 1, layers, 1);
+  if (/^(rgba8|bgra8)/.test(t.format)) desk.engine.draw_write_texture(t.id, 0, new Uint32Array([0, 0, 0, 1, 1, layers]), 4, 1, new Uint8Array(4 * layers));
+}
+
+function film(t, path) {
+  const video = document.createElement("video"); video.muted = video.loop = video.playsInline = true; video.crossOrigin = "anonymous"; video.src = files.url(joinPath(t.path, path));
+  const plays = () => video.play().catch(() => globalThis.addEventListener("pointerdown", plays, { once: true }));
+  video.addEventListener("error", () => tell(new Error(path + ": the video could not be read"), t.path)); plays(); t.video = video;
+}
+
+const wideOf = (s) => s.videoWidth || s.displayWidth || s.width, highOf = (s) => s.videoHeight || s.displayHeight || s.height;
+function lay(t, list) {
+  const cell = t.said.cell; let w = 1, h = 1, across = 1, d = list.length;
+  if (cell) { [w, h] = cell; across = Math.max(1, Math.floor(wideOf(list[0]) / w)); d = across * Math.max(1, Math.floor(highOf(list[0]) / h)); }
+  else for (const one of list) { w = Math.max(w, wideOf(one)); h = Math.max(h, highOf(one)); }
+  const mips = mipped(t, w, h, true);
+  if (!t.id || t.w !== w || t.h !== h || t.d !== d || t.mips !== mips || t.format !== formatOf(t)) make(t, w, h, d, mips);
+  t.cut = cell ? { w, h, across } : null;
+  if (!canDraw(t.format)) { tell(new Error("textures." + t.name + ": a picture cannot be copied into '" + t.format + "'"), t.path); return; }
+  if (cell) for (let k = 0; k < d; k++) copy(t, k, list[0], (k % across) * w, Math.floor(k / across) * h, w, h);
+  else list.forEach((one, k) => { if (wideOf(one) === w && highOf(one) === h) copy(t, k, one, 0, 0, w, h); else if (wideOf(one) > 0) fly(createImageBitmap(one, { resizeWidth: w, resizeHeight: h, resizeQuality: "high", premultiplyAlpha: "none" }).then((sized) => { copy(t, k, sized, 0, 0, w, h); sized.close(); t.mipDue = true; })); });
+  t.mipDue = t.mips > 1;
+}
+function copy(t, layer, from, x, y, w, h) { t.sent = desk.frame; if (w > 0 && h > 0 && !desk.engine.draw_image(t.id, layer, from, x, y, w, h)) tell(new Error("textures." + t.name + ": this source is no picture"), t.path); }
+
+function sendArray(t, array, origin = [0, 0, 0], size = [t.w, t.h, t.d], packed = false) {
+  const wide = texelBytes(t.format), [x = 0, y = 0, z = 0] = origin, [w = t.w, h = 1, d = 1] = size; if (w <= 0 || h <= 0 || d <= 0) return;
+  const all = bytesOf(array), row = packed ? w * wide : t.w * wide, rows = packed ? h : t.h, start = packed ? 0 : (z * t.h + y) * row + x * wide, end = start + ((d - 1) * rows + h - 1) * row + w * wide;
+  if (end > all.length) { if (all.length > 0) tell(new Error("textures." + t.name + ": its array holds " + all.length + " bytes and " + end + " were to be sent"), t.path); return; }
+  desk.engine.draw_write_texture(t.id, 0, new Uint32Array([x, y, z, w, h, d]), row, rows, all.subarray(start, end)); t.sent = desk.frame; t.mipDue = t.mips > 1;
+}
+
+export function textureOf(name) { const t = textures.get(name); if (!t) return null; if (!t.id) begin(t); return t; }
+export function copyOf(t) {
+  if (!t.copy) { t.copy = { id: newId("texture"), gen: 0 }; desk.engine.draw_texture(t.copy.id, new Uint32Array([t.w, t.h, t.d]), 1, t.format, t.solid, USE.to | USE.read); t.copy.gen = ++desk.gen; }
+  return t.copy;
+}
+
+function renew(t) {
+  const source = t.said.source, isFresh = source !== t.asked, [w, h, d] = sizeNow(t), isMoved = w !== t.w || h !== t.h || d !== t.d || t.format !== formatOf(t); if (!isFresh && !isMoved) return;
+  const begins = isFresh ? source.begins ?? 0 : 0, isCarried = isMoved && t.id !== 0 && t.format === formatOf(t) && d === t.d && !t.solid && (source.length === 0 || (begins > 0 && w === t.w)); t.asked = source;
+  if (isMoved) make(t, w, h, d, mipped(t, w, h, false), isCarried);
+  if (!isCarried) { sendArray(t, source); return; }
+  const row = Math.floor((begins * source.BYTES_PER_ELEMENT) / (w * texelBytes(t.format))); if (source.length > 0 && row < h) sendArray(t, source, [0, row, 0], [w, h - row, 1]);
+}
+
+export function settleTextures() {
+  const stored = desk.registry.stored;
+  for (const t of textures.values()) {
+    if (!t.id || t.own) continue;
+    const source = t.said.source;
+    if (isView(source) && (t.asked === undefined || isView(t.asked))) renew(t);
+    else if (source !== t.asked) begin(t);
+    else if (source === undefined) {
+      if (typeof t.said.size === "function" || typeof t.said.size === "number" || t.said.size === undefined || Array.isArray(t.said.size)) {
+        const [w, h, d] = sizeNow(t); if (w !== t.w || h !== t.h || d !== t.d || t.format !== formatOf(t)) { make(t, w, h, d, mipped(t, w, h, false)); }
+      }
+    } else if (t.video) { const v = t.video; if (wideOf(v) > 0 && v.readyState >= 2 && t.at !== v.currentTime) { t.at = v.currentTime; lay(t, [v]); } }
+    else if (Array.isArray(source) && source.length !== t.count) begin(t);
+    if (stored?.has(t.name) && !t.stores) { make(t, t.w, t.h, t.d, t.mips); if (isView(source)) sendArray(t, source); }
+  }
+  settleSurfaces();
+  for (const t of textures.values()) if (t.mipDue && t.id) t.mipDue = !buildMips(t);
+}
+
+const loose = [];
+export function dropLoose() { for (const [kind, id] of loose.splice(0)) dropId(kind, id); }
+
+export function buildMips(t, layers = null, weighed = /srgb/.test(t.format) && t.name !== "surfaces_color") {
+  if (t.mips < 2) return true;
+  if (!isFiltered(t.format) || !canDraw(t.format)) { tell(new Error("textures." + t.name + ": smaller copies of '" + t.format + "' cannot be made here"), t.path); return true; }
+  const program = generic("mip", t.format, { WEIGHED: weighed }); if (!program.isReady) return program.isLost;
+  t.mipGroups = t.mipGroups?.gen === t.gen ? t.mipGroups : { gen: t.gen, of: new Map() };
+  for (const layer of layers ?? Array.from({ length: t.d }, (_, i) => i)) for (let mip = 1; mip < t.mips; mip++) {
+    const key = layer * 32 + mip; let group = t.mipGroups.of.get(key);
+    if (!group) { group = newId("group"); makeGroup(group, program, [viewRow(0, t.id, "2d", mip - 1, 1, layer, 1)]); if (t.said.source === undefined) t.mipGroups.of.set(key, group); else loose.push(["group", group]); }
+    drawPass({ colours: [{ id: t.id, layer, mip }], items: [drawCorners(program, group)] });
+  }
+  return true;
+}
+
+export function writeTexture(source, origin, size, data) {
+  if (!desk.engine) return;
+  let met = false;
+  for (const t of textures.values()) {
+    const said = t.said.source; if (said !== source && !(Array.isArray(said) && said.includes(source))) continue;
+    met = true; if (!t.id) continue; if (isView(said)) renew(t);
+    if (data !== undefined) { if (isView(data)) sendArray(t, data, origin, size, true); else { const [x = 0, y = 0, z = 0] = origin ?? []; tell(new Error("gpu.writeTexture: its data is a typed array, at " + [x, y, z].join(", ")), t.path); } }
+    else if (isView(source)) sendArray(t, source, origin, size);
+    else if (Array.isArray(said)) lay(t, said.filter(Boolean)); else lay(t, [source]);
+  }
+  if (!met) throw new Error("gpu.writeTexture: that source is in no file's textures");
+}
+
+export function readTexture(source) {
+  return new Promise((done, fails) => {
+    const t = [...textures.values()].find((one) => one.said.source === source || one.name === source); if (!t) return fails(new Error("gpu.readTexture: that array is in no file's textures"));
+    textureOf(t.name);
+    const wide = texelBytes(t.format), row = t.w * wide, laid = Math.ceil(row / 256) * 256, into = isView(source) ? source : new Uint8Array(row * t.h * t.d);
+    const asked = desk.engine.draw_read_texture(t.id, 0, new Uint32Array([0, 0, 0, t.w, t.h, t.d]), laid, (bytes) => {
+      if (bytes === null) return fails(new Error("gpu.readTexture: this device answered nothing"));
+      const out = bytesOf(into); for (let r = 0; r < t.h * t.d; r++) out.set(bytes.subarray(r * laid, r * laid + row), r * row); done(into);
+    });
+    if (!asked) fails(new Error("gpu.readTexture: textures." + t.name + " is not on this device"));
+  });
+}
+
+export function ownTexture(name, w, h, d, format, mips = 1, dimension = "2d") {
+  let t = textures.get(name);
+  if (t && t.id && t.w === w && t.h === h && t.d === d && t.format === format) return t;
+  if (!t) { t = { name, own: true, path: "the drawing part", said: { format, dimension }, id: 0, gen: 0, copy: null }; textures.set(name, t); }
+  t.said.format = format; make(t, w, h, d, mips); return t;
+}
+
+let surfaces = { version: -1, done: new Set(), side: 0, maps: new Map() };
+const KEYS = { color: ["basecolor", "color", "albedo"], normal: ["normal"], rough: ["roughness"], metal: ["metalness", "metallic"], height: ["height", "displacement"] };
+const FLAT = { color: [186, 186, 186, 255], normal: [128, 128, 255, 255], rough: [204, 204, 204, 255], metal: [0, 0, 0, 255], height: [128, 128, 128, 255] };
+
+export function surfacesNeeded() { if (surfaces.side === 0) { surfaces.side = 1024; surfaces.wanted = true; settleSurfaces(); } }
+function settleSurfaces() {
+  if (!surfaces.wanted) return;
+  const registry = desk.registry, layers = Math.max(1, registry.surfaceLayers()), side = surfaces.side, mips = mipsFor(side, side);
+  const color = textures.get("surfaces_color"); let isNew = false;
+  if (!color || color.d !== layers) { surfaces.done.clear(); isNew = true; }
+  const c = ownTexture("surfaces_color", side, side, layers, "rgba8unorm-srgb", mips, "2d-array"), n = ownTexture("surfaces_normal", side, side, layers, "rgba8unorm", mips, "2d-array");
+  if (isNew) for (let layer = 0; layer < layers; layer++) paint(c, n, layer, null);
+  for (const { source, layer } of registry.surfaceList) {
+    if (surfaces.done.has(layer)) continue;
+    const had = surfaces.maps.get(source);
+    if (had === undefined) { surfaces.maps.set(source, null); fly(readMaps(source).then((maps) => surfaces.maps.set(source, maps), (error) => { surfaces.maps.set(source, false); tell(error, "surfaces"); })); }
+    else if (had && paint(c, n, layer, had)) surfaces.done.add(layer); else if (had === false) surfaces.done.add(layer);
+  }
+  surfaces.held = surfaces.held?.filter((again) => !again()) ?? [];
+}
+async function readMaps(source) {
+  const maps = {};
+  if (typeof source !== "string") throw new Error("a surface is the path of its .pbr.json or of a picture");
+  if (/\.json(\?|$)/.test(source)) {
+    const bytes = await files.bytes(source); if (!bytes) throw new Error(source + ": no such surface in this game");
+    const said = JSON.parse(new TextDecoder().decode(bytes)).maps ?? {}, low = Object.fromEntries(Object.entries(said).map(([k, v]) => [k.toLowerCase(), v]));
+    await Promise.all(Object.keys(KEYS).map(async (part) => { const key = KEYS[part].find((k) => low[k]); if (!key) return; const answer = await fetch(new URL(low[key], new URL(files.url(source), location.href).href.replace(/media\/[^/]*$/, ""))); if (!answer.ok) throw new Error(source + ": its map '" + key + "' answered " + answer.status); maps[part] = await createImageBitmap(await answer.blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none" }); }));
+    if (!maps.color) throw new Error(source + ": it holds no basecolor map (" + Object.keys(said).join(", ") + ")");
+  } else maps.color = await bitmapOf(source);
+  return maps;
+}
+function paint(c, n, layer, maps) {
+  const a = generic("surfaceColor", "rgba8unorm-srgb", { SIDE: surfaces.side + ".0" }), b = generic("surfaceNormal", "rgba8unorm", { SIDE: surfaces.side + ".0" });
+  if (!a.isReady || !b.isReady) { if (maps === null) (surfaces.held ??= []).push(() => surfaces.done.has(layer) || paint(c, n, layer, null)); return false; }
+  const made = {};
+  for (const part in KEYS) {
+    const id = newId("texture"), map = maps?.[part], w = map?.width ?? 1, h = map?.height ?? 1; made[part] = id; loose.push(["texture", id]);
+    desk.engine.draw_texture(id, new Uint32Array([w, h, 1]), 1, part === "color" ? "rgba8unorm-srgb" : "rgba8unorm", false, USE.to | USE.read | USE.draw);
+    if (map) desk.engine.draw_image(id, 0, map, 0, 0, w, h); else desk.engine.draw_write_texture(id, 0, new Uint32Array([0, 0, 0, 1, 1, 1]), 4, 1, new Uint8Array(FLAT[part]));
+  }
+  for (const [t, program, parts] of [[c, a, ["color", "height"]], [n, b, ["normal", "rough", "metal"]]]) {
+    const group = newId("group"); makeGroup(group, program, parts.map((part, i) => viewRow(i, made[part]))); loose.push(["group", group]);
+    drawPass({ colours: [{ id: t.id, layer }], items: [drawCorners(program, group)] });
+    buildMips(t, [layer]) || (t.mipDue = true);
+  }
+  if (maps) for (const part in maps) maps[part].close?.();
+  return true;
+}
+
+const boxes = new Map();
+export function blit(from, to, x, y, w, h) {
+  const program = generic("lay", to.format); if (!program.isReady) return false;
+  const key = [from.id, from.gen, x, y, w, h].join(" ") + to.format; let one = boxes.get(key);
+  if (!one) { if (boxes.size > 32) { for (const old of boxes.values()) { dropId("group", old.group); dropId("buffer", old.box); } boxes.clear(); } one = { box: ownBuffer(new Float32Array([x, y, w, h])), group: newId("group") }; makeGroup(one.group, program, [viewRow(0, from.id, "2d", 0, 1, 0, 1), bufferRow(1, one.box)]); boxes.set(key, one); }
+  return drawPass({ viewport: [x, y, w, h], colours: [{ id: to.id, load: true }], items: [drawCorners(program, one.group)] });
+}
+
+export const heightAsked = () => {
+  const size = desk.registry.world.textures.get("surface")?.size ?? desk.registry.pictureSize; if (size === undefined) return null;
+  if (typeof size === "string") { const b = buffers.get(size), array = b && (isView(b.given) ? b.given : b.array); const high = array ? +array[0] : 0; return high > 0 ? [0, high] : null; }
+  const now = typeof size === "function" ? size() : size; return typeof now === "number" ? (now === 1 ? null : [0, Math.max(1, Math.round(now * desk.glassHigh))]) : Array.isArray(now) ? now : null;
+};

@@ -1,0 +1,29 @@
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #14161a; color: #f2f0ea; font: 16px/1.45 system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
+#spawn-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; outline: 0; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+#spawn-loading { position: fixed; inset: 0; display: flex; align-items: flex-end; background: #14161a center / cover; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+#spawn-loading > div { padding: clamp(24px, 6vmin, 64px); max-width: 38rem; }
+#spawn-loading h1 { margin: 0 0 8px; font-size: clamp(26px, 6vmin, 48px); line-height: 1.1; text-wrap: balance; }
+#spawn-loading p { margin: 0 0 12px; text-wrap: pretty; }
+#spawn-loading[data-done] { opacity: 0; pointer-events: none; transition: opacity 0.35s; }
+#spawn-loading[data-failed] { background-image: none !important; align-items: center; justify-content: center; }
+#spawn-shell button, #spawn-loading button { font: inherit; color: inherit; background: #343942; border: 0; border-radius: 8px; min-height: 44px; padding: 0 18px; cursor: pointer; }
+#spawn-shell button:hover, #spawn-loading button:hover { background: #434955; }
+#spawn-shell :focus-visible, #spawn-loading :focus-visible { outline: 2px solid #9ec5ff; outline-offset: 2px; }
+#spawn-shell #spawn-menu { position: fixed; top: calc(8px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); width: 44px; padding: 0; border-radius: 22px; background: #14161a99; display: grid; place-items: center; }
+#spawn-shell #spawn-menu[hidden] { display: none; }
+#spawn-notes { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: grid; gap: 8px; width: min(92vw, 32rem); pointer-events: none; }
+#spawn-notes p { margin: 0; padding: 10px 14px; border-radius: 8px; background: #14161aee; overflow-wrap: anywhere; }
+#spawn-panel { box-sizing: border-box; width: min(94vw, 26rem); max-height: 90vh; max-height: 90dvh; overflow: auto; border: 0; border-radius: 12px; padding: 20px; background: #1f2329; color: inherit; }
+#spawn-panel::backdrop { background: #0008; }
+#spawn-panel header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+#spawn-panel h1 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
+#spawn-panel nav { display: grid; gap: 8px; }
+#spawn-panel nav button { text-align: left; }
+#spawn-panel section { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 8px; }
+#spawn-panel section img { border-radius: 36px; background: #343942; }
+#spawn-panel section label { flex: 1; min-width: 12rem; }
+#spawn-panel label { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; }
+#spawn-panel input[type="text"], #spawn-panel select { font: inherit; color: inherit; background: #14161a; border: 1px solid #59606c; border-radius: 6px; padding: 8px 10px; min-width: 0; width: 11rem; box-sizing: border-box; }
+#spawn-panel input[type="range"] { width: 11rem; accent-color: #9ec5ff; }
+#spawn-panel input[type="checkbox"] { width: 22px; height: 22px; accent-color: #9ec5ff; }
+@media (prefers-reduced-motion: reduce) { #spawn-loading[data-done] { transition: none; } }

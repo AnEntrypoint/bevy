@@ -1,0 +1,116 @@
+import { desk, newId, dropId, tell } from "./desk.mjs";
+import { FORMATS, sampledAs } from "./link.mjs";
+import { mend } from "./mend.mjs";
+
+const PENDING = 0, READY = 1;
+const known = new Map();
+const LANES = ["mesh", "row", "copy"];
+export const COPY_BYTES = 40;
+
+export function layoutOf(attributes, begins) {
+  const at = {}; let offset = begins;
+  for (const name in attributes) { const f = FORMATS[attributes[name]]; if (!f) throw new Error("'" + attributes[name] + "' is no vertex format"); offset = (offset + 3) & ~3; at[name] = offset; offset += f[1]; }
+  return { at, stride: (offset + 3) & ~3 };
+}
+
+const blendWords = (part) => [part?.operation ?? "add", part?.srcFactor ?? "one", part?.dstFactor ?? "zero"].join(" ");
+export const OVER = { color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" }, alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" } };
+const face = (f) => [f?.compare ?? "always", f?.failOp ?? "keep", f?.depthFailOp ?? "keep", f?.passOp ?? "keep"].join(" ");
+
+function resourceLine(row) {
+  const head = "bind " + row.group + " " + row.binding + " " + row.stages + " ";
+  if (row.resource === "buffer") return head + (row.access === "uniform" ? "uniform" : row.access === "read_write" ? "write" : "read");
+  if (row.resource === "sampler") return head + "sampler " + (/Compare|_comparison|shadow/.test(row.type + row.name) ? "comparison" : row.name === "nearestSampler" ? "nearest" : "filtering");
+  if (row.resource === "storage texture") return head + "storage " + row.format + " " + row.dimension;
+  const kind = row.sample ?? sampledAs(row.format), loaded = kind === "f32" && /32float$/.test(row.format ?? "") && !desk.features.has("float32-filterable");
+  return head + "texture " + (loaded ? "loaded" : kind) + " " + row.dimension;
+}
+
+export function stateOf(linked, look) {
+  const lines = linked.groups[1].map(resourceLine);
+  if (look.compute) return [...lines, "compute compute_"].join("\n");
+  if (look.lanes) for (const [slot, name] of LANES.entries()) {
+    const list = linked.vertex.filter((v) => v.from === name); if (slot === 2 && list.length === 0) continue;
+    const lane = look.lanes[name];
+    lines.push("lane " + lane.stride + " " + lane.step + list.map((v) => " " + v.location + ":" + v.format + ":" + (lane.at[v.name] ?? 0)).join(""));
+  }
+  for (const t of look.targets) lines.push("target " + t.format + " " + (t.mask ?? 15) + (t.blend ? " " + blendWords(t.blend.color) + " " + blendWords(t.blend.alpha) : ""));
+  const p = look.pipeline ?? {};
+  if (look.depth) {
+    lines.push("depth " + look.depth + " " + (p.depthWriteEnabled === false ? 0 : 1) + " " + (p.depthCompare ?? "less-equal") + " " + (p.depthBias ?? 0) + " " + (p.depthBiasSlopeScale ?? 0) + " " + (p.depthBiasClamp ?? 0));
+    if (/stencil/.test(look.depth) && (p.stencilFront || p.stencilBack)) lines.push("stencil " + (p.stencilReadMask ?? 0xffffffff) + " " + (p.stencilWriteMask ?? 0xffffffff) + " " + face(p.stencilFront ?? p.stencilBack) + " " + face(p.stencilBack ?? p.stencilFront));
+  }
+  const shape = p.topology ?? "triangle-list";
+  lines.push("shape " + shape + " " + (/strip/.test(shape) ? 1 : 0) + " " + (p.frontFace ?? "ccw") + " " + (p.cullMode ?? "none"), "vertex vertex_");
+  if (linked.entries.includes("fragment_")) lines.push("fragment fragment_");
+  return lines.join("\n");
+}
+
+export function makeProgram(state, wgsl, where) {
+  const key = state + "\n\n" + wgsl; let one = known.get(key);
+  if (one) { one.used = desk.frame; return one; }
+  one = { id: newId("program"), done: false, isReady: false, isLost: false, where, key, used: desk.frame, groups: 0 };
+  known.set(key, one); one.state = state; one.wgsl = wgsl;
+  const fault = desk.engine.draw_program(one.id, state, wgsl);
+  if (fault !== undefined && fault !== null && !again(one)) { one.done = true; one.isLost = true; tell(new Error(fault), where); }
+  else waiting.add(one);
+  return one;
+}
+
+function again(one) {
+  if (one.isMended) return false; one.isMended = true;
+  const wgsl = mend(one.wgsl); if (wgsl === one.wgsl) return false; const fault = desk.engine.draw_program(one.id, one.state, wgsl); if (fault !== undefined && fault !== null) return false; waiting.add(one); return true;
+}
+const waiting = new Set();
+export const pendingPrograms = () => waiting.size;
+export function settlePrograms() {
+  for (const one of waiting) {
+    const is = desk.engine.draw_program_state(one.id); if (is === PENDING) continue;
+    if (is !== READY && again(one)) continue;
+    waiting.delete(one); one.done = true; one.isReady = is === READY; one.isLost = !one.isReady; desk.gen++;
+    if (one.isLost) tell(new Error(desk.engine.draw_program_fault(one.id) || "the device refused this program"), one.where);
+  }
+}
+export function sweepPrograms(inUse) { for (const [key, one] of known) if (one.done && !one.generic && !inUse.has(one) && desk.frame - one.used > 1800) { known.delete(key); dropId("program", one.id); } }
+
+const CORNER = "@vertex fn vertex_(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0); }\n";
+const TEXT = {
+  mip: "@group(1) @binding(0) var source_: texture_2d<f32>;\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let most = vec2i(textureDimensions(source_)) - 1; let at = 2 * vec2i(p.xy); var sum = vec4f(0.0); var plain = vec4f(0.0); for (var k = 0; k < 4; k++) { let c = textureLoad(source_, min(at + vec2i(k & 1, k >> 1), most), 0); sum += vec4f(c.rgb * c.a, c.a); plain += c; } if (WEIGHED && sum.a > 0.0) { return vec4f(sum.rgb / sum.a, sum.a * 0.25); } return plain * 0.25; }",
+  lay: "@group(0) @binding(4) var smooth_: sampler;\n@group(1) @binding(0) var source_: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> box: vec4f;\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let n = vec2f(textureDimensions(source_)); let at = clamp((p.xy - box.xy) / box.zw, vec2f(0.0), vec2f(1.0)) * n; let wide = max(n / box.zw, vec2f(1e-5)); let mid = floor(at - 0.5) + 0.5; let sharp = mid + clamp((at - mid - 0.5) / min(wide, vec2f(1.0)) + 0.5, vec2f(0.0), vec2f(1.0)); return textureSampleLevel(source_, smooth_, sharp / n, 0.0); }",
+  surfaceColor: "@group(0) @binding(4) var smooth_: sampler;\n@group(1) @binding(0) var color: texture_2d<f32>;\n@group(1) @binding(1) var height: texture_2d<f32>;\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let uv = p.xy / SIDE; return vec4f(textureSampleLevel(color, smooth_, uv, 0.0).rgb, textureSampleLevel(height, smooth_, uv, 0.0).r); }",
+  surfaceNormal: "@group(0) @binding(4) var smooth_: sampler;\n@group(1) @binding(0) var normal: texture_2d<f32>;\n@group(1) @binding(1) var rough: texture_2d<f32>;\n@group(1) @binding(2) var metal: texture_2d<f32>;\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let uv = p.xy / SIDE; return vec4f(textureSampleLevel(normal, smooth_, uv, 0.0).xy, textureSampleLevel(rough, smooth_, uv, 0.0).r, 1.0 - textureSampleLevel(metal, smooth_, uv, 0.0).r); }",
+};
+const BINDS = { mip: ["texture f32 2d"], lay: ["texture f32 2d", "uniform"], surfaceColor: ["texture f32 2d", "texture f32 2d"], surfaceNormal: ["texture f32 2d", "texture f32 2d", "texture f32 2d"] };
+
+export function generic(kind, format, more = {}) {
+  let text = CORNER + TEXT[kind]; for (const name in more) text = text.replaceAll(name, () => String(more[name]));
+  const state = [...BINDS[kind].map((b, i) => "bind 1 " + i + " 2 " + b), "target " + format + " 15", "shape triangle-list 0 ccw none", "vertex vertex_", "fragment fragment_"].join("\n");
+  const one = makeProgram(state, text, "the drawing part's own '" + kind + "'"); one.generic = true; return one;
+}
+
+export function wipe(formats, depth) {
+  const integer = formats.map((f) => ({ f32: "vec4f", u32: "vec4u", i32: "vec4i" })[sampledAs(f)]);
+  const text = "@vertex fn vertex_(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 1.0, 1.0); }\n" + (formats.length ? "struct Out { " + integer.map((t, i) => "@location(" + i + ") c" + i + ": " + t).join(", ") + " }\n@fragment fn fragment_() -> Out { return Out(" + integer.map((t) => t + "()").join(", ") + "); }" : "@fragment fn fragment_() {}");
+  const state = [...formats.map((f) => "target " + f + " 15"), ...(depth ? ["depth " + depth + " 1 always 0 0 0"] : []), "shape triangle-list 0 ccw none", "vertex vertex_", "fragment fragment_"].join("\n");
+  const one = makeProgram(state, text, "the drawing part's own 'wipe'"); one.generic = true; return one;
+}
+
+export function makeGroup(id, program, rows) {
+  const flat = new Uint32Array(rows.length * 8); rows.forEach((row, i) => flat.set(row, i * 8));
+  return desk.engine.draw_group(id, program.id, flat);
+}
+const NO_BOX = [0, 0, 0, 0], NO_BLEND = [0, 0, 0, 0];
+const passWords = [];
+export function drawPass({ camera = 0, own = 0, stencil = 0, blend = NO_BLEND, viewport = NO_BOX, scissor = viewport, depth = null, colours, items }) {
+  const w = passWords; w.length = 0; w.push(camera, own, stencil, ...blend, ...viewport, ...scissor);
+  if (depth) w.push(depth.id, depth.layer ?? 0, depth.load ? 1 : 0, depth.clear ?? 1); else w.push(0, 0, 0, 0);
+  w.push(colours.length); for (const c of colours) w.push(c.id, c.layer ?? 0, c.mip ?? 0, c.load ? 1 : 0, ...(c.clear ?? NO_BLEND));
+  w.push(items.length); for (const item of items) w.push(...item);
+  return desk.engine.draw_pass(new Float64Array(w));
+}
+export const drawList = (table, begin, count) => [1, table, begin, count, 0];
+export const drawCorners = (program, group, corners = 3, instances = 1) => [2, program.id, group, corners, instances];
+export const drawCounted = (program, group, buffer, offset = 0) => [3, program.id, group, buffer, offset];
+export const bufferRow = (binding, id) => [binding, 0, id, 0, 0, 0, 0, 0];
+const DIMS = { "2d": 0, "2d-array": 1, "3d": 2 };
+export const viewRow = (binding, id, dimension = "2d", mip = 0, mips = 0, layer = 0, layers = 0) => [binding, 1, id, DIMS[dimension], mip, mips, layer, layers];

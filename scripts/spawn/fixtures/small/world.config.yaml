@@ -1,0 +1,5 @@
+name: Small
+description: A floor, a few boxes and a ball.
+settings: { lookSensitivity: 3 }
+engine:
+  core: 2

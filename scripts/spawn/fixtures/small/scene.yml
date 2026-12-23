@@ -1,0 +1,25 @@
+floor:
+  block: true
+  at: [1, 0, -.5, 0]
+  size: [16, 1, 16]
+  color: [.55, .06, 140]
+
+red box:
+  block: true
+  at: [1, -2.5, 1, 0]
+  size: [1.6, 2, 1.6]
+  color: [.6, .2, 28]
+
+blue box:
+  block: true
+  spin: { rate: .8 }
+  at: [1, 0, 1, -2]
+  rotation: [0, 0, 0]
+  size: [1.4, 2, 1.4]
+  color: [.6, .16, 255]
+
+ball:
+  ball: { hop: 1.2 }
+  at: [1, 2.5, 1.2, 0]
+  size: [1.6, 1.6, 1.6]
+  color: [.8, .15, 90]

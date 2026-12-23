@@ -1,0 +1,97 @@
+ball:
+  physics/body: { shape: ball }
+  at: [1, 0, 2, -12]
+  size: [1, 1, 1]
+
+roller:
+  physics/body: { shape: ball, rolling: 0 }
+  at: [1, 34, 5, 12]
+  size: [1, 1, 1]
+
+digger:
+  physics/body: { shape: box }
+  at: [1, 6, .6, -12]
+  size: [1, 1, 1]
+
+slab:
+  shape/box: true
+  at: [1, 12, 1, -12]
+  size: [3, 1, 3]
+
+lander:
+  physics/body: { shape: box }
+  at: [1, 12, 3, -12]
+  size: [1, 1, 1]
+
+pane:
+  physics/body: { shape: box, toughness: 3 }
+  physics/cracks: { pieces: 4, most: 6 }
+  matter: glass
+  at: [1, 0, 6, 0]
+  size: [1, 1, 1]
+
+urn:
+  physics/body: { shape: box }
+  at: [1, 4, .6, 0]
+  size: [1, 1, 1]
+
+log:
+  physics/body: { shape: box, mass: 500 }
+  at: [1, -22, 1, 0]
+  size: [1, 1, 1]
+
+anvil:
+  physics/body: { shape: box, mass: 5000 }
+  at: [1, -18, 1, 0]
+  size: [1, 1, 1]
+
+post:
+  physics/body: { shape: box, fixed: true }
+  at: [1, 0, 1.5, 12]
+  size: [.2, 3, .2]
+
+door:
+  physics/body: { shape: box }
+  at: [1, .7, 1.5, 12]
+  size: [1, 2, .1]
+
+hinge:
+  physics/joint: { kind: hinge, a: post, b: door, axis: [0, 1, 0], speed: 1, force: 200 }
+  at: [1, .15, 1.5, 12]
+
+beam:
+  physics/body: { shape: box, fixed: true }
+  at: [1, 6, 6, 12]
+  size: [6, .4, .4]
+
+bob:
+  physics/body: { shape: ball, mass: 10, linearDamping: 0 }
+  at: [1, 7, 6, 12]
+  size: [.5, .5, .5]
+
+rope:
+  physics/joint: { kind: rope, a: beam, b: bob, max: 2 }
+  at: [1, 4, 6, 12]
+
+crate:
+  physics/body: { shape: box, mass: 100 }
+  at: [1, 8.4, 5.2, 12]
+  size: [1, 1, 1]
+
+weld:
+  physics/joint: { kind: fixed, a: beam, b: crate, breaks: 400 }
+  at: [1, 8.4, 5.8, 12]
+
+lamp:
+  physics/body: { shape: box, mass: 10 }
+  at: [1, 5, 5.2, 12]
+  size: [.5, 1, .5]
+
+hook:
+  physics/joint: { kind: fixed, a: beam, b: lamp, breaks: 400 }
+  at: [1, 5, 5.8, 12]
+
+puck:
+  physics/body: { shape: box, friction: .4 }
+  at: [1, 14, .5, 4]
+  size: [1, 1, 1]

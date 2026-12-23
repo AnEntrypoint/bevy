@@ -1,0 +1,59 @@
+const BUNDLE = new URL('../../vendor/nostr-tools/nostr.bundle.js', import.meta.url).href;
+export const HOME_RELAY = 'wss://relay.primal.net';
+
+const loadScript = (src) => new Promise((resolve, reject) => {
+  const script = globalThis.document.createElement('script');
+  script.src = src;
+  script.onload = resolve;
+  script.onerror = () => reject(new Error(`${src} did not load`));
+  globalThis.document.head.append(script);
+});
+
+export async function openWire({ relay, room, namespace, displayName }) {
+  if (typeof window.NostrTools?.generateSecretKey !== 'function') await loadScript(BUNDLE);
+  const { WireweaveTransport } = await import('../../shell/net.mjs');
+  const transport = new WireweaveTransport({ relay, room, namespace, displayName });
+  await transport.connect();
+  return transport;
+}
+
+export class LateWire {
+  constructor(open) {
+    this.wire = null;
+    this.failure = null;
+    this.left = false;
+    this.open = open;
+  }
+
+  async start() {
+    try {
+      const wire = await this.open();
+      if (this.left) wire.leave();
+      else this.wire = wire;
+    } catch (error) {
+      this.failure = String(error?.message ?? error);
+    }
+    return this.wire !== null;
+  }
+
+  sendTo(peer, bytes) {
+    return this.wire?.sendTo(peer, bytes) ?? false;
+  }
+
+  sendUnreliable(peer, bytes) {
+    return this.wire?.sendUnreliable(peer, bytes) ?? false;
+  }
+
+  takeChanges() {
+    return this.wire?.takeChanges() ?? [];
+  }
+
+  drain() {
+    return this.wire?.drain() ?? [];
+  }
+
+  leave() {
+    this.left = true;
+    this.wire?.leave();
+  }
+}
