@@ -10,8 +10,9 @@ use crate::offscreen::{Frame, SKY_COLOUR, add_target, capture, headless_app, ima
 use crate::planet_living::chart::Fine;
 use crate::planet_living::ground::PlanetGround;
 use crate::planet_living::session::Role;
-use crate::planet_living::{Living, PlanetLivingPlugin};
+use crate::planet_living::{Living, PlanetLivingPlugin, landing};
 use crate::planet_lod::origin::FloatingOrigin;
+use crate::planet_poses::COAST;
 use crate::planet_water::world_clock::WorldClockNow;
 use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
@@ -35,7 +36,7 @@ fn living() -> Living {
 
 fn staged() -> (App, Spot) {
     let living = living();
-    let spot = living.walker().spot;
+    let spot = landing(living.chart(), living.ground(), COAST.position);
     let mut app = headless_app();
     app.insert_resource(GlobeWorld::default());
     app.insert_resource(living);
@@ -97,8 +98,8 @@ fn pictures(kind: SoftKind) -> [Image; 2] {
     let living = app.world().resource::<Living>();
     let root = living.chart().world(Fine::of(thing.root));
     let up = (root - living.chart().centre).normalize();
-    let view = Frame::above(up, (root - living.chart().centre).length(), if kind.is_jelly() { 0.9 } else { 2.0 }, if kind.is_jelly() { 35.0 } else { 5.0 });
-    let away = if kind.is_jelly() { 1.3 } else { 4.5 };
+    let view = Frame::above(up, (root - living.chart().centre).length(), if kind.is_jelly() { 0.7 } else { 2.0 }, if kind.is_jelly() { 35.0 } else { 5.0 });
+    let away = if kind.is_jelly() { 1.0 } else { 4.5 };
     let level = (view.forward - up * view.forward.dot(up)).normalize();
     let frame = Frame { position: living.chart().centre + view.position - level * away, ..view };
     app.insert_resource(FloatingOrigin { position: frame.position });

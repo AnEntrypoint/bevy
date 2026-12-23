@@ -39,7 +39,8 @@
     "units_super_creeps.osd",
     "units_courier_skins.osd",
     "damage_table.osd",
-    "units_688g_creep_summons.osd"
+    "units_688g_creep_summons.osd",
+    "units_forms.osd"
   ],
   "image": "moba.osdt",
   "mods": [

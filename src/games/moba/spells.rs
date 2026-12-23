@@ -389,7 +389,8 @@ pub(crate) mod field {
     use jayzee_engine::world::EngineWorld;
 
     use crate::games::moba::game::{Game, WHOLE};
-    use crate::games::moba::rules::MobaRules;
+    use crate::games::moba::rules::{MobaRules, Pack};
+    use crate::games::moba::witness;
     use crate::shell::seam::Engine;
 
     const IMAGE: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
@@ -425,7 +426,19 @@ pub(crate) mod field {
         }
 
         pub fn of(hero: &str, enemy: &str) -> Self {
-            let mut w = load_native(IMAGE, RULES, 1024).expect("moba loads");
+            Self::seated(Pack::Moba, IMAGE, RULES, hero, enemy)
+        }
+
+        pub fn in_pack(pack: Pack, hero: &str, enemy: &str) -> Self {
+            let data = match pack {
+                Pack::Moba => &witness::MOBA,
+                Pack::Bota => &witness::BOTA,
+            };
+            Self::seated(pack, data.image, data.rules, hero, enemy)
+        }
+
+        fn seated(pack: Pack, image: &[u8], rules: &str, hero: &str, enemy: &str) -> Self {
+            let mut w = load_native(image, rules, 1024).expect("the pack loads");
             for _ in 0..OPENING_TICKS {
                 Engine::tick(&mut w, &[]).expect("tick");
             }
@@ -436,7 +449,9 @@ pub(crate) mod field {
             let cells = walkable_cells(&w, w.pos_x[caster], w.pos_y[caster]);
             assert!(w.set_position(caster, cells[0].0, cells[0].1));
             assert!(w.set_position(foe, cells[1].0, cells[1].1));
-            Self { w, r: MobaRules::default(), caster, foe }
+            let mut r = MobaRules::default();
+            r.pack = pack;
+            Self { w, r, caster, foe }
         }
 
         pub fn game(&mut self) -> Game<'_> {

@@ -283,6 +283,12 @@ impl EngineWorld {
         self.spell.charge_n[k] -= 1;
     }
 
+    pub fn charge_wait(&self, unit: usize, slot: usize) -> i32 {
+        let k = unit * ABILITY_SLOTS + slot;
+        let charged = self.ability_in_slot(unit, slot).is_some_and(|ai| self.max_charges(ai) > 0);
+        if charged && self.spell.charge_n[k] == 0 { self.spell.charge_t[k].max(1) } else { 0 }
+    }
+
     pub fn charge_restore_ticks(&self, i: usize, ai: usize) -> i32 {
         self.ability_field(i, ai, MOD_CHARGE_RESTORE, self.ext_of(ai).charge_restore).max(1)
     }

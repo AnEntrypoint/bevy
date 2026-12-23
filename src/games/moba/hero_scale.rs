@@ -1,3 +1,4 @@
+use super::forms;
 use super::rules::Pack;
 
 const HERO_SCALE: &[(&str, i64)] = &[
@@ -87,11 +88,12 @@ const HERO_SCALE_BOTA: &[(&str, i64)] = &[
 const FULL_SIZE: i64 = 100;
 
 pub fn percent(pack: Pack, hero: &str) -> i64 {
+    let own = forms::own_kind(pack, hero);
     let table = match pack {
         Pack::Moba => HERO_SCALE,
         Pack::Bota => HERO_SCALE_BOTA,
     };
-    table.binary_search_by(|(name, _)| (*name).cmp(hero)).map_or(FULL_SIZE, |at| table[at].1)
+    table.binary_search_by(|(name, _)| (*name).cmp(own)).map_or(FULL_SIZE, |at| table[at].1)
 }
 
 #[cfg(test)]

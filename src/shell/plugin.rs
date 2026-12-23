@@ -312,12 +312,13 @@ pub(crate) fn net_in(
     time: Res<Time<Real>>,
     mut known: ResMut<KnownHost>,
     mut out: MessageWriter<GameOut>,
+    engine: Option<Res<EngineHandle>>,
 ) {
     let now_ms = time.elapsed_secs_f64() * 1000.0;
     let changes = net.0.changes();
     let frames = net.drain_frames();
     if lobby.is_server() {
-        host_in(&mut lobby, &mut links, &mut net, &mut stats, &mut check, &replay.0, incarnation.0, now_ms, changes, frames);
+        host_in(&mut lobby, &mut links, &mut net, &mut stats, &mut check, &replay.0, engine.as_deref(), incarnation.0, now_ms, changes, frames);
         return;
     }
     let link = links.client.get_or_insert_with(|| ClientLink::new(incarnation.0).remember(known.0));
@@ -372,6 +373,7 @@ fn host_in(
     stats: &mut LobbyNet,
     check: &mut HashCheck,
     replay: &[u8],
+    engine: Option<&EngineHandle>,
     session: u64,
     now_ms: f64,
     changes: Vec<PeerChange>,
@@ -383,6 +385,9 @@ fn host_in(
         link.change(change);
     }
     for (peer, frame) in frames {
+        if let Some(engine) = engine.filter(|_| link.lacks_hash_for(&frame)) {
+            link.hashed(engine.0.hash());
+        }
         link.receive(peer, frame, replay, now_ms, net, &mut heard);
     }
     stats.refused += heard.refused;
@@ -595,8 +600,8 @@ pub(crate) fn match_tick(
     if engine.0.tick_number() == tick {
         return;
     }
-    let hash = engine.0.hash();
-    check.last_hash = hash;
+    let hash = HostLink::tells_hash_of(u64::from(tick)).then(|| engine.0.hash());
+    check.last_hash = hash.unwrap_or(check.last_hash);
     if !link.push(u64::from(tick), accepted.iter().map(wire_of).collect(), hash, &mut replay.0) {
         check.last_error = Some(format!("tick {tick} was not sent"));
     }

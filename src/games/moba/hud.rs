@@ -10,6 +10,7 @@ use jayzee_engine::status::STATUS_NAMES;
 
 use super::commend;
 use super::courier;
+use super::forms;
 use super::game::{Game, ItemRow, NEUTRAL, PLAYERS, TICKS, WHOLE};
 use super::glyph;
 use super::heroes;
@@ -577,6 +578,7 @@ fn abilities(g: &Game, hero: usize, points: i64, level: i64) -> Vec<AbilityHud> 
         let row = usize::try_from(rank.max(1) - 1).unwrap_or(0);
         let cost = i64::from(skill.and_then(|s| s.energy.get(row).copied()).unwrap_or(def.energy));
         let gate = skill.filter(|_| rank < max).and_then(|s| s.gates.get(usize::try_from(rank).ok()?)).copied();
+        let wait = i64::from(a.cooldown).max(i64::from(g.w.charge_wait(hero, a.slot)));
         let passive = g.w.ability_gate(a.index).is_some_and(|gate| gate.0 & FLAG_PASSIVE != 0);
         out.push(AbilityHud {
             slot: a.slot as u8,
@@ -585,12 +587,12 @@ fn abilities(g: &Game, hero: usize, points: i64, level: i64) -> Vec<AbilityHud> 
             key: key.unwrap_or_default(),
             rank,
             max,
-            cooldown_s: seconds_f(a.cooldown),
+            cooldown_s: seconds_f(wait),
             mana: cost,
             target: def.target,
             passive,
             learnable: points > 0 && gate.is_some_and(|gate| level >= i64::from(gate)),
-            ready: !passive && (rank > 0 || skill.is_none()) && a.cooldown <= 0 && cost <= mana,
+            ready: !passive && (rank > 0 || skill.is_none()) && wait <= 0 && cost <= mana,
             one_hand: one_hand::aim(g, hero, a.index, false),
             name: a.name.clone(),
         });
@@ -745,7 +747,7 @@ fn score_rows(g: &Game, by_player: &BTreeMap<u8, usize>) -> Vec<ScoreRow> {
             seat: player,
             team: u8::try_from(g.team(player)).unwrap_or(0),
             name: seat_colours::name_of(player),
-            hero: hero.map_or_else(|| NOTHING.to_owned(), |hero| g.unit_kind(hero)),
+            hero: hero.map_or_else(|| NOTHING.to_owned(), |hero| forms::own_kind(g.r.pack, &g.unit_kind(hero)).to_owned()),
             level: hero.map_or(0, |hero| g.character_level(hero)),
             kills: hero.map_or(0, |hero| stats::hero_kills(g, hero)),
             deaths: hero.map_or(0, |hero| g.deaths_of(hero)),
@@ -993,6 +995,21 @@ mod tests {
         let items = ItemInfo::read(&info(g, ITEMS));
         assert_eq!(items.len(), hud.shop.len());
         assert_eq!(Offer::read(&info(g, SHOP)).len(), items.len());
+    }
+
+    #[test]
+    fn an_ability_without_a_charge_shows_the_wait_for_the_next_one() {
+        let mut f = crate::games::moba::spells::field::Field::of("broodmother", "axe");
+        let mother = f.caster;
+        f.teach(mother, "broodmother_spin_web", 1);
+        let slot = f.game().slot_of(mother, "broodmother_spin_web").expect("the ability is held");
+        let web = |f: &mut crate::games::moba::spells::field::Field| abilities(&f.game(), mother, 0, 1).into_iter().find(|a| usize::from(a.slot) == slot).expect("the ability is shown");
+        assert_eq!(web(&mut f).cooldown_s, 0.0);
+        let held = mother * ABILITY_SLOTS + slot;
+        f.w.spell.charge_n[held] = 0;
+        f.w.spell.charge_t[held] = 2 * TICKS as i32;
+        let empty = web(&mut f);
+        assert!(!empty.ready && empty.cooldown_s == 2.0);
     }
 
     #[test]

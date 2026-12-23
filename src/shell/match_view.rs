@@ -79,8 +79,8 @@ enum PressPlace {
 
 #[derive(Resource, Default)]
 pub struct Press {
-    left: Option<(Vec2, PressPlace)>,
-    right: Option<Vec2>,
+    left: Option<(Vec2, PressPlace, Mods)>,
+    right: Option<(Vec2, Mods)>,
 }
 
 #[derive(Resource, Default, Clone, Copy)]
@@ -494,12 +494,17 @@ fn centre_on_start(engine: Res<EngineHandle>, lobby: Res<super::lobby::Lobby>, s
     }
 }
 
+const CTRL_KEYS: [KeyCode; 4] = [KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight];
+const SHIFT_KEYS: [KeyCode; 2] = [KeyCode::ShiftLeft, KeyCode::ShiftRight];
+const ALT_KEYS: [KeyCode; 2] = [KeyCode::AltLeft, KeyCode::AltRight];
+
 fn mods_of(keys: &ButtonInput<KeyCode>) -> Mods {
-    Mods {
-        ctrl: keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight, KeyCode::SuperLeft, KeyCode::SuperRight]),
-        shift: keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
-        alt: keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]),
-    }
+    Mods { ctrl: keys.any_pressed(CTRL_KEYS), shift: keys.any_pressed(SHIFT_KEYS), alt: keys.any_pressed(ALT_KEYS) }
+}
+
+fn mods_in_frame(keys: &ButtonInput<KeyCode>) -> Mods {
+    let held = mods_of(keys);
+    Mods { ctrl: held.ctrl || keys.any_just_released(CTRL_KEYS), shift: held.shift || keys.any_just_released(SHIFT_KEYS), alt: held.alt || keys.any_just_released(ALT_KEYS) }
 }
 
 fn fixed_wide(cells: f32) -> i64 {
@@ -552,30 +557,30 @@ impl Pointer<'_, '_> {
 
 fn mouse_input(pointer: Pointer, sight: Sight, mut camera: ResMut<SceneCamera>, mut controls: ResMut<Controls>, mut selection: ResMut<Selection>, mut intents: ResMut<Intents>, mut press: ResMut<Press>) {
     let Some(cursor) = pointer.cursor() else { return };
-    let mods = mods_of(&pointer.keys);
+    let now = mods_in_frame(&pointer.keys);
     let on_board = pointer.on_board(cursor);
     let facts = sight.facts();
     let out = &mut intents.0;
     if pointer.buttons.just_pressed(MouseButton::Left) {
         press.left = if on_board {
-            Some((cursor, PressPlace::Board))
+            Some((cursor, PressPlace::Board, now))
         } else if pointer.hover.0 {
             None
         } else {
-            scene_cursor(&pointer.pick).map(|at| (cursor, PressPlace::World(at.x, at.y)))
+            scene_cursor(&pointer.pick).map(|at| (cursor, PressPlace::World(at.x, at.y), now))
         };
     }
     if pointer.buttons.just_pressed(MouseButton::Right) {
-        press.right = (on_board || !pointer.hover.0).then_some(cursor);
+        press.right = (on_board || !pointer.hover.0).then_some((cursor, now));
     }
     if pointer.buttons.just_released(MouseButton::Right) {
-        if let (Some(start), Some(at)) = (press.right.take(), pointer.aimed()) {
+        if let (Some((start, mods)), Some(at)) = (press.right.take(), pointer.aimed()) {
             if start.distance(cursor) <= DRAG_SLOP_PX {
                 controls.right_click(&facts, &selection, at, mods.shift, out);
             }
         }
     }
-    let Some((start, place)) = press.left else { return };
+    let Some((start, place, mods)) = press.left else { return };
     let held = pointer.buttons.pressed(MouseButton::Left);
     let aiming = controls.armed.is_some() || controls.next != NextClick::None;
     match place {
@@ -892,8 +897,8 @@ fn marker_node(marker: Option<Marker>) -> Node {
 
 fn draw_drag(mut commands: Commands, pointer: Pointer, press: Res<Press>, mut rects: Query<&mut Node, With<DragRect>>) {
     let dragging = match press.left {
-        Some((start, PressPlace::Board)) if pointer.area.full => Some((start, DRAG_THRESHOLD)),
-        Some((start, PressPlace::World(..))) => Some((start, DRAG_SLOP_PX)),
+        Some((start, PressPlace::Board, _)) if pointer.area.full => Some((start, DRAG_THRESHOLD)),
+        Some((start, PressPlace::World(..), _)) => Some((start, DRAG_SLOP_PX)),
         _ => None,
     };
     let corners = dragging.and_then(|(start, slop)| pointer.cursor().filter(|c| c.distance(start) >= slop).map(|c| (start.min(c), start.max(c))));
@@ -999,6 +1004,18 @@ fn aim_camera(camera: &mut SceneCamera, x: f32, y: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_let_go_in_the_frame_of_a_press_still_counts_for_it() {
+        let mut keys = ButtonInput::<KeyCode>::default();
+        keys.press(KeyCode::AltLeft);
+        keys.clear();
+        assert!(mods_in_frame(&keys).alt);
+        keys.release(KeyCode::AltLeft);
+        assert!(mods_in_frame(&keys).alt && !mods_of(&keys).alt);
+        keys.clear();
+        assert!(!mods_in_frame(&keys).alt);
+    }
 
     fn walled(w: usize, h: usize, solid: &[(usize, usize)]) -> Terrain {
         let mut flags = vec![0u8; w * h];

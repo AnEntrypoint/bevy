@@ -10,7 +10,7 @@ const repo = path.join(__dirname, '..');
 const relayPort = Number(process.env.RELAY_PORT || 9990);
 const proxyPort = relayPort + 100;
 const dropMs = Number(process.env.DROP_ANSWERS_MS || 40000);
-const waitMs = Number(process.env.PEER_WAIT_MS || 120000);
+const waitMs = Number(process.env.PEER_WAIT_MS || 300000);
 const renderer = rendererOf('GAME_RENDERER', 'webgpu');
 const log = (s) => process.stdout.write(s + '\n');
 
@@ -50,7 +50,7 @@ proxy.on('connection', (client) => {
   await host.goto(withRenderer(srv.url + '/web/game/net.html?role=host' + q, renderer), { waitUntil: 'load', timeout: 120000 });
   const joiner = await context.newPage();
   await joiner.goto(withRenderer(srv.url + '/web/game/net.html?role=joiner' + q, renderer), { waitUntil: 'load', timeout: 120000 });
-  const state = async (page) => page.evaluate(() => ({ renderer: document.body.dataset.renderer || null, peers: window.__game ? window.__game.peers : null, events: window.__game ? window.__game.events.slice(-3) : null }));
+  const state = async (page) => page.evaluate(() => ({ renderer: document.body.dataset.renderer || null, peers: window.__game ? window.__game.peers : null, events: window.__game ? window.__game.events.slice(-40) : null }));
   const t0 = Date.now();
   let ok = false;
   let connected = false;

@@ -23,6 +23,7 @@ use serde_json::{json, Value};
 use wasm_bindgen::JsValue;
 
 const REQUEST: &str = "__watchHud";
+const WATCHED: &str = "__watchPage";
 const REPORT: &str = "__hud";
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
 const UNIT_LIFT: f32 = 0.6;
@@ -35,8 +36,16 @@ const PANELS: [(PanelWindow, &str); 6] = [
     (PanelWindow::Controls, "controls"),
 ];
 
+fn asked(flag: &str) -> bool {
+    web_sys::window().and_then(|window| js_sys::Reflect::get(&window, &JsValue::from_str(flag)).ok()).is_some_and(|flag| flag.is_truthy())
+}
+
 pub fn requested() -> bool {
-    web_sys::window().and_then(|window| js_sys::Reflect::get(&window, &JsValue::from_str(REQUEST)).ok()).is_some_and(|flag| flag.is_truthy())
+    asked(REQUEST)
+}
+
+pub fn watched() -> bool {
+    asked(REQUEST) || asked(WATCHED)
 }
 
 #[derive(Resource)]

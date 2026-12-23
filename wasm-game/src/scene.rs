@@ -22,6 +22,7 @@ use bevy_jayzee::shell::map_frame::MapFrame;
 use bevy_jayzee::shell::match_view::{LocalSeat, ShellSet};
 use bevy_jayzee::shell::panels::{PanelState, UiHover};
 use bevy_jayzee::shell::pick3d::{self, Ground, SceneCamera, ScenePick};
+use bevy_jayzee::shell::plots::{boxed, Plots, Sight};
 use bevy_jayzee::shell::plugin::{keep_match_terrain, playing, AppState, GameOut, MatchTerrain, TICKS_PER_SECOND};
 use bevy_jayzee::shell::scene_math::{self, CameraMove, Fit, ModelSizes, PropPose};
 use bevy_jayzee::shell::seam::{Engine, EngineHandle, OutEvent, SceneUnit};
@@ -33,7 +34,7 @@ use wasm_bindgen::JsValue;
 
 use crate::models::rig::{Rig as Bones, Timing};
 use crate::models::{GlbScene, GlbSkin};
-use crate::terrain;
+use crate::{page_state, terrain};
 use motion::{Eye, Motion, Scratch, Step};
 
 mod motion;
@@ -59,6 +60,7 @@ const WARM_SPECK_SCALE: f32 = 1e-4;
 const PROPS_PER_FRAME: usize = 400;
 const TREE_POLL_TICKS: u32 = 8;
 const PUBLISH_FRAMES: u32 = 10;
+const UNWATCHED_PUBLISH_FRAMES: u32 = 120;
 const BAR_WIDTH: f32 = 1.3;
 const BAR_HEIGHT: f32 = 0.14;
 const BAR_LIFT: f32 = 0.35;
@@ -106,6 +108,9 @@ impl SceneSource {
 
 #[derive(Component)]
 pub struct SceneItem;
+
+#[derive(Component)]
+pub struct Placed;
 
 #[derive(Component)]
 pub struct Skirt;
@@ -256,15 +261,22 @@ struct Cast {
     since: f32,
 }
 
+struct Prop {
+    parts: Vec<Entity>,
+    plot: usize,
+    standing: bool,
+}
+
 struct Tree {
     cell: usize,
-    parts: Vec<Entity>,
-    standing: bool,
+    prop: usize,
 }
 
 #[derive(Resource, Default)]
 struct Scenery {
     waiting: BTreeMap<&'static str, Vec<usize>>,
+    props: Vec<Prop>,
+    plots: Plots,
     trees: Vec<Tree>,
     placed: usize,
     polled: Option<u32>,
@@ -297,7 +309,7 @@ impl Plugin for ScenePlugin {
             .add_systems(Update, (settle_models, shape_ground, paint_ground).chain())
             .add_systems(
                 Update,
-                (raise_ground.run_if(not(resource_exists::<Ground>)), hear_cues, follow_engine, dress_units, place_props, fell_trees, steer_camera, pose_units, bury_dead, pose_joints, ring_units, pick_scene)
+                (raise_ground.run_if(not(resource_exists::<Ground>)), hear_cues, follow_engine, dress_units, place_props, fell_trees, steer_camera, show_props, pose_units, bury_dead, pose_joints, ring_units, pick_scene)
                     .chain()
                     .after(paint_ground)
                     .in_set(SceneSet)
@@ -480,7 +492,7 @@ fn lay_props(source: Res<SceneSource>, mut scenery: ResMut<Scenery>) {
     }
 }
 
-fn place_props(mut commands: Commands, source: Res<SceneSource>, library: Res<Library>, terrain: Res<MatchTerrain>, ground: Option<Res<Ground>>, mut scenery: ResMut<Scenery>) {
+fn place_props(mut commands: Commands, frame: Option<Res<MapFrame>>, source: Res<SceneSource>, library: Res<Library>, terrain: Res<MatchTerrain>, ground: Option<Res<Ground>>, mut scenery: ResMut<Scenery>) {
     let Some(ground) = ground else { return };
     if scenery.waiting.is_empty() {
         return;
@@ -496,14 +508,20 @@ fn place_props(mut commands: Commands, source: Res<SceneSource>, library: Res<Li
             let feet = Vec3::new(pose.at.x, ground.field.at(pose.at.x, pose.at.y), pose.at.y);
             let rotation = Quat::from_rotation_y(pose.yaw);
             let transform = Transform { translation: feet + rotation * (model.fit.offset * pose.scale), rotation, scale: Vec3::splat(model.fit.scale * pose.scale) };
+            let prop = scenery.props.len();
+            let (low, high) = boxed(&transform, model.bounds.0, model.bounds.1);
+            let plot = scenery.plots.put(prop, low, high);
+            let visibility = shown_as(scenery.plots.is_shown(plot));
+            let stands = frame.as_ref().map_or(transform, |frame| frame.place(transform));
             let parts: Vec<Entity> = model
                 .parts
                 .iter()
-                .map(|part| commands.spawn((SceneItem, Mesh3d(part.mesh.clone()), MeshMaterial3d(part_material(part, pose.tint)), transform, Visibility::default())).id())
+                .map(|part| commands.spawn((SceneItem, Placed, Mesh3d(part.mesh.clone()), MeshMaterial3d(part_material(part, pose.tint)), stands, visibility)).id())
                 .collect();
+            scenery.props.push(Prop { parts, plot, standing: true });
             scenery.placed += 1;
             if let Some(cell) = tree_cell(&terrain, pose.at) {
-                scenery.trees.push(Tree { cell, parts, standing: true });
+                scenery.trees.push(Tree { cell, prop });
             }
         }
     }
@@ -527,18 +545,39 @@ fn fell_trees(engine: Res<EngineHandle>, mut scenery: ResMut<Scenery>, mut shown
     }
     scenery.polled = Some(tick);
     let flags = engine.0.cell_flags();
-    for tree in &mut scenery.trees {
+    let Scenery { props, plots, trees, .. } = &mut *scenery;
+    for tree in trees {
         let standing = flags.get(tree.cell).is_some_and(|f| f & TREE != 0);
-        if standing == tree.standing {
-            continue;
-        }
-        tree.standing = standing;
-        for &part in &tree.parts {
-            if let Ok(mut visibility) = shown.get_mut(part) {
-                *visibility = if standing { Visibility::Inherited } else { Visibility::Hidden };
-            }
+        let prop = &mut props[tree.prop];
+        if standing != prop.standing {
+            prop.standing = standing;
+            show_parts(prop, plots.is_shown(prop.plot), &mut shown);
         }
     }
+}
+
+fn show_parts(prop: &Prop, in_sight: bool, shown: &mut Query<&mut Visibility>) {
+    for &part in &prop.parts {
+        if let Ok(mut visibility) = shown.get_mut(part) {
+            visibility.set_if_neq(shown_as(in_sight && prop.standing));
+        }
+    }
+}
+
+fn show_props(frame: Option<Res<MapFrame>>, views: Query<(&Transform, &Projection), With<SceneView>>, suns: Query<(&DirectionalLight, &GlobalTransform)>, mut scenery: ResMut<Scenery>, mut shown: Query<&mut Visibility>) {
+    let Ok((eye, projection)) = views.single() else { return };
+    let eye = frame.as_ref().map_or(*eye, |frame| frame.unplace(*eye));
+    let sun = suns.iter().find(|(light, _)| light.shadow_maps_enabled).map(|(_, at)| {
+        let falls = *at.forward();
+        frame.as_ref().map_or(falls, |frame| frame.transform().rotation.inverse() * falls)
+    });
+    let sight = Sight::new(&projection.compute_frustum(&GlobalTransform::from(eye)), sun);
+    let Scenery { props, plots, .. } = &mut *scenery;
+    plots.look(&sight, |turned, in_sight| {
+        for &prop in turned {
+            show_parts(&props[prop], in_sight, &mut shown);
+        }
+    });
 }
 
 fn shown_as(visible: bool) -> Visibility {
@@ -957,7 +996,7 @@ fn pick_scene(frame: Option<Res<MapFrame>>, windows: Query<&Window, With<Primary
 
 fn publish_scene(mut frames: Local<u32>, source: Res<SceneSource>, library: Res<Library>, cast: Res<Cast>, scenery: Res<Scenery>, camera: Res<SceneCamera>, pick: Res<ScenePick>, ground: Option<Res<GroundPaint>>, bed: Res<GroundBed>, adapter: Option<Res<RenderAdapterInfo>>) {
     *frames = frames.wrapping_add(1);
-    if *frames % PUBLISH_FRAMES != 0 {
+    if *frames % PUBLISH_FRAMES != 0 || (*frames % UNWATCHED_PUBLISH_FRAMES != 0 && !page_state::watched()) {
         return;
     }
     let Some(window) = web_sys::window() else { return };
@@ -975,7 +1014,7 @@ fn publish_scene(mut frames: Local<u32>, source: Res<SceneSource>, library: Res<
         "missingModels": missing,
         "props": scenery.placed,
         "propsTotal": source.spots.len(),
-        "treesFelled": scenery.trees.iter().filter(|tree| !tree.standing).count(),
+        "treesFelled": scenery.props.iter().filter(|prop| !prop.standing).count(),
         "groundPainted": ground.is_some() && bed.painted,
         "camera": [camera.centre.x, camera.centre.y, camera.distance],
         "pickGround": pick.ground.map(|(x, y)| [x, y]),
