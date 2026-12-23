@@ -1,4 +1,4 @@
-use crate::breakage::fixed::{along, div_round, to_local, to_spot, unturned};
+use crate::breakage::fixed::{along, div_round, to_local, to_spot, unit, unturned};
 use crate::breakage::pack::{Guess, put_bits, put_grid, put_int, put_ints, take_bits, take_grid, take_int, take_ints};
 use crate::breakage::{Broken, Lay, PieceQ, extent, section, woody};
 use crate::material;
@@ -26,6 +26,8 @@ const LEAF_RATE: i32 = 9;
 const SAMPLE_MM: i32 = 220;
 const FAR: i32 = 1 << 22;
 const SECTIONS: usize = 8;
+const TOUCH_MM: i32 = 300;
+const TOUCH_FLOW: i32 = 160;
 const NEIGHBOURS: [(usize, i32); 6] = [(0, 1), (0, -1), (1, 1), (1, -1), (2, 1), (2, -1)];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,36 @@ pub struct Stance<'a> {
     pub tick: u64,
 }
 
+#[derive(Clone, Copy)]
+struct Stood {
+    piece: usize,
+    point: [i32; 3],
+}
+
+pub struct Standing<'a> {
+    broken: Option<&'a Broken>,
+    poses: Vec<PieceQ>,
+    cells: Vec<Option<Stood>>,
+    #[cfg(test)]
+    work: tests::Work,
+}
+
+struct Contact {
+    from: usize,
+    to: usize,
+    towards: [i32; 3],
+}
+
+struct Hull {
+    lo: [i32; 3],
+    hi: [i32; 3],
+}
+
+struct Rod {
+    middle: [i32; 3],
+    half: [i32; 3],
+}
+
 pub(crate) struct WoodCell {
     pub at: [i32; 2],
     pub area: i64,
@@ -69,6 +101,77 @@ pub struct Burn {
     wet: Vec<i32>,
     heat: Vec<i32>,
     burnt: Vec<i32>,
+}
+
+impl<'a> Standing<'a> {
+    pub fn new(stance: Option<Stance<'a>>) -> Standing<'a> {
+        Standing {
+            broken: stance.map(|s| s.broken),
+            poses: stance.map_or_else(|| vec![PieceQ::STILL], |s| s.broken.poses(s.tick)),
+            cells: vec![None; FIRE_CELLS],
+            #[cfg(test)]
+            work: tests::Work::default(),
+        }
+    }
+
+    fn at(&mut self, burn: &Burn, at: usize) -> Stood {
+        if let Some(stood) = self.cells[at] {
+            return stood;
+        }
+        let rest = burn.point(at);
+        let piece = self.broken.map_or(0, |broken| broken.piece_at(rest));
+        let stood = Stood { piece, point: self.poses[piece].apply(rest) };
+        self.cells[at] = Some(stood);
+        stood
+    }
+}
+
+impl Hull {
+    fn around(cells: &[(usize, Stood)], wide: i32) -> Hull {
+        let mut hull = Hull { lo: [i32::MAX; 3], hi: [i32::MIN; 3] };
+        for (_, stood) in cells {
+            for k in 0..3 {
+                hull.lo[k] = hull.lo[k].min(stood.point[k] - wide);
+                hull.hi[k] = hull.hi[k].max(stood.point[k] + wide);
+            }
+        }
+        hull
+    }
+
+    fn holding(&self, cells: &[(usize, Stood)]) -> Vec<(usize, Stood)> {
+        let holds = |p: [i32; 3]| (0..3).all(|k| (self.lo[k]..=self.hi[k]).contains(&p[k]));
+        cells.iter().filter(|(_, stood)| holds(stood.point)).copied().collect()
+    }
+}
+
+impl Rod {
+    fn nearest(&self, p: [i32; 3]) -> [i32; 3] {
+        let reach = square(self.half).max(1);
+        let part = (0..3).map(|k| i64::from(p[k] - self.middle[k]) * i64::from(self.half[k])).sum::<i64>().clamp(-reach, reach);
+        [0, 1, 2].map(|k| self.middle[k] + div_round(i64::from(self.half[k]) * part, reach) as i32)
+    }
+
+    fn gap2(&self, other: &Rod) -> i64 {
+        let (mut here, mut there) = (self.middle, other.middle);
+        for _ in 0..2 {
+            there = other.nearest(here);
+            here = self.nearest(there);
+        }
+        square(apart(here, there))
+    }
+}
+
+fn apart(p: [i32; 3], q: [i32; 3]) -> [i32; 3] {
+    [0, 1, 2].map(|k| q[k] - p[k])
+}
+
+fn square(v: [i32; 3]) -> i64 {
+    v.map(|c| i64::from(c) * i64::from(c)).iter().sum()
+}
+
+fn carried(towards: [i32; 3], blown: [i32; 3], speed: i32) -> i32 {
+    let push = along(towards, blown) * speed / 1024;
+    if push > 0 { push / 2 } else { push / 4 }
 }
 
 impl Emitter {
@@ -365,7 +468,8 @@ impl Burn {
                 if is_beside || stance.is_some_and(|s| s.broken.piece_at(p) != piece) {
                     continue;
                 }
-                if let Some(at) = self.index(p).filter(|&at| self.fuel[at] > 0) {
+                let is_held = |at: usize| stance.is_none_or(|s| s.broken.piece_at(self.point(at)) == piece);
+                if let Some(at) = self.index(p).filter(|&at| self.fuel[at] > 0 && is_held(at)) {
                     lit[at] = true;
                 }
             }
@@ -413,6 +517,66 @@ impl Burn {
     }
 
     pub fn step_on(&mut self, material: u8, wind: WindQ, stance: Option<Stance>) -> u32 {
+        self.step_standing(material, wind, &mut Standing::new(stance))
+    }
+
+    fn contacts(&self, standing: &mut Standing) -> Vec<Contact> {
+        if standing.poses.len() < 2 {
+            return Vec::new();
+        }
+        let wide = TOUCH_MM + self.dy + 2;
+        let pieces = standing.poses.len();
+        let mut hot: Vec<Vec<(usize, Stood)>> = vec![Vec::new(); pieces];
+        for at in (0..FIRE_CELLS).filter(|&at| self.heat[at] > WARM && (self.fuel[at] > 0 || self.burnt[at] > 0)) {
+            let giver = standing.at(self, at);
+            hot[giver.piece].push((at, giver));
+        }
+        if hot.iter().all(Vec::is_empty) {
+            return Vec::new();
+        }
+        let mut wood: Vec<Vec<(usize, Stood)>> = vec![Vec::new(); pieces];
+        for at in (0..FIRE_CELLS).filter(|&at| self.fuel[at] > 0) {
+            let taker = standing.at(self, at);
+            wood[taker.piece].push((at, taker));
+        }
+        let halves: Vec<[i32; 3]> = standing.poses.iter().map(|pose| pose.swung([0, self.dy / 2, 0])).collect();
+        let rod = |stood: Stood| Rod { middle: stood.point, half: halves[stood.piece] };
+        let mut meetings = Vec::new();
+        for (giving, taking) in (0..pieces).flat_map(|giving| (0..pieces).map(move |taking| (giving, taking))).filter(|(giving, taking)| giving != taking) {
+            let mut takers = Hull::around(&hot[giving], wide).holding(&wood[taking]);
+            let givers = Hull::around(&takers, wide).holding(&hot[giving]);
+            takers.sort_unstable_by_key(|&(at, stood)| (stood.point[0], at));
+            for &(from, giver) in &givers {
+                let first = takers.partition_point(|(_, taker)| taker.point[0] < giver.point[0] - wide);
+                for &(to, taker) in takers[first..].iter().take_while(|(_, taker)| taker.point[0] <= giver.point[0] + wide) {
+                    #[cfg(test)]
+                    standing.work.pair();
+                    let towards = apart(giver.point, taker.point);
+                    if self.heat[to] >= self.heat[from] || square(towards) > i64::from(wide).pow(2) {
+                        continue;
+                    }
+                    #[cfg(test)]
+                    standing.work.gap();
+                    let gap2 = rod(giver).gap2(&rod(taker));
+                    if gap2 <= i64::from(TOUCH_MM).pow(2) {
+                        meetings.push((gap2, from, to, towards));
+                    }
+                }
+            }
+        }
+        meetings.sort_unstable();
+        let mut has_met = vec![false; FIRE_CELLS];
+        let mut contacts = Vec::new();
+        for (_, from, to, towards) in meetings {
+            if !has_met[from] && !has_met[to] {
+                (has_met[from], has_met[to]) = (true, true);
+                contacts.push(Contact { from, to, towards: unit(towards) });
+            }
+        }
+        contacts
+    }
+
+    pub fn step_standing(&mut self, material: u8, wind: WindQ, standing: &mut Standing) -> u32 {
         self.burning.fill(false);
         if !self.warm() {
             return 0;
@@ -420,18 +584,18 @@ impl Burn {
         let m = material::of(material);
         let [x, z] = unturned(self.yaw_q16, [wind.x, wind.z]);
         let speed = wind.speed.clamp(0, 1024);
-        let poses = stance.map_or_else(|| vec![PieceQ::STILL], |s| s.broken.poses(s.tick));
-        let flows: Vec<[i32; 6]> = poses
+        let is_cut = standing.poses.len() > 1;
+        let flows: Vec<[i32; 6]> = standing
+            .poses
             .iter()
             .map(|pose| {
                 let (up, blown) = (pose.unswung([0, 1024, 0]), pose.unswung([x, 0, z]));
                 NEIGHBOURS.map(|(axis, sign)| {
                     let mut to = [0; 3];
                     to[axis] = sign * 1024;
-                    let (lift, push) = (along(to, up), along(to, blown) * speed / 1024);
+                    let lift = along(to, up);
                     let rise = if lift > 0 { 64 * lift / 1024 } else { 20 * lift / 1024 };
-                    let carried = if push > 0 { push / 2 } else { push / 4 };
-                    40 + rise + carried
+                    40 + rise + carried(to, blown, speed)
                 })
             })
             .collect();
@@ -441,7 +605,7 @@ impl Burn {
                 continue;
             }
             let from = parts(at);
-            let piece = stance.map_or(0, |s| s.broken.piece_at(self.point(at)));
+            let piece = if is_cut { standing.at(self, at).piece } else { 0 };
             for (n, (axis, sign)) in NEIGHBOURS.into_iter().enumerate() {
                 let there = from[axis] as i32 + sign;
                 if there < 0 || there >= FIRE_DIMS[axis] as i32 {
@@ -449,7 +613,7 @@ impl Burn {
                 }
                 let stride = [1, NX, NX * NY][axis];
                 let to = if sign > 0 { at + stride } else { at - stride };
-                if self.fuel[to] == 0 && axis != 1 {
+                if self.fuel[to] == 0 && axis != 1 || is_cut && standing.at(self, to).piece != piece {
                     continue;
                 }
                 let flow = (self.heat[at] - self.heat[to]) * flows[piece][n] / 640;
@@ -458,6 +622,11 @@ impl Burn {
                     next[at] -= flow >> 1;
                 }
             }
+        }
+        for Contact { from, to, towards } in self.contacts(standing) {
+            let flow = (self.heat[from] - self.heat[to]) * (TOUCH_FLOW + carried(towards, [x, 0, z], speed)).clamp(0, 640) / 640;
+            next[to] += flow;
+            next[from] -= flow >> 1;
         }
         for at in 0..FIRE_CELLS {
             let mut h = next[at];
@@ -495,31 +664,35 @@ impl Burn {
     }
 
     pub fn emitters_on(&self, shape: &Shape, stance: Option<Stance>, out: &mut Vec<Emitter>) {
-        if !self.burning.contains(&true) {
-            return;
-        }
-        let points = self.points(stance);
+        self.emitters_standing(shape, &mut Standing::new(stance), out);
+    }
+
+    pub fn emitters_standing(&self, shape: &Shape, standing: &mut Standing, out: &mut Vec<Emitter>) {
         for block in 0..FIRE_CELLS / 8 {
             let base = [block % (NX / 2) * 2, block / (NX / 2) % (NY / 2) * 2, block / (NX * NY / 4) * 2];
-            let (mut power, mut leafy, mut sum) = (0_i64, 0_i64, [0_i64; 3]);
-            for n in 0..8 {
-                let at = base[0] + (n & 1) + NX * (base[1] + (n >> 1 & 1) + NY * (base[2] + (n >> 2 & 1)));
-                let p = self.power(at);
-                power += p;
-                leafy += if self.leaf[at] { p } else { 0 };
-                for (total, v) in sum.iter_mut().zip(points[at]) {
-                    *total += i64::from(v) * p;
+            let mut flames: Vec<(usize, Stood)> = (0..8)
+                .map(|n| base[0] + (n & 1) + NX * (base[1] + (n >> 1 & 1) + NY * (base[2] + (n >> 2 & 1))))
+                .filter(|&at| self.burning[at])
+                .map(|at| (at, standing.at(self, at)))
+                .collect();
+            flames.sort_by_key(|(_, stood)| stood.piece);
+            for flames in flames.chunk_by(|(_, one), (_, other)| one.piece == other.piece) {
+                let (mut power, mut leafy, mut sum) = (0_i64, 0_i64, [0_i64; 3]);
+                for &(at, stood) in flames {
+                    let p = self.power(at);
+                    power += p;
+                    leafy += if self.leaf[at] { p } else { 0 };
+                    for (total, v) in sum.iter_mut().zip(stood.point) {
+                        *total += i64::from(v) * p;
+                    }
                 }
+                out.push(Emitter {
+                    at: to_spot(shape, sum.map(|v| div_round(v, power) as i32)),
+                    radius_mm: (130 + (power * 1_000_000).isqrt() / 170).min(550) as i32,
+                    power: (power * 1024 / 600).min(1024) as i32,
+                    leaf: (leafy * 1024 / power) as i32,
+                });
             }
-            if power == 0 {
-                continue;
-            }
-            out.push(Emitter {
-                at: to_spot(shape, sum.map(|v| div_round(v, power) as i32)),
-                radius_mm: (130 + (power * 1_000_000).isqrt() / 170).min(550) as i32,
-                power: (power * 1024 / 600).min(1024) as i32,
-                leaf: (leafy * 1024 / power) as i32,
-            });
         }
     }
 
