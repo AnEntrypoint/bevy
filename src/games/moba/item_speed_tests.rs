@@ -13,8 +13,9 @@ use super::store::{self, sellable_in_reach};
 const LACE: &str = "wind_lace";
 const LACE_SPEED: i32 = 20;
 const BOOTS_SPEED: i32 = 49;
+const SCEPTER_SPEED: i32 = 39;
 
-fn seated(pack: Pack) -> Field {
+pub(super) fn seated(pack: Pack) -> Field {
     match pack {
         Pack::Moba => Field::duel(),
         Pack::Bota => Field::in_pack(Pack::Bota, "willie", "lankdad"),
@@ -25,7 +26,7 @@ fn item(f: &Field, name: &str) -> usize {
     f.w.cat.item_index(name).unwrap_or_else(|| panic!("the catalogue has {name}"))
 }
 
-fn wear(f: &mut Field, slot: usize, name: &str) {
+pub(super) fn wear(f: &mut Field, slot: usize, name: &str) {
     let kind = item_kind(item(f, name));
     let at = f.caster * jayzee_engine::inventory::INV_SLOTS + slot;
     change_items(&mut f.w, f.caster, true, |w| {
@@ -34,7 +35,7 @@ fn wear(f: &mut Field, slot: usize, name: &str) {
     });
 }
 
-fn drop_from(f: &mut Field, slot: usize) {
+pub(super) fn drop_from(f: &mut Field, slot: usize) {
     let (x, y) = (f.w.pos_x[f.caster], f.w.pos_y[f.caster]);
     assert!(f.w.drop_item_to_ground(f.caster, slot, x, y).is_ok(), "slot {slot} is dropped");
 }
@@ -94,7 +95,7 @@ fn the_shown_speed_rises_by_twenty_with_a_wind_lace() {
 fn a_wind_lace_adds_to_boots_and_to_a_scepter_of_divinity() {
     for pack in [Pack::Moba, Pack::Bota] {
         assert_eq!(speed_wearing(pack, &["boots", LACE]).0, BOOTS_SPEED + LACE_SPEED);
-        assert_eq!(speed_wearing(pack, &[LACE, "cyclone"]).0, LACE_SPEED + LACE_SPEED);
+        assert_eq!(speed_wearing(pack, &[LACE, "cyclone"]).0, LACE_SPEED + SCEPTER_SPEED);
     }
 }
 
@@ -124,6 +125,17 @@ fn the_speed_of_a_sange_and_yasha_does_not_add_to_a_yasha() {
     let both = speed_wearing(Pack::Moba, &["sange_and_yasha"]).1;
     assert!(both > speed_wearing(Pack::Moba, &["yasha"]).1);
     assert_eq!(speed_wearing(Pack::Moba, &["yasha", "sange_and_yasha"]).1, both);
+}
+
+#[test]
+fn a_manta_style_gives_ten_percent_that_does_not_add_to_a_yasha() {
+    for pack in [Pack::Moba, Pack::Bota] {
+        for manta in ["manta", "manta_ranged"] {
+            assert_eq!(speed_wearing(pack, &[manta]), (0, 10), "{manta}");
+            assert_eq!(speed_wearing(pack, &["yasha", manta, manta]), (0, 10), "{manta} with a Yasha");
+            assert_eq!(speed_wearing(pack, &[manta, "sange_and_yasha"]), speed_wearing(pack, &["sange_and_yasha"]), "{manta} with Sange and Yasha");
+        }
+    }
 }
 
 #[test]

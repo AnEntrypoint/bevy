@@ -681,10 +681,6 @@ impl Game<'_> {
         if self.known(unit) { i64::from(acquire::acquire_of(self.w, unit)) } else { 0 }
     }
 
-    pub fn unit_speed(&self, unit: usize) -> i64 {
-        self.value_of(&self.w.speed, unit)
-    }
-
     pub fn type_speed(&self, unit: usize) -> i64 {
         self.unit_def(unit).map_or(0, |def| i64::from(def.speed))
     }
