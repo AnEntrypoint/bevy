@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use jayzee_engine::status::effective_speed;
+
 use super::action::{ChatCommand, RuleAction, SettingKey};
 use super::bounty;
 use super::game::{Game, PLAYERS, TICKS, WHOLE};
@@ -577,7 +579,7 @@ fn move_speed(g: &mut Game, player: u8) {
     let units = g.units(Some(player));
     let mut lines = Vec::new();
     for &hero in units.iter().filter(|&&u| g.is_hero(u)) {
-        let line = |unit: usize| format!("{} movespeed is {}", hero_label(g, unit), g.unit_speed(unit).div_euclid(points));
+        let line = |unit: usize| format!("{} movespeed is {}", hero_label(g, unit), (2 * i64::from(effective_speed(g.w, unit)) + points).div_euclid(2 * points));
         lines.push(line(hero));
         if g.unit_kind(hero) == bear_owner {
             lines.extend(units.iter().filter(|&&u| g.unit_kind(u).contains("spirit_bear")).map(|&u| line(u)));

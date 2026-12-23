@@ -138,7 +138,7 @@ impl EngineWorld {
         let target = self.channel_target[i];
         if ext.break_range > 0 && target >= 0 {
             let t = target as usize;
-            let far = i64::from(fixed::from_milli(ext.break_range));
+            let far = i64::from(fixed::from_milli(ext.break_range + self.worn_cast_range(i, ai)));
             if t >= self.n || self.alive[t] == 0 || dist2(self.pos_x[i], self.pos_y[i], self.pos_x[t], self.pos_y[t]) > far * far {
                 self.interrupt_channel(i);
                 return;

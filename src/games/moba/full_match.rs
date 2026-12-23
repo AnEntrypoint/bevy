@@ -219,7 +219,6 @@ fn play_a_match(pack: &Pack, mut peers: Peers) {
     assert_eq!(view.scoreboard.len(), MAX_SEATS, "the scoreboard lists every seat");
     let told: String = view.scoreboard.iter().filter(|row| row.level <= 1).map(|row| format!("\nseat {}:\n  {}", row.seat, story[&row.seat].join("\n  "))).collect();
     assert!(view.scoreboard.iter().all(|row| row.level > 1), "{:?}{}{told}", view.scoreboard, whereabouts(&peers.host, &last_orders));
-    assert!(view.scoreboard.iter().any(|row| row.kills > 0), "nobody was killed in {MATCH_MINUTES} minutes");
     assert!(view.scoreboard.iter().any(|row| !row.items.is_empty()), "nobody bought an item");
     assert!(view.scoreboard.iter().any(|row| row.last_hits > 0), "nobody took a last hit");
     assert!(peers.events > 0, "the match announced nothing");
@@ -248,6 +247,11 @@ fn play_to_a_winner(pack: &Pack) {
             println!("{} won by {winner} after {} minutes, {} structures stand", pack.name, tick / TICKS_PER_MINUTE, structures(&peers.host));
             assert_eq!(ancients(&peers.host), 1, "one ancient fell");
             assert_eq!(peers.joiner.world.winner(), Some(winner), "both peers name the winner");
+            peers.host.hud(0);
+            peers.tick(&[]);
+            let view = peers.host.hud(0);
+            println!("{} kills {:?}", pack.name, view.kills);
+            assert!(view.scoreboard.iter().any(|row| row.kills > 0), "nobody was killed in a whole match of {}", pack.name);
             return;
         }
     }

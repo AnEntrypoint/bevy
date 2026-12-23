@@ -44,7 +44,12 @@ pub mod heroes;
 pub mod hud;
 pub mod item_forms;
 #[cfg(test)]
+mod item_reach_tests;
+#[cfg(test)]
 mod item_speed_tests;
+#[cfg(test)]
+mod item_stat_tests;
+pub mod item_words;
 pub mod kill_gold;
 pub mod leave;
 pub mod levelup;
