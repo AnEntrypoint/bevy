@@ -209,7 +209,7 @@ pub async fn start() {
         ))
         .insert_resource(ClearColor(Color::srgb(0.025, 0.04, 0.07)))
         .insert_resource(ReadySent(false))
-        .add_plugins(pipeline_budget::PipelineBudgetPlugin { prewarm_keys: include_str!("../../crates/planet/src/planet_shader_keys.txt") })
+        .add_plugins(pipeline_budget::PipelineBudgetPlugin { prewarm_keys: include_str!("../../crates/planet/src/planet_shader_keys.txt"), publish_misses: true, makers: None })
         .insert_resource(ModelRequest(model))
         .insert_resource(ModelReported(false))
         .insert_resource(Still(query_value("still").as_deref() == Some("1")))

@@ -35,6 +35,8 @@ mod page_state;
 #[cfg(feature = "gpu")]
 mod planet_worker;
 mod scene;
+#[cfg(feature = "gpu")]
+mod shader_warm;
 #[allow(dead_code)]
 #[path = "../../wasm-rts/src/terrain.rs"]
 mod terrain;
@@ -454,7 +456,8 @@ fn run(lobby: Lobby, net: Net) -> Result<(), JsValue> {
                     ..default()
                 }),
                 ..default()
-            }),
+            })
+            .set(bevy::pbr::PbrPlugin { optional_effects: cfg!(not(feature = "gpu")), add_default_deferred_lighting_plugin: cfg!(not(feature = "gpu")), ..default() }),
     )
         .insert_resource(EngineHandle(Box::new(engine)))
         .insert_resource(EngineMaker(Box::new(second_engine)))
@@ -467,8 +470,12 @@ fn run(lobby: Lobby, net: Net) -> Result<(), JsValue> {
         .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin, models::ModelPlugin, scene::ScenePlugin, frame_split::FrameSplitPlugin))
         .add_systems(Update, (apply_page_actions, (apply_pause, apply_script, publish_status).chain().run_if(page_state_due), publish_known_host, publish_invite_area, answer_page_request).chain());
     #[cfg(feature = "gpu")]
-    if let Some(environment) = environment::EnvironmentPlugin::around(cells) {
-        app.add_plugins(environment);
+    {
+        let environment = environment::EnvironmentPlugin::around(cells);
+        app.add_plugins(shader_warm::ShaderWarmPlugin { planet: environment.is_some() });
+        if let Some(environment) = environment {
+            app.add_plugins(environment);
+        }
     }
     if let Some(kits) = kits {
         app.insert_resource(kits).add_plugins(page_state::PageStatePlugin);

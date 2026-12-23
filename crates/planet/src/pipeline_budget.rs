@@ -1,12 +1,13 @@
-use crate::planet_lod::origin::StreamHold;
+use crate::planet_lod::yield_slice::yield_slice;
 use bevy::app::App;
 use bevy::prelude::*;
-use bevy::render::render_resource::{PipelineCache, PipelineQueuePolicy, ShaderKey};
+use bevy::render::render_resource::{PipelineCache, PipelineMakers, PipelineQueuePolicy, ShaderKey, ShaderPreparation, ShaderWarm};
 use bevy::shader::ShaderDefVal;
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::tasks::AsyncComputeTaskPool;
-use std::sync::Arc;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 pub const CREATE_BUDGET: Duration = Duration::from_micros(7900);
@@ -47,18 +48,70 @@ pub fn warm_in_play(app: &mut App, keys: &'static str) {
 }
 
 #[derive(Resource)]
-struct HeldKeys(&'static str);
+struct Makers(PipelineMakers);
 
-pub fn warm_after_hold(app: &mut App, keys: &'static str) {
-    if let Some(render) = app.get_sub_app_mut(RenderApp) {
-        render.insert_resource(HeldKeys(keys)).add_systems(ExtractSchedule, release_held_keys.run_if(resource_exists::<HeldKeys>));
+struct CompileLine<W, A> {
+    wanted: Vec<(usize, W)>,
+    ahead: VecDeque<A>,
+    working: bool,
+}
+
+impl<W, A> Default for CompileLine<W, A> {
+    fn default() -> Self {
+        CompileLine { wanted: Vec::new(), ahead: VecDeque::new(), working: false }
     }
 }
 
-fn release_held_keys(mut commands: Commands, hold: Extract<Option<Res<StreamHold>>>, held: Res<HeldKeys>, mut cache: ResMut<PipelineCache>) {
-    if hold.is_none() {
-        cache.add_optional_prewarm(parse_shader_keys(held.0));
-        commands.remove_resource::<HeldKeys>();
+enum CompileJob<W, A> {
+    Wanted(W),
+    Ahead(A),
+}
+
+impl<W, A> CompileLine<W, A> {
+    fn start(&mut self) -> bool {
+        let starts = !self.working && !(self.wanted.is_empty() && self.ahead.is_empty());
+        self.working |= starts;
+        starts
+    }
+
+    fn next(&mut self) -> Option<CompileJob<W, A>> {
+        let simplest = (0..self.wanted.len()).min_by_key(|&at| self.wanted[at].0);
+        let job = simplest.map(|at| CompileJob::Wanted(self.wanted.remove(at).1)).or_else(|| self.ahead.pop_front().map(CompileJob::Ahead));
+        self.working = job.is_some();
+        job
+    }
+}
+
+type SharedLine = Arc<Mutex<CompileLine<ShaderPreparation, ShaderWarm>>>;
+
+fn held(line: &SharedLine) -> MutexGuard<'_, CompileLine<ShaderPreparation, ShaderWarm>> {
+    line.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn compile(job: CompileJob<ShaderPreparation, ShaderWarm>) {
+    match job {
+        CompileJob::Wanted(job) => job.run_in_slices(yield_slice).await,
+        CompileJob::Ahead(job) => job.run_in_slices(yield_slice).await,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn compile(job: CompileJob<ShaderPreparation, ShaderWarm>) {
+    match job {
+        CompileJob::Wanted(job) => job.run(),
+        CompileJob::Ahead(job) => job.run(),
+    }
+}
+
+async fn work_off(line: SharedLine) {
+    loop {
+        yield_slice().await;
+        let next = held(&line).next();
+        match next {
+            Some(job) => compile(job).await,
+            None => return,
+        }
     }
 }
 
@@ -67,15 +120,26 @@ pub struct RecordShaderKeys;
 
 pub struct PipelineBudgetPlugin {
     pub prewarm_keys: &'static str,
+    pub publish_misses: bool,
+    pub makers: Option<PipelineMakers>,
 }
+
+#[derive(Resource)]
+struct PublishMisses;
 
 impl Plugin for PipelineBudgetPlugin {
     fn build(&self, app: &mut App) {
         let warmth = PipelineWarmth::default();
         app.init_resource::<AppReady>().insert_resource(warmth.clone());
         let render = app.get_sub_app_mut(RenderApp).expect("the render sub-app");
-        render.insert_resource(PipelineQueuePolicy { open: false, budget: Some(CREATE_BUDGET), prepare_elsewhere: true });
+        render.insert_resource(PipelineQueuePolicy { open: self.prewarm_keys.is_empty(), budget: Some(CREATE_BUDGET), prepare_elsewhere: true });
         render.insert_resource(warmth).insert_resource(PrewarmKeys(self.prewarm_keys));
+        if let Some(makers) = self.makers {
+            render.insert_resource(Makers(makers));
+        }
+        if self.publish_misses {
+            render.insert_resource(PublishMisses);
+        }
         render.add_systems(RenderStartup, install_prewarm);
         render.add_systems(ExtractSchedule, open_when_ready);
         render.add_systems(Render, prepare_shaders_between_frames.in_set(RenderSystems::Prepare));
@@ -123,7 +187,10 @@ pub fn format_shader_keys(keys: &[ShaderKey]) -> String {
         .collect()
 }
 
-fn install_prewarm(mut cache: ResMut<PipelineCache>, keys: Res<PrewarmKeys>, play: Option<Res<PlayKeys>>, warmth: Res<PipelineWarmth>) {
+fn install_prewarm(mut cache: ResMut<PipelineCache>, keys: Res<PrewarmKeys>, play: Option<Res<PlayKeys>>, makers: Option<Res<Makers>>, warmth: Res<PipelineWarmth>) {
+    if let Some(makers) = makers {
+        cache.make_pipelines_with(makers.0);
+    }
     cache.set_prewarm(parse_shader_keys(keys.0));
     for keys in play.iter().flat_map(|play| play.0.iter()) {
         cache.add_optional_prewarm(parse_shader_keys(keys));
@@ -137,17 +204,16 @@ fn open_when_ready(ready: Extract<Res<AppReady>>, mut policy: ResMut<PipelineQue
     }
 }
 
-fn prepare_shaders_between_frames(mut cache: ResMut<PipelineCache>, mut policy: ResMut<PipelineQueuePolicy>, warmth: Res<PipelineWarmth>, record: Option<Res<RecordShaderKeys>>, mut frames: Local<u32>, mut published_unlisted: Local<usize>, mut published_events: Local<usize>) {
-    for job in cache.take_prewarm_jobs() {
-        AsyncComputeTaskPool::get().spawn(crate::planet_lod::yield_slice::sliced(async move { job.run() })).detach();
-    }
+fn prepare_shaders_between_frames(mut cache: ResMut<PipelineCache>, mut policy: ResMut<PipelineQueuePolicy>, warmth: Res<PipelineWarmth>, record: Option<Res<RecordShaderKeys>>, misses: Option<Res<PublishMisses>>, line: Local<SharedLine>, mut frames: Local<u32>, mut published_unlisted: Local<usize>, mut published_events: Local<usize>) {
+    held(&line).ahead.extend(cache.take_prewarm_jobs());
     if !policy.open && cache.prewarm_left() == 0 && warmth.installed.load(Ordering::Acquire) {
         policy.open = true;
     }
     if policy.open && policy.prepare_elsewhere {
-        for preparation in cache.take_shader_preparations() {
-            AsyncComputeTaskPool::get().spawn(crate::planet_lod::yield_slice::sliced(async move { preparation.run() })).detach();
-        }
+        held(&line).wanted.extend(cache.take_shader_preparations().into_iter().map(|job| (job.most_defs(), job)));
+    }
+    if held(&line).start() {
+        AsyncComputeTaskPool::get().spawn(work_off(line.clone())).detach();
     }
     let left = cache.prewarm_left() + cache.pending_count();
     warmth.left.store(left, Ordering::Release);
@@ -160,6 +226,9 @@ fn prepare_shaders_between_frames(mut cache: ResMut<PipelineCache>, mut policy: 
     if *frames % 60 == 0 {
         if record.is_some() {
             publish_shader_keys("__shaderKeys", &format_shader_keys(&cache.compiled_shader_keys()));
+        }
+        if misses.is_none() {
+            return;
         }
         let unlisted = cache.unlisted_shader_keys();
         if unlisted.len() != *published_unlisted {
@@ -183,8 +252,105 @@ fn publish_shader_keys(name: &str, keys: &str) {
 fn publish_shader_keys(_name: &str, _keys: &str) {}
 
 #[cfg(test)]
+mod sliced_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::asset::uuid::Uuid;
+    use bevy::render::render_resource::{SlicedShaderCache, may_create};
+    use bevy::shader::{ShaderCache, ShaderCacheError, ShaderCacheSource, ValidateShader};
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+
+    fn text(_: &(), source: ShaderCacheSource, _: &ValidateShader) -> Result<String, ShaderCacheError> {
+        match source {
+            ShaderCacheSource::Wgsl(text) => Ok(text),
+            ShaderCacheSource::SpirV(_) => panic!("the shaders are text"),
+        }
+    }
+
+    fn shader_files(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+            if entry.is_dir() {
+                shader_files(&entry, found);
+            } else if entry.extension().is_some_and(|extension| extension == "wesl") {
+                found.push(entry);
+            }
+        }
+    }
+
+    fn lines(text: &str) -> Vec<&str> {
+        let mut lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
+        lines.sort_unstable();
+        lines
+    }
+
+    #[test]
+    fn every_listed_engine_shader_composes_to_the_text_of_the_plain_cache() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut sliced = SlicedShaderCache::new((), text as fn(&(), ShaderCacheSource, &ValidateShader) -> Result<String, ShaderCacheError>);
+        let mut plain = ShaderCache::new((), text);
+        let mut ids = HashMap::new();
+        let mut add = |path: String, source: String| {
+            let id = AssetId::Uuid { uuid: Uuid::from_u128(1 + ids.len() as u128) };
+            let shader = Shader::from_wesl(source, path.clone());
+            sliced.set_shader(id, shader.clone());
+            plain.set_shader(id, shader);
+            ids.insert(path, id);
+        };
+        for name in ["bevy_pbr", "bevy_render", "bevy_core_pipeline"] {
+            let sources = root.join("vendor").join(name).join("src");
+            let mut files = Vec::new();
+            shader_files(&sources, &mut files);
+            for file in files {
+                add(format!("embedded://{name}/{}", file.strip_prefix(&sources).unwrap().to_string_lossy()), std::fs::read_to_string(&file).unwrap());
+            }
+        }
+        let ground = "shaders/game/ground.wesl";
+        add(ground.into(), std::fs::read_to_string(root.join("assets").join(ground)).unwrap());
+        let globals: Vec<ShaderDefVal> = [("MAX_DIRECTIONAL_LIGHTS", 10), ("MAX_CASCADES_PER_LIGHT", 4), ("MAX_RECT_LIGHTS", 8), ("AVAILABLE_STORAGE_BUFFER_BINDINGS", 8)].map(|(name, count)| ShaderDefVal::UInt(name.into(), count)).into_iter().chain(["AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_3", "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6"].map(ShaderDefVal::from)).collect();
+        let game = ["shader_keys.txt", "shader_keys_bare.txt"].map(|name| std::fs::read_to_string(root.join("wasm-game/src").join(name)).unwrap()).join("\n");
+        let mut compared = 0;
+        for (path, defs) in parse_shader_keys(&[GAME_SHADER_KEYS, &game].join("\n")) {
+            let Some(&id) = ids.get(&path) else { continue };
+            let defs = [defs, globals.clone()].concat();
+            let made = sliced.get(0, id, &defs).unwrap_or_else(|error| panic!("{path}: {error}"));
+            let wanted = plain.get(0, id, &defs).unwrap_or_else(|error| panic!("{path}: {error}"));
+            assert_eq!(lines(&made), lines(&wanted), "{path}");
+            naga::front::wgsl::parse_str(&made).unwrap_or_else(|error| panic!("{path}: {}", error.emit_to_string(&made)));
+            compared += 1;
+        }
+        assert!(compared > 20, "only {compared} listed shaders were compared");
+    }
+
+    #[test]
+    fn one_slow_pipeline_does_not_keep_every_later_one_from_being_made() {
+        let slow_ms = 4.0 * CREATE_BUDGET.as_secs_f64() * 1000.0;
+        assert!(may_create(Some(CREATE_BUDGET), Duration::ZERO, slow_ms, false), "a frame that has made nothing must make one");
+        assert!(!may_create(Some(CREATE_BUDGET), Duration::ZERO, slow_ms, true), "a second one this slow waits for the next frame");
+        assert!(!may_create(Some(CREATE_BUDGET), 2 * CREATE_BUDGET, 0.0, false), "a frame whose budget is spent makes none");
+        assert!(may_create(None, 2 * CREATE_BUDGET, slow_ms, true));
+    }
+
+    #[test]
+    fn a_shader_a_pipeline_waits_for_goes_before_the_ones_warmed_ahead() {
+        let mut line = CompileLine::<u8, u8>::default();
+        assert!(!line.start(), "an empty line needs no worker");
+        line.ahead.extend([1, 2]);
+        assert!(line.start());
+        assert!(!line.start(), "one worker is enough");
+        assert!(matches!(line.next(), Some(CompileJob::Ahead(1))));
+        line.wanted.push((13, 7));
+        line.wanted.push((1, 9));
+        line.wanted.push((1, 8));
+        let wanted: Vec<u8> = (0..3).map(|_| match line.next() { Some(CompileJob::Wanted(job)) => job, _ => panic!("a wanted shader waits") }).collect();
+        assert_eq!(wanted, [9, 8, 7], "the interface has few definitions and is drawn before the models");
+        assert!(matches!(line.next(), Some(CompileJob::Ahead(2))));
+        assert!(line.next().is_none());
+        line.ahead.push_back(3);
+        assert!(line.start(), "a finished worker must be followed by another");
+    }
 
     #[test]
     fn shader_keys_survive_the_text_list() {

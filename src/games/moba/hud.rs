@@ -786,7 +786,7 @@ fn scores_panel(g: &Game, seat: u8, rows: &[ScoreRow], by_player: &BTreeMap<u8, 
         let hero = by_player.get(&row.seat).copied();
         let or_nothing = |n: Option<i64>| n.map_or_else(|| NOTHING.to_owned(), |n| n.to_string());
         let mine = if row.seat == seat { " *" } else { "" };
-        let mut cells = vec![format!("{}{mine}", row.name), row.hero.clone(), or_nothing(hero.map(|_| row.level))];
+        let mut cells = vec![format!("{}{mine}", row.name), hero.map_or_else(|| NOTHING.to_owned(), |hero| ui_fill::hero_name(g.r.pack, &g.unit_kind(hero))), or_nothing(hero.map(|_| row.level))];
         cells.extend([row.kills, row.deaths, row.assists, row.gold].iter().map(i64::to_string));
         cells.push(or_nothing(hero.map(|hero| store::net_worth(g, hero))));
         cells.extend(stats::cells(g, hero));

@@ -64,9 +64,24 @@ pub fn base_name(pack: Pack, kind: &str) -> Option<&'static str> {
     base(pack, kind).map(|b| b.name)
 }
 
+pub fn words(name: &str) -> String {
+    let bare = name.strip_prefix("item_").unwrap_or(name);
+    let mut out = String::with_capacity(bare.len());
+    for word in bare.split('_').filter(|w| !w.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let mut letters = word.chars();
+        out.extend(letters.next().map(|c| c.to_ascii_uppercase()));
+        out.push_str(letters.as_str());
+    }
+    out
+}
+
 pub fn hero_name(pack: Pack, kind: &str) -> String {
+    let key = table_key(pack, kind);
     match pack {
-        Pack::Moba => base_name(pack, kind).unwrap_or(kind).to_owned(),
+        Pack::Moba => base_name(pack, kind).or_else(|| fill(pack, kind).map(|b| b.name)).or_else(|| text_of(&MOBA_NAMES, key)).map_or_else(|| words(key), str::to_owned),
         Pack::Bota => hero_acronyms::shown(pack, kind),
     }
 }
@@ -104,6 +119,17 @@ pub static SHOP_KIND: [(&str, &str); 5] = [
     ("Demonic Artifacts", "side"),
     ("Leragas The Vile", "secret"),
     ("Tomb of Relics", "home"),
+];
+
+pub static MOBA_NAMES: [(&str, &str); 8] = [
+    ("centaur", "Centaur Warrunner"),
+    ("furion", "Nature's Prophet"),
+    ("nevermore", "Shadow Fiend"),
+    ("rattletrap", "Clockwerk"),
+    ("shredder", "Timbersaw"),
+    ("treant", "Treant Protector"),
+    ("wisp", "Io"),
+    ("zuus", "Zeus"),
 ];
 
 pub static MOBA_ROLES: [(&str, &str); 127] = [
@@ -565,9 +591,23 @@ mod tests {
     }
 
     #[test]
+    fn every_hero_of_both_packs_is_shown_by_a_name_of_its_own_and_never_by_its_id() {
+        for pack in [Pack::Moba, Pack::Bota] {
+            let names: Vec<String> = pack.roster().heroes.iter().map(|kind| hero_name(pack, kind)).collect();
+            for (kind, name) in pack.roster().heroes.iter().zip(&names) {
+                assert!(name != kind && !name.contains('_') && name.starts_with(|c: char| c.is_ascii_uppercase()), "{pack:?}: {kind} is shown as {name}");
+                assert_eq!(names.iter().filter(|other| *other == name).count(), 1, "{pack:?}: two heroes are called {name}");
+            }
+        }
+        assert!(MOBA_NAMES.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    #[test]
     fn hero_cards_read_name_group_and_base_attributes_of_their_pack() {
         assert_eq!(hero_name(Pack::Moba, "antimage"), "Anti-Mage");
-        assert_eq!(hero_name(Pack::Moba, "pudge"), "pudge");
+        assert_eq!(hero_name(Pack::Moba, "pudge"), "Pudge");
+        assert_eq!(hero_name(Pack::Moba, "zuus"), "Zeus");
+        assert_eq!(hero_name(Pack::Moba, "mars"), "Mars");
         assert_eq!(hero_name(Pack::Bota, "neckbeard"), "Neckbeard");
         assert_eq!(hero_group(Pack::Moba, "antimage", None), 2);
         assert_eq!(hero_group(Pack::Moba, "no_such_hero", Some(2)), 3);

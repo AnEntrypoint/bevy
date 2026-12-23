@@ -272,6 +272,8 @@ pub use backend::custom;
 pub use api::*;
 #[cfg(all(webgpu, std))]
 pub use backend::webgpu::TEXTURE_STAGING_ON;
+#[cfg(webgpu)]
+pub use backend::webgpu::{create_compute_pipeline_elsewhere, create_render_pipeline_elsewhere};
 pub use wgt::{
     AdapterInfo, AddressMode, AllocatorReport, AstcBlock, AstcChannel, Backend, BackendOptions,
     Backends, BindGroupLayoutEntry, BindingType, BlendComponent, BlendFactor, BlendOperation,

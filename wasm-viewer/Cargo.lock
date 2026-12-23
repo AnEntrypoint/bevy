@@ -1545,6 +1545,7 @@ dependencies = [
  "wasm-bindgen",
  "weak-table",
  "web-sys",
+ "wesl",
  "wgpu",
  "wgpu-types",
 ]
