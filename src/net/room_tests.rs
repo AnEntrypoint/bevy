@@ -6,6 +6,7 @@ use jayzee_world::hash;
 use jayzee_world::lossy::{Profile, AWFUL, FLAP, GOOD, LOSSY, MEASURED};
 
 use super::frames::{encode, Frame, WireOrder, GAME_PROTOCOL, ROLE_HOST};
+use super::host::{ABSENT_TICKS_MAX, STAYS_TICKS};
 use super::transport::{room::Room, Net, Transport};
 use crate::games::moba::action::{self, RuleAction};
 use crate::games::moba::live::MobaEngine;
@@ -392,6 +393,85 @@ fn a_page_that_is_still_loading_has_returned_and_a_bot_plays_its_seat_until_it_i
     assert!(by_the_bot(linked) > 100, "a bot plays the seat while the page loads");
     assert_eq!(by_the_bot(resumed), 0, "and only until the page is ready");
     assert_eq!(table.pages[1].check().mismatches, 0);
+}
+
+#[test]
+fn a_page_that_never_finishes_loading_is_told_as_gone_until_it_is_ready() {
+    let mut table = Table::started(24, LOSSY, 2, toy);
+    table.play(300);
+    table.room.leave(HOST + 1);
+    table.pages.remove(1);
+    table.until("the host tells everyone", |pages| pages[0].engine().status(1) == "left");
+    let left = table.pages[0].engine().tick_number();
+    let end = table.room.enter(HOST + 1);
+    table.until("the open link counts as a return", |pages| pages[0].engine().status(1) == "here");
+    while table.pages[0].engine().tick_number() < left + ABSENT_TICKS_MAX - 64 {
+        table.step();
+    }
+    assert_eq!(table.pages[0].engine().status(1), "here", "a slow page has its time");
+    table.until("the time to load is over", |pages| pages.iter().all(|page| page.engine().status(1) == "left"));
+    let ended = table.pages[0].engine().tick_number();
+    assert!(ended <= left + ABSENT_TICKS_MAX + 64, "{ended} is late after {left}");
+    table.meet();
+    table.pages.insert(1, Page::new(Lobby::joiner(), end, 50, toy));
+    table.until("a ready page is back", |pages| pages.iter().all(|page| page.engine().status(1) == "here"));
+    table.meet();
+    assert!(table.pages.iter().all(|page| page.check().mismatches == 0));
+}
+
+#[test]
+fn a_page_that_reloads_over_and_over_does_not_start_its_time_to_load_again() {
+    let mut table = Table::started(25, LOSSY, 2, toy);
+    table.play(300);
+    table.room.leave(HOST + 1);
+    table.pages.remove(1);
+    let left = table.pages[0].engine().tick_number();
+    let mut ends = Vec::new();
+    while table.pages[0].engine().tick_number() < left + ABSENT_TICKS_MAX + 64 {
+        ends.push(table.room.enter(HOST + 1));
+        for _ in 0..200 {
+            table.step();
+        }
+        table.room.leave(HOST + 1);
+        for _ in 0..40 {
+            table.step();
+        }
+    }
+    let _end = table.room.enter(HOST + 1);
+    for _ in 0..400 {
+        table.step();
+        assert_eq!(table.pages[0].engine().status(1), "left", "an open link is no return any more");
+    }
+    table.meet();
+    assert!(table.pages.iter().all(|page| page.engine().status(1) == "left" && page.check().mismatches == 0));
+}
+
+#[test]
+fn only_a_stay_gives_a_player_the_time_to_load_back() {
+    for (stay, status) in [(STAYS_TICKS / 2, "left"), (STAYS_TICKS + 64, "here")] {
+        let mut table = Table::started(26, GOOD, 1, toy);
+        table.play(300);
+        table.room.leave(HOST + 1);
+        table.pages.truncate(1);
+        for _ in 0..ABSENT_TICKS_MAX + 64 {
+            table.step();
+        }
+        let back = Page::joiner(&table.room, HOST + 1, 50, toy);
+        table.pages.push(back);
+        table.until("the ready page is back", |pages| pages[0].engine().status(1) == "here");
+        for _ in 0..stay {
+            table.step();
+        }
+        table.meet();
+        table.room.leave(HOST + 1);
+        table.pages.truncate(1);
+        table.until("the host tells everyone", |pages| pages[0].engine().status(1) == "left");
+        let _end = table.room.enter(HOST + 1);
+        for _ in 0..200 {
+            table.step();
+        }
+        assert_eq!(table.pages[0].engine().status(1), status, "after a stay of {stay} ticks");
+    }
 }
 
 #[test]
