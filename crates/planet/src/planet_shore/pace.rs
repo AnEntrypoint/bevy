@@ -2,10 +2,11 @@ use super::gpu::ShoreTier;
 
 pub const LATE_MOST_S: f64 = 1.0;
 pub const REST_LEAST_S: f64 = 1.0;
-pub const REST_MOST_S: f64 = 64.0;
+pub const REST_MOST_S: f64 = 16.0;
 pub const KEPT_S: f64 = 30.0;
 pub const LATE_LONG_S: f64 = 5.0;
 const LATE_FADES_S: f64 = 1.5;
+const LATE_HIDDEN_S: f64 = 0.3;
 const CATCH_UP_SHARE: f64 = 0.1;
 const STEADY_STEPS: f64 = 0.75;
 const SLOW_SHARE: f64 = 1.05;
@@ -92,7 +93,7 @@ impl Pace {
         let steps = self.owed(delta_s, due);
         let hidden = strength <= 0.0;
         let behind_s = self.behind_s();
-        if self.jumped || delta_s > LATE_MOST_S || behind_s > 2.0 * LATE_LONG_S || (hidden && (self.yields() || self.is_slow())) {
+        if self.jumped || delta_s > LATE_MOST_S || behind_s > 2.0 * LATE_LONG_S || (hidden && (self.yields() || (self.is_slow() && behind_s > LATE_HIDDEN_S))) {
             self.rest();
             return None;
         }
@@ -212,7 +213,7 @@ mod tests {
             }
             rests.push(f64::from(rested + 1) * 0.25);
         }
-        assert_eq!(rests, [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 64.0, 64.0]);
+        assert_eq!(rests, [1.0, 2.0, 4.0, 8.0, 16.0, 16.0, 16.0, 16.0, 16.0]);
         for _ in 0..(KEPT_S * 60.0) as u32 + 2 {
             paced(&mut pace, 1.0 / 60.0);
         }

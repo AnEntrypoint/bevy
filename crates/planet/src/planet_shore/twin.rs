@@ -100,12 +100,13 @@ pub fn passing(speed: f32, low: [f32; 2], high: [f32; 2]) -> f32 {
 
 pub fn between(edges: &[f32], side: usize, share: [f32; 2]) -> f32 {
     let at = share.map(|c| c.clamp(0.0, 1.0) * (side - 1) as f32);
-    let low = at.map(|c| c.floor().min((side - 2) as f32));
-    let part = [at[0] - low[0], at[1] - low[1]];
-    let base = low[1] as usize * side + low[0] as usize;
-    let bottom = mix(edges[base], edges[base + 1], part[0]);
-    let top = mix(edges[base + side], edges[base + side + 1], part[0]);
-    mix(bottom, top, part[1])
+    let middle = at.map(|c| (c + 0.5).floor().clamp(1.0, (side - 2) as f32));
+    let shares = [0, 1].map(|c| {
+        let part = at[c] - middle[c];
+        [0.5 * (0.5 - part).powi(2), 0.75 - part * part, 0.5 * (0.5 + part).powi(2)]
+    });
+    let base = (middle[1] as usize - 1) * side + middle[0] as usize - 1;
+    (0..3).map(|y| (0..3).map(|x| edges[base + y * side + x] * shares[0][x]).sum::<f32>() * shares[1][y]).sum()
 }
 
 pub fn bell(across: [f32; 2], body: &Touch) -> f32 {
@@ -449,13 +450,39 @@ mod tests {
         let mut squared = 0.0;
         for n in 0..4000 {
             let (time, at) = ((n % 40) as f32 * 9.3, [n as f64 * 7.13 % 60.0, n as f64 * 3.77 % 60.0]);
-            let low = at.map(|c| (c / apart_m).floor());
-            let corners: Vec<f32> = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]].iter().map(|[x, y]| world_sea(time, [((low[0] + x) * apart_m) as f32, ((low[1] + y) * apart_m) as f32])).collect();
-            let read = between(&corners, 2, [0, 1].map(|c| (at[c] / apart_m - low[c]) as f32));
+            let low = at.map(|c| (c / apart_m + 0.5).floor() - 1.0);
+            let points: Vec<f32> = (0..9).map(|n| world_sea(time, [((low[0] + f64::from(n % 3)) * apart_m) as f32, ((low[1] + f64::from(n / 3)) * apart_m) as f32])).collect();
+            let read = between(&points, 3, [0, 1].map(|c| ((at[c] / apart_m - low[c]) * 0.5) as f32));
             squared += f64::from(read - world_sea(time, at.map(|c| c as f32))).powi(2);
         }
         let apart = (squared / 4000.0).sqrt();
         assert!(apart < 0.025, "between the drive points the sea is {apart} m off");
+    }
+
+    #[test]
+    fn the_drive_between_its_points_has_no_crease_at_any_of_them() {
+        let side = 9usize;
+        let edges: Vec<f32> = (0..side * side).map(|n| ((n * 7919 % 101) as f32 * 0.37).sin()).collect();
+        let step = 1e-3f32;
+        let creases = |read: &dyn Fn(f32, f32) -> f32| {
+            let mut sharpest = 0.0f32;
+            for n in 4..60 {
+                for m in 8..56 {
+                    let (x, y) = (n as f32 / 64.0, m as f32 / 64.0);
+                    sharpest = sharpest.max(((read(x + step, y) - 2.0 * read(x, y) + read(x - step, y)) / step).abs());
+                }
+            }
+            sharpest
+        };
+        let smooth = creases(&|x, y| between(&edges, side, [x, y]));
+        let straight = creases(&|x, y| {
+            let (at, up) = (x * 8.0, y * 8.0);
+            let (low, bottom) = (at.floor().min(7.0) as usize, up.floor().min(7.0) as usize);
+            let along = |row: usize| mix(edges[row * side + low], edges[row * side + low + 1], at - low as f32);
+            mix(along(bottom), along(bottom + 1), up - bottom as f32)
+        });
+        assert!(smooth < 0.05 * straight.max(1.0) + 0.6 && straight > 4.0 * smooth, "creases of {smooth} against {straight} when read straight");
+        assert!((between(&[1.0; 81], side, [0.0, 1.0]) - 1.0).abs() < 1e-6);
     }
 
     #[test]

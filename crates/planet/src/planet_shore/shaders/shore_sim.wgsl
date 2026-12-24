@@ -51,7 +51,16 @@ const BREAK_FULL: f32 = 0.5;
 const BREAK_LIFE: f32 = 5.0;
 const DRIVE_SIDE: i32 = 81;
 const DRIVE_DEPTH_MIN_M: f32 = 0.5;
-const DRIFT_CYCLE_S: f32 = 6.0;
+const DRIFT_EVEN_M: f32 = 0.6;
+const DRIFT_EVEN_RATE: f32 = 6.0;
+const DRIFT_STRETCHED_RATE: f32 = 40.0;
+const DRIFT_SQUEEZED_RATE: f32 = 40.0;
+const DRIFT_EVEN_MOST: f32 = 0.5;
+const PACE_RATE: f32 = 10.0;
+const PACE_SHARED: f32 = 0.2;
+const PACE_ASK_S: f32 = 0.05;
+const LIP_RIDES_ON_S: f32 = 0.8;
+const LIP_LEFT_FOAM: f32 = 0.9;
 const NO_SURFACE_M: f32 = 0.06;
 const DRY_SINK_M: f32 = 0.004;
 const FILM_FULL_M: f32 = 0.004;
@@ -113,12 +122,16 @@ fn ground(cell: vec2<i32>) -> f32 {
 
 fn driven_from(first: i32, cell: vec2<i32>) -> f32 {
   let at = clamp((vec2<f32>(cell - shore.origin) + 0.5) / f32(shore.size), vec2<f32>(0.0), vec2<f32>(1.0)) * f32(DRIVE_SIDE - 1);
-  let low = min(vec2<i32>(floor(at)), vec2<i32>(DRIVE_SIDE - 2));
-  let part = at - vec2<f32>(low);
-  let base = first + low.y * DRIVE_SIDE + low.x;
-  let bottom = mix(drive[base], drive[base + 1], part.x);
-  let top = mix(drive[base + DRIVE_SIDE], drive[base + DRIVE_SIDE + 1], part.x);
-  return mix(bottom, top, part.y);
+  let middle = clamp(vec2<i32>(floor(at + 0.5)), vec2<i32>(1), vec2<i32>(DRIVE_SIDE - 2));
+  let part = at - vec2<f32>(middle);
+  let before = 0.5 * (0.5 - part) * (0.5 - part);
+  let own = 0.75 - part * part;
+  let after = 0.5 * (0.5 + part) * (0.5 + part);
+  let base = first + middle.y * DRIVE_SIDE + middle.x;
+  let bottom = drive[base - DRIVE_SIDE - 1] * before.x + drive[base - DRIVE_SIDE] * own.x + drive[base - DRIVE_SIDE + 1] * after.x;
+  let across = drive[base - 1] * before.x + drive[base] * own.x + drive[base + 1] * after.x;
+  let top = drive[base + DRIVE_SIDE - 1] * before.x + drive[base + DRIVE_SIDE] * own.x + drive[base + DRIVE_SIDE + 1] * after.x;
+  return bottom * before.y + across * own.y + top * after.y;
 }
 
 fn driven(cell: vec2<i32>) -> f32 {
@@ -326,10 +339,8 @@ fn old_air(cell: vec2<i32>) -> vec4<f32> {
 }
 
 fn old_drift(cell: vec2<i32>) -> vec4<f32> {
-  if (all(cell == clamp_cell(cell)) && inside(cell, shore.previous_origin)) {
-    return textureLoad(drift_in, wrap_cell(cell), 0);
-  }
-  return vec4<f32>(0.0);
+  let held = clamp(cell, shore.previous_origin, shore.previous_origin + vec2<i32>(shore.size - 1));
+  return textureLoad(drift_in, wrap_cell(held), 0);
 }
 
 fn air_from(at: vec2<f32>) -> vec4<f32> {
@@ -363,6 +374,36 @@ fn flowing_now(cell: vec2<i32>) -> vec4<f32> {
   return vec4<f32>(0.5 * (here.y + west.y), 0.5 * (here.z + south.z), here.x, here.w);
 }
 
+fn foam_sides(east: vec2<f32>, north: vec2<f32>) -> vec2<f32> {
+  let a = 1.0 - east.x;
+  let b = -north.x;
+  let c = -east.y;
+  let d = 1.0 - north.y;
+  let turned_by = length(vec2<f32>(a + d, c - b));
+  let sheared = length(vec2<f32>(a - d, b + c));
+  return 0.5 * vec2<f32>(turned_by - sheared, turned_by + sheared);
+}
+
+fn lip_pace(surf: ShoreSurf) -> f32 {
+  let breaker = max(surf.breaker, 0.01);
+  return (surf_ride(surf.coast.slope, surf.due, breaker) - surf_ride(surf.coast.slope, surf.due + PACE_ASK_S, breaker)) / PACE_ASK_S;
+}
+
+fn lip_hold(surf: ShoreSurf) -> f32 {
+  if (surf.breaker <= 0.0) {
+    return 0.0;
+  }
+  let since = surf_arrival(surf.breaker / SURF_BREAK_SHARE, surf.coast.slope) - surf.due;
+  let hang = surf_hang(surf.breaker);
+  let while_thrown = smoothstep(-SURF_RISE_S, 0.2 * hang, since) * (1.0 - smoothstep(hang, hang + LIP_RIDES_ON_S, since));
+  let on_top = smoothstep(0.1, 0.7, surf_bell(surf.behind / (1.2 * max(surf.form.wide, 0.1))));
+  return while_thrown * on_top * smoothstep(0.2, 0.55, surf.form.height) * surf.share;
+}
+
+fn lip_foam(surf: ShoreSurf) -> f32 {
+  return LIP_LEFT_FOAM * surf.form.foam * surf.share * smoothstep(SURF_CALM_FROM_M, SURF_CALM_FULL_M, surf.coast.depth);
+}
+
 @compute @workgroup_size(8, 8)
 fn carry(@builtin(global_invocation_id) id: vec3<u32>) {
   if (any(vec2<i32>(id.xy) >= vec2<i32>(shore.size))) {
@@ -372,19 +413,35 @@ fn carry(@builtin(global_invocation_id) id: vec3<u32>) {
   let flow = flowing_now(cell);
   let speed = length(flow.xy);
   let heading = flow.xy / max(speed, 0.001);
-  let ridden = flow.xy + heading * (flow.w * 0.6 * sqrt(GRAVITY * flow.z) * smoothstep(0.05, 0.4, speed));
+  let surf = shore_surf(across_of(cell, vec2<f32>(0.5)), 0.0);
+  let rolled = flow.xy + heading * (flow.w * 0.6 * sqrt(GRAVITY * flow.z) * smoothstep(0.05, 0.4, speed));
+  let wanted_pace = mix(rolled, surf.coast.toward * lip_pace(surf), lip_hold(surf));
   let reach = shore.frame_s / shore.cell_m;
   let own = old_air(cell);
   var fresh = 0.0;
   var lace = own.y;
   var drift = old_drift(cell);
   if (speed > 0.001) {
-    fresh = air_from(vec2<f32>(cell) - ridden * reach).x;
-    let back = vec2<f32>(cell) - flow.xy * reach;
-    lace = air_from(back).y;
-    drift = drift_from(back) + (flow.xy * shore.frame_s).xyxy;
+    let aside = i32(ceil(DRIFT_EVEN_M / shore.cell_m));
+    let pace = mix(drift.zw, wanted_pace, 1.0 - exp(-shore.frame_s * PACE_RATE));
+    let back = vec2<f32>(cell) - pace * reach;
+    let from_cell = vec2<i32>(floor(back + 0.5));
+    let west = old_drift(from_cell - vec2<i32>(aside, 0));
+    let east = old_drift(from_cell + vec2<i32>(aside, 0));
+    let south = old_drift(from_cell - vec2<i32>(0, aside));
+    let north = old_drift(from_cell + vec2<i32>(0, aside));
+    let around = 0.25 * (west + east + south + north);
+    let carried_air = air_from(back);
+    fresh = max(carried_air.x, lip_foam(surf));
+    lace = carried_air.y;
+    let span = 2.0 * f32(aside) * shore.cell_m;
+    let sides = foam_sides((east.xy - west.xy) / span, (north.xy - south.xy) / span);
+    let rate = DRIFT_EVEN_RATE + DRIFT_STRETCHED_RATE * (1.0 - smoothstep(0.4, 0.8, sides.x)) + DRIFT_SQUEEZED_RATE * smoothstep(1.6, 3.0, sides.y);
+    let evened = (around.xy - old_drift(from_cell).xy) * min(1.0 - exp(-shore.frame_s * rate), DRIFT_EVEN_MOST);
+    drift = vec4<f32>(drift_from(back).xy + evened + pace * shore.frame_s, mix(pace, around.zw, PACE_SHARED));
   } else {
     fresh = own.x;
+    drift = vec4<f32>(drift.xy, 0.0, 0.0);
   }
   textureStore(air_out, vec2<i32>(id.xy), vec4<f32>(fresh, lace, own.zw));
   textureStore(drift_out, vec2<i32>(id.xy), drift);
@@ -435,21 +492,7 @@ fn react(@builtin(global_invocation_id) id: vec3<u32>) {
   fresh = select(0.0, fresh, shown);
   textureStore(air_out, vec2<i32>(id.xy), vec4<f32>(fresh, lace, wet, sheen));
 
-  var drift = textureLoad(drift_in, vec2<i32>(id.xy), 0);
-  if (depth > 0.004) {
-    let now = fract(shore.time / DRIFT_CYCLE_S + vec2<f32>(0.0, 0.5));
-    let before = fract((shore.time - dt) / DRIFT_CYCLE_S + vec2<f32>(0.0, 0.5));
-    if (now.x < before.x) {
-      drift = vec4<f32>(0.0, 0.0, drift.zw);
-    }
-    if (now.y < before.y) {
-      drift = vec4<f32>(drift.xy, 0.0, 0.0);
-    }
-  } else {
-    let shared_drift = 0.5 * (drift.xy + drift.zw);
-    drift = mix(drift, shared_drift.xyxy, 1.0 - exp(-dt * 5.0));
-  }
-  textureStore(drift_out, vec2<i32>(id.xy), drift);
+  textureStore(drift_out, vec2<i32>(id.xy), textureLoad(drift_in, vec2<i32>(id.xy), 0));
 }
 
 fn smooth_top(tops: ptr<function, array<vec2<f32>, 25>>, x: i32, y: i32) -> vec2<f32> {
@@ -478,7 +521,7 @@ fn compose_surface(@builtin(global_invocation_id) id: vec3<u32>) {
       let at = cell + vec2<i32>(x, y);
       let water = settled_now(at);
       let bed = ground(at);
-      let roller = 0.16 * water.w * min(water.x, 0.6);
+      let roller = 0.16 * smoothstep(0.0, 1.0, water.w) * min(water.x, 0.6);
       let raised = textureLoad(bed_map, wrap_cell(clamp_cell(at)), 0).w;
       let full = select(FILM_FULL_M, OBSTACLE_FILM_M, raised > OBSTACLE_RAISED_M);
       tops[(y + 2) * 5 + x + 2] = vec2<f32>(bed + water.x + roller, smoothstep(DRY_M, full, water.x));
