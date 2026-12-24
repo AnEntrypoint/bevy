@@ -2,24 +2,26 @@ import { desk, tell, faults } from "./desk.mjs";
 import { learn } from "./gpu.mjs";
 import { readyKinds, shared } from "./materials.mjs";
 import { Buffer } from "./gpu.mjs";
-import { readyLight } from "./light.mjs";
+import { readyLight, roundStep } from "./light.mjs";
 import { rows, tally } from "./things.mjs";
 import { looks } from "./materials.mjs";
 import { main } from "./view.mjs";
+import { tellModel } from "./pose.mjs";
 import { draw as drawFrame, stages, stats, target } from "./frame.mjs";
 import { onBatch, shown, everyShown } from "./rows.mjs";
 import { install } from "./parts.mjs";
-import { runTexture } from "./pictures.mjs";
+import { runTexture, owedPictures } from "./pictures.mjs";
+import { owedMeshes } from "./bodies.mjs";
 import * as models from "./models.mjs";
 import { fxState } from "./fx.mjs";
 import { watchLoss } from "../../spawn/draw/loss.mjs";
 
-const WAIT_MS = 60000, SHARE = { desktop: 2, tablet: 1.75, mobile: 1.5 };
+const WAIT_MS = 60000, LONGEST_MS = 20000, CALM = 3, SHARE = { desktop: 2, tablet: 1.75, mobile: 1.5 };
 
 export function createDraw(kit) {
   const { world, page, canvas } = kit, site = kit.game ?? kit.site;
   Object.assign(desk, { kit, world, site, page, canvas });
-  let stop = null, began = 0, isEnded = false;
+  let stop = null, began = 0, isEnded = false, calm = 0, isWhole = false;
   const resize = () => {
     const box = canvas.getBoundingClientRect?.() ?? { width: canvas.width, height: canvas.height }, ratio = Math.min(page?.device?.pixelRatio ?? globalThis.devicePixelRatio ?? 1, SHARE[page?.device?.class] ?? 2) * (desk.quality === "low" ? 0.75 : 1);
     desk.cssWide = box.width; desk.cssHigh = box.height; desk.ratio = ratio;
@@ -27,10 +29,11 @@ export function createDraw(kit) {
     if (canvas.width !== wide || canvas.height !== high) { canvas.width = wide; canvas.height = high; }
     desk.wide = wide; desk.high = high;
   };
+  desk.onBody = (shown) => { if (!shown.data.model) tellModel(shown.row); };
   const rowOf = (row) => (row ? shown[row.num] ?? null : null), out = new Float64Array(3);
   const ports = {
     bounds: (row) => rowOf(row)?.box() ?? null, triangles: (row, options) => { for (const part of rowOf(row)?.parts.values() ?? []) { const got = part.triangles?.(options); if (got) return got; } return null; },
-    skeleton: (row) => models.skeleton(rowOf(row)), boneNames: (row) => models.boneNames(rowOf(row)), morphNames: (row) => models.morphNames(rowOf(row)), clipNames: (row) => models.clipNames(rowOf(row)), clipLength: (row, name) => models.clipLength(rowOf(row), name),
+    skeleton: (row) => models.skeleton(rowOf(row)), boneNames: (row) => models.boneNames(rowOf(row)), morphNames: (row) => models.morphNames(rowOf(row)), clipNames: (row) => models.clipNames(rowOf(row)), clipLength: (row, name) => models.clipLength(rowOf(row), name), gaitOf: (model, refs) => models.gaitOf(model, refs),
     socket: (row, bone, pose) => models.socket(rowOf(row), bone, pose), posed: (row, into) => models.posed(rowOf(row), into), onModel: (fn) => models.onModel(fn),
     worldToScreen: (p) => { const [x, y, z] = Array.isArray(p) ? p : [p.x, p.y, p.z], front = main.project(x, y, z, out); return { x: out[0], y: out[1], visible: front && out[0] >= 0 && out[0] <= 1 && out[1] >= 0 && out[1] <= 1 }; },
     stats: () => stats, fxState: (row) => fxState(rowOf(row)),
@@ -57,7 +60,7 @@ export function createDraw(kit) {
       desk.ready = true;
       stop = world.subscribe((batch) => { try { onBatch(batch); for (const stage of stages) stage.batch?.(batch); } catch (error) { tell(error, "the drawing part"); } });
     },
-    frame(dt, alpha) { if (isEnded) return; try { drawFrame(dt, alpha); } catch (error) { tell(error, "the drawing part"); } const { progress } = draw; progress.of = Math.max(progress.of, stats.programs + stats.pending); progress.done = progress.of - stats.pending; },
+    frame(dt, alpha) { if (isEnded) return; try { drawFrame(dt, alpha); } catch (error) { tell(error, "the drawing part"); } const { progress } = draw; if (isWhole) return; const owed = stats.pending + owedMeshes() + owedPictures() + (roundStep ? 1 : 0); calm = desk.ready && owed === 0 && target.hdr ? calm + 1 : 0; isWhole = calm >= CALM || (desk.ready && performance.now() - began > LONGEST_MS); progress.of = Math.max(progress.of, stats.programs + owed + 1); progress.done = isWhole ? progress.of : Math.max(0, progress.of - owed - 1); },
     resize,
     project(x, y, z, into) { const front = main.project(x, y, z, into); into[0] *= desk.cssWide; into[1] *= desk.cssHigh; return front; },
     ray: (x, y, into) => main.ray(x / desk.cssWide, y / desk.cssHigh, into),

@@ -1,6 +1,6 @@
 import { desk, tell } from "./desk.mjs";
 import { Matrix4, Vector3, Quaternion } from "./view.mjs";
-import { SHADES, HIDDEN, RECEIVES } from "./things.mjs";
+import { SHADES, HIDDEN, RECEIVES, UNSEEN } from "./things.mjs";
 
 export const makers = new Map();
 export const cares = new Map();
@@ -12,7 +12,7 @@ const CENTRE = [0.5, 0.5, 0.5], TOP = [0.5, 1, 0.5];
 export function maker(key, make, alsoCares = []) { makers.set(key, make); for (const name of alsoCares) { if (!cares.has(name)) cares.set(name, new Set()); cares.get(name).add(key); } }
 
 export class Shown {
-  constructor(row) { this.row = row; this.matrix = new Matrix4(); this.parts = new Map(); this.serial = 0; this.tick = 0; this.isHidden = false; this.isUp = false; this.rides = null; this.pivot = null; this.mask = 0xffffffff; }
+  constructor(row) { this.row = row; this.matrix = new Matrix4(); this.parts = new Map(); this.serial = 0; this.tick = 0; this.isHidden = false; this.isUnseen = false; this.firstPerson = null; this.isUp = false; this.rides = null; this.pivot = null; this.mask = 0xffffffff; }
   get data() { return this.row.data; }
   get place() { return this.row.place; }
   box() { for (const part of this.parts.values()) { const box = part.box?.(); if (box) return box; } return null; }
@@ -42,7 +42,9 @@ export class Shown {
   }
   settle() { this.lay(); for (const child of this.row.children) shown[child.num]?.settle(); }
   see() {
-    const { data, row } = this, up = row.parent ? shown[row.parent.num] : null, isHidden = data.visible === false || data.render === false || (up?.isHidden ?? false) || desk.hiddenRows?.has(row.num) === true;
+    const { data, row } = this, up = row.parent ? shown[row.parent.num] : null, isHidden = data.visible === false || data.render === false || data.visibleTo === "editors" || (up?.isHidden ?? false);
+    this.firstPerson = data.visibleInFirstPerson ?? up?.firstPerson ?? null;
+    this.isUnseen = this.firstPerson !== true && (desk.hiddenRows?.has(row.num) === true || (up?.isUnseen ?? false) || this.onHidden?.() === true || (this.firstPerson === false && desk.insideSelf === true && isMine(row)));
     const { layers } = data; this.mask = layers ? layers.reduce((mask, name) => mask | layerBit(name), 0) : 1;
     this.isHidden = isHidden;
     for (const part of this.parts.values()) part.dress?.(this);
@@ -50,12 +52,13 @@ export class Shown {
   }
   dressThings(things) {
     const { data } = this, range = data.visibleRange;
-    things.flag(HIDDEN, this.isHidden); things.flag(SHADES, data.castShadow !== false); things.flag(RECEIVES, data.receiveShadow !== false); things.layers(this.mask);
+    things.flag(HIDDEN, this.isHidden); things.flag(UNSEEN, this.isUnseen); things.flag(SHADES, data.castShadow !== false); things.flag(RECEIVES, data.receiveShadow !== false); things.layers(this.mask);
     for (let k = 0; k < things.blocks.length; k++) things.span(k, range?.min ?? 0, range?.max ?? Infinity);
   }
   drop() { for (const part of this.parts.values()) part.drop(); this.parts.clear(); }
 }
 
+export const isMine = (row) => { const me = desk.world.localPlayer?.(); for (let at = row; at; at = at.parent) if (at === me) return true; return false; };
 const layerNames = new Map([["default", 1]]);
 export function layerBit(name) { let bit = layerNames.get(name); if (bit === undefined) { bit = layerNames.size < 31 ? 1 << layerNames.size : 1 << 30; layerNames.set(name, bit); } return bit; }
 
@@ -86,7 +89,7 @@ export function onBatch(batch) {
     if (makers.has(key)) { const part = its.parts.get(key); if (!part || dot < 0 || !part.change || part.change(key, rest, value) === false) stale.push(its, key); continue; }
     const by = cares.get(key);
     if (by) for (const [name, part] of its.parts) if (by.has(name) && (!part.change || part.change(key, rest, value) === false)) stale.push(its, name);
-    if (key === "visible" || key === "render" || key === "layers" || key === "castShadow" || key === "receiveShadow" || key === "visibleRange") seen.add(its);
+    if (key === "visible" || key === "render" || key === "visibleTo" || key === "visibleInFirstPerson" || key === "layers" || key === "castShadow" || key === "receiveShadow" || key === "visibleRange") seen.add(its);
     else if (key === "parent" || key === "attachment" || key === "pivot" || key === "scale") { if (key === "attachment" || key === "parent") desk.onAttach?.(its); seen.add(its); glide(row); }
   }
   for (let i = 0; i < stale.length; i += 2) { const its = stale[i], key = stale[i + 1]; if (its.row.alive && !done.has(its.row.num + key)) { done.add(its.row.num + key); its.remake(key); } }

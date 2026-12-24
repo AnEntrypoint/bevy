@@ -51,7 +51,7 @@ test('every kind of field keeps what is written, clamped to its type', async () 
   const s = here();
   const other = spawnAt(s, {});
   const t = spawnAt(s, { at: [2, 1, -9, 100000.25], 'way/walks': { after: other, stops: [other, other], names: ['a', 'b'], to: [1, 2, 3, 4] } });
-  assert.equal(t.way, undefined);
+  assert.equal(t.way.on, undefined);
   const w = t['way/walks'];
   assert.deepEqual([...t.at], [2, 1, -9, 100000.25]);
   assert.equal(w.steps, 3);
@@ -676,6 +676,36 @@ test('things of one player: per lists, private, and laying them anew', async () 
   await assert.rejects(begin({ blocks: [block({ private: true })] }, netOf()), /v.yml:4: vault: private: true goes with/);
   await assert.rejects(begin({ blocks: [block({ per: 'player', private: true })] }, netOf()), /private: true goes with/);
   await assert.rejects(begin({ blocks: [block({ per: ['room'] })] }, netOf()), /per: \["room"\]: it is player/);
+});
+
+test('a property that is a folder too gives the folder where a thing lacks it', async () => {
+  await begin();
+  const s = here();
+  const [walks, both, none] = [spawnAt(s, { 'way/walks': { pace: 1 } }), spawnAt(s, { way: { on: true }, 'way/walks': { pace: 3 } }), spawnAt(s, {})];
+  assert.deepEqual([walks.way.walks.pace, walks.way.on, both.way.on, both.way.walks.pace, none.way], [1, undefined, true, 3, undefined]);
+  assert.equal(walks.way, walks.way);
+  walks.way.walks.pace = 4;
+  assert.equal(walks['way/walks'].pace, 4);
+  assert.deepEqual([list(havingAt(here(), 'way')), list(havingAt(here(), 'way/walks'))], [[both], [walks, both]]);
+  drop(both, 'way/walks');
+  drop(both, 'way');
+  assert.equal(both.way, undefined);
+  walks.way = { on: true };
+  assert.deepEqual([walks.way.on, walks.way.walks.pace], [true, 4]);
+  drop(walks, 'way');
+  const ends = here();
+  list(goneAt(ends, 'way/walks'));
+  destroy(walks);
+  const last = [];
+  for (const thing of goneAt(ends, 'way/walks')) last.push(thing.way.walks.pace);
+  assert.deepEqual([last, walks.way], [[4], undefined]);
+});
+
+test('what stands somewhere comes first of the things of one player', async () => {
+  const net = { replica: {}, me: 7, self: 7, isHost: true, runs: () => 1, before() {}, after() {}, grow() {}, claim() {}, made() {} };
+  const block = (name, props) => ({ file: 'a.yml', name, line: 1, per: 'player', props });
+  await begin({ blocks: [block('award', { tally: 1 }), block('you', { at: [1, 0, 0, 0] }), block('late', { tally: 2 })] }, net);
+  assert.deepEqual(list(havingAt(here(), 'player')).map((thing) => memory.keyOf(memory.rowOf(thing))), ['a.yml/you', 'a.yml/award', 'a.yml/late']);
 });
 
 test('what the room keeps is written by its host alone, and by an act', async () => {

@@ -3,7 +3,7 @@ import { shared } from "./materials.mjs";
 import { moved } from "./things.mjs";
 import { shown as rowsShown, where } from "./rows.mjs";
 import { main, Matrix4, WIND } from "./view.mjs";
-import { Skeleton, Mixer, layWorld, joined, undone, times, turnBy, between, toward, level, spun, turnXYZ, turnYXZ, turnOf, snake, clipFor, NO_TURN } from "./clips.mjs";
+import { Skeleton, Mixer, layWorld, joined, undone, times, turnBy, between, toward, level, spun, turnXYZ, turnOf, snake, clipFor, NO_TURN } from "./clips.mjs";
 
 const RAD = Math.PI / 180, ROWS = 3, EASE = 0.15;
 let bones = new Float32Array(4 * 1024), taken = 0, isNews = false, low = Infinity, high = 0;
@@ -48,23 +48,28 @@ export function bent(a, b, c, goal, pole) {
   return { middle: plus(plus(a, way, along), side, out), end: plus(a, way, far) };
 }
 
+const wanted = (skeleton, name) => { if (!name.includes("*")) return [skeleton.find(name)]; const fits = new RegExp("^" + name.split("*").map((word) => word.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*") + "$", "i"); return skeleton.names.flatMap((one, i) => (fits.test(one) ? [i] : [])); };
 const HAIR = /hair|tail|ear(?!ing)|cape|cloak|skirt|braid|pony|belly|breast|jiggle|antenna|scarf|ribbon|dangl/i, STEP = 1 / 30;
 class Springs {
   constructor(rig, given) {
-    this.rig = rig; this.links = []; this.at = -1;
-    for (const spec of (Array.isArray(given) ? given : [given === true ? {} : given]).filter((one) => one && one.amount !== 0)) {
-      const { skeleton } = rig, tops = spec.bones ? spec.bones.map((name) => { const at = skeleton.find(name); if (at < 0) tell(new Error("jiggle names the bone '" + name + "', and this body has " + skeleton.names.join(", ")), rig.where); return at; }).filter((at) => at >= 0) : skeleton.names.map((name, i) => (HAIR.test(name) && !skeleton.means[i] ? i : -1)).filter((at) => at >= 0);
+    this.rig = rig; this.links = []; this.at = -1; this.before = null; this.back = new Matrix4();
+    for (const spec of (Array.isArray(given) ? given : [given === true ? {} : given]).filter(Boolean)) {
+      const { skeleton } = rig, tops = spec.bones ? [spec.bones].flat().flatMap((name) => { const its = wanted(skeleton, name); if (!its.length || its[0] < 0) tell(new Error("jiggle names the bone '" + name + "', and this body has " + skeleton.names.join(", ")), rig.where); return its; }).filter((at) => at >= 0) : skeleton.names.map((name, i) => (HAIR.test(name) && !skeleton.means[i] ? i : -1)).filter((at) => at >= 0);
       const chosen = new Set(tops);
       if (!spec.bones) for (const top of tops) skeleton.below(top).forEach((is, i) => { if (is) chosen.add(i); });
-      const facts = { pull: 40 * (1.6 - (spec.amount ?? 0.5)) * 2, keep: 0.85 + 0.145 * (spec.bounce ?? 0.5), gravity: 9.81 * (spec.gravity ?? 0), wind: spec.wind?.force ?? 0, limit: Math.cos(Math.min(180, spec.limit ?? 180) * RAD), radius: spec.radius ?? 0, colliders: spec.colliders ?? [] };
+      const facts = { pull: 88, rides: 1 - Math.max(0, Math.min(1, spec.amount ?? 0.5)), keep: 0.85 + 0.145 * (spec.bounce ?? 0.5), gravity: 9.81 * (spec.gravity ?? 0), wind: spec.wind?.force ?? 0, limit: Math.cos(Math.min(180, spec.limit ?? 180) * RAD), radius: spec.radius ?? 0, colliders: spec.colliders ?? [] };
       for (const at of [...chosen].sort((a, b) => a - b)) if (!this.links.some((link) => link.at === at)) this.links.push({ at, facts, tip: null, last: null, reach: this.reachOf(at) });
     }
   }
   reachOf(at) { const { skeleton } = this.rig, child = skeleton.first[at]; if (child >= 0 && long(skeleton.feet.subarray(3 * child, 3 * child + 3)) > 1e-6) return [...skeleton.feet.subarray(3 * child, 3 * child + 3)]; const own = [...skeleton.feet.subarray(3 * at, 3 * at + 3)]; if (skeleton.parent[at] < 0 || long(own) < 1e-6) return [0, 0.1, 0]; const back = [-skeleton.turn[4 * at], -skeleton.turn[4 * at + 1], -skeleton.turn[4 * at + 2], skeleton.turn[4 * at + 3]]; return turnBy(back, 0, own[0], own[1], own[2], [0, 0, 0]); }
   run(dt) {
-    const { rig } = this, e = rig.toPlace.elements, scale = sizeOf(e), steps = Math.max(1, Math.min(4, Math.ceil(dt / STEP))), h = Math.min(dt, 4 * STEP) / steps;
+    const { rig } = this, e = rig.toPlace.elements, scale = sizeOf(e), steps = Math.max(1, Math.min(4, Math.ceil(dt / STEP))), h = Math.min(dt, 4 * STEP) / steps, { before } = this;
+    let carry = null;
+    if (before && before.elements.some((v, k) => v !== e[k])) { this.back.copy(before).invert(); carry = this.back.premultiply(rig.toPlace).elements; }
+    (this.before ??= new Matrix4()).copy(rig.toPlace);
     for (const link of this.links) {
       const { at, facts } = link, root = through(e, rig.spot(at)), m = 12 * at, w = rig.world, [x, y, z] = link.reach, own = [w[m] * x + w[m + 1] * y + w[m + 2] * z, w[m + 4] * x + w[m + 5] * y + w[m + 6] * z, w[m + 8] * x + w[m + 9] * y + w[m + 10] * z], rest = through(e, plus(rig.spot(at), own)), size = long(minus(rest, root));
+      if (carry && link.tip && facts.rides > 0) for (const key of ["tip", "last"]) { const ridden = through(carry, link[key]); link[key] = plus(link[key], minus(ridden, link[key]), facts.rides); }
       if (!link.tip || long(minus(link.tip, rest)) > 8 * size + 2 * scale) { link.tip = rest; link.last = rest; continue; }
       for (let k = 0; k < steps; k++) {
         const v = minus(link.tip, link.last), keep = facts.keep ** (h * 60), pull = 1 - Math.exp(-facts.pull * h * h);
@@ -84,8 +89,12 @@ class Springs {
   }
   out(tip, ball, radius) {
     const { rig } = this;
-    let e = rig.toPlace.elements, a = vec(ball.offset ?? [0, 0, 0]);
-    if (ball.entity) { const other = rowsShown[desk.world?.named?.(ball.entity, rig.shown.row.place)?.num]; if (!other) return tip; e = other.matrix.elements; a = through(e, a); } else if (ball.bone) { const at = rig.skeleton.find(ball.bone); if (at < 0) return tip; a = through(e, plus(rig.spot(at), turnBy(rig.whole, 4 * at, a[0], a[1], a[2], [0, 0, 0]))); } else a = through(e, a);
+    const other = ball.entity ? rowsShown[desk.world?.named?.(ball.entity, rig.shown.row.place)?.num] : rig.shown;
+    if (!other) return tip;
+    const its = ball.entity ? rigs.get(other) : rig, at = ball.bone && its ? its.skeleton.find(ball.bone) : -1, e = at >= 0 ? its.toPlace.elements : ball.entity ? other.matrix.elements : rig.toPlace.elements, spot = (p) => through(e, at < 0 ? p : plus(its.spot(at), turnBy(its.whole, 4 * at, p[0], p[1], p[2], [0, 0, 0])));
+    if (ball.bone && at < 0) return tip;
+    let a = spot(vec(ball.offset ?? [0, 0, 0]));
+    if (ball.tail) { const line = minus(spot(vec(ball.tail)), a), size = dot(line, line); if (size > 1e-12) a = plus(a, line, Math.max(0, Math.min(1, dot(minus(tip, a), line) / size))); }
     const from = minus(tip, a), away = long(from), least = ball.radius + radius;
     return away >= least || away < 1e-6 ? tip : plus(a, from, least / away);
   }
@@ -109,13 +118,14 @@ function fingersOf(skeleton) {
   return skeleton.fingers;
 }
 
+const WRIST = 75 * RAD;
 const KNEES = [["LeftFoot", "LeftLeg", "LeftUpLeg"], ["RightFoot", "RightLeg", "RightUpLeg"]];
 export class Rig {
   constructor(shown, skeleton, entries, { clips = [], morphs = [], fit = null, radius = 1, where: at = "a body" } = {}) {
     const n = skeleton.count;
     Object.assign(this, { shown, skeleton, entries, clips, morphs, radius, where: at, many: entries.nodes.length, feet: Float32Array.from(skeleton.feet), turn: Float32Array.from(skeleton.turn), size: Float32Array.from(skeleton.size), world: Float32Array.from(skeleton.world), whole: Float32Array.from(skeleton.whole), morph: morphs.length ? new Float32Array(morphs.length) : null });
     this.offset = takeBones(this.many * ROWS); this.fit = fit ?? new Matrix4(); this.toPlace = new Matrix4(); this.under = new Matrix4(); this.isUnder = false;
-    this.mixer = null; this.asks = new Map(); this.springs = null; this.clock = 0; this.isAwake = false; this.wasSeen = false; this.isOver = false; this.onMorph = null; this.leader = null; this.serial = 0; this.probes = [null, null]; this.sunk = 0; this.grips = [false, false]; this.doll = false; this.count = n; this.isPlaced = false;
+    this.mixer = null; this.asks = new Map(); this.springs = null; this.clock = 0; this.isAwake = false; this.wasSeen = false; this.isOver = false; this.onMorph = null; this.leader = null; this.serial = 0; this.probes = [null, null]; this.sunk = 0; this.grips = [false, false]; this.doll = false; this.count = n; this.isPlaced = false; this.cut = null; this.isCut = false; this.selfAt = -1; this.eyeSign = "";
     rigs.set(shown, this);
     this.send();
     this.read();
@@ -129,8 +139,8 @@ export class Rig {
   read(key = null) {
     const { data } = this;
     if (key === null || key === "anim" || key === "mixer") {
-      const anim = data.anim ?? data.mixer;
-      if (anim && !this.mixer) this.mixer = new Mixer(this.skeleton, this.clips, { morphs: this.morphs, where: this.where, onEnd: (channel) => desk.world?.clipEnded?.(this.shown.row, channel) });
+      const given = data.anim ?? data.mixer, own = data.model?.animation, anim = own && !Object.values(given ?? {}).some((one) => one !== null && one !== undefined) ? { model: { loop: "loop", ...own, clip: own.clip ?? this.clips[0]?.name } } : given;
+      if (anim && !this.mixer) this.mixer = new Mixer(this.skeleton, this.clips, { morphs: this.morphs, where: this.where, talks: () => this.shown.row.talking ?? data.talking ?? null, onEnd: (channel) => desk.world?.clipEnded?.(this.shown.row, channel) });
       this.mixer?.sync(anim);
     }
     if (key === null || key === "bones") this.ask(data.bones ?? null);
@@ -138,24 +148,39 @@ export class Rig {
     if (key === null || key === "morph") for (const name in data.morph ?? {}) if (this.morphAt(name) < 0) tell(new Error("this body has no shape key '" + name + "'; it has " + (this.morphs.join(", ") || "none")), this.where + " morph");
     this.wake();
   }
-  morphAt(name) { let at = this.morphs.indexOf(name); if (at < 0) at = this.morphs.findIndex((one) => one.toLowerCase() === name.toLowerCase()); return at; }
+  morphAt(name) { let at = this.morphs.indexOf(name); if (at < 0 && /^\d+$/.test(name) && Number(name) < this.morphs.length) at = Number(name); if (at < 0) at = this.morphs.findIndex((one) => one.toLowerCase() === name.toLowerCase()); return at; }
   ask(given) {
     const { asks, skeleton } = this;
     for (const one of asks.values()) one.isHeld = false;
     for (const name in given ?? {}) {
       const spec = given[name], at = skeleton.find(name);
-      if (at < 0) { tell(new Error("this body has no bone '" + name + "'; it has " + skeleton.names.join(", ")), this.where + " bones"); continue; }
-      if (!spec) continue;
+      if (at < 0 || !spec) continue;
       let one = asks.get(at);
       if (!one) asks.set(at, (one = { at, name, isHeld: true, turn: null, offset: null, scale: null, reach: null, reached: 0, aim: null, aimed: 0, ground: undefined }));
       one.isHeld = true;
-      one.turn = spec.rotate ? turnXYZ(...vec(spec.rotate)) : spec.pitch !== undefined || spec.yaw !== undefined || spec.roll !== undefined ? turnYXZ(spec.pitch ?? 0, spec.yaw ?? 0, spec.roll ?? 0) : turnOf(spec.rotation);
-      one.offset = spec.offset ? vec(spec.offset) : null; one.scale = spec.scale ?? null; one.ground = spec.ground ?? undefined;
+      one.turn = spec.rotate ? turnXYZ(...vec(spec.rotate)) : spec.pitch !== undefined || spec.yaw !== undefined || spec.roll !== undefined ? turnXYZ(spec.pitch ?? 0, spec.yaw ?? 0, spec.roll ?? 0) : turnOf(spec.rotation);
+      one.offset = spec.offset ? vec(spec.offset) : spec.x !== undefined || spec.y !== undefined || spec.z !== undefined ? vec(spec) : null; one.shows = spec.visibleInFirstPerson; one.scale = spec.scale ?? null; one.ground = spec.ground ?? undefined;
       one.wantsReach = Boolean(spec.reach); if (spec.reach) one.reach = spec.reach;
       one.wantsAim = Boolean(spec.aim); if (spec.aim) one.aim = spec.aim;
     }
-    for (const one of asks.values()) if (!one.isHeld) { one.turn = one.offset = one.scale = null; one.ground = undefined; one.wantsReach = one.wantsAim = false; }
+    for (const one of asks.values()) if (!one.isHeld) { one.turn = one.offset = one.scale = null; one.shows = undefined; one.ground = undefined; one.wantsReach = one.wantsAim = false; }
+    let sign = "";
+    for (const one of asks.values()) if (one.shows !== undefined) sign += one.at + ":" + one.shows + ",";
+    if (sign !== this.eyeSign) { this.eyeSign = sign; if (this.shown.isUp) this.shown.see(); }
   }
+  eyes(isInside, isWhole = false) {
+    this.isCut = false;
+    if (!isInside) return false;
+    const { skeleton, leader } = this, cut = (this.cut ??= new Int16Array(skeleton.count)), head = isWhole ? -1 : skeleton.byMeaning.get("Head") ?? -1, map = leader ? (this.map ??= skeleton.names.map((name) => this.leadOf(name))) : null;
+    for (let i = 0; i < cut.length; i++) {
+      const p = skeleton.parent[i], shows = this.asks.get(i)?.shows ?? (!leader && i === head ? false : undefined);
+      cut[i] = shows === true ? -1 : map && map[i] >= 0 ? (leader.isCut ? leader.cut[map[i]] : -1) : p >= 0 && cut[p] >= 0 ? cut[p] : shows === false && !leader ? i : -1;
+      if (cut[i] >= 0) this.isCut = true;
+    }
+    if (this.isCut) { if (this.selfAt < 0) this.selfAt = takeBones(this.many * ROWS); this.send(); }
+    return this.isCut;
+  }
+  hides(name) { const at = this.isCut && name ? this.skeleton.find(name) : -1; return at >= 0 && this.cut[at] >= 0; }
   grip() { const { skeleton } = this; if (!skeleton.isHuman) return; this.grips[0] = this.grips[1] = false; for (const child of this.shown.row.children) { const name = child.data.attachment?.bone, at = name ? skeleton.find(name) : -1; if (at >= 0) { if (skeleton.means[at] === "LeftHand") this.grips[0] = true; if (skeleton.means[at] === "RightHand") this.grips[1] = true; } } this.wake(); }
   compose(from = 0) { layWorld(this.skeleton, this.feet, this.turn, this.size, this.world, this.whole, from); }
   setWhole(at, q) { const p = this.skeleton.parent[at]; if (p < 0) { for (let k = 0; k < 4; k++) this.turn[4 * at + k] = q[k]; } else { const w = this.whole, back = [-w[4 * p], -w[4 * p + 1], -w[4 * p + 2], w[4 * p + 3]]; times(this.turn, 4 * at, back, 0, q, 0); } level(this.turn, 4 * at); this.compose(at); }
@@ -186,7 +211,16 @@ export class Rig {
         this.swing(middle, between(minus(this.spot(at), this.spot(middle)), minus(its.end, this.spot(middle))));
       }
     }
-    if (goal.turn) { toward(was, 0, goal.turn, 0, weight); this.setWhole(at, was); } else if (keeps) this.setWhole(at, was);
+    if (goal.turn) { if (skeleton.isHuman && /Hand$/.test(skeleton.means[at] ?? "") && root >= 0) this.bendWrist(at, middle, root, goal.turn, pole !== null); toward(was, 0, goal.turn, 0, weight); this.setWhole(at, was); } else if (keeps) this.setWhole(at, was);
+  }
+  bendWrist(at, middle, root, turn, isPoled) {
+    const { skeleton } = this, a = this.spot(root), b = this.spot(middle), c = this.spot(at), line = unit(minus(c, a)), q = skeleton.whole, rest = unit([0, 1, 2].map((k) => skeleton.world[12 * at + 4 * k + 3] - skeleton.world[12 * middle + 4 * k + 3])), own = turnBy([-q[4 * at], -q[4 * at + 1], -q[4 * at + 2], q[4 * at + 3]], 0, rest[0], rest[1], rest[2], [0, 0, 0]), straight = turnBy(turn, 0, own[0], own[1], own[2], [0, 0, 0]);
+    const elbow = (angle) => { const by = minus(b, a), out = turnBy(spun(line[0], line[1], line[2], angle), 0, by[0], by[1], by[2], [0, 0, 0]); return plus(a, out); }, over = (angle) => Math.max(0, Math.acos(Math.max(-1, Math.min(1, dot(unit(minus(c, elbow(angle))), straight)))) - WRIST);
+    let best = 0, least = over(0);
+    if (least > 0) for (let k = 1; k <= 24; k++) { const angle = (k & 1 ? 1 : -1) * Math.ceil(k / 2) * 0.2618, cost = over(angle) + Math.abs(angle) * (isPoled ? 0.35 : 0.08); if (cost < least) { least = cost; best = angle; } }
+    if (best) { const to = elbow(best); this.swing(root, between(minus(b, a), minus(to, a))); this.swing(middle, between(minus(this.spot(at), this.spot(middle)), minus(c, this.spot(middle)))); }
+    const fore = unit(minus(this.spot(at), this.spot(middle))), beyond = Math.acos(Math.max(-1, Math.min(1, dot(fore, straight)))) - WRIST;
+    if (beyond > 1e-4) { const axis = unit(cross(straight, fore)); if (long(axis) > 0.5) times(turn, 0, spun(axis[0], axis[1], axis[2], beyond), 0, turn, 0); }
   }
   aimAt(at, goal, weight) {
     const { skeleton } = this, q = skeleton.whole, back = [-q[4 * at], -q[4 * at + 1], -q[4 * at + 2], q[4 * at + 3]], since = times([0, 0, 0, 1], 0, this.whole, 4 * at, back, 0), front = turnBy(since, 0, ...skeleton.ahead, [0, 0, 0]), by = between(front, minus(goal.spot, this.spot(at))), part = [0, 0, 0, 1];
@@ -250,34 +284,49 @@ export class Rig {
     this.clock = 0; this.serial++;
     this.locate();
     let isLive = this.mixer?.tick(dt) ?? false;
-    if (this.leader) { this.follow(); this.send(); return false; }
+    if (this.leader) { this.follow(); this.morph?.fill(0); this.express(); this.send(); return false; }
     if (this.mixer) this.mixer.lay(this.feet, this.turn, this.size, this.morph); else { this.feet.set(this.skeleton.feet); this.turn.set(this.skeleton.turn); this.size.set(this.skeleton.size); this.morph?.fill(0); }
     if (this.grips[0] || this.grips[1]) for (const { at, side, curl } of fingersOf(this.skeleton)) if (this.grips[side === "Left" ? 0 : 1] && !this.asks.get(at)?.turn) { for (let k = 0; k < 4; k++) this.turn[4 * at + k] = this.skeleton.turn[4 * at + k]; times(this.turn, 4 * at, this.turn, 4 * at, curl, 0); }
     let needs = false;
     for (const one of this.asks.values()) {
       if (one.turn) times(this.turn, 4 * one.at, this.turn, 4 * one.at, one.turn, 0);
       if (one.scale !== null) { const s = vec(typeof one.scale === "number" ? [one.scale, one.scale, one.scale] : one.scale); for (let k = 0; k < 3; k++) this.size[3 * one.at + k] *= s[k]; }
-      if (one.reach || one.aim || one.offset) needs = true;
+      if (one.offset) { const p = this.skeleton.parent[one.at], w = this.skeleton.world, by = p < 0 ? 1 : 1 / (Math.hypot(w[12 * p], w[12 * p + 4], w[12 * p + 8]) || 1); for (let k = 0; k < 3; k++) this.feet[3 * one.at + k] += one.offset[k] * by; }
+      if (one.reach || one.aim) needs = true;
     }
     this.compose();
     if (needs) for (const one of this.asks.values()) {
-      if (one.offset) { const by = pushedBy(this, one.at, one.offset); for (let k = 0; k < 3; k++) this.feet[3 * one.at + k] += by[k]; this.compose(one.at); }
       if (one.aim) { this.ease(one, "aim", "aimed", "wantsAim", dt); if (one.aimed > 0) { const goal = this.goalOf(one.aim); if (goal) this.aimAt(one.at, goal, smooth(one.aimed) * (one.aim.weight ?? 1)); isLive = true; } else if (!one.wantsAim) one.aim = null; }
       if (one.reach) { this.ease(one, "reach", "reached", "wantsReach", dt); if (one.reached > 0) { const goal = this.goalOf(one.reach); if (goal) { const pole = one.reach.pole ? this.goalOf(one.reach.pole)?.spot : null; this.reach(one.at, goal, smooth(one.reached) * (one.reach.weight ?? 1), { pole }); } isLive = true; } else if (!one.wantsReach) one.reach = null; }
     }
     this.plant(dt);
     if (this.data.ragdoll || this.doll) { this.ragdoll(); isLive = this.doll || isLive; }
     if (this.springs) { this.springs.run(dt); if (!this.springs.isStill || this.springs.links.some((link) => link.facts.wind)) isLive = true; }
-    if (this.morph) { const { morph } = this.data; for (const name in morph ?? {}) { const at = this.morphAt(name); if (at >= 0) this.morph[at] = morph[name] ?? 0; } this.onMorph?.(this.morph); }
+    this.express();
     if (this.probes.some((its) => its && Math.abs(its.high - its.lift) > 0.004)) isLive = true;
     this.send();
     return isLive;
+  }
+  express() {
+    if (!this.morph) return;
+    const { morph } = this.data, { row } = this.shown, its = this.data.attachment, over = row.parent && (its?.bone || its?.skin) ? rigs.get(rowsShown[row.parent.num]) : null;
+    if (over?.morph) { if (this.echoOf !== over) { this.echoOf = over; this.echo = this.morphs.map((name) => over.morphs.indexOf(name)); } for (let k = 0; k < this.echo.length; k++) if (this.echo[k] >= 0) this.morph[k] = over.morph[this.echo[k]]; }
+    for (const name in morph ?? {}) { const at = this.morphAt(name); if (at >= 0 && typeof morph[name] === "number") this.morph[at] = morph[name]; }
+    this.onMorph?.(this.morph);
   }
   ease(one, key, share, wants, dt) { const time = one[wants] ? one[key].blendIn ?? EASE : one[key].blendOut ?? EASE, by = time > 0 ? dt / time : 1; one[share] = Math.max(0, Math.min(1, one[share] + (one[wants] ? by : -by))); }
   send() {
     const { nodes, inverse } = this.entries;
     for (let k = 0; k < this.many; k++) joined(bones, 4 * (this.offset + ROWS * k), this.world, 12 * nodes[k], inverse, 12 * k);
     touch(this.offset, this.many * ROWS);
+    if (!this.isCut) return;
+    const { cut } = this, from = (this.leader ?? this).world;
+    for (let k = 0; k < this.many; k++) {
+      const joint = cut[nodes[k]], o = 4 * (this.selfAt + ROWS * k);
+      if (joint < 0) { joined(bones, o, this.world, 12 * nodes[k], inverse, 12 * k); continue; }
+      bones.fill(0, o, o + 12); for (let r = 0; r < 3; r++) bones[o + 4 * r + 3] = from[12 * joint + 4 * r + 3];
+    }
+    touch(this.selfAt, this.many * ROWS);
   }
   isSeen() {
     const { shown } = this, e = shown.matrix.elements, r = this.radius * sizeOf(e), { planes, eye } = main;
@@ -286,9 +335,9 @@ export class Rig {
     if (away > 30 + r) for (let k = 0; k < 16; k += 4) if (planes[k] * x + planes[k + 1] * y + planes[k + 2] * z + planes[k + 3] < -2 * r) return -1;
     return (r * main.detail) / Math.max(away, 0.1);
   }
-  riders() { for (const child of this.shown.row.children) { const one = rowsShown[child.num]; if (!one) continue; if (one.rides) one.settle(); const rig = rigs.get(one); if (rig?.leader === this) rig.step(0); } }
+  riders() { for (const child of this.shown.row.children) { const one = rowsShown[child.num]; if (!one) continue; if (one.rides) one.settle(); const rig = rigs.get(one); if (rig?.leader === this) rig.step(0); else if (rig?.morph && this.morph && child.data.attachment?.bone) rig.wake(); } }
   freshen() { if (this.clock > 0 && this.isAwake) this.step(this.clock); else this.locate(); }
-  drop() { this.isOver = true; giveBones(this.offset, this.many * ROWS); if (rigs.get(this.shown) === this) rigs.delete(this.shown); for (const rig of rigs.values()) if (rig.leader === this) { rig.leader = null; rig.wake(); } this.mixer = null; }
+  drop() { this.isOver = true; giveBones(this.offset, this.many * ROWS); if (this.selfAt >= 0) giveBones(this.selfAt, this.many * ROWS); if (rigs.get(this.shown) === this) rigs.delete(this.shown); for (const rig of rigs.values()) if (rig.leader === this) { rig.leader = null; rig.wake(); } this.mixer = null; }
 }
 const smooth = (x) => x * x * (3 - 2 * x);
 function pushedBy(rig, at, by) { const p = rig.skeleton.parent[at]; if (p < 0) return by; const m = undone(rig.world, 12 * p); return [m[0] * by[0] + m[1] * by[1] + m[2] * by[2], m[4] * by[0] + m[5] * by[1] + m[6] * by[2], m[8] * by[0] + m[9] * by[1] + m[10] * by[2]]; }
@@ -326,7 +375,14 @@ export function onChange(row, path, value) {
 
 const RIDE = new Matrix4(), TURN = [0, 0, 0, 1];
 function poseIn(shown, name, out) {
-  const rig = rigs.get(shown), file = rests.get(shown), skeleton = rig?.skeleton ?? file?.skeleton;
+  const rig = rigs.get(shown), file = rests.get(shown), skeleton = rig?.skeleton ?? file?.skeleton, own = shown.row.data.primitive?.sockets?.[name];
+  if (own) {
+    const e = shown.matrix.elements, p = through(e, vec(own.position ?? own)), whole = facing(e, TURN);
+    if (own.direction) times(whole, 0, whole, 0, between([0, 0, -1], vec(own.direction)), 0);
+    for (let k = 0; k < 3; k++) out[k] = p[k];
+    for (let k = 0; k < 4; k++) out[3 + k] = whole[k];
+    return true;
+  }
   if (!skeleton) return false;
   const asset = socketFacts(shown, name);
   let at = asset?.bone ? skeleton.find(asset.bone) : skeleton.find(name);
@@ -362,6 +418,7 @@ export function attach(shown) {
     if (rigs.has(over) || rests.has(over)) tell(new Error("the body '" + over.row.id + "' has no '" + name + "'; it has " + (rigs.get(over) ?? rests.get(over)).skeleton.names.join(", ")), where(row, "attachment"));
     return over.matrix;
   };
+  shown.onHidden = up && name ? () => rigs.get(up)?.hides(name) === true : null;
   const rig = rigs.get(shown);
   if (rig) rig.lead(its?.skin && up ? rigs.get(up) ?? null : null);
   if (up) rigs.get(up)?.grip();
@@ -437,6 +494,26 @@ export function skinned(source, palette, fit, out = null) {
   }
   return out;
 }
+const boneIds = new Uint16Array(12), boneSums = new Float32Array(12);
+function heaviest(rig, { joints, weights, indices }, face) {
+  if (!joints) return null;
+  const { nodes } = rig.entries;
+  let many = 0, best = 0;
+  for (let corner = 0; corner < 3; corner++) {
+    const v = indices ? indices[3 * face + corner] : 3 * face + corner;
+    if (!(4 * v + 3 < joints.length)) return null;
+    for (let k = 4 * v; k < 4 * v + 4; k++) {
+      if (weights[k] <= 0) continue;
+      const bone = nodes[joints[k]];
+      let at = 0;
+      while (at < many && boneIds[at] !== bone) at++;
+      if (at === many) { boneIds[many] = bone; boneSums[many++] = 0; }
+      boneSums[at] += weights[k];
+    }
+  }
+  for (let at = 1; at < many; at++) if (boneSums[at] > boneSums[best]) best = at;
+  return many ? rig.skeleton.names[boneIds[best]] ?? null : null;
+}
 export function posed(shown, into = null) {
   const rig = shown && rigs.get(shown), source = shown && (shapes.get(shown) ?? rests.get(shown)?.shape);
   if (!rig || !source) return null;
@@ -446,6 +523,7 @@ export function posed(shown, into = null) {
   if (its.positions?.length !== source.positions.length) its.positions = new Float32Array(source.positions.length);
   if (its.serial !== rig.serial || into) { skinned(source, paletteOf(rig), rig.fit, its.positions); its.serial = rig.serial; }
   its.indices = source.indices;
+  if (its.rig !== rig || its.source !== source) { its.rig = rig; its.source = source; its.boneAt = (face) => heaviest(rig, source, face); }
   return its;
 }
 export { NO_TURN, facing, sizeOf };

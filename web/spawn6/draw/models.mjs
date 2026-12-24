@@ -7,11 +7,12 @@ import { Things, SHADES, moved } from "./things.mjs";
 import { Kind, Look, looked, wired } from "./materials.mjs";
 import { Painted } from "./painted.mjs";
 import { maker, where, watchers, shown as rowsShown } from "./rows.mjs";
-import { dressOf, makeSampled } from "./dress.mjs";
+import { dressOf, makeSampled, isSee } from "./dress.mjs";
+import { inkOf, inkBend, flatInk, writeInk } from "./ink.mjs";
 import { media, rolls } from "./pictures.mjs";
 import { readColour } from "./colour.mjs";
 import { kitOf, packedView, unpackView, unpackFaces, unpackPicture, PACKED_FACES, PACKED_VIEWS } from "../../spawn/draw/unpack.mjs";
-import { Skeleton, Clip, library, joined, undone } from "./clips.mjs";
+import { Skeleton, Clip, library, joined, undone, paceOf, nearest, warnOnce } from "./clips.mjs";
 import { Rig, rests, runRigs, sendBones, onChange, attach, settleChildren, tellModel, skinned, sizeOf, socket, bodyOf, skeleton, boneNames, morphNames, clipNames, clipLength, posed, onModel } from "./pose.mjs";
 
 const { TSL } = THREE, { uv, vec2, vec3, float, attribute, normalMap, positionLocal, normalLocal } = TSL;
@@ -174,10 +175,10 @@ export const slotFacts = (json, at) => {
 const COLOURED = new Set(["base", "glow"]), WRAPS = { 33071: "clamp", 33648: "repeat" };
 
 const kinds = new Map();
-export function slotKind(facts, has) {
+export function slotKind(facts, has, isInk = false) {
   const { maps } = facts, laid = {}, signs = [];
   for (const name in maps) if (maps[name]) { const { texCoord = 0, extensions } = maps[name], lay = extensions?.KHR_texture_transform; laid[name] = { set: lay?.texCoord ?? texCoord, lay: lay ? [lay.offset?.[0] ?? 0, lay.offset?.[1] ?? 0, lay.scale?.[0] ?? 1, lay.scale?.[1] ?? 1, lay.rotation ?? 0] : null, wrap: maps[name].wrap ?? "repeat", filter: maps[name].filter ?? "linear" }; signs.push(name + JSON.stringify(laid[name])); }
-  const isCut = facts.cut > 0 && !facts.isGlass, sign = [signs.join(), isCut, facts.isGlass, facts.side, facts.unlit, has.colours, has.uvs, has.uvs1].join("|");
+  const isCut = facts.cut > 0 && !facts.isGlass, sign = [signs.join(), isCut, facts.isGlass, facts.side, facts.unlit, has.colours, has.uvs, has.uvs1, isInk ? "ink" : ""].join("|");
   let kind = kinds.get(sign);
   if (kind) return kind;
   const m = new Painted(), base = looked(0, 4), more = looked(1, 4), glow = looked(2, 4);
@@ -193,19 +194,13 @@ export function slotKind(facts, has) {
   m.emissiveNode = light ? glow.rgb.mul(light.rgb) : glow.rgb;
   m.cuts = isCut; if (isCut) m.alphaTestNode = wired("float", "looks[look_at + 1u].w");
   m.unlit = facts.unlit; m.transparent = facts.isGlass; m.side = facts.side === "double" ? THREE.DoubleSide : facts.side === "back" ? THREE.BackSide : THREE.FrontSide;
-  kind = new Kind("model " + sign, { material: m, phase: facts.isGlass ? "glass" : "solid", shades: !facts.isGlass, blend: facts.isGlass ? "normal" : "", write: !facts.isGlass, where: "a model's material" });
+  if (isInk) inkBend(m);
+  kind = new Kind("model " + sign, { material: m, phase: facts.isGlass ? "glass" : "solid", shades: !facts.isGlass && !isInk, blend: facts.isGlass ? "normal" : "", write: !facts.isGlass, where: "a model's material" });
   kinds.set(sign, kind);
   return kind;
 }
 const writeSlot = (look, facts) => look.write(0, [...facts.base, facts.rough, facts.metal, facts.relief, facts.cut, ...facts.glow, facts.shade]);
 
-let edge = null;
-export function edgeKind() {
-  if (edge) return edge;
-  const m = new Painted(), wide = looked(1, 1);
-  m.unlit = true; m.side = THREE.BackSide; m.colorNode = looked(0, 3); m.bendNode = positionLocal.add(normalLocal.mul(wide));
-  return (edge = new Kind("model outline", { material: m, shades: false, where: "an outline" }));
-}
 
 const MOST = { low: 1024, medium: 2048, high: 4096, ultra: 4096 }, isKtx = (bytes) => bytes[0] === 0xab && bytes[1] === 0x4b && bytes[2] === 0x54 && bytes[3] === 0x58, AS_IS = { premultiplyAlpha: "none", colorSpaceConversion: "none" };
 async function pictureFrom(bytes, mime, isColoured) {
@@ -236,15 +231,28 @@ class File {
   async open() {
     const address = media(this.name) ?? media(this.name.split("?")[0]);
     if (!address) throw new Error("it is not on this site");
-    Object.assign(this, await opened(await fetching.bytes(address)));
+    await this.read(await fetching.bytes(address));
+  }
+  async read(bytes) {
+    Object.assign(this, await opened(bytes));
     const { json } = this, { list, order, seat } = nodesOf(json);
     this.order = order; this.seat = seat; this.skeleton = new Skeleton(list);
     this.morphsOf = new Map(); this.usual = new Map();
     order.forEach((i, at) => { const mesh = json.meshes?.[json.nodes[i].mesh], many = mesh?.primitives[0]?.targets?.length ?? 0; if (!many) return; const names = Array.from({ length: many }, (_, k) => mesh.extras?.targetNames?.[k] ?? "target " + k); this.morphsOf.set(at, names); names.forEach((name, k) => { const weight = json.nodes[i].weights?.[k] ?? mesh.weights?.[k] ?? 0; if (weight) this.usual.set(name, weight); }); });
     this.isRigged = Boolean(json.skins?.length || json.animations?.length);
     this.clips = clipsIn(this);
+    this.isStandIn = !json.meshes?.length && !json.animations?.length;
     this.isRead = true;
   }
+  pace(key, clip) { this.gait ??= {}; if (this.gait[key] === undefined) { const pace = paceOf(this.skeleton, clip); if (pace > 0) { this.gait[key] = pace; desk.world?.gaitKnown?.(this.name, this.gait); } else (this.still ??= new Set()).add(key); } }
+  paces(refs = []) {
+    if (!this.isRead) return null;
+    if (!this.gait) { this.gait = {}; for (const clip of this.clips) this.pace(clip.name, clip); const names = this.clips.map((clip) => clip.name); for (const rung of RUNGS) { const at = nearest(names, rung); if (at >= 0) this.pace(rung, this.clips[at]); } }
+    if (this.skeleton.isHuman) for (const rung of RUNGS) this.paceFrom(rung, "cdn/clip-" + rung.toLowerCase() + "-loop.glb");
+    for (const ref of refs) if (typeof ref === "string" && /\.glb($|\?)/.test(ref)) this.paceFrom(ref, ref);
+    return this.gait;
+  }
+  paceFrom(key, address) { if (this.gait[key] !== undefined || this.still?.has(key) || !library.has(nameOf(address))) return; const from = fileOf(address, false); if (from.isRead && from.clips.length) this.pace(key, from.clips[0]); else if (from.isRead) (this.still ??= new Set()).add(key); }
   *build() {
     const sections = yield* sectionsOf(this);
     yield* merged(this, sections);
@@ -255,7 +263,7 @@ class File {
     this.pictures();
   }
   sampledBy(info) { const texture = this.json.textures[info.index], sampler = this.json.samplers?.[texture.sampler] ?? {}; return { ...info, source: texture.extensions?.KHR_texture_basisu?.source ?? texture.extensions?.EXT_texture_webp?.source ?? texture.source, wrap: WRAPS[sampler.wrapS] ?? "repeat", filter: sampler.magFilter === 9728 ? "nearest" : "linear" }; }
-  mesh(isSplit = false) { const key = isSplit ? "split" : "whole"; return (this.meshes[key] ??= new Mesh(isSplit ? { ...this.shape, box: this.box, parts: this.pieces.map(({ first, count }, look) => ({ first, count, look })) } : { ...this.shape, box: this.box })); }
+  mesh(isSplit = false) { const key = isSplit ? "split" : "whole"; return (this.meshes[key] ??= new Mesh(isSplit ? { ...this.shape, box: this.box, parts: this.pieces.map(({ first, count }, look) => ({ first, count, look })) } : { ...this.shape, box: this.box }, true)); }
   pictures() {
     const wants = new Map();
     for (const { maps } of this.slots) for (const name in maps) if (maps[name]) wants.set(maps[name].source + (COLOURED.has(name) ? "c" : ""), { source: maps[name].source, isColoured: COLOURED.has(name) });
@@ -283,13 +291,16 @@ export function fileOf(text, isDrawn = true) {
 }
 export const modelOf = (text) => { const file = fileOf(text); return { name: file.name, get ready() { return file.isWhole; }, get error() { return file.error; }, get mesh() { return file.isWhole ? file.mesh() : null; }, get looks() { return file.isWhole ? file.slots.map((_, k) => file.look(k)) : []; }, get box() { return file.box; }, when: (fn) => { file.when(fn); }, hold() { file.users++; file.end = 0; }, let: () => letFile(file) }; };
 const letFile = (file) => { if (--file.users <= 0) file.end = desk.frame + KEEP; };
+const RUNGS = ["Walk", "Run", "Sprint"];
+export const gaitOf = (text, refs) => fileOf(text, false).paces(refs);
+export async function gaitIn(bytes) { const file = new File("a body"); await file.read(bytes); return file.paces(); }
 library.file = (ref) => fileOf(ref, false);
 library.has = (name) => Boolean(media(name));
 
 export function settleFiles(budget) {
   while (building.length && budget.has()) {
     const [file, work] = building[0];
-    try { if (!work.next().done) continue; } catch (error) { file.error = error; tell(new Error("the model '" + file.name + "' is not drawn: " + error.message), file.name); file.settle(); }
+    try { if (!work.next().done) continue; } catch (error) { file.error = error; const words = "the model '" + file.name + "' is not drawn: " + error.message; if (file.isStandIn) warnOnce(file.name, words); else tell(new Error(words), file.name); file.settle(); }
     building.shift();
   }
   while (uploads.length && budget.has()) { const one = uploads.shift(); try { upload(one); } catch (error) { tell(error, "a model's picture"); one.done(null); } }
@@ -366,9 +377,10 @@ export function overlaid(facts, spec) {
 }
 
 const plainName = (text) => text.toLowerCase().replace(/[^a-z0-9]/g, "");
+const inked = (look, ink) => { writeInk(look, ink); return look; };
 class ModelBody {
   constructor(shown, spec) {
-    this.shown = shown; this.isOver = false; this.pieces = []; this.fit = new Matrix4(); this.all = new Matrix4(); this.rig = null; this.shaped = null; this.edge = null; this.isBuilt = false; this.sized = null; this.version = 0;
+    this.shown = shown; this.isOver = false; this.pieces = []; this.fit = new Matrix4(); this.all = new Matrix4(); this.rig = null; this.shaped = null; this.edges = []; this.isBuilt = false; this.sized = null; this.version = 0;
     this.spec = typeof spec === "string" ? { id: spec } : { ...spec, id: spec.id ?? spec.url };
     if (typeof this.spec.id !== "string") throw new Error("a model needs the name of its file");
     const [path, query = ""] = this.spec.id.split("?"), only = new URLSearchParams(query).get("parts") ?? new URLSearchParams(query).get("extract");
@@ -419,25 +431,32 @@ class ModelBody {
       if (isOut || part?.visible === false || part === false) continue;
       const over = { ...(shown.data.material ?? {}), ...(this.slotOf(material) ?? {}), ...(part ?? {}) };
       delete over.visible;
-      const piece = { slot, things: new Things(1), look: null, own: false, dress: null };
+      const piece = { slot, things: new Things(1), look: null, own: false, dress: null, facts: file.slots[material], over: null };
       piece.things.block(0, 0, 1); piece.things.tint(0, 1, 1, 1);
       if (this.rig) piece.things.fact(0, 1, this.rig.offset);
       if (!Object.keys(over).length) piece.look = file.look(material);
-      else if (isSimple(over)) { const facts = overlaid(file.slots[material], over); piece.look = new Look(slotKind(facts, file.has), file.worn(facts)); piece.own = true; writeSlot(piece.look, facts); }
-      else { const facts = file.slots[material]; piece.dress = dressOf(over.kind === "scripted" ? over : { roughness: facts.rough, metalness: over.metalness ?? 0, side: facts.side, ...over }, { row: shown.row, where: this.at, colours: file.has.colours, flip: false }); }
+      else if (isSimple(over)) { const facts = overlaid(file.slots[material], over); piece.facts = facts; piece.look = new Look(slotKind(facts, file.has), file.worn(facts)); piece.own = true; writeSlot(piece.look, facts); }
+      else { const facts = file.slots[material]; piece.over = over.kind === "scripted" ? over : { roughness: facts.rough, metalness: over.metalness ?? 0, side: facts.side, ...over }; piece.dress = dressOf(piece.over, { row: shown.row, where: this.at, colours: file.has.colours, flip: false }); }
       this.wearPiece(piece);
       this.pieces.push(piece);
     }
     this.outline();
   }
-  wearPiece(piece) { const options = { place: this.shown.place, slot: piece.slot }; if (piece.dress) piece.dress.wear(piece.things, this.mesh(), options); else piece.things.wear(this.mesh(), piece.look, options); if (this.edge) this.edge.things.wear(this.mesh(), this.edge.look, { place: this.shown.place }); }
+  wearPiece(piece) { const options = { place: this.shown.place, slot: piece.slot }; if (piece.dress) piece.dress.wear(piece.things, this.mesh(), options); else piece.things.wear(this.mesh(), piece.look, options); for (const edge of this.edges) this.wearEdge(edge); }
+  wearEdge({ things, look, dress, slot }) { const options = { place: this.shown.place, slot }; if (dress) dress.wear(things, this.mesh(), options); else things.wear(this.mesh(), look, options); }
+  unedge() { for (const { things, look, dress } of this.edges) { things.drop(); look?.drop(); dress?.drop(); } this.edges.length = 0; }
   outline() {
-    const spec = this.shown.data.material?.outline;
-    if (!spec) { this.edge?.things.drop(); this.edge?.look.drop(); this.edge = null; return; }
-    this.edge ??= { things: new Things(1), look: new Look(edgeKind()) };
-    const [r, g, b] = readColour(spec.color ?? "#111111");
-    this.edge.things.block(0, 0, 1); this.edge.things.wear(this.mesh(), this.edge.look, { place: this.shown.place }); if (this.rig) this.edge.things.fact(0, 1, this.rig.offset);
-    this.edge.look.write(0, [r, g, b, 1, (spec.width ?? 0.03) / sizeOf(this.fit.elements)]);
+    this.unedge();
+    const { shown, file } = this, ink = inkOf(shown.data.material?.outline);
+    if (!ink) return;
+    const add = (edge) => { edge.things.block(0, 0, 1); edge.things.tint(0, 1, 1, 1); if (this.rig) edge.things.fact(0, 1, this.rig.offset); this.edges.push(edge); this.wearEdge(edge); };
+    for (const { slot, facts, over } of this.pieces) {
+      if (facts.isGlass) continue;
+      if (over) { if (!isSee(over)) add({ slot, things: new Things(1), dress: ink.colour ? null : dressOf(over, { row: shown.row, where: this.at, colours: file.has.colours, flip: false, bend: inkBend, ink }), look: ink.colour ? inked(new Look(flatInk()), ink) : null }); continue; }
+      const look = ink.colour ? new Look(flatInk()) : new Look(slotKind(facts, file.has, true), file.worn(facts));
+      if (!ink.colour) writeSlot(look, facts);
+      add({ slot, things: new Things(1), look: inked(look, ink) });
+    }
   }
   clear() { for (const { things, look, own, dress } of this.pieces) { things.drop(); if (own) look.drop(); dress?.drop(); } this.pieces.length = 0; }
   place(shown) {
@@ -447,10 +466,10 @@ class ModelBody {
     const e = this.all.elements, { min, max } = this.file.box, x = (min[0] + max[0]) / 2, y = (min[1] + max[1]) / 2, z = (min[2] + max[2]) / 2, r = (Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2) * Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[4], e[5], e[6]), Math.hypot(e[8], e[9], e[10])) * (rig ? 1.35 : 1);
     const one = (things) => { things.matrix(0, e); things.ball(0, e[0] * x + e[4] * y + e[8] * z + e[12], e[1] * x + e[5] * y + e[9] * z + e[13], e[2] * x + e[6] * y + e[10] * z + e[14], r); };
     for (const { things } of this.pieces) one(things);
-    if (this.edge) one(this.edge.things);
+    for (const { things } of this.edges) one(things);
     if (rig) { rig.locate(); if (feelsMoves(rig)) rig.wake(); }
   }
-  dress(shown) { for (const { things } of this.pieces) shown.dressThings(things); if (this.edge) { shown.dressThings(this.edge.things); this.edge.things.flag(SHADES, false); } }
+  dress(shown) { for (const { things } of this.pieces) shown.dressThings(things); for (const { things } of this.edges) { shown.dressThings(things); things.flag(SHADES, false); } }
   again() { this.lay(); if (this.shown.isUp) { this.place(this.shown); this.dress(this.shown); } }
   change(key, rest) {
     const { shown } = this;
@@ -477,7 +496,7 @@ class ModelBody {
     if (!this[key]) { const matrix = options?.source ? fitOf(this.spec, null, file.box) : this.fit; this[key] = { positions: skinned({ positions: file.rest }, null, matrix), indices: file.shape.indices, version: this.version }; }
     return this[key];
   }
-  drop() { this.isOver = true; this.clear(); this.edge?.things.drop(); this.edge?.look.drop(); this.edge = null; this.rig?.drop(); this.shaped?.drop(); rests.delete(this.shown); letFile(this.file); if (this.isBuilt) for (const child of this.shown.row.children) if (child.alive) rowsShown[child.num]?.settle(); }
+  drop() { this.isOver = true; this.clear(); this.unedge(); this.rig?.drop(); this.shaped?.drop(); rests.delete(this.shown); letFile(this.file); if (this.isBuilt) for (const child of this.shown.row.children) if (child.alive) rowsShown[child.num]?.settle(); }
 }
 const feelsMoves = (rig) => rig.springs !== null || rig.skeleton.isHuman || rig.asks.size > 0;
 

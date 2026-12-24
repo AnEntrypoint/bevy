@@ -5,11 +5,12 @@ import { Kind, Look, looked, wired } from "./materials.mjs";
 import { Painted } from "./painted.mjs";
 import { Texture, mipsOf } from "./gpu.mjs";
 import { maker, where } from "./rows.mjs";
-import { dressOf, makeSampled } from "./dress.mjs";
+import { dressOf, makeSampled, bends } from "./dress.mjs";
 import { moduleOf, deviceNow } from "./pictures.mjs";
-import { readColour } from "./colour.mjs";
-import { holdMesh, letMesh, ballOf, alongs } from "./bodies.mjs";
-import { lineShape, pointShape, pathShape, room, splineSteps, svgPath } from "./shapes.mjs";
+import { readColour, isColour, encode } from "./colour.mjs";
+import { holdMesh, letMesh, ballOf, alongs, factsOf } from "./bodies.mjs";
+import { lineShape, pointShape, pathShape, room, splineSteps, svgPath, solidOf } from "./shapes.mjs";
+import { expand } from "../read/shape.mjs";
 import { buildGeometry, contextOf } from "./scripted.mjs";
 
 const { TSL } = THREE;
@@ -32,7 +33,7 @@ export function flowOf(text) {
   return out;
 }
 const read = (value) => (typeof value === "string" ? flowOf(value) : value);
-const DRAWN = { colours: true, surface: true, glow: true }, PLAIN = { colours: false, surface: false, glow: false };
+const PLAIN = { colours: false, surface: false, glow: false };
 let serial = 0;
 
 class Laid {
@@ -59,6 +60,7 @@ class Laid {
     if (old) letMesh(old);
     const { shown } = this;
     if (shown.isUp) { this.place(shown); this.dress(shown); if (shown.data.pivot && shown.data.pivot !== "feet") shown.settle(); }
+    desk.onBody?.(shown);
     if (this.isLate) this.ask();
   }
   wear() {
@@ -81,7 +83,7 @@ class Laid {
   dress(shown) { for (const { things } of this.slots.values()) shown.dressThings(things); }
   change() { this.ask(); return true; }
   box() { return this.held?.mesh.box ?? null; }
-  triangles() { const facts = this.held?.facts; if (!facts) return null; facts.whole ??= { positions: facts.positions, indices: facts.indices, version: 1 }; return facts.whole; }
+  triangles() { const facts = this.held?.facts; if (!facts) return null; facts.whole ??= { positions: facts.positions, indices: facts.indices, version: ++serial }; return facts.whole; }
   drop() { this.isOver = true; for (const { things, dress } of this.slots.values()) { things.drop(); dress.drop(); } this.slots.clear(); if (this.held) letMesh(this.held); if (this.next) letMesh(this.next); grounded.delete(this); }
 }
 const repeats = (spec) => spec?.wrap === "repeat", metred = (shape, isMetres) => (isMetres ? alongs(shape) : shape);
@@ -104,13 +106,13 @@ class Spline extends Laid {
     const spec = this.value, isMetres = repeats(this.material), { shown } = this, script = spec.kind === "scripted" ? moduleOf(spec.script) : null, said = "spline " + isMetres + JSON.stringify(spec);
     script?.ready.catch((error) => tell(error, this.where));
     if (this.said !== said) { this.said = said; this.isGrounded = false; }
-    let steps = null, isGrounded = false;
+    let steps = null, isGrounded = false, line = null;
     const make = () => {
       if (!shown.isUp || (script && !script.module)) return null;
       if (!steps) {
         this.at.set(shown.matrix.elements);
         const ground = desk.world?.ground?.(shown.place) ?? null;
-        steps = splineSteps(spec, { ground: ground && under(this.at, ground, () => { isGrounded = true; }), script: script && ((rail) => sectionOf(script.module, spec, rail)) });
+        steps = splineSteps(spec, { ground: ground && under(this.at, ground, () => { isGrounded = true; }), script: script && ((rail) => { line = rail; return sectionOf(script.module, spec, rail); }) });
       }
       const until = performance.now() + LAY_SLICE_MS;
       let step = steps.next();
@@ -121,21 +123,35 @@ class Spline extends Laid {
       this.isGrounded = isGrounded;
       if (isGrounded) grounded.add(this); else grounded.delete(this);
       for (const note of shape.notes ?? []) tell(new Error(note), this.where);
-      return metred(shape, isMetres);
+      const laid = metred(shape, isMetres);
+      if (typeof script?.module.collider === "function") laid.solid = script.module.collider(railContext(script.module, spec, line)) ?? null;
+      if (typeof script?.module.children === "function") laid.kids = script.module.children(railContext(script.module, spec, line)) ?? [];
+      return laid;
     };
     return { key: said + " " + ++serial, make };
   }
   ask() { if (this.held && !this.isStale()) { this.wear(); return; } super.ask(); }
   isStale() { const spec = this.value, said = "spline " + repeats(this.material) + JSON.stringify(spec); return this.isNews || said !== this.said || (this.isGrounded && this.at.some((v, k) => v !== this.shown.matrix.elements[k])); }
-  land(its) { this.isNews = false; super.land(its); }
+  land(its) { this.isNews = false; super.land(its); if (this.held === its) this.settleKids(its.facts.kids ?? []); }
+  settleKids(specs) {
+    const { row } = this.shown, { world } = desk, said = JSON.stringify(specs);
+    if (said === (this.kidsSaid ?? "[]")) return;
+    this.kidsSaid = said; this.clearKids();
+    specs.forEach((spec, k) => { try { for (const one of expand(spec, (path) => world.scripts.need(path), row.id, k)) this.kids.push(world.make(one, world.lotOf(row), { local: true })); } catch (error) { tell(error, this.where + " children(ctx) " + k); } });
+  }
+  clearKids() { for (const kid of this.kids ?? []) if (kid.alive) desk.world.destroy(kid.id, { force: true, silent: true }); this.kids = []; }
+  drop() { this.clearKids(); super.drop(); }
+  triangles() { const { facts } = this.held ?? {}; if (!facts) return null; return facts.solid === undefined ? super.triangles() : (facts.whole ??= { ...solidOf(facts.solid), pieces: facts.solid, version: ++serial }); }
   change(key) { if (key === "spline" && isPlacement(this.value)) return false; return super.change(); }
-  dressing(slot) { const { material } = this; return slot === 0 && material ? { spec: material, facts: PLAIN } : { spec: { roughness: 1 }, facts: DRAWN }; }
+  dressing(slot) { const { material } = this, { facts } = this.held; return facts.isBuilt ? { spec: material ?? { roughness: 1 }, facts: factsOf(facts) } : slot === 0 && material ? { spec: material, facts: PLAIN } : { spec: { roughness: 1 }, facts: { colours: Boolean(facts.colours), surface: Boolean(facts.surface), glow: Boolean(facts.glow) } }; }
   meets({ minX, minZ, maxX, maxZ }) { const { mesh } = this.held ?? {}; if (!mesh) return false; const e = this.at, [x, y, z] = mesh.centre, a = e[0] * x + e[4] * y + e[8] * z + e[12], b = e[2] * x + e[6] * y + e[10] * z + e[14], r = mesh.radius * Math.max(Math.hypot(e[0], e[1], e[2]), Math.hypot(e[8], e[9], e[10])); return a + r >= minX && a - r <= maxX && b + r >= minZ && b - r <= maxZ; }
 }
-function sectionOf(module, spec, rail) {
-  const options = { params: spec.params ?? {}, seed: spec.seed ?? 0, quality: desk.quality, device: deviceNow() };
-  if (typeof module.profile === "function") { const ctx = contextOf(module, spec.script, options); return module.profile(Object.assign(ctx, { length: rail.length, closed: rail.closed, sample: (d) => rail.line.sample(d) })); }
-  if (typeof module.geometry === "function") return buildGeometry(module, spec.script, { ...options, place: { path: rail.line } });
+const railOptions = (spec, rail) => ({ params: spec.params ?? {}, seed: spec.seed ?? 0, quality: desk.quality, device: deviceNow(), place: { path: rail.line } });
+const railContext = (module, spec, rail) => Object.assign(contextOf(module, spec.script, railOptions(spec, rail)), { length: rail.length, closed: rail.closed, sample: (d) => rail.line.sample(d) });
+export function sectionOf(module, spec, rail) {
+  const options = railOptions(spec, rail);
+  if (typeof module.profile === "function") return module.profile(railContext(module, spec, rail)) ?? {};
+  if (typeof module.geometry === "function") return buildGeometry(module, spec.script, options);
   throw new Error(spec.script + " exports no profile(ctx)");
 }
 function followGround() {
@@ -172,38 +188,41 @@ function pointBend(m, made = {}) {
   m.maskNode = made.maskNode ? round.and(made.maskNode) : round;
   m.side = THREE.DoubleSide; m.cuts = true; m.unlit = true;
 }
+bends.points = pointBend;
 const strokes = new Map();
-function strokeKind(spec) {
-  const see = spec.transparent === true || (spec.opacity ?? 1) < 1 || (spec.blending !== undefined && spec.blending !== "normal" && spec.blending !== "none"), blend = see ? spec.blending ?? "normal" : "", sign = [see, blend, spec.worldUnits === true, spec.depthTest ?? "", spec.depthWrite ?? "", spec.renderOrder ?? 0].join("|");
+function strokeKind(spec, isDots = false) {
+  const see = spec.transparent === true || (spec.opacity ?? 1) < 1 || (spec.blending !== undefined && spec.blending !== "normal" && spec.blending !== "none"), blend = see ? spec.blending ?? "normal" : "", sign = [isDots ? "dots " + (spec.sizeAttenuation !== false) : "", see, blend, spec.worldUnits === true, spec.depthTest ?? "", spec.depthWrite ?? "", spec.renderOrder ?? 0].join("|");
   let kind = strokes.get(sign);
   if (kind) return kind;
   const m = new Painted(), base = looked(0, 4), glow = looked(2, 4);
   m.colorNode = base.rgb.add(glow.rgb); m.opacityNode = base.a; m.transparent = see; m.additive = blend === "additive";
-  lineBend(m, { linewidthNode: wired("float", "looks[look_at + 8u].x"), worldUnits: spec.worldUnits === true });
+  const wide = wired("float", "looks[look_at + 8u].x");
+  if (isDots) pointBend(m, { sizeNode: wide, sizeAttenuation: spec.sizeAttenuation }); else lineBend(m, { linewidthNode: wide, worldUnits: spec.worldUnits === true });
   strokes.set(sign, (kind = new Kind("line " + sign, { material: m, phase: see ? "glass" : "solid", shades: false, blend, write: spec.depthWrite ?? !see, test: spec.depthTest ?? true, order: spec.renderOrder ?? 0, where: "a line" })));
   return kind;
 }
 class Stroke {
-  constructor(spec) { this.worn = null; this.look = null; this.change("", spec, spec); }
+  constructor(spec, isDots = false) { this.isDots = isDots; this.worn = null; this.look = null; this.change("", spec, spec); }
   wear(things, mesh, options) { this.worn = { things, mesh, options }; things.wear(mesh, this.look, options); }
   change(rest, value, spec) {
-    const kind = strokeKind(spec), old = this.look;
+    const kind = strokeKind(spec, this.isDots), old = this.look;
     if (old?.kind !== kind) { this.look = new Look(kind); if (this.worn) this.worn.things.wear(this.worn.mesh, this.look, this.worn.options); old?.drop(); }
     const [r, g, b, a] = readColour(spec.color ?? null), light = readColour(spec.emissive ?? [0, 0, 0]), power = spec.emissiveIntensity ?? 1;
-    this.look.write(0, [r, g, b, a * (spec.opacity ?? 1)]); this.look.write(2, [light[0] * power, light[1] * power, light[2] * power, 0]); this.look.write(8, [spec.linewidth ?? 1, 0, 0, 0]);
+    this.look.write(0, [r, g, b, a * (spec.opacity ?? 1)]); this.look.write(2, [light[0] * power, light[1] * power, light[2] * power, 0]); this.look.write(8, [(this.isDots ? spec.size : spec.linewidth) ?? 1, 0, 0, 0]);
     return true;
   }
   drop() { this.look?.drop(); this.look = null; }
 }
 class Strokes extends Laid {
   constructor(shown, spec) { super(shown, "primitive"); this.kind = spec.kind; }
+  get material() { const { material } = this.shown.row.data, { overrides } = this.value ?? {}; return overrides ? { ...material, ...overrides } : material ?? null; }
   plan() { const spec = this.value; return { key: "strokes " + JSON.stringify(spec), make: () => (spec.kind === "points" ? pointShape(spec) : lineShape(spec)) }; }
   wear() {
     const { mesh } = this.held, { row } = this.shown, spec = this.material ?? {}, isScripted = spec.kind === "scripted";
     let its = this.slots.get(0);
     if (its && its.isScripted !== isScripted) { its.things.drop(); its.dress.drop(); this.slots.delete(0); its = null; }
-    if (!isScripted && (this.kind === "points" || !this.value.points)) { tell(new Error(this.kind === "points" ? "points are placed by a scripted material (PointsNodeMaterial)" : "a line without points is placed by a scripted material"), this.where); return; }
-    if (!its) { its = { isScripted, things: new Things(1), dress: isScripted ? dressOf(spec, { row, where: where(row, "material"), ...PLAIN, bend: this.kind === "points" ? pointBend : lineBend }) : new Stroke(spec) }; its.things.block(0, 0, 1); its.things.tint(0, 1, 1, 1); its.things.flag(UNCULLED, isScripted && !this.value.bounds); this.slots.set(0, its); }
+    if (!isScripted && (this.kind === "points" || !this.value.points)) { tell(new Error(this.kind === "points" ? "points are placed by a scripted material (PointsNodeMaterial)" : "a line without points is placed by a scripted material"), this.where); }
+    if (!its) { its = { isScripted, things: new Things(1), dress: isScripted ? dressOf(spec, { row, where: where(row, "material"), ...PLAIN, bend: this.kind === "points" ? pointBend : lineBend }) : new Stroke(spec, this.kind === "points") }; its.things.block(0, 0, 1); its.things.tint(0, 1, 1, 1); its.things.flag(UNCULLED, isScripted && !this.value.bounds); this.slots.set(0, its); }
     else its.dress.change("", spec, spec);
     its.dress.wear(its.things, mesh, { place: row.place });
   }
@@ -235,9 +254,23 @@ export function svgTree(text) {
 const metresOf = (value) => { const m = /^\s*([\d.]+)\s*(m|cm|px)?\s*$/.exec(value ?? ""); return m ? +m[1] * (m[2] === "cm" ? 0.01 : 1) : null; };
 export function svgFacts(svg) {
   const { at } = svg, box = at.viewBox?.trim().split(/[\s,]+/).map(Number), wide = metresOf(at.width), high = metresOf(at.height), [x, y, w, h] = box?.length === 4 && box.every(Number.isFinite) && box[2] > 0 && box[3] > 0 ? box : [0, 0, wide ?? 1, high ?? 1], shape = w / h;
-  return { x, y, w, h, wide: wide ?? (high !== null ? high * shape : 1), high: high ?? (wide !== null ? wide / shape : 1 / shape), billboard: at.billboard ?? "none" };
+  const layer = Number(at.sortingLayer ?? 0), order = Number(at.sortingOrder ?? 0);
+  if (!Number.isFinite(layer) || !Number.isFinite(order)) throw new Error("a vector's sortingLayer and sortingOrder are numbers, not '" + (at.sortingLayer ?? "") + "' and '" + (at.sortingOrder ?? "") + "'");
+  return { x, y, w, h, order: at.sortingLayer === undefined && at.sortingOrder === undefined ? null : 100 * layer + order, wide: wide ?? (high !== null ? high * shape : 1), high: high ?? (wide !== null ? wide / shape : 1 / shape), billboard: at.billboard ?? "none" };
 }
-const HANDED = ["fill", "stroke", "stroke-width", "fill-opacity", "stroke-opacity", "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "fill-rule", "font-family", "font-size", "font-weight", "font-style", "font-variation-settings", "letter-spacing", "text-anchor", "dominant-baseline", "color"], FONTS = { serif: "Georgia, 'Times New Roman', serif", "sans-serif": "Inter, system-ui, 'Helvetica Neue', Arial, sans-serif", display: "'Bebas Neue', Oswald, Impact, system-ui, sans-serif" };
+const HANDED = ["stroke-miterlimit", "fill", "stroke", "stroke-width", "fill-opacity", "stroke-opacity", "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "fill-rule", "font-family", "font-size", "font-weight", "font-style", "font-variation-settings", "letter-spacing", "text-anchor", "dominant-baseline", "color"], FONTS = { serif: "Georgia, 'Times New Roman', serif", "sans-serif": "Inter, system-ui, 'Helvetica Neue', Arial, sans-serif", display: "'Bebas Neue', Oswald, Impact, system-ui, sans-serif" };
+const HELD = new Set([...HANDED, ..."id class style transform opacity filter display visibility d x y x1 y1 x2 y2 cx cy r rx ry points width height dx dy viewBox xmlns version role preserveAspectRatio billboard sortingLayer sortingOrder stroke-miterlimit".split(" ")]);
+const mixedInk = (a, b, t) => { const p = readColour(a), q = readColour(b), eight = (v) => Math.round(255 * encode(v)), at = (k) => p[k] + (q[k] - p[k]) * t; return "rgba(" + [eight(at(0)), eight(at(1)), eight(at(2)), at(3)].join() + ")"; };
+const NUMBERS = /-?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/gi;
+const mixedText = (a, b, t) => { if (a === b) return b; if (isColour(a) && isColour(b)) return mixedInk(a, b, t); const from = a.match(NUMBERS) ?? [], to = b.match(NUMBERS) ?? []; if (!to.length || from.length !== to.length || a.replace(NUMBERS, "#") !== b.replace(NUMBERS, "#")) return t < 0.5 ? a : b; let k = 0; return b.replace(NUMBERS, () => String(+from[k] + (to[k++] - from[k - 1]) * t)); };
+const faded = (node, share) => ({ ...node, at: { ...node.at, opacity: String(Number(node.at.opacity ?? 1) * share) } });
+export function svgBetween(a, b, t) {
+  if (t >= 1) return b;
+  const at = {}, kids = [], alone = { opacity: "1", "fill-opacity": "1", "stroke-opacity": "1" };
+  for (const name of new Set([...Object.keys(a.at), ...Object.keys(b.at)])) { const from = a.at[name] ?? alone[name], to = b.at[name] ?? alone[name]; if (from !== undefined && to !== undefined) at[name] = mixedText(from, to, t); else if ((t < 0.5 ? from : to) !== undefined) at[name] = from ?? to; }
+  for (let k = 0; k < Math.max(a.kids.length, b.kids.length); k++) { const from = a.kids[k], to = b.kids[k]; if (from && to && from.tag === to.tag && from.text === to.text) kids.push(svgBetween(from, to, t)); else { if (from) kids.push(faded(from, 1 - t)); if (to) kids.push(faded(to, t)); } }
+  return { tag: b.tag, at, kids, text: b.text };
+}
 const matrixOf = (text) => { let out = [1, 0, 0, 1, 0, 0]; const times = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]]; for (const [, name, list] of text.matchAll(/(\w+)\s*\(([^)]*)\)/g)) { const n = list.trim().split(/[\s,]+/).map(Number), r = (n[0] * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r); const by = name === "matrix" ? n : name === "translate" ? [1, 0, 0, 1, n[0], n[1] ?? 0] : name === "scale" ? [n[0], 0, 0, n[1] ?? n[0], 0, 0] : name === "rotate" ? times(times([1, 0, 0, 1, n[1] ?? 0, n[2] ?? 0], [c, s, -s, c, 0, 0]), [1, 0, 0, 1, -(n[1] ?? 0), -(n[2] ?? 0)]) : name === "skewX" ? [1, 0, Math.tan(r), 1, 0, 0] : name === "skewY" ? [1, Math.tan(r), 0, 1, 0, 0] : null; if (!by) throw new Error("the drawing has no transform '" + name + "'"); out = times(out, by); } return out; };
 const share = (value, whole = 1) => (typeof value === "string" && value.endsWith("%") ? (parseFloat(value) / 100) * whole : Number(value));
 
@@ -261,8 +294,9 @@ export function paintSvg(pen, svg, fail = () => {}) {
     if (!link) return { ink: value === "currentColor" ? "#000000" : value };
     const node = named[link[1]];
     if (!node || !/^(linear|radial)Gradient$/.test(node.tag)) { odd("the drawing has no gradient '#" + link[1] + "'"); return { ink: "transparent" }; }
-    const inBox = node.at.gradientUnits !== "userSpaceOnUse", near = (v, k) => (inBox && !isUnit ? box[k] + v * box[k + 2] : v), n = (name, other) => share(node.at[name] ?? other), isLine = node.tag[0] === "l";
-    const made = isLine ? pen.createLinearGradient(near(n("x1", 0), 0), near(n("y1", 0), 1), near(n("x2", 1), 0), near(n("y2", 0), 1)) : pen.createRadialGradient(near(n("fx", node.at.cx ?? 0.5), 0), near(n("fy", node.at.cy ?? 0.5), 1), 0, near(n("cx", 0.5), 0), near(n("cy", 0.5), 1), inBox && !isUnit ? n("r", 0.5) * Math.max(box[2], box[3]) : n("r", 0.5));
+    const inBox = node.at.gradientUnits !== "userSpaceOnUse", near = (v, k) => (inBox && !isUnit ? box[k] + v * box[k + 2] : v), n = (name, other) => share(node.at[name] ?? other), isLine = node.tag[0] === "l", turn = matrixOf(node.at.gradientTransform ?? ""), big = Math.sqrt(Math.abs(turn[0] * turn[3] - turn[1] * turn[2])), spot = (x, y) => [near(turn[0] * x + turn[2] * y + turn[4], 0), near(turn[1] * x + turn[3] * y + turn[5], 1)];
+    for (const name of ["spreadMethod", "href", "xlink:href"]) if (node.at[name] !== undefined && node.at[name] !== "pad") odd("a vector does not draw the attribute " + name + " of <" + node.tag + ">");
+    const made = isLine ? pen.createLinearGradient(...spot(n("x1", 0), n("y1", 0)), ...spot(n("x2", 1), n("y2", 0))) : pen.createRadialGradient(...spot(n("fx", node.at.cx ?? 0.5), n("fy", node.at.cy ?? 0.5)), 0, ...spot(n("cx", 0.5), n("cy", 0.5)), big * (inBox && !isUnit ? n("r", 0.5) * Math.max(box[2], box[3]) : n("r", 0.5)));
     for (const stop of node.kids) { if (stop.tag !== "stop") continue; const { at } = stop, [r, g, b, a] = readColour(at["stop-color"] ?? "#000000"), eight = (v) => Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055)); made.addColorStop(Math.min(1, Math.max(0, share(at.offset ?? 0))), "rgba(" + [eight(r), eight(g), eight(b), a * Number(at["stop-opacity"] ?? 1)].join() + ")"); }
     return { ink: made, inBox };
   };
@@ -270,24 +304,25 @@ export function paintSvg(pen, svg, fail = () => {}) {
   const shadowOf = (value) => { const m = /^drop-shadow\(([\s\S]*)\)$/.exec(value.trim()); if (!m) { odd("the drawing's filter '" + value + "' is not drawn: only drop-shadow(x y blur colour) is"); return null; } const words = m[1].match(/[\w#.%-]+\([^)]*\)|[^\s]+/g) ?? [], sizes = words.filter((word) => /^-?[\d.]+(px)?$/.test(word)).map(parseFloat); return { x: sizes[0] ?? 0, y: sizes[1] ?? 0, blur: sizes[2] ?? 0, colour: words.find((word) => !/^-?[\d.]+(px)?$/.test(word)) ?? "#000000" }; };
   const draw = (node, had, seen) => {
     const { tag, at, kids } = node;
-    if (tag === "defs" || tag === "title" || tag === "desc" || tag === "metadata" || at.display === "none") return;
+    if (tag === "defs" || tag === "title" || tag === "desc" || tag === "metadata" || at.display === "none" || at.visibility === "hidden") return;
     const now = { ...had };
     for (const name of HANDED) if (at[name] !== undefined) now[name] = at[name];
     const alpha = seen * Number(at.opacity ?? 1), isGroup = tag === "svg" || tag === "g";
     if (!isGroup && !/^(path|rect|circle|ellipse|line|polyline|polygon|text)$/.test(tag)) { odd("<" + tag + "> is outside what a vector draws"); return; }
+    for (const name in at) if (!HELD.has(name) && !/^(xmlns:|data-|aria-|xml:)/.test(name)) odd("a vector does not draw the attribute " + name + " of <" + tag + ">");
     pen.save();
     if (at.transform) pen.transform(...matrixOf(at.transform));
     const shadow = at.filter && at.filter !== "none" ? shadowOf(at.filter) : had.shadow;
     now.shadow = shadow;
     if (isGroup) { for (const kid of kids) draw(kid, now, alpha); pen.restore(); return; }
     if (shadow) { const m = pen.getTransform?.() ?? { a: 1, b: 0 }, big = Math.hypot(m.a, m.b); pen.shadowColor = shadow.colour; pen.shadowBlur = shadow.blur * big * 2; pen.shadowOffsetX = shadow.x * big; pen.shadowOffsetY = shadow.y * big; }
-    const fill = now.fill ?? "#000000", stroke = now.stroke ?? "none", wide = parseFloat(now["stroke-width"] ?? 1), lay = () => { pen.lineWidth = wide; pen.lineCap = now["stroke-linecap"] ?? "butt"; pen.lineJoin = now["stroke-linejoin"] ?? "miter"; const dashes = now["stroke-dasharray"]; pen.setLineDash(dashes && dashes !== "none" ? dashes.trim().split(/[\s,]+/).map(parseFloat) : []); pen.lineDashOffset = parseFloat(now["stroke-dashoffset"] ?? 0); pen.globalAlpha = alpha * Number(now["stroke-opacity"] ?? 1); };
+    const fill = now.fill ?? "#000000", stroke = now.stroke ?? "none", wide = parseFloat(now["stroke-width"] ?? 1), lay = () => { pen.lineWidth = wide; pen.lineCap = now["stroke-linecap"] ?? "butt"; pen.lineJoin = now["stroke-linejoin"] ?? "miter"; pen.miterLimit = parseFloat(now["stroke-miterlimit"] ?? 4); const dashes = now["stroke-dasharray"]; pen.setLineDash(dashes && dashes !== "none" ? dashes.trim().split(/[\s,]+/).map(parseFloat) : []); pen.lineDashOffset = parseFloat(now["stroke-dashoffset"] ?? 0); pen.globalAlpha = alpha * Number(now["stroke-opacity"] ?? 1); };
     if (tag === "text") {
       const words = kids.length ? node.text + kids.map((kid) => { if (kid.tag !== "tspan" || Object.keys(kid.at).length) odd("<" + kid.tag + "> inside <text> is drawn as plain words"); return kid.text; }).join("") : node.text, size = parseFloat(now["font-size"] ?? 16), weight = /"wght"\s+(\d+)|'wght'\s+(\d+)/.exec(now["font-variation-settings"] ?? ""), said = (now["font-family"] ?? "sans-serif").replace(/^['"]|['"]$/g, "");
       pen.font = [now["font-style"], weight?.[1] ?? weight?.[2] ?? now["font-weight"] ?? (said === "display" ? 700 : 400), size + "px", FONTS[said] ?? said].filter(Boolean).join(" ");
       pen.textAlign = { middle: "center", end: "right" }[now["text-anchor"]] ?? "left"; pen.textBaseline = { middle: "middle", central: "middle", hanging: "hanging", "text-before-edge": "top" }[now["dominant-baseline"]] ?? "alphabetic";
       if (now["letter-spacing"]) pen.letterSpacing = parseFloat(now["letter-spacing"]) + "px";
-      const x = share(at.x ?? 0), y = share(at.y ?? 0), text = words.replace(/\s+/g, " ").trim(), long = pen.measureText(text).width, box = [x - (pen.textAlign === "center" ? long / 2 : pen.textAlign === "right" ? long : 0), y - size * 0.8, long || 1, size];
+      const x = share(at.x ?? 0) + parseFloat(at.dx ?? 0), y = share(at.y ?? 0) + parseFloat(at.dy ?? 0), text = words.replace(/\s+/g, " ").trim(), long = pen.measureText(text).width, box = [x - (pen.textAlign === "center" ? long / 2 : pen.textAlign === "right" ? long : 0), y - size * 0.8, long || 1, size];
       if (fill !== "none") { pen.fillStyle = inkOf(fill, box).ink; pen.globalAlpha = alpha * Number(now["fill-opacity"] ?? 1); pen.fillText(text, x, y); }
       if (stroke !== "none") { lay(); pen.strokeStyle = inkOf(stroke, box).ink; pen.strokeText(text, x, y); }
       pen.restore(); return;
@@ -322,7 +357,7 @@ const TEXELS = { low: 512, medium: 1024, high: 1536, ultra: 2048 }, owedSigns = 
 class Sign {
   constructor(shown) { this.shown = shown; this.things = new Things(1); this.things.block(0, 0, 1); this.things.tint(0, 1, 1, 1); this.look = null; this.held = null; this.texture = null; this.canvas = null; this.isOver = false; this.where = where(shown.row, "vector"); this.change(); }
   change() {
-    const value = this.shown.row.data.vector, text = typeof value === "string" ? value : value.svg ?? value.source ?? "", svg = svgTree(text), facts = svgFacts(svg), kind = signKind(value.billboard ?? facts.billboard);
+    const value = this.shown.row.data.vector, text = typeof value === "string" ? value : value.svg ?? value.source ?? "", next = svgTree(text), svg = typeof value.from === "string" ? svgBetween(svgTree(value.from), next, value.mix ?? 1) : next, facts = svgFacts(svg), kind = signKind(value.billboard ?? facts.billboard);
     this.svg = svg; this.facts = facts;
     if (this.look?.kind !== kind) { this.look?.drop(); this.look = new Look(kind); if (this.texture) this.look.wear({ texture: this.texture }); }
     const key = "vector " + facts.wide + " " + facts.high;
@@ -346,7 +381,7 @@ class Sign {
   wear() {
     if (!this.held?.mesh || !this.texture) return;
     const { shown } = this, { data } = shown.row;
-    this.things.wear(this.held.mesh, this.look, { place: shown.row.place, order: data.sortingOrder ?? 0 });
+    this.things.wear(this.held.mesh, this.look, { place: shown.row.place, order: this.facts.order ?? 100 * (data.sortingLayer ?? 0) + (data.sortingOrder ?? 0) });
     if (shown.isUp) { this.place(shown); this.dress(shown); }
   }
   place(shown) { if (!this.held?.mesh) return; this.things.matrix(0, shown.matrix.elements); ballOf(this.things, 0, this.held.mesh, shown.matrix); }
@@ -361,7 +396,7 @@ export async function install() {
   maker("path", (shown) => new Path(shown, "path").begin(), ["material"]);
   maker("room", (shown) => new Room(shown, "room").begin(), ["material"]);
   maker("spline", (shown, value) => (isPlacement(read(value)) ? undefined : new Spline(shown, "spline").begin()), ["material"]);
-  maker("vector", (shown) => new Sign(shown), ["sortingOrder"]);
+  maker("vector", (shown) => new Sign(shown), ["sortingOrder", "sortingLayer"]);
   return {
     before(dt, alpha, budget) {
       followGround();

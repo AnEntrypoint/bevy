@@ -12,11 +12,17 @@ export function learn(engine) {
 }
 
 let gens = 1;
+export const held = { bytes: 0 };
+const BLOCKS = [[/^bc[14]|^etc2-rgb8|^eac-r11/, 4], [/^bc|^etc2|^eac|^astc-4x4/, 8], [/^astc/, 4], [/^depth24|^depth32float$|^rgb10|^rg11|^rgb9/, 32], [/^depth32float-/, 40], [/^depth16/, 16]], LANES = { r: 1, rg: 2, rgba: 4, bgra: 4 };
+export function bitsOf(format) { for (const [is, bits] of BLOCKS) if (is.test(format)) return bits; const [, lanes, wide] = /^(rgba|bgra|rg|r)(\d+)/.exec(format) ?? [, "rgba", "8"]; return LANES[lanes] * wide; }
+const bytesFor = ({ wide, high, layers, mips, format, solid }) => { let sum = 0; for (let mip = 0; mip < mips; mip++) sum += Math.max(1, wide >> mip) * Math.max(1, high >> mip) * (solid ? Math.max(1, layers >> mip) : layers); return sum * bitsOf(format) / 8; };
 export class Buffer {
   constructor(bytes, given = null) { this.id = newId("buffer"); this.size = 0; this.gen = 0; this.room(bytes); if (given) this.write(0, given); }
   room(bytes) {
     if (bytes <= this.size) return false;
+    held.bytes -= this.size;
     this.size = Math.ceil(Math.max(16, bytes) / 16) * 16;
+    held.bytes += this.size;
     desk.engine.draw_buffer(this.id, this.size, USAGE);
     this.gen = gens++;
     return true;
@@ -34,7 +40,7 @@ export class Buffer {
     list.sent();
     return true;
   }
-  drop() { dropId("buffer", this.id); this.id = 0; }
+  drop() { if (this.id) held.bytes -= this.size; dropId("buffer", this.id); this.id = 0; }
 }
 
 const NO_TARGET = /snorm|rgb9e5|^bc|^etc|^astc|^r16unorm|^rg16unorm/;
@@ -50,6 +56,7 @@ export class Texture {
     if (wide > most || high > most) throw new Error("a picture of " + wide + " x " + high + " is larger than this device's " + most);
     const usage = FROM | TO | READ | (NO_TARGET.test(format) ? 0 : DRAW) | (stores ? STORE : 0);
     if (!desk.engine.draw_texture(this.id, new Uint32Array([wide, high, layers]), mips, format, solid, usage)) throw new Error("'" + format + "' is no picture format of this device");
+    held.bytes -= this.bytes ?? 0; held.bytes += this.bytes = bytesFor(this);
     this.gen = gens++;
     return this;
   }
@@ -69,7 +76,7 @@ export class Texture {
     for (const group of groups) dropId("group", group);
     return true;
   }
-  drop() { dropId("texture", this.id); this.id = 0; }
+  drop() { held.bytes -= this.bytes; this.bytes = 0; dropId("texture", this.id); this.id = 0; }
 }
 
 const CORNERS = "@vertex fn vertex_(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0); }\n";

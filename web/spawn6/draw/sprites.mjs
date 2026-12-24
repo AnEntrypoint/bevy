@@ -6,6 +6,7 @@ import { Things, SHADES } from "./things.mjs";
 import { Mesh } from "./meshes.mjs";
 import { Painted } from "./painted.mjs";
 import { lamps } from "./light.mjs";
+import { noteGrain } from "./grain.mjs";
 import { main, Matrix4 } from "./view.mjs";
 import { maker, where } from "./rows.mjs";
 import { moduleOf, pictureOf, deviceNow, rolls } from "./pictures.mjs";
@@ -21,6 +22,16 @@ const placed = wgslFn(PLACE), lit = wgslFn(LIT), cellOf = wgslFn("fn sprite_uv(c
 
 let card = null;
 export const spriteMesh = () => (card ??= new Mesh({ positions: new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]), indices: new Uint32Array([0, 1, 2, 0, 2, 3]) }));
+const hitOf = wgslFn("fn sprite_hit(c: vec3<f32>) -> vec3<f32> { let how = looks[look_at + 7u]; return mix(c, vec3f(floor(how.y / 65536.0), floor(how.y / 256.0) % 256.0, how.y % 256.0) / 255.0, how.z); }");
+const mixedBy = (blend, rgb, alpha) => (blend === "multiply" ? mix(vec3(1), rgb, alpha) : blend === "subtractive" || blend === "screen" ? rgb.mul(alpha) : rgb);
+export const faceOf = ({ blend, isCut, isFlat }) => ({
+  blend, isCut, kind: { shades: blend === "normal", write: isCut, test: !isFlat },
+  finish(m, made) {
+    const base = looked(0, 4), own = TSL.vec4(m.colorNode), alpha = own.a.mul(made.opacityNode ? m.opacityNode.mul(base.a) : m.opacityNode), rgb = hitOf(made.colorNode ? own.rgb.mul(base.rgb) : own.rgb);
+    m.bendNode = placed(positionLocal); m.side = THREE.DoubleSide; m.colorNode = TSL.vec4(mixedBy(blend, rgb, alpha), 1); m.opacityNode = alpha;
+    if (isCut) m.alphaTestNode = looked(1, 4).w; else { m.alphaTest = 0; m.alphaTestNode = null; if (blend === "normal") m.maskShadowNode = alpha.greaterThan(0.5); }
+  },
+});
 const kinds = new Map();
 export function sampler(isPixel, repeats) { const holder = new THREE.Texture(); holder.wrapS = holder.wrapT = repeats && !isPixel ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping; if (isPixel) holder.minFilter = holder.magFilter = THREE.NearestFilter; return holder; }
 function sampled(isPixel, repeats, at) { let its = texture(sampler(isPixel, repeats), repeats && isPixel ? wrapped(at) : at); if (isPixel) its = its.level(0); its.slot = "texture"; return its; }
@@ -30,13 +41,13 @@ export function spriteKind({ blend, isCut, isLit, isPixel, repeats, isFlat }) {
   if (its) return its;
   const m = new Painted(), base = looked(0, 4), got = sampled(isPixel, repeats, cellOf(uv())), alpha = got.a.mul(base.a), hit = looked(2, 4), rgb = mix(got.rgb.mul(base.rgb), hit.rgb, hit.a);
   m.bendNode = placed(positionLocal); m.side = THREE.DoubleSide; m.unlit = !isLit; m.additive = blend === "additive"; m.transparent = !isCut;
-  m.colorNode = blend === "multiply" ? mix(vec3(1), rgb, alpha) : blend === "subtractive" || blend === "screen" ? rgb.mul(alpha) : rgb;
+  m.colorNode = mixedBy(blend, rgb, alpha);
   m.opacityNode = alpha; m.fog = blend !== "multiply" && !isFlat;
   if (isLit) m.lightingFn = (facts) => lit({ albedo: facts.albedo, normal: facts.normal, position: facts.position, receives: facts.receives });
   const glow = looked(7, 4).w;
   m.emissiveNode = blend === "multiply" ? null : rgb.mul(glow);
-  if (isCut) { m.cuts = true; m.alphaTestNode = looked(1, 4).w; }
-  kinds.set(key, (its = new Kind("sprite " + key, { material: m, phase: isCut ? "solid" : "glass", shades: isCut, blend: isCut ? "" : blend, write: isCut, test: !isFlat, where: "a sprite" })));
+  if (isCut) { m.cuts = true; m.alphaTestNode = looked(1, 4).w; } else if (blend === "normal") { m.cuts = true; m.maskShadowNode = alpha.greaterThan(0.5); }
+  kinds.set(key, (its = new Kind("sprite " + key, { material: m, phase: isCut ? "solid" : "glass", shades: isCut || blend === "normal", blend: isCut ? "" : blend, write: isCut, test: !isFlat, where: "a sprite" })));
   return its;
 }
 
@@ -97,10 +108,17 @@ function paintNext({ its, path, row, said }) {
   run().catch((error) => tell(error, said));
 }
 
+const failed = (kind) => { for (const its of kind.programs.values()) if (its.fault || its.program?.lost) return true; return false; };
 const sprites = new Set(), moving = new Set(), scripted = new Set();
 let dressing = null, lampCount = -1, clock = 0;
+const packed = (r, g, b) => [r, g, b].reduce((sum, c) => sum * 256 + Math.round(255 * Math.max(0, Math.min(1, c))), 0);
+export function measureOf(meta, wide, high) {
+  if (meta?.kind !== "sprite") return { size: null, anchor: [0.5, 0] };
+  const isTop = meta.view === "topdown", box = meta.content_box, [x, y, w, h] = box?.[2] > 0 && box[3] > 0 ? box : [0, 0, 1, 1], tall = meta.world_height > 0 ? meta.world_height / h : 0;
+  return { size: tall ? [(tall * wide) / high, tall] : null, anchor: meta.anchor_uv ? [meta.anchor_uv[0], 1 - meta.anchor_uv[1]] : isTop ? [x + w / 2, 1 - y - h / 2] : [x + w / 2, 1 - y - h] };
+}
 const metaOf = (name) => { const its = desk.world?.asset?.(name); return its?.sprite2d?.meta ?? its?.metadata?.["2d"] ?? null; };
-const isRider = (row) => { for (let up = row.parent; up; up = up.parent) if (up.kind === "camera") return true; return false; };
+const isRider = (row) => { for (let up = row.parent; up; up = up.parent) if (up.kind === "camera") return true; return row.data?.feetPosition?.attach === "camera"; };
 const shift = new Matrix4();
 export const frameRect = (clips, clip, frame) => [(frame * clips.w) / clips.wide, 1 - ((clip.row + 1) * clips.h) / clips.high, clips.w / clips.wide, clips.h / clips.high];
 export class Sprite {
@@ -117,19 +135,23 @@ export class Sprite {
     const { spec, shown, picture, isScript, name } = this, { row } = shown, meta = metaOf(name), mode = desk.world.modeOf?.(row.place) ?? "3d", isFlat = mode === "2d-side" || mode === "2d-top", wide = picture.wide || picture.texture.wide, high = picture.high || picture.texture.high;
     const isPixel = (spec.filter ?? (isScript || meta?.style === "pixel" || /(^|\/)pixel-|[?&]animated=/.test(name) ? "pixel" : "linear")) === "pixel", isCut = (spec.cutout ?? (isScript || /(^|\/)pixel-|[?&]animated=/.test(name))) && !isFlat && !(spec.opacity < 1) && (spec.blend ?? "alpha") === "alpha", blend = BLENDS[spec.blend ?? "alpha"];
     if (!blend) { tell(new Error("a sprite's blend is alpha, add, multiply, subtract or screen, not '" + spec.blend + "'"), where(row, "sprite.blend")); return; }
-    const rect = spec.uvRect, { x = 0, y = 0, width = 1, height = 1 } = rect ?? {}, tall = meta?.world_height ? [(meta.world_height * wide) / high, meta.world_height] : [wide / (spec.pixelsPerUnit ?? 64), high / (spec.pixelsPerUnit ?? 64)];
+    if (spec.uvRect && (spec.uvRect.width === 0 || spec.uvRect.height === 0)) tell(new Error("a sprite's uvRect has a width and a height that are not zero"), where(row, "sprite.uvRect"));
+    const rect = spec.uvRect && spec.uvRect.width !== 0 && spec.uvRect.height !== 0 ? spec.uvRect : null, { x = 0, y = 0, width = 1, height = 1 } = rect ?? {}, said = measureOf(meta, wide, high), tall = said.size && !spec.pixelsPerUnit ? said.size : [wide / (spec.pixelsPerUnit ?? 64), high / (spec.pixelsPerUnit ?? 64)];
     this.size = spec.size ? [spec.size[0], spec.size[1]] : rect ? [tall[0] * Math.min(1, Math.abs(width)), tall[1] * Math.min(1, Math.abs(height))] : tall;
-    this.anchor = spec.anchor ?? (meta?.anchor_uv ? [meta.anchor_uv[0], 1 - meta.anchor_uv[1]] : [0.5, 0]);
+    noteGrain(row.place, this, isPixel ? (high * Math.abs(height)) / this.size[1] : 0);
+    this.anchor = spec.anchor ?? said.anchor;
     this.uv = [spec.flipX ? x + width : x, spec.flipY ? y + height : y, spec.flipX ? -width : width, spec.flipY ? -height : height];
-    const repeats = spec.repeatX === true || Math.min(x, x + width, y, y + height) < -1e-6 || Math.max(x, x + width, y, y + height) > 1 + 1e-6, isLit = spec.lit ?? (isFlat && !spec.parallax && !PLATES.test(name) && lamps.size > 0);
+    const repeats = spec.repeatX === true || Math.min(x, x + width, y, y + height) < -1e-6 || Math.max(x, x + width, y, y + height) > 1 + 1e-6, isLit = blend === "normal" && (spec.lit ?? (isFlat && !spec.parallax && !PLATES.test(name) && lamps.size > 0));
     this.isAuto = spec.lit === undefined && isFlat;
     this.mode = isFlat ? (mode === "2d-top" ? (spec.upright ? 4 : 5) : spec.upright ? 3 : 0) : { none: 0, yaw: 1, full: 2 }[spec.billboard ?? "yaw"] ?? 1;
     this.isFlat = isFlat; this.isTop = mode === "2d-top";
     this.order = (spec.sortingLayer ?? 0) * 100 + (spec.sortingOrder ?? 0);
-    if (spec.material?.script) this.dressUp(spec.material, isFlat);
+    const asked = { blend, isCut, isLit, isPixel, repeats, isFlat };
+    this.asked = asked; this.isBand = spec.repeatX === true && isRider(row); this.isHeld = isFlat && /(^|\/)backdrop-/.test(name) && (spec.parallax?.[1] ?? 1) !== 1;
+    if (spec.material?.script) this.dressUp(spec.material, asked);
     else {
       this.undress();
-      const kind = spriteKind({ blend, isCut, isLit, isPixel, repeats, isFlat });
+      const kind = spriteKind(asked);
       if (this.kind !== kind) { const old = this.look; this.kind = kind; this.look = new Look(kind); this.wear({ texture: picture.texture }); old?.drop(); } else this.wear({ texture: picture.texture });
     }
     this.clips = picture.clips; this.clipName = ""; this.frame = -1;
@@ -138,42 +160,46 @@ export class Sprite {
     if (spec.trail) { const { tint } = spec.trail, one = tint ?? spec.tint ?? null; this.tints = (Array.isArray(tint) && tint.length === 2 && typeof tint[0] !== "number" ? tint : [one, one]).map((its) => readColour(its)); }
     if (spec.trail) this.trail ??= { ghosts: [], next: 0, since: 0, last: [Infinity, 0, 0] }; else this.untrail();
     this.rides = isRider(row);
-    const isBusy = this.rides || this.clips || spec.trail || spec.parallax || spec.repeatX;
+    const isBusy = this.rides || this.clips || spec.trail || spec.parallax;
     if (isBusy) moving.add(this); else moving.delete(this);
     if (shown.isUp) { this.place(shown); this.dress(shown); }
   }
   wear(pictures) { this.look.wear(pictures); this.things.wear(spriteMesh(), this.look, { place: this.shown.place, order: this.order }); }
-  dressUp(material, isFlat) {
+  dressUp(material, asked) {
+    const { isPixel, repeats } = asked, sign = JSON.stringify([asked.blend, asked.isCut, isPixel, repeats, asked.isFlat, this.order]);
     if (!dressing) { tell(new Error("the part that reads materials is not there"), where(this.shown.row, "sprite.material")); return; }
-    if (this.dress_ && this.script === material.script) this.dress_.change("params", null, { kind: "scripted", ...material });
+    if (this.dress_ && this.script === material.script && this.sign === sign && !this.isBroken) this.dress_.change("params", null, { kind: "scripted", ...material });
     else {
       if (this.dress_) this.undress(); else this.look?.drop();
-      this.script = material.script;
-      const at = cellOf(uv()), node = sampled(true, false, at);
-      this.dress_ = dressing.dressOf({ kind: "scripted", ...material }, { row: this.shown.row, where: where(this.shown.row, "sprite.material"), sprite: "sprite " + isFlat, spriteNodes: { texture: node, uv: at } });
+      this.script = material.script; this.sign = sign;
+      const at = cellOf(uv()), node = sampled(isPixel, repeats, at);
+      this.dress_ = dressing.dressOf({ kind: "scripted", ...material }, { row: this.shown.row, where: where(this.shown.row, "sprite.material"), sprite: "sprite " + sign, face: faceOf(asked), spriteNodes: { texture: node, uv: at } });
       this.dress_.wear(this.things, spriteMesh(), { place: this.shown.place, order: this.order });
-      scripted.add(this);
+      scripted.add(this); this.look = null; this.kind = null;
     }
-    this.look = null; this.kind = null;
   }
-  undress() { if (!this.dress_) return; this.dress_.drop(); this.dress_ = null; scripted.delete(this); this.look = null; this.kind = null; }
+  undress() { if (!this.dress_) return; if (this.isBroken) this.look?.drop(); this.dress_.drop(); this.dress_ = null; this.isBroken = false; scripted.delete(this); this.look = null; this.kind = null; }
   follow() {
     const { dress_ } = this, { look } = dress_;
+    if (this.isBroken) return;
+    if (dress_.hasFailed || (desk.frame % 8 === 0 && dress_.kind && failed(dress_.kind))) { this.plain(); return; }
     if (!look) return;
-    if (dress_.view?.texture !== this.picture.texture) { dress_.view = { texture: this.picture.texture, onReady(fn) { fn(this); return () => {}; }, drop() {} }; dress_.resolve(); }
+    if (dress_.view?.texture !== this.picture.texture) { dress_.view = { texture: this.picture.texture, onReady(fn) { fn(this); return () => {}; }, drop() {} }; dress_.resolve(); if (dress_.look === this.look) this.write(); }
     if (dress_.look === this.look) return;
-    this.look = dress_.look; dress_.kind.material.bendNode ??= placed(positionLocal); dress_.kind.material.side = THREE.DoubleSide;
+    this.look = dress_.look;
     this.write();
   }
+  plain() { this.isBroken = true; this.dress_.unwear(this.things); this.kind = spriteKind(this.asked); this.look = new Look(this.kind); this.wear({ texture: this.picture.texture }); this.write(); }
   write() {
     const { look, spec, size, anchor, mode } = this;
     if (!look) return;
     const [r, g, b, a] = readColour(spec.tint ?? null);
-    if (!this.dress_) { look.write(0, [r, g, b, a * (spec.opacity ?? 1)]); look.write(1, [1, 0, spec.normalStrength ?? 0, spec.alphaCutoff ?? 0.5]); }
+    look.write(0, [r, g, b, a * (spec.opacity ?? 1)]);
+    if (this.dress_ && !this.isBroken) look.put(7, spec.alphaCutoff ?? 0.5); else look.write(1, [1, 0, spec.normalStrength ?? 1, spec.alphaCutoff ?? 0.5]);
     look.write(5, [size[0], size[1], anchor[0], anchor[1]]); look.write(7, [mode, 0, 0, spec.emissive ?? 0]);
     this.cut();
   }
-  flash(r, g, b, share) { if (!this.dress_) this.look?.write(2, [r, g, b, share]); }
+  flash(r, g, b, share) { if (!this.look) return; if (this.dress_ && !this.isBroken) { this.look.put(29, packed(r, g, b)); this.look.put(30, share); } else this.look.write(2, [r, g, b, share]); }
   cut() { const [x, y, w, h] = this.rect, [u, v, a, b] = this.uv; this.look?.write(6, [x + u * w, y + v * h, a * w, b * h]); }
   pick() {
     const { clips } = this;
@@ -195,9 +221,10 @@ export class Sprite {
     if (name) desk.world.clipEvent?.(shown.row, { name, animation: this.clipName, frame });
   }
   drift(shown) {
-    const { spec, look, size } = this, { parallax, repeatX } = spec, m = shift.copy(shown.matrix), e = m.elements, up = this.isTop ? 14 : 13, isRiding = this.rides, [cx, cz] = [main.eye[0], main.eye[this.isTop ? 2 : 1]], fx = parallax?.[0] ?? 1, fy = parallax?.[1] ?? 1, home = e[12];
+    const { spec, look, size } = this, { parallax } = spec, m = shift.copy(shown.matrix), e = m.elements, up = this.isTop ? 14 : 13, isRiding = this.rides, [cx, cz] = [main.eye[0], main.eye[this.isTop ? 2 : 1]], fx = parallax?.[0] ?? 1, fy = parallax?.[1] ?? 1, home = e[12];
     if (isRiding) { e[12] += cx; e[up] += cz; } else { e[12] += (1 - fx) * cx; e[up] += (1 - fy) * cz; }
-    if (repeatX) {
+    if (this.isHeld) { const way = this.isTop ? -1 : 1, tall = size[1] * ((this.isTop ? Math.hypot(e[8], e[9], e[10]) : Math.hypot(e[4], e[5], e[6])) || 1), half = 1 / main.projection.elements[5], low = way * cz - half, top = way * cz + half - tall, foot = way * e[up] - this.anchor[1] * tall; e[up] = way * (Math.max(Math.min(low, top), Math.min(Math.max(low, top), foot)) + this.anchor[1] * tall); }
+    if (this.isBand) {
       const wide = (main.isFlat ? 2 / main.projection.elements[0] : (2 / main.projection.elements[0]) * Math.max(1, Math.abs(main.eye[2] - e[14]))) + 2, big = Math.hypot(e[0], e[1], e[2]) || 1, tile = size[0] * big, start = home + (1 - fx) * cx - this.anchor[0] * tile;
       e[12] = cx;
       const u = (cx - wide / 2 - start) / tile;
@@ -209,7 +236,7 @@ export class Sprite {
   }
   place(shown) {
     if (!this.picture?.texture) return;
-    const { spec, things, size, anchor } = this, m = spec.parallax || spec.repeatX || this.rides ? this.drift(shown) : shown.matrix, e = m.elements, big = m.getMaxScaleOnAxis(), far = Math.max(this.reach ?? 0, Math.hypot(size[0] * Math.max(anchor[0], 1 - anchor[0]), size[1] * Math.max(anchor[1], 1 - anchor[1])) * big);
+    const { spec, things, size, anchor } = this, m = spec.parallax || this.rides ? this.drift(shown) : shown.matrix, e = m.elements, big = m.getMaxScaleOnAxis(), far = Math.max(this.reach ?? 0, Math.hypot(size[0] * Math.max(anchor[0], 1 - anchor[0]), size[1] * Math.max(anchor[1], 1 - anchor[1])) * big);
     things.matrix(0, e);
     const lean = spec.ySort ? (this.isTop ? e[14] : -e[13]) * 0.01 : 0, a = main.ahead;
     things.ball(0, e[12] - a[0] * lean, e[13] - a[1] * lean, e[14] - a[2] * lean, far + Math.abs(lean));
@@ -232,7 +259,7 @@ export class Sprite {
   }
   haunt(dt) {
     const { trail, spec, shown } = this, its = spec.trail, interval = its.interval ?? TRAIL.interval, life = its.life ?? TRAIL.life, count = Math.min(MOST_TRAIL, its.count ?? TRAIL.count), fade = its.fade ?? "alpha", [head, tail] = this.tints, e = this.drawn;
-    if (!e || !this.kind) return;
+    if (!e || !this.look) return;
     trail.since += dt;
     const [x, y, z] = trail.last, isFar = Math.hypot(e[12] - x, e[13] - y, e[14] - z) > 0.01;
     if (trail.since >= interval && isFar && !shown.isHidden) {
@@ -259,11 +286,11 @@ export class Sprite {
   move(dt) {
     if (this.isOver || !this.picture?.texture) return;
     if (this.clip) this.step();
-    if ((this.rides || this.spec.parallax || this.spec.repeatX) && this.seen !== main.version && this.shown.isUp) { this.seen = main.version; this.place(this.shown); }
+    if ((this.rides || this.spec.parallax) && this.seen !== main.version && this.shown.isUp) { this.seen = main.version; this.place(this.shown); }
     if (this.trail) this.haunt(dt);
   }
   box() { const [w, h] = this.size, [x, y] = this.anchor; return this.isTop ? { min: [-w * x, 0, -h * (1 - y)], max: [w * (1 - x), 0.05, h * y] } : { min: [-w * x, -h * y, -0.02], max: [w * (1 - x), h * (1 - y), 0.02] }; }
-  drop() { this.isOver = true; sprites.delete(this); moving.delete(this); this.off?.(); if (this.settled) this.picture?.fns.delete(this.settled); this.picture?.drop(); this.untrail(); if (this.dress_) this.undress(); else this.look?.drop(); this.things.drop(); }
+  drop() { this.isOver = true; noteGrain(this.shown.row.place, this, 0); sprites.delete(this); moving.delete(this); this.off?.(); if (this.settled) this.picture?.fns.delete(this.settled); this.picture?.drop(); this.untrail(); if (this.dress_) this.undress(); else this.look?.drop(); this.things.drop(); }
 }
 
 export async function install() {

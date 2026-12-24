@@ -225,7 +225,7 @@ export function createPage(kit) {
     ear[0] = p.x ?? p[0]; ear[1] = p.y ?? p[1]; ear[2] = p.z ?? p[2]; ear[3] = q.x ?? q[0]; ear[4] = q.y ?? q[1]; ear[5] = q.z ?? q[2]; ear[6] = q.w ?? q[3];
     return ear;
   }
-  function clicks(x, y) { if (panels.size === 0) return; const hit = its.draw?.pick?.(x, y); if (hit && hit.u !== undefined) panels.press(hit.row, hit.u, hit.v); }
+  function clicks(x, y) { const hit = its.draw?.pick?.(x, y); if (hit?.press) hit.press(); else if (hit && hit.u !== undefined) panels.press(hit.row, hit.u, hit.v); }
 
   const page = {
     input: { take: () => input.state, get moved() { return input.moved; }, act: (name, data) => input.act(name, data), labelOf: (kind, name) => input.labelOf(kind, name), get serial() { return input.serial; }, get state() { return input.state; } },

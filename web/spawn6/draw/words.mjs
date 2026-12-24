@@ -25,6 +25,8 @@ struct Scene { sun_to: vec4f, sun: vec4f, sky: vec4f, ground: vec4f, ambient: ve
 var<private> thing_at: u32;
 var<private> look_at: u32;
 var<private> lit_shadow: f32;
+var<private> shade_from: vec3f;
+var<private> shade_moved: bool;
 fn world_of(n: u32) -> mat4x4f { let t = things[n]; return mat4x4f(vec4f(t.a.x, t.b.x, t.c.x, 0.0), vec4f(t.a.y, t.b.y, t.c.y, 0.0), vec4f(t.a.z, t.b.z, t.c.z, 0.0), vec4f(t.a.w, t.b.w, t.c.w, 1.0)); }
 fn normal_of(n: u32) -> mat3x3f { let t = things[n]; let x = vec3f(t.a.x, t.b.x, t.c.x); let y = vec3f(t.a.y, t.b.y, t.c.y); let z = vec3f(t.a.z, t.b.z, t.c.z); let turn = select(-1.0, 1.0, dot(cross(x, y), z) >= 0.0); return mat3x3f(cross(y, z) * turn, cross(z, x) * turn, cross(x, y) * turn); }
 fn unworld_of(n: u32) -> mat4x4f { let m = world_of(n); let x = m[0].xyz; let y = m[1].xyz; let z = m[2].xyz; let d = 1.0 / dot(cross(x, y), z); let r = transpose(mat3x3f(cross(y, z) * d, cross(z, x) * d, cross(x, y) * d)); return mat4x4f(vec4f(r[0], 0.0), vec4f(r[1], 0.0), vec4f(r[2], 0.0), vec4f(-(r * m[3].xyz), 1.0)); }
@@ -42,7 +44,7 @@ fn shade_soft(layer: i32, p: vec3f, wide: f32) -> f32 {
   return (w0.x * w0.y * shade_tap(layer, vec3f(base + vec2f(u.x, v.x), z)) + w1.x * w0.y * shade_tap(layer, vec3f(base + vec2f(u.y, v.x), z)) + w0.x * w1.y * shade_tap(layer, vec3f(base + vec2f(u.x, v.y), z)) + w1.x * w1.y * shade_tap(layer, vec3f(base + vec2f(u.y, v.y), z))) / 16.0;
 }
 fn cloud_shade(p: vec3f) -> f32 { let k = scene.more[18].w; if (k <= 0.0) { return 1.0; } let at = (p.xz + scene.sun_to.xz / max(scene.sun_to.y, 0.1) * (scene.more[19].x - p.y) - scene.more[19].zw) / 6144.0 + 0.5; return 1.0 - k * textureSampleLevel(surround, smooth_clamp, at, 1, 0.0).r; }
-fn sun_shade(position: vec3f, normal: vec3f) -> f32 { return sun_lit(position, normal) * cloud_shade(position); }
+fn sun_shade(position: vec3f, normal: vec3f) -> f32 { let from_ = select(position, shade_from, shade_moved); return sun_lit(from_, normal) * cloud_shade(from_); }
 fn sun_lit(position: vec3f, normal: vec3f) -> f32 {
   if (scene.sun.w <= 0.0) { return 1.0; }
   let away = dot(position - camera.eye.xyz, camera.ahead.xyz); let count = i32(scene.counts.y);
@@ -56,15 +58,32 @@ fn sun_lit(position: vec3f, normal: vec3f) -> f32 {
   }
   return 1.0;
 }
+fn fan_holds(word: u32, off: vec3f) -> bool {
+  let q = select(off.xz, off.xy, (word & 1u) == 1u); let long = abs(q.x) + abs(q.y); if (long < 1e-5) { return true; }
+  let turn = select(select(2.0 - q.y / long, 3.0 + q.x / long, q.x >= 0.0), select(1.0 - q.x / long, q.y / long, q.x >= 0.0), q.y >= 0.0);
+  let at = word >> 1u; let bin = min(u32(turn * 16.0), 63u); let list = lamps[at + (bin >> 2u)][bin & 3u]; let from_ = at + 16u + (list >> 12u);
+  for (var k = 0u; k < (list & 4095u); k++) { let e = bitcast<vec4f>(lamps[from_ + k]); let s = e.x * e.w - e.y * e.z; let u = (q.x * e.w - q.y * e.z) / s; let v = (e.x * q.y - e.y * q.x) / s; if (u >= -1e-4 && v >= -1e-4 && u + v <= 1.0) { return true; } }
+  return false;
+}
+fn face_shade(layer: i32, off: vec3f, range: f32) -> f32 {
+  let far = select(60.0, range, range > 0.0); let near = max(0.05, far / 400.0); let a = abs(off); var f = 0; var d = a.x; var top = vec3f(0.0, 1.0, 0.0); var front = vec3f(sign(off.x), 0.0, 0.0);
+  if (a.y > a.x && a.y >= a.z) { f = 2; d = a.y; top = vec3f(0.0, 0.0, 1.0); front = vec3f(0.0, sign(off.y), 0.0); } else if (a.z > a.x) { f = 4; d = a.z; front = vec3f(0.0, 0.0, sign(off.z)); }
+  if (dot(front, vec3f(1.0)) < 0.0) { f += 1; } let size = f32(textureDimensions(shades).x); let wide = floor(size / 3.0); let right = cross(front, top);
+  let spot = clamp(vec2f(dot(off, right), -dot(off, top)) / max(d, 1e-4) * 0.495 + 0.5, vec2f(2.0 / wide), vec2f(1.0 - 2.0 / wide)); let z = far * (d - near) / (max(d, 1e-4) * (far - near));
+  return shade_soft(layer, vec3f((spot + vec2f(f32(f % 3), f32(f / 3))) * wide / size, z - 0.0004), 1.0);
+}
 struct Lamp { direction: vec3f, radiance: vec3f, specular: f32, shadow: f32, is_lit: bool }
 fn lamp_of(n: u32, position: vec3f, normal: vec3f) -> Lamp {
+  let from_ = select(position, shade_from, shade_moved);
   let a = bitcast<vec4f>(lamps[n * 4u]); let b = bitcast<vec4f>(lamps[n * 4u + 1u]); let c = bitcast<vec4f>(lamps[n * 4u + 2u]); let d = bitcast<vec4f>(lamps[n * 4u + 3u]); let kind = lamps[n * 4u + 3u].w & 15u;
   var to = a.xyz - position; if (kind == 2u) { let across = normalize(cross(c.xyz, select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(c.y) > 0.9))); let up = cross(across, c.xyz); to += clamp(dot(-to, across), -d.x, d.x) * across + clamp(dot(-to, up), -d.y, d.y) * up; }
   let far = length(to); let way = to / max(far, 1e-4);
   var fall = 1.0 / max(pow(far, d.z), 0.01); if (a.w > 0.0) { let q = far / a.w; let edge = clamp(1.0 - q * q * q * q, 0.0, 1.0); fall *= edge * edge; if (far > a.w) { return Lamp(way, vec3f(0.0), 0.0, 1.0, false); } }
-  if (kind == 1u) { fall *= smoothstep(d.x, d.y, dot(-way, c.xyz)); } if (kind == 2u) { fall *= max(dot(-way, c.xyz), 0.0); } if (kind == 3u) { return Lamp(-c.xyz, b.rgb, b.w, 1.0, true); }
+  if (kind == 1u) { fall *= smoothstep(d.x, d.y, dot(-way, c.xyz)); } if (kind == 2u) { fall *= max(dot(-way, c.xyz), 0.0); } let fan = lamps[n * 4u + 2u].w; if (fan > 0u && !fan_holds(fan, position - a.xyz)) { return Lamp(way, vec3f(0.0), 0.0, 1.0, false); }
   var shadow = 1.0; let shade = lamps[n * 4u + 3u].w >> 4u;
-  if (shade > 0u && fall > 0.0) { let p = scene.spots[shade - 1u] * vec4f(position + normal * 0.02 * far * 0.1, 1.0); let q = p.xyz / p.w; let uv = vec2f(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5); if (p.w > 0.0 && all(uv > vec2f(0.0)) && all(uv < vec2f(1.0))) { shadow = shade_soft(${CASCADES} + i32(shade) - 1, vec3f(uv, q.z - 0.0004), 1.0); } }
+  if (kind == 3u) { if (shade > 0u) { let q = (scene.spots[shade - 1u] * vec4f(from_ + normal * 0.03, 1.0)).xyz; let uv = vec2f(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5); if (all(uv > vec2f(0.0)) && all(uv < vec2f(1.0)) && q.z < 1.0) { shadow = shade_soft(${CASCADES} + i32(shade) - 1, vec3f(uv, q.z - 0.0004), max(d.x, 1.0)); } } return Lamp(-c.xyz, b.rgb, b.w, shadow, true); }
+  if (kind == 0u && shade > 0u && fall > 0.0) { let off = from_ + normal * (0.01 + 0.006 * far) - a.xyz; return Lamp(way, b.rgb * fall, b.w, face_shade(${CASCADES} + i32(shade) - 1, off, a.w), true); }
+  if (shade > 0u && fall > 0.0) { let p = scene.spots[shade - 1u] * vec4f(from_ + normal * 0.02 * far * 0.1, 1.0); let q = p.xyz / p.w; let uv = vec2f(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5); if (p.w > 0.0 && all(uv > vec2f(0.0)) && all(uv < vec2f(1.0))) { shadow = shade_soft(${CASCADES} + i32(shade) - 1, vec3f(uv, q.z - 0.0004), 1.0); } }
   return Lamp(way, b.rgb * fall, b.w, shadow, fall > 0.0);
 }
 fn lamp_mask(position: vec3f) -> vec4u {

@@ -80,7 +80,7 @@ class Spread {
   drawn({ key, spec, matrix }, template, line) {
     const range = template.visibleRange, wind = spec.wind ?? template.wind, news = () => { if (!this.isOver) this.isDue = true; }, out = [];
     const make = (variant, variants) => { const its = { template, matrix, range, variant, variants, meshes: [], tall: 0, owned: [], drop() { this.isGone = true; for (const one of this.meshes) one.dress.drop(); for (const mesh of this.owned) mesh.drop(); this.meshes = []; } }; out.push(its); return its; };
-    const hold = (its, levels, material, facts = {}) => { const mesh = new Mesh(levels), dress = dressOf(material ?? {}, { row: this.shown.row, where: line, ...factsOf(levels[0]), ...facts }); its.owned.push(mesh); its.meshes.push({ mesh, dress, slot: -1 }); its.tall = Math.max(its.tall, mesh.box.max[1]); };
+    const hold = (its, levels, material, facts = {}) => { const mesh = new Mesh(levels, true), dress = dressOf(material ?? {}, { row: this.shown.row, where: line, ...factsOf(levels[0]), ...facts }); its.owned.push(mesh); its.meshes.push({ mesh, dress, slot: -1 }); its.tall = Math.max(its.tall, mesh.box.max[1]); };
     if (key === "sprite") {
       const its = make(0, 1), sprite = spec.sprite, name = typeof sprite === "string" ? sprite : sprite.texture ?? sprite.image;
       hold(its, [windy(cardShape({ width: sprite.width ?? sprite.size?.[0] ?? 1, height: sprite.height ?? sprite.size?.[1] ?? 1, uvRect: sprite.uvRect, anchor: sprite.anchor }, () => 0.5), wind)], { ...spec.material, texture: name, alphaTest: sprite.alphaTest ?? 0.5, side: "double" });

@@ -7,8 +7,10 @@ import { Things } from "./things.mjs";
 import { Mesh } from "./meshes.mjs";
 import { Painted } from "./painted.mjs";
 import { lamps } from "./light.mjs";
+import { Swarm, swarmsOf, runSwarms, settleFloors } from "./swarm.mjs";
 import { main, WIND, Matrix4, Vector3, Quaternion } from "./view.mjs";
 import { paint } from "./frame.mjs";
+import { depthFade } from "./nodes.mjs";
 import { maker, where, shown } from "./rows.mjs";
 import { moduleOf, pictureOf, deviceNow } from "./pictures.mjs";
 import { readProgram, node } from "../builtin/fx.mjs";
@@ -51,7 +53,7 @@ function fieldAt(field, x, y, z) {
   const { half, size, data, wide } = field, at = [x, y, z].map((v, k) => sat((v / half[k]) * 0.5 + 0.5) * (size[k] - 1)), low = at.map(Math.floor);
   for (let c = 0; c < wide; c++) { let sum = 0; for (let n = 0; n < 8; n++) { let w = 1, spot = 0, step = 1; for (let k = 0; k < 3; k++) { const up = (n >> k) & 1, f = at[k] - low[k], i = Math.min(size[k] - 1, low[k] + up); w *= up ? f : 1 - f; spot += i * step; step *= size[k]; } if (w > 0) sum += w * data[spot * wide + c]; } Q[c] = sum; }
 }
-const TOOLS = { roll, sat, noise1, noise3, curl, across, along, segment, fieldAt, Q };
+const TOOLS = { or: (a, b) => a || b, step: (a, b) => (a >= b ? 1 : 0), roll, sat, noise1, noise3, curl, across, along, segment, fieldAt, Q };
 
 const ARGS = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
 export function flatten(d, steps = 10) {
@@ -245,13 +247,13 @@ class Gen {
       case "neg": return this.both([this.ev(a[0])], (x) => "-" + x);
       case "fract": return this.both([this.ev(a[0])], (x) => x + "-Math.floor(" + x + ")");
       case "mod": return this.both([this.ev(a[0]), this.ev(a[1])], (x, y) => x + "-" + y + "*Math.floor(" + x + "/" + y + ")");
-      case "step": return this.both([this.ev(a[0]), this.ev(a[1])], (x, y) => x + ">=" + y + "?1:0");
+      case "step": return this.both([this.ev(a[0]), this.ev(a[1])], (x, y) => "U.step(" + x + "," + y + ")");
       case "mix": return this.both([this.ev(a[0]), this.ev(a[1]), this.ev(a[2])], (x, y, t) => x + "+(" + y + "-" + x + ")*" + t);
-      case "smoothstep": { const t = this.both([this.ev(a[0]), this.ev(a[1]), this.ev(a[2])], (x, l, h) => "U.sat((" + x + "-" + l + ")/((" + h + "-" + l + ")||1e-9))"); return this.both([t], (x) => x + "*" + x + "*(3-2*" + x + ")"); }
+      case "smoothstep": { const t = this.both([this.ev(a[0]), this.ev(a[1]), this.ev(a[2])], (x, l, h) => "U.sat((" + x + "-" + l + ")/U.or(" + h + "-" + l + ",1e-9))"); return this.both([t], (x) => x + "*" + x + "*(3-2*" + x + ")"); }
       case "cross": { const x = this.three(a[0]), y = this.three(a[1]); return [0, 1, 2].map((k) => { const i = (k + 1) % 3, j = (k + 2) % 3; return this.let(x[i] + "*" + y[j] + "-" + x[j] + "*" + y[i]); }); }
       case "dot": { const x = this.ev(a[0]), y = this.ev(a[1]); return [this.let(Array.from({ length: Math.max(x.length, y.length) }, (_, k) => (x[k] ?? x[0]) + "*" + (y[k] ?? y[0])).join("+"))]; }
       case "length": return [long(this.ev(a[0]))];
-      case "normalize": { const v = this.ev(a[0]), n = this.let(long(v) + "||1"); return this.both([v], (x) => x + "/" + n); }
+      case "normalize": { const v = this.ev(a[0]), n = this.let("U.or(" + long(v) + ",1)"); return this.both([v], (x) => x + "/" + n); }
       case "yaw": { const v = this.three(a[0]); return [this.let("Math.atan2(" + v[0] + "," + v[2] + ")")]; }
       case "noise": { const v = this.ev(a[0]); return [this.let(v.length === 1 ? "U.noise1(" + v[0] + ")" : "U.noise3(" + v[0] + "," + v[1] + "," + (v[2] ?? "0") + ")")]; }
       case "curl": { const p = this.attr("p"), by = this.one(a[0]), q = p.map((v) => this.let(v + "*" + by)); return [0, 1, 2].map((k) => this.let("U.curl(" + q[(k + 1) % 3] + "," + q[(k + 2) % 3] + ",E[0]," + k + ")")); }
@@ -288,6 +290,11 @@ function fieldOf(spec) {
   return { half: h, size, data, wide };
 }
 
+export const HEADS = {
+  birth: ["let px=bx,py=by,pz=bz,vx=ex,vy=ey,vz=ez;const nx=D[o+8],ny=D[o+9],nz=D[o+10],age=0;", ""],
+  tick: ["for(let i=0;i<top;i++){if(!L[i])continue;const o=i*S,id=I[i],age=D[o+6]+dt,life=D[o+7],nx=D[o+8],ny=D[o+9],nz=D[o+10];let px=D[o],py=D[o+1],pz=D[o+2],vx=D[o+3],vy=D[o+4],vz=D[o+5];D[o+6]=age;", "}"],
+  draw: ["for(let i=0;i<top;i++){if(!L[i])continue;const o=i*S,q=i*W,id=I[i],age=D[o+6],life=D[o+7],px=D[o],py=D[o+1],pz=D[o+2],vx=D[o+3],vy=D[o+4],vz=D[o+5],nx=D[o+8],ny=D[o+9],nz=D[o+10];", "}"],
+};
 const pairOf = (pair, what, pop) => { if (!pair) return null; if (!pair.every((v) => typeof v === "number" && Number.isFinite(v))) throw new Error("pop " + pop.name + ": " + what + " needs plain numbers"); return pair; };
 class PopPlan {
   constructor(data, book, salt) {
@@ -295,7 +302,7 @@ class PopPlan {
     this.life = pairOf(data.lifetime, "life", data); this.burst = data.burst ? { count: pairOf(data.burst.count, "burst", data), every: pairOf(data.burst.every, "every", data) } : null;
     if (!data.count && !data.rate && !data.when && !this.burst) this.burst = { count: [1, 1], every: null };
     this.whenCount = data.when ? pairOf(data.when.count, "count", data) : null;
-    this.rides = data.space === "local" || Boolean(data.count && !data.lifetime && !data.wrap);
+    this.rides = data.space === "local" || Boolean(!data.space && data.count && !data.lifetime && !data.wrap);
     this.wrap = data.wrap === null || data.wrap === undefined ? null : typeof data.wrap === "number" ? [data.wrap, data.wrap, data.wrap] : data.wrap.length === 1 ? [data.wrap[0], data.wrap[0], data.wrap[0]] : data.wrap;
     this.bySegment = data.on?.shape === "path" && data.render.some((sink) => sink.align === "segment");
     this.isRead = false;
@@ -319,7 +326,7 @@ class PopPlan {
   }
   birthWords() {
     const { data, book } = this, g = new Gen(book, this, "birth"), h = new Gen(book, this, "inherit"), put = (gen) => { const words = gen.lines.join(""); gen.lines.length = 0; return words; }, { on } = data;
-    let words = "let px=bx,py=by,pz=bz,vx=ex,vy=ey,vz=ez;const nx=D[o+8],ny=D[o+9],nz=D[o+10],age=0;";
+    let words = HEADS.birth[0];
     g.done = new Set(); this.starts = new Set(["v"]);
     const life = this.life ? g.let(g.num(this.life[0]) + "+" + g.num(Math.max(0, this.life[1] - this.life[0])) + "*" + g.roll()) : String(FOREVER);
     words += put(g) + "const life=" + life + ";";
@@ -352,7 +359,7 @@ class PopPlan {
   tickWords() {
     const { data } = this, g = new Gen(this.book, this, "tick"), push = data.accel ? g.three(data.accel) : null, pace = data.vel ? g.three(data.vel) : null, at = data.pos ? g.three(data.pos) : null, isPlaced = at && places(data.pos);
     const set = (name, op, list, tail = "") => list.map((v, k) => name + "xyz"[k] + op + v + tail + ";").join("");
-    return "for(let i=0;i<top;i++){if(!L[i])continue;const o=i*S,id=I[i],age=D[o+6]+dt,life=D[o+7],nx=D[o+8],ny=D[o+9],nz=D[o+10];let px=D[o],py=D[o+1],pz=D[o+2],vx=D[o+3],vy=D[o+4],vz=D[o+5];D[o+6]=age;" + g.lines.join("") + (push ? set("v", "+=", push, "*dt") : "") + (pace ? set("v", "=", pace) : "") +
+    return HEADS.tick[0] + g.lines.join("") + (push ? set("v", "+=", push, "*dt") : "") + (pace ? set("v", "=", pace) : "") +
       (at ? "const qx=px,qy=py,qz=pz;" + at.map((v, k) => "p" + "xyz"[k] + "=" + v + (isPlaced || this.rides ? "" : "+E[" + (E.anchor + k) + "]") + ";").join("") + (pace ? "" : "if(dt>0&&age>dt*1.5){vx=(px-qx)/dt;vy=(py-qy)/dt;vz=(pz-qz)/dt;}") : set("p", "+=", ["vx", "vy", "vz"], "*dt")) + "D[o]=px;D[o+1]=py;D[o+2]=pz;D[o+3]=vx;D[o+4]=vy;D[o+5]=vz;}";
   }
   drawWords() {
@@ -365,7 +372,7 @@ class PopPlan {
       Object.keys(sink.params ?? {}).slice(0, 4).forEach((name, k) => { words += put(this.extra(n + " params", 4).at + k, [g.one(sink.params[name])]); });
     });
     for (const [name, its] of this.extras) if (name.startsWith("keep ")) words += put(its.at, g.attr(name.slice(5)));
-    return "for(let i=0;i<top;i++){if(!L[i])continue;const o=i*S,q=i*W,id=I[i],age=D[o+6],life=D[o+7],px=D[o],py=D[o+1],pz=D[o+2],vx=D[o+3],vy=D[o+4],vz=D[o+5],nx=D[o+8],ny=D[o+9],nz=D[o+10];" + g.lines.join("") + "V[q]=px;V[q+1]=py;V[q+2]=pz;" + words + "}";
+    return HEADS.draw[0] + g.lines.join("") + "V[q]=px;V[q+1]=py;V[q+2]=pz;" + words + "}";
   }
   emitWords() {
     const { data } = this, g = new Gen(this.book, this, "emit"), wants = [data.count, data.rate, data.when?.rate ?? null, data.delay, data.bounce, data.inheritVelocity], out = wants.map((e, k) => (e === null || e === undefined ? "" : "R[" + k + "]=" + g.one(e) + ";")).join("");
@@ -388,12 +395,13 @@ export function planOf(data, params, facts) {
     if (now === before) break;
     before = now;
   }
-  for (const { pop, birth, tick, emit, draw } of texts) { pop.birth = functionOf("K,P,E,D,o,id,X,bx,by,bz,ex,ey,ez,nth", birth); pop.tick = functionOf("K,P,E,D,I,L,top,dt,X,S", tick); pop.draw = functionOf("K,P,E,D,V,I,L,top,X,S,W", draw); pop.emit = functionOf("K,P,E,X,R", emit); }
+  for (const { pop, birth, tick, emit, draw } of texts) { pop.words = { birth, tick, draw }; pop.birth = functionOf("K,P,E,D,o,id,X,bx,by,bz,ex,ey,ez,nth", birth); pop.tick = functionOf("K,P,E,D,I,L,top,dt,X,S", tick); pop.draw = functionOf("K,P,E,D,V,I,L,top,X,S,W", draw); pop.emit = functionOf("K,P,E,X,R", emit); }
   return { book, pops: [...book.pops.values()], follow: data.follow, constants: Float64Array.from(book.constants), has: (params_) => shapeOfParams(book, params_) };
 }
 
 const at3 = new Float64Array(3), turned3 = new Float64Array(3), scratchV = new Vector3(), scratchS = new Vector3(), ray = { from: { x: 0, y: 0, z: 0 }, way: { x: 0, y: 0, z: 0 }, options: { distance: 1, maxDistance: 1, ignoreSelf: true } };
-const between = (pair, r) => pair[0] + (pair[1] - pair[0]) * r, rounded = (pair, r) => Math.floor(pair[0] + (pair[1] + 1 - pair[0]) * r * 0.999999);
+const between = (pair, r) => pair[0] + (pair[1] - pair[0]) * r;
+export const rounded = (pair, r) => Math.floor(pair[0] + (pair[1] + 1 - pair[0]) * r * 0.999999);
 let rays = 0;
 
 class Crowd {
@@ -472,6 +480,8 @@ class Crowd {
     }
     this.isBegun = true;
   }
+  get expected() { return this.alive; }
+  get isOver() { return this.alive === 0 && this.isSpent; }
   get isSpent() {
     const { data, plan, effect, R } = this;
     if (data.when) return data.when.on !== "pulse" || effect.isStopping;
@@ -584,20 +594,21 @@ export class Effect {
     this.X.paths = plan.book.paths; this.X.fields = plan.book.fields;
     const env = new Float64Array(plan.book.wide); env.set(this.E.subarray(0, FIXED)); this.E = env; env[E.seed] = Math.abs(this.seed % 100003);
     this.fill();
-    const fits = held && held.pops.length === plan.pops.length && plan.pops.every((pop, k) => pop.name === held.pops[k].name && pop.wide === held.pops[k].wide && pop.outWide === held.pops[k].outWide && pop.data.render.length === held.pops[k].data.render.length);
+    const swarms = this.isPlain ? plan.pops.map(() => false) : swarmsOf(plan, this.P, this.E, this.X), fits = held && had.length === swarms.length && had.every((crowd, k) => Boolean(crowd.isSwarm) === swarms[k]) && held.pops.length === plan.pops.length && plan.pops.every((pop, k) => pop.name === held.pops[k].name && pop.wide === held.pops[k].wide && pop.outWide === held.pops[k].outWide && pop.data.render.length === held.pops[k].data.render.length);
     if (fits) had.forEach((crowd, k) => { crowd.plan = plan.pops[k]; crowd.data = crowd.plan.data; crowd.sinks.forEach((sink, n) => sink.renew?.(crowd.data.render[n])); });
     else {
       for (const crowd of had) dropCrowd(crowd);
       const named = new Map();
-      this.crowds = plan.pops.map((pop) => { const crowd = new Crowd(this, pop); named.set(pop.name, crowd); return crowd; });
-      for (const crowd of this.crowds) { const from = crowd.data.when?.pop; if (from) { crowd.origin = named.get(from); crowd.origin.heirs.push(crowd); crowd.owedBy = new Float32Array(crowd.origin.room); } crowd.reach = crowd.data.render.reduce((most, sink) => Math.max(most, (typeof sink.stretch === "number" ? sink.stretch * 4 : 0), typeof sink.length === "number" ? sink.length : 0), 0); crowd.sinks = crowd.data.render.map((sink, n) => sinkFor(crowd, sink, n)); }
+      this.hasSwarm = swarms.includes(true); this.swarms = null;
+      this.crowds = plan.pops.map((pop, k) => { const crowd = swarms[k] ? new Swarm(this, pop) : new Crowd(this, pop); named.set(pop.name, crowd); return crowd; });
+      for (const crowd of this.crowds) { const from = crowd.data.when?.pop; if (from) { crowd.origin = named.get(from); crowd.origin.heirs.push(crowd); crowd.owedBy = new Float32Array(crowd.origin.room); this.swarms = null; } crowd.reach = crowd.data.render.reduce((most, sink) => Math.max(most, (typeof sink.stretch === "number" ? sink.stretch * 4 : 0), typeof sink.length === "number" ? sink.length : 0), 0); crowd.sinks = crowd.data.render.map((sink, n) => sinkFor(crowd, sink, n)); }
     }
   }
   fill() { const { book } = this.plan; if (this.P.length !== Math.max(1, book.paramWide)) this.P = new Float64Array(Math.max(1, book.paramWide)); for (const [name, { at, count }] of book.paramAt) if (count) this.P.set(numbersOf(this.params[name]), at); }
   setParams(params) {
     this.params = params ?? {};
     if (!this.plan) return;
-    try { if (this.module) this.build(this.module.effect({ params: { ...this.params }, seed: this.seed, quality: desk.quality, device: deviceNow() }), null); else if (this.plan.has(this.params)) this.fill(); else this.build(this.source, this.sourceKey); } catch (error) { this.fail(error); }
+    try { if (this.module) this.build(this.module.effect({ params: { ...this.params }, seed: this.seed, quality: desk.quality, device: deviceNow() }), null); else { const fits = this.plan.has(this.params); if (fits) this.fill(); if (!fits || (!this.isPlain && this.crowds.some((crowd) => !crowd.isSwarm) && swarmsOf(this.plan, this.P, this.E, this.X).some((isLarge, k) => isLarge && !this.crowds[k].isSwarm))) this.build(this.source, this.sourceKey); } } catch (error) { this.fail(error); }
   }
   toWorld(p, isPoint, out, at = 0) { const m = this.M.elements, x = p[at], y = p[at + 1], z = p[at + 2]; out[0] = m[0] * x + m[4] * y + m[8] * z + isPoint * m[12]; out[1] = m[1] * x + m[5] * y + m[9] * z + isPoint * m[13]; out[2] = m[2] * x + m[6] * y + m[10] * z + isPoint * m[14]; }
   toLocal(p, isPoint, out) { const m = this.M.elements, x = p[0] - isPoint * m[12], y = p[1] - isPoint * m[13], z = p[2] - isPoint * m[14]; out[0] = m[0] * x + m[1] * y + m[2] * z; out[1] = m[4] * x + m[5] * y + m[6] * z; out[2] = m[8] * x + m[9] * y + m[10] * z; }
@@ -612,7 +623,7 @@ export class Effect {
   environment(dt) {
     const { E: env, plan } = this, { slots } = plan.book, down = gravityOf(this.place);
     env[0] = this.time; env[1] = dt; env[8] = WIND[0] * WIND[2]; env[9] = 0; env[10] = WIND[1] * WIND[2]; env[11] = down.x; env[12] = down.y; env[13] = down.z; env[14] = Math.hypot(down.x, down.y, down.z) || 9.81;
-    for (const [name, at] of slots) if (name[0] === "#") env[at] = this.crowds.find((crowd) => crowd.plan.name === name.slice(1))?.alive ?? 0; else { const on = desk.world.named(name.slice(1), this.place), m = on && shown[on.num]?.matrix.elements; if (m) { env[at] = m[12]; env[at + 1] = m[13]; env[at + 2] = m[14]; } else if (!on) tell(new Error("entity(" + name.slice(1) + ") is not there"), this.where); }
+    for (const [name, at] of slots) if (name[0] === "#") env[at] = this.crowds.find((crowd) => crowd.plan.name === name.slice(1))?.expected ?? 0; else { const on = desk.world.named(name.slice(1), this.place), m = on && shown[on.num]?.matrix.elements; if (m) { env[at] = m[12]; env[at + 1] = m[13]; env[at + 2] = m[14]; } else if (!on) tell(new Error("entity(" + name.slice(1) + ") is not there"), this.where); }
   }
   pulse(name, at, data) { for (const key in data ?? {}) { const wide = numbersOf(data[key])?.length ?? 1; if (wide > 1 && this.pulseWides[key] !== wide) { this.pulseWides[key] = wide; this.isStale = true; } } this.pulses.push({ name, at, data }); }
   answer() {
@@ -649,19 +660,32 @@ export class Effect {
       for (const crowd of this.crowds) crowd.emit(h);
       for (const crowd of this.crowds) crowd.tick(h);
     }
-    this.isDone = this.crowds.every((crowd) => crowd.alive === 0 && crowd.isSpent);
+    this.isDone = this.crowds.every((crowd) => crowd.isOver);
   }
+  stopSwarms() { this.isPlain = true; try { this.build(this.source, this.sourceKey); } catch (error) { this.fail(error); } }
   restart() { for (const crowd of this.crowds) crowd.clear(); this.time = 0; this.isNew = true; this.isDone = false; this.told = false; this.isStopping = false; }
   stop() { this.isStopping = true; }
-  drop() { if (this.isOver) return; this.isOver = true; effects.delete(this); if (byId.get(this.id) === this) byId.delete(this.id); for (const crowd of this.crowds) dropCrowd(crowd); this.crowds = []; }
+  drop() { if (this.isOver) return; this.isOver = true; effects.delete(this); if (byId.get(this.id) === this) byId.delete(this.id); for (const crowd of this.crowds) dropCrowd(crowd); this.crowds = []; this.swarms = null; this.floor?.drop(); this.floor = null; }
   state() {
-    return { alive: this.crowds.reduce((sum, crowd) => sum + crowd.alive, 0), playing: !this.isOff && !this.isPaused && !this.isDone && !this.isOver, populations: this.crowds.map((crowd) => {
-      const { plan, data, R } = crowd, long = plan.life ? (plan.life[0] + plan.life[1]) / 2 : null, held = data.count ? Math.round(R[0]) : 0, start = crowd.top ? crowd.V.subarray(0, crowd.W)[3] : 0;
-      return { name: plan.name, rate: data.rate ? R[1] : 0, lifetime: plan.life ? { min: plan.life[0], max: plan.life[1] } : null, persistentCount: plan.life ? 0 : held, expectedAlive: held || (data.rate && long ? R[1] * long : plan.burst ? (plan.burst.count[0] + plan.burst.count[1]) / 2 : 0), alive: crowd.alive, maxParticles: crowd.most, sinks: data.render.map((sink) => sink.kind), expectedSize: { start, peak: crowd.big } };
-    }) };
+    const populations = this.crowds.map(crowdState), alive = populations.some((its) => its.alive === null) ? null : populations.reduce((sum, its) => sum + its.alive, 0);
+    return { alive: alive ?? populations.reduce((sum, its) => sum + (its.alive ?? its.expectedAlive), 0), totalAlive: alive, totalExpectedAlive: populations.reduce((sum, its) => sum + its.expectedAlive, 0), playing: !this.isOff && !this.isPaused && !this.isDone && !this.isOver, populations };
   }
 }
-const dropCrowd = (crowd) => { total.alive -= crowd.alive; crowd.alive = 0; for (const sink of crowd.sinks ?? []) sink.drop?.(); };
+const textureName = (its) => { const one = Array.isArray(its) ? its[0] : its; return typeof one === "string" ? one : one?.sheet ?? null; };
+const sinkState = (sink) => {
+  if (sink.kind === "sprite") return { kind: "sprite", texture: textureName(sink.textures ?? sink.texture) ?? "soft-disc", blend: sink.blend ?? "alpha" };
+  if (sink.kind === "mesh") return { kind: "mesh", shape: sink.script ?? sink.shape ?? "box" };
+  if (sink.kind === "ribbon") return { kind: "ribbon", texture: textureName(sink.textures ?? sink.texture) };
+  const isFixed = sink.radius?.k === "num";
+  return { kind: "light", radius: isFixed ? sink.radius.v : 0, ...(isFixed ? {} : { dynamic: true }) };
+};
+const sizeSpan = (e) => (typeof e === "number" ? [e, e] : e?.k === "num" ? [e.v, e.v] : e?.k === "range" ? [(sizeSpan(e.a)[0] + sizeSpan(e.b)[0]) / 2, Math.max(sizeSpan(e.a)[1], sizeSpan(e.b)[1])] : e?.k === "curve" ? [sizeSpan(e.keys[0][1])[0], Math.max(...e.keys.map((key) => sizeSpan(key[1])[1]))] : [0.1, 0.1]);
+function crowdState(crowd) {
+  const { plan, data, R, isSwarm } = crowd, mean = plan.life ? (plan.life[0] + plan.life[1]) / 2 : null, held = data.count ? Math.max(0, Math.round(R[0])) : null, [start, peak] = isSwarm ? sizeSpan(data.size?.k === "attr" ? data.init[data.size.n] ?? 0.1 : data.size ?? data.init.size ?? 0.1) : [crowd.top ? crowd.V[3] : 0, crowd.big];
+  const burst = plan.burst ? (plan.burst.count[0] + plan.burst.count[1]) / 2 : 0, every = plan.burst?.every ? (plan.burst.every[0] + plan.burst.every[1]) / 2 : 0;
+  return { name: plan.name, rate: data.rate ? R[1] : 0, lifetime: plan.life ? { min: plan.life[0], max: plan.life[1] } : null, persistentCount: held, expectedAlive: isSwarm ? crowd.expected : held ?? (data.rate && mean ? R[1] * mean : every && mean ? (burst * mean) / every : burst), alive: isSwarm ? null : crowd.alive, maxParticles: Number.isFinite(crowd.most) ? crowd.most : null, sinks: data.render.map(sinkState), expectedSize: { start, peak } };
+}
+const dropCrowd = (crowd) => { total.alive -= crowd.alive; crowd.alive = 0; for (const sink of crowd.sinks ?? []) sink.drop?.(); crowd.leave?.(); };
 const bareTurn = new Quaternion(), ONES = new Vector3(1, 1, 1);
 function bare(from, out) { from.decompose(scratchV, bareTurn, scratchS); return out.compose(scratchV, bareTurn, ONES); }
 const gravityOf = (place) => { const data = desk.world.placeRow?.(place)?.data, given = data?.gravity ?? data?.physics?.gravity; if (typeof given === "number") { DOWN.x = 0; DOWN.y = given > 0 ? -given : given; DOWN.z = 0; } else if (given && "y" in given) { DOWN.x = given.x ?? 0; DOWN.y = given.y; DOWN.z = given.z ?? 0; } else { DOWN.x = 0; DOWN.y = desk.world.modeOf?.(place) === "2d-top" ? 0 : -9.81; DOWN.z = 0; } return DOWN; };
@@ -729,6 +753,7 @@ const isDrawnShape = (name) => name in SHAPES || /^\s*M\s*[-\d.]/i.test(name);
 
 const manners = new List(Float32Array, 32, 12);
 let mannerBuffer = null;
+export const mannersNow = () => mannerBuffer;
 const GRAIN = 20, KNOT = 16;
 const PLACE = ["struct Manner { a: vec4f, b: vec4f, c: vec4f }", "@group(1) @binding(12) var<storage, read> manners: array<Manner>;", "@group(1) @binding(13) var picture: texture_2d_array<f32>;",
   "struct Seen { @builtin(position) clip: vec4f, @location(0) uv: vec2f, @location(1) tint: vec4f, @location(2) @interpolate(flat, either) which: vec2u, @location(3) slide: vec4f, @location(4) more: vec4f }",
@@ -870,11 +895,15 @@ class Sprites extends Painter {
   }
 }
 class Ribbons extends Painter {
-  constructor(crowd, sink, n) {
-    super(crowd, sink, n);
-    this.room = 0;
-    if (sink.material) tell(new Error("a ribbon's own material is not drawn: it is drawn plain"), crowd.effect.where);
+  constructor(crowd, sink, n) { super(crowd, sink, n); this.room = 0; this.body = null; this.wear(); }
+  renew(sink) { super.renew(sink); if (this.body !== undefined) this.wear(); }
+  wear() {
+    const { sink, crowd } = this;
+    this.body?.drop(); this.body = null;
+    if (sink.material) this.body = new Strip(crowd, sink);
   }
+  rest() { this.body?.things?.flag(2, true); }
+  drop() { super.drop(); this.body?.drop(); }
   hold() {
     const { crowd, sink } = this, many = Math.max(2, Math.min(128, Math.round(sink.segments ?? 16)));
     if (this.room === crowd.room && this.many === many) return;
@@ -888,7 +917,8 @@ class Ribbons extends Painter {
     const { crowd, sink, texture, n, manner } = this;
     if (!texture) return;
     this.hold();
-    const { plan, D, V, I, L, S, W } = crowd, { trail, count, of, many } = this, batch = batchFor("strip", this.way, sink.depthTest !== false, this.isPixel, texture, this.order), width = plan.extras.get(n + " width")?.at ?? -1, colour = plan.extras.get(n + " color")?.at ?? -1, time = crowd.effect.time, lasts = sink.lifetime ?? null, most = lasts === null ? sink.length ?? 1 : sink.maxDistance ?? Infinity, gap = sink.minDistance ?? (lasts === null ? most / (many - 1) : 0.02), face = sink.facing === "ground" ? [0, 1, 0] : Array.isArray(sink.facing) ? sink.facing : [0, 0, 0], lift = sink.surfaceOffset ?? (sink.facing === "ground" ? 0.015 : 0), isFading = sink.fade === undefined ? lasts !== null : Boolean(sink.fade);
+    const { plan, D, V, I, L, S, W } = crowd, { trail, count, of, many } = this, batch = this.body ? this.body.loose : batchFor("strip", this.way, sink.depthTest !== false, this.isPixel, texture, this.order), params = plan.extras.get(n + " params")?.at ?? -1, width = plan.extras.get(n + " width")?.at ?? -1, colour = plan.extras.get(n + " color")?.at ?? -1, time = crowd.effect.time, lasts = sink.lifetime ?? null, most = lasts === null ? sink.length ?? 1 : sink.maxDistance ?? Infinity, gap = sink.minDistance ?? (lasts === null ? most / (many - 1) : 0.02), face = faceOf(sink, crowd), lift = sink.surfaceOffset ?? (sink.facing === "ground" ? 0.015 : 0), isFading = sink.fade === undefined ? lasts !== null : Boolean(sink.fade);
+    this.body?.begin();
     for (let i = 0; i < crowd.top; i++) {
       if (!L[i]) continue;
       const q = i * W, base = i * many * 4, x = V[q], y = V[q + 1] + lift, z = V[q + 2];
@@ -909,9 +939,70 @@ class Ribbons extends Painter {
         used = k + 1; px = cx; py = cy; pz = cz;
         if (isLast) break;
       }
-      for (let k = 0; k < used; k++) { const r = (first + k) * KNOT, b = (first + Math.max(0, k - 1)) * KNOT, f = (first + Math.min(used - 1, k + 1)) * KNOT; let wx = raw[b] - raw[f], wy = raw[b + 1] - raw[f + 1], wz = raw[b + 2] - raw[f + 2]; const w = Math.hypot(wx, wy, wz) || 1; raw[r + 8] = wx / w; raw[r + 9] = wy / w; raw[r + 10] = wz / w; if (k + 1 < used) batch.join(first + k); }
+      for (let k = 0; k < used; k++) { const r = (first + k) * KNOT, b = (first + Math.max(0, k - 1)) * KNOT, f = (first + Math.min(used - 1, k + 1)) * KNOT; let wx = raw[b] - raw[f], wy = raw[b + 1] - raw[f + 1], wz = raw[b + 2] - raw[f + 2]; const w = Math.hypot(wx, wy, wz) || 1; raw[r + 8] = wx / w; raw[r + 9] = wy / w; raw[r + 10] = wz / w; if (k + 1 < used) batch.join(first + k); this.body?.give(first + k, V, params < 0 ? -1 : q + params); }
     }
+    this.body?.end(crowd.effect, sink);
   }
+}
+const face3 = new Float64Array(3), NO_FACE = [0, 0, 0], UP_FACE = [0, 1, 0];
+function faceOf(sink, crowd) {
+  if (sink.facing === "ground") return UP_FACE;
+  if (!Array.isArray(sink.facing)) return NO_FACE;
+  if (!crowd.plan.rides) return sink.facing;
+  crowd.effect.toWorld(sink.facing, 0, face3);
+  return face3;
+}
+export function stripNodes(sink) {
+  const tone = TSL.attribute("tone", "vec4"), given = TSL.attribute("given", "vec4"), names = Object.keys(sink.params ?? {});
+  return { ...fxNodes({}), color: tone.xyz, alpha: tone.w, params: Object.fromEntries(names.slice(0, 4).map((name, k) => [name, given["xyzw"[k]]])) };
+}
+const DOWN_FLAT = new Matrix4().elements;
+class Strip {
+  constructor(crowd, sink) {
+    if (!late.dress) throw new Error("the part that reads materials is not there");
+    const names = Object.keys(sink.params ?? {}), { effect } = crowd;
+    if (names.length > 4) tell(new Error("a sink takes up to four params"), effect.where);
+    Object.assign(this, { loose: new Batch("", "strip", "over", true, false, null, 0), given: new Float32Array(256), mesh: null, things: null, room: 0 });
+    this.dress = late.dress.dressOf(typeof sink.material === "string" ? { kind: "scripted", script: sink.material, params: {} } : sink.material, { row: effect.row, where: effect.where, sprite: "rib " + names, fx: stripNodes(sink) });
+  }
+  begin() { this.loose.clear(); }
+  give(at, V, from) { if (this.given.length < 4 * (at + 1)) { const more = new Float32Array(Math.max(8 * (at + 1), 2 * this.given.length)); more.set(this.given); this.given = more; } for (let k = 0; k < 4; k++) this.given[4 * at + k] = from < 0 ? 0 : V[from + k]; }
+  fit(many, effect, order) {
+    if (many <= this.room) return;
+    const room = (this.room = Math.max(64, Math.ceil(many * 1.5))), blank = (wide) => new Float32Array(2 * room * wide);
+    this.things?.drop(); this.mesh?.drop();
+    this.mesh = new Mesh({ positions: blank(3), normals: blank(3), uvs: blank(2), indices: new Uint32Array(6 * room), extra: { tone: { data: blank(4), size: 4 }, given: { data: blank(4), size: 4 } } });
+    this.bytes = new ArrayBuffer(2 * room * this.mesh.layout.stride); this.floats = new Float32Array(this.bytes); this.shorts = new Int16Array(this.bytes); this.index = new Uint32Array(6 * room);
+    this.things = new Things(1); this.things.block(0, 0, 1); this.things.flag(8, true); this.things.matrix(0, DOWN_FLAT);
+    this.dress.wear(this.things, this.mesh, { place: effect.place, order });
+  }
+  end(effect, sink) {
+    const { loose, given } = this, { count, joins, raw, list } = loose;
+    if (!joins) { this.things?.flag(2, true); return; }
+    this.fit(count, effect, (sink.sortingLayer ?? 0) * 100 + (sink.sortingOrder ?? 0) || (effect.order ?? 0));
+    const { floats, shorts, index, mesh, things } = this, { layout } = mesh, step = layout.stride / 4, [at, turn, uvAt, tone, own] = ["position", "normal", "uv", "tone", "given"].map((name) => layout.at[name].offset / 4), { eye, ahead, isFlat } = main, per = sink.textureLength === undefined ? 1e-3 : 1 / Math.max(1e-3, sink.textureLength);
+    let x0 = Infinity, y0 = Infinity, z0 = Infinity, x1 = -Infinity, y1 = -Infinity, z1 = -Infinity, most = 0;
+    for (let k = 0; k < count; k++) {
+      const r = k * KNOT, x = raw[r], y = raw[r + 1], z = raw[r + 2], wx = raw[r + 8], wy = raw[r + 9], wz = raw[r + 10], isFaced = raw[r + 12] !== 0 || raw[r + 13] !== 0 || raw[r + 14] !== 0, fx_ = isFaced ? raw[r + 12] : isFlat ? -ahead[0] : eye[0] - x, fy = isFaced ? raw[r + 13] : isFlat ? -ahead[1] : eye[1] - y, fz = isFaced ? raw[r + 14] : isFlat ? -ahead[2] : eye[2] - z;
+      let ax = wy * fz - wz * fy, ay = wz * fx_ - wx * fz, az = wx * fy - wy * fx_;
+      const long = Math.sqrt(ax * ax + ay * ay + az * az) || 1, half = raw[r + 3] / 2;
+      ax /= long; ay /= long; az /= long;
+      const nx = ay * wz - az * wy, ny = az * wx - ax * wz, nz = ax * wy - ay * wx;
+      for (let side = 0; side < 2; side++) {
+        const v = (2 * k + side) * step, by = side ? half : -half, n = 2 * (v + turn);
+        floats[v + at] = x + ax * by; floats[v + at + 1] = y + ay * by; floats[v + at + 2] = z + az * by;
+        shorts[n] = nx * 32767; shorts[n + 1] = ny * 32767; shorts[n + 2] = nz * 32767; shorts[n + 3] = 0;
+        floats[v + uvAt] = raw[r + 11] * per; floats[v + uvAt + 1] = side;
+        for (let c = 0; c < 4; c++) { floats[v + tone + c] = raw[r + 4 + c]; floats[v + own + c] = given[4 * k + c]; }
+      }
+      if (x < x0) x0 = x; if (y < y0) y0 = y; if (z < z0) z0 = z; if (x > x1) x1 = x; if (y > y1) y1 = y; if (z > z1) z1 = z; if (half > most) most = half;
+    }
+    index.fill(0);
+    for (let j = 0; j < joins; j++) { const a = 2 * list[j], i = 6 * j; index[i] = a; index[i + 1] = a + 2; index[i + 2] = a + 1; index[i + 3] = a + 1; index[i + 4] = a + 2; index[i + 5] = a + 3; }
+    mesh.vertices.write(0, floats.subarray(0, 2 * count * step)); mesh.index.write(0, index);
+    things.flag(2, effect.hidden); things.layers(effect.mask); things.ball(0, (x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + most);
+  }
+  drop() { this.things?.drop(); this.mesh?.drop(); this.dress?.drop(); this.loose.drop(); }
 }
 class Lights {
   constructor(crowd, sink, n) { this.crowd = crowd; this.n = n; this.lamps = []; this.renew(sink); }
@@ -935,6 +1026,7 @@ class Lights {
   drop() { for (const its of this.lamps) lamps.delete(its); this.lamps.length = 0; }
 }
 
+const { uv, wgslFn, positionWorld, normalWorld, cameraPosition, screenUV } = TSL;
 export const late = { dress: null, scripted: null };
 const forms = new Map(), solids = new Map();
 export function shapeFrom(geometry) { const get = (name) => geometry.getAttribute(name)?.array; const out = { positions: new Float32Array(get("position")), normals: new Float32Array(get("normal")), uvs: new Float32Array(get("uv")), indices: geometry.index ? new Uint32Array(geometry.index.array) : undefined }; geometry.dispose(); return out; }
@@ -949,17 +1041,16 @@ function formOf(sink) {
   return its;
 }
 export const tintColour = wired("vec3", "things[thing_at].tint.rgb"), tintAlpha = wired("float", "things[thing_at].tint.a");
-function bodyKind(blend, isGlass, isCard) {
-  const key = blend + isGlass + isCard;
+function bodyKind(blend, isGlass, isCard, fades = 0) {
+  const key = blend + isGlass + isCard + fades;
   let its = solids.get(key);
   if (!its) {
     const m = new Painted();
-    m.colorNode = tintColour; m.opacityNode = tintAlpha; m.roughnessNode = TSL.float(0.85); m.unlit = blend === "additive"; m.additive = blend === "additive"; m.transparent = isGlass; m.side = isCard ? THREE.DoubleSide : THREE.FrontSide;
+    m.colorNode = tintColour; m.opacityNode = fades > 0 ? tintAlpha.mul(depthFade(fades)) : tintAlpha; m.roughnessNode = TSL.float(0.85); m.unlit = blend === "additive"; m.additive = blend === "additive"; m.transparent = isGlass; m.side = isCard ? THREE.DoubleSide : THREE.FrontSide;
     solids.set(key, (its = new Kind("particle body " + key, { material: m, phase: isGlass ? "glass" : "solid", shades: !isGlass, blend: isGlass ? blend : "", write: !isGlass, where: "particles" })));
   }
   return its;
 }
-const { uv, wgslFn, positionWorld, normalWorld, cameraPosition, screenUV } = TSL;
 const fxParam = wgslFn("fn fx_param(k: i32) -> f32 { let f = things[thing_at].facts; return unpack2x16float(select(f.w, f.z, k < 2))[u32(k) & 1u]; }"), fxScene = wgslFn("fn fx_scene(at_uv: vec2<f32>) -> vec3<f32> { return textureSampleLevel(behind, smooth_clamp, at_uv, 0.0).rgb; }");
 export function fxNodes(sink) {
   const names = Object.keys(sink.params ?? {});
@@ -982,7 +1073,7 @@ class Meshes {
     } else this.mesh = formOf(sink);
     this.dress?.drop(); this.look?.drop(); this.dress = this.look = null;
     if (sink.material) { if (!late.dress) throw new Error("the part that reads materials is not there"); this.dress = late.dress.dressOf(typeof sink.material === "string" ? { kind: "scripted", script: sink.material, params: {} } : sink.material, { row: effect.row, where: effect.where, sprite: "fx " + Object.keys(sink.params ?? {}), fx: fxNodes(sink) }); }
-    else this.look = new Look(bodyKind(blend, !isSolid, sink.shape === "card"));
+    else this.look = new Look(bodyKind(blend, !isSolid || sink.soft > 0, sink.shape === "card", sink.soft ?? 0));
     this.things?.drop(); this.things = null;
   }
   push() {
@@ -1025,7 +1116,7 @@ class FxPart {
   }
   read(spec) { const { effect } = this, isOff = spec.enabled === false; if (isOff && !effect.isOff) for (const crowd of effect.crowds) { crowd.clear(); for (const sink of crowd.sinks) sink.rest?.(); } if (!isOff && effect.isOff) effect.restart(); effect.isOff = isOff; effect.isPaused = spec.paused === true; effect.driven = typeof spec.time === "number" ? spec.time : null; }
   place(its) { this.effect.place = its.place; }
-  dress(its) { this.effect.hidden = its.isHidden; this.effect.mask = its.mask; }
+  dress(its) { this.effect.hidden = its.isHidden || its.isUnseen; this.effect.mask = its.mask; }
   change(key, rest, value) {
     const spec = this.shown.data.fx;
     if (!spec || !spec.script || spec.script !== this.effect.script || spec.seed !== this.spec.seed) return false;
@@ -1051,7 +1142,7 @@ export function moveEffects(dt) {
     if (effect.place !== null && effect.place !== desk.place) continue;
     const pace = desk.world.lot?.(effect.place)?.pace ?? 1;
     try { effect.move(dt * pace); } catch (error) { effect.fail(error); continue; }
-    if (effect.isDone && effect.plan && !effect.told) { effect.told = true; if (effect.its) desk.world.fxEnded?.(effect.row); else effect.drop(); }
+    if (effect.isDone && effect.plan && !effect.told) { effect.told = true; if (!effect.its) effect.drop(); }
   }
 }
 export function packEffects() {
@@ -1060,6 +1151,7 @@ export function packEffects() {
     if (!effect.plan || effect.isOff) continue;
     const isHere = effect.place === null || effect.place === desk.place;
     for (const crowd of effect.crowds) {
+      if (crowd.isSwarm) { crowd.isShown = isHere && !effect.hidden && (effect.mask & main.layers) !== 0; continue; }
       const isShown = isHere && !effect.hidden && (effect.mask & main.layers) !== 0 && crowd.isSeen(), hasLight = crowd.sinks.some((sink) => sink.isAlways);
       if (!isShown && !(isHere && crowd.alive && (hasLight || crowd.plan.isRead))) { for (const sink of crowd.sinks) sink.rest?.(); continue; }
       try { crowd.show(); for (const sink of crowd.sinks) if (isShown || sink.isAlways) sink.push(); else sink.rest?.(); } catch (error) { effect.fail(error); break; }
@@ -1073,6 +1165,7 @@ const byOrder = [];
 export function drawEffects(items) {
   byOrder.length = 0;
   for (const batch of batches.values()) if (batch.count) byOrder.push(batch);
+  for (const effect of effects) if (effect.hasSwarm && !effect.isOff) for (const crowd of effect.crowds) if (crowd.isSwarm && crowd.isShown && crowd.lines) byOrder.push(...crowd.lines);
   byOrder.sort((a, b) => a.order - b.order || (a.way === "over" ? 1 : 0) - (b.way === "over" ? 1 : 0));
   let under = 0;
   for (const batch of byOrder) { const item = batch.item(); if (!item) continue; if (batch.order < 0) items.splice(under++, 0, item); else items.push(item); }
@@ -1084,7 +1177,8 @@ export async function install() {
   maker("fx", (its, spec) => new FxPart(its, spec));
   return {
     batch(batch) { for (const event of batch.events) { const act = ACTS[event.name]; if (act && isForMe(event)) try { act(event); } catch (error) { tell(error, event.name + " from " + event.sourceId); } } for (const row of batch.destroyed) for (const effect of effects) if (!effect.its && (effect.sourceId === row.id || effect.attachTo === row.id)) effect.stop(); },
-    before(dt, alpha, budget) { const from = performance.now(); settleShapes(budget); moveEffects(dt); packEffects(); spend.ms += (performance.now() - from - spend.ms) * 0.05; },
+    before(dt, alpha, budget) { const from = performance.now(); settleShapes(budget); moveEffects(dt); settleFloors(effects, budget); packEffects(); spend.ms += (performance.now() - from - spend.ms) * 0.05; },
+    compute() { runSwarms(effects); },
     glass(items) { drawEffects(items); },
     end() { for (const effect of [...effects]) effect.drop(); },
   };

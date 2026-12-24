@@ -1085,8 +1085,9 @@ export function layBlocks(blocks) {
 
 export function layMine(blocks, names, player) {
   const mine = [];
-  blocks.forEach((block, at) => {
-    if (memory.perOf(at) === null) return;
+  const own = blocks.map((block, at) => ({ block, at })).filter(({ at }) => memory.perOf(at) !== null);
+  const isBody = ({ block }) => block.props.at !== undefined;
+  for (const { block, at } of [...own.filter(isBody), ...own.filter((one) => !isBody(one))]) {
     const thing = memory.make(false, { per: at, player: state.net?.me ?? 1 }, true);
     memory.asPer(rowOf(thing), at);
     const named = (name) => names.get(`${block.file}/${name}`) ?? names.get(name) ?? null;
@@ -1099,7 +1100,7 @@ export function layMine(blocks, names, player) {
     }
     homed(thing);
     mine.push(thing);
-  });
+  }
   return mine;
 }
 

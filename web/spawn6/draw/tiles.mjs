@@ -1,10 +1,12 @@
 import { Texture } from "./gpu.mjs";
 import { simplex2 } from "../builtin/noise.mjs";
 
-export const LEVELS = 7, WIDE = 256, STEP = 16, ACROSS = WIDE / STEP, CELL = 0.5, REACH = 36, COVER_LEVELS = 4, MOST_MATERIALS = 16;
+export const LEVELS = 7, WIDE = 256, STEP = 16, ACROSS = WIDE / STEP, CELL = 0.5, REACH = 36, COVER_LEVELS = 4, MOST_SHARED = 32, MOST_MATERIALS = 16, STOREYS = 2, STOREY_LEVELS = 2;
 const LOWEST = -1e9, CHANNELS = 4, HALF = ACROSS / 2;
 export const cellAt = (level) => CELL * 2 ** level;
 export const tileWide = (level) => STEP * cellAt(level);
+export const storeyLayer = (level, storey) => (storey ? 3 + (storey - 1) * STOREY_LEVELS + level : level);
+export const coverLayer = (level, storey) => (storey ? COVER_LEVELS + (storey - 1) * STOREY_LEVELS + level : level);
 const wrap = (value, size) => ((value % size) + size) % size;
 const slotOf = (ix, iz) => wrap(iz, ACROSS) * ACROSS + wrap(ix, ACROSS);
 
@@ -27,18 +29,18 @@ export function drifted(colour, x, z, macro, seed, out) {
 export class Field {
   constructor(source) {
     this.source = source; this.version = 0; this.jobs = null; this.levels = [];
-    const groups = Math.max(1, Math.ceil(source.materials / CHANNELS)), sheets = Math.ceil(source.covers / CHANNELS);
-    this.groups = groups; this.sheets = sheets; this.first = source.first ?? 0; this.many = source.levels ?? LEVELS; this.covered = Math.min(COVER_LEVELS, this.many);
-    this.tall = new Texture({ wide: WIDE, high: WIDE, layers: LEVELS, format: "r32float" });
-    this.shares = new Texture({ wide: WIDE, high: WIDE, layers: Math.max(2, LEVELS * groups) });
-    this.tint = new Texture({ wide: WIDE, high: WIDE, layers: LEVELS, format: "rgba8unorm-srgb" });
-    this.cover = sheets ? new Texture({ wide: WIDE, high: WIDE, layers: Math.max(2, COVER_LEVELS * sheets) }) : null;
+    const isPicked = source.materials > MOST_SHARED, groups = isPicked ? 2 : Math.max(1, Math.ceil(source.materials / CHANNELS)), sheets = Math.ceil(source.covers / CHANNELS), storeys = sheets ? source.storeys ?? 0 : 0;
+    this.groups = groups; this.sheets = sheets; this.isPicked = isPicked; this.storeys = storeys; this.isBare = source.isBare === true; this.first = source.first ?? 0; this.many = source.levels ?? LEVELS; this.covered = Math.min(COVER_LEVELS, this.many);
+    this.tall = new Texture({ wide: WIDE, high: WIDE, layers: source.layers ?? LEVELS, format: "r32float" });
+    this.shares = this.isBare ? null : new Texture({ wide: WIDE, high: WIDE, layers: Math.max(2, LEVELS * groups) });
+    this.tint = this.isBare ? null : new Texture({ wide: WIDE, high: WIDE, layers: LEVELS, format: "rgba8unorm-srgb" });
+    this.cover = sheets ? new Texture({ wide: WIDE, high: WIDE, layers: Math.max(2, (COVER_LEVELS + storeys * STOREY_LEVELS) * sheets) }) : null;
     for (let k = 0; k < this.many; k++) this.levels.push({
-      level: k, box: null, want: null, strip: null, dirty: new Map(), heights: new Float32Array(WIDE * WIDE), shares: new Uint8Array(WIDE * WIDE * CHANNELS * groups),
-      low: new Float32Array(ACROSS * ACROSS), high: new Float32Array(ACROSS * ACROSS), most: k < this.covered ? new Uint8Array(ACROSS * ACROSS * Math.max(1, source.covers)) : null,
+      level: k, box: null, want: null, strip: null, dirty: new Map(), heights: new Float32Array(WIDE * WIDE), floors: k < STOREY_LEVELS ? 1 + storeys : 1,
+      low: new Float32Array(ACROSS * ACROSS * (1 + storeys)), high: new Float32Array(ACROSS * ACROSS * (1 + storeys)), most: k < this.covered ? new Uint8Array(ACROSS * ACROSS * Math.max(1, source.covers) * (1 + storeys)) : null,
     });
-    this.scratch = { tall: new Float32Array(STEP * STEP), shares: Array.from({ length: groups }, () => new Uint8Array(STEP * STEP * 4)), tint: new Uint8Array(STEP * STEP * 4), cover: Array.from({ length: sheets }, () => new Uint8Array(STEP * STEP * 4)) };
-    this.now = { height: 0, hole: false, shares: new Float32Array(Math.max(1, source.materials)), covers: new Float32Array(Math.max(1, source.covers)), tint: [1, 1, 1] };
+    this.scratch = { tall: Array.from({ length: 1 + storeys }, () => new Float32Array(STEP * STEP)), shares: Array.from({ length: groups }, () => new Uint8Array(STEP * STEP * 4)), tint: new Uint8Array(STEP * STEP * 4), cover: Array.from({ length: sheets * (1 + storeys) }, () => new Uint8Array(STEP * STEP * 4)) };
+    this.now = { height: 0, hole: false, shares: new Float32Array(Math.max(1, source.materials)), heights: new Float32Array(1 + storeys), covers: new Float32Array(Math.max(1, source.covers) * (1 + storeys)), tint: [1, 1, 1] };
   }
 
   aim(x, z) {
@@ -100,38 +102,47 @@ export class Field {
   get owes() { return this.job !== null && this.job !== undefined || this.levels.some((its) => its.dirty.size > 0 || !its.box || its.box.some((v, i) => v !== its.want[i])); }
 
   *lay(its, ix, iz) {
-    const { source, scratch, now, groups, sheets } = this, { level } = its, cell = cellAt(level), seat = slotOf(ix, iz), x0 = wrap(ix, ACROSS) * STEP, z0 = wrap(iz, ACROSS) * STEP, { covers } = source;
-    let low = Infinity, high = -Infinity;
-    const most = new Uint8Array(covers);
+    const { source, scratch, now, groups, sheets, isPicked, isBare } = this, { level, floors } = its, cell = cellAt(level), seat = slotOf(ix, iz), x0 = wrap(ix, ACROSS) * STEP, z0 = wrap(iz, ACROSS) * STEP, { covers } = source, isCovered = level < this.covered && sheets > 0, room = Math.max(1, covers);
+    const low = new Float32Array(floors).fill(Infinity), high = new Float32Array(floors).fill(-Infinity), most = isCovered ? new Uint8Array(room * floors) : null;
     for (let row = 0; row < STEP; row++) {
       for (let col = 0; col < STEP; col++) {
         const at = row * STEP + col;
-        source.read((ix * STEP + col + this.first) * cell, (iz * STEP + row + this.first) * cell, now, level < this.covered);
-        scratch.tall[at] = now.height;
-        if (now.height > LOWEST) { if (now.height < low) low = now.height; if (now.height > high) high = now.height; }
-        for (let m = 0; m < groups * CHANNELS; m++) scratch.shares[m >> 2][4 * at + (m & 3)] = Math.round(255 * (now.shares[m] ?? 0));
+        source.read((ix * STEP + col + this.first) * cell, (iz * STEP + row + this.first) * cell, now, isCovered);
+        for (let s = 0; s < floors; s++) {
+          const h = s ? now.heights[s] : now.height;
+          scratch.tall[s][at] = h;
+          if (h > LOWEST) { if (h < low[s]) low[s] = h; if (h > high[s]) high[s] = h; }
+          if (isCovered) for (let c = 0; c < sheets * CHANNELS; c++) { const v = c < covers ? Math.round(255 * Math.min(1, Math.max(0, now.covers[s * covers + c]))) : 0; scratch.cover[s * sheets + (c >> 2)][4 * at + (c & 3)] = v; if (c < covers && v > most[s * room + c]) most[s * room + c] = v; }
+        }
+        if (isBare) continue;
+        if (isPicked) this.pick(at); else for (let m = 0; m < groups * CHANNELS; m++) scratch.shares[m >> 2][4 * at + (m & 3)] = Math.round(255 * (now.shares[m] ?? 0));
         for (let c = 0; c < 3; c++) scratch.tint[4 * at + c] = byteOf(now.tint[c]);
         scratch.tint[4 * at + 3] = now.hole ? 0 : 255;
-        if (level < this.covered) for (let c = 0; c < sheets * CHANNELS; c++) { const v = Math.round(255 * Math.min(1, Math.max(0, now.covers[c] ?? 0))); scratch.cover[c >> 2][4 * at + (c & 3)] = v; if (c < covers && v > most[c]) most[c] = v; }
       }
       yield;
     }
-    for (let row = 0; row < STEP; row++) {
-      its.heights.set(scratch.tall.subarray(row * STEP, (row + 1) * STEP), (z0 + row) * WIDE + x0);
-      for (let g = 0; g < groups; g++) its.shares.set(scratch.shares[g].subarray(row * STEP * 4, (row + 1) * STEP * 4), (g * WIDE * WIDE + (z0 + row) * WIDE + x0) * 4);
-    }
-    its.low[seat] = low; its.high[seat] = high;
-    its.most?.set(most, seat * Math.max(1, covers));
+    for (let row = 0; row < STEP; row++) its.heights.set(scratch.tall[0].subarray(row * STEP, (row + 1) * STEP), (z0 + row) * WIDE + x0);
     const area = { x: x0, y: z0, wide: STEP, high: STEP, rows: STEP, row: STEP * 4 };
-    this.tall.write(scratch.tall, { ...area, z: level });
-    for (let g = 0; g < groups; g++) this.shares.write(scratch.shares[g], { ...area, z: level * groups + g });
-    this.tint.write(scratch.tint, { ...area, z: level });
-    if (level < this.covered) for (let g = 0; g < sheets; g++) this.cover.write(scratch.cover[g], { ...area, z: level * sheets + g });
+    for (let s = 0; s < floors; s++) {
+      const floor = s * ACROSS * ACROSS + seat;
+      its.low[floor] = low[s]; its.high[floor] = high[s];
+      if (isCovered) its.most.set(most.subarray(s * room, (s + 1) * room), floor * room);
+      this.tall.write(scratch.tall[s], { ...area, z: storeyLayer(level, s) });
+      if (isCovered) for (let g = 0; g < sheets; g++) this.cover.write(scratch.cover[s * sheets + g], { ...area, z: coverLayer(level, s) * sheets + g });
+    }
+    if (!isBare) { for (let g = 0; g < groups; g++) this.shares.write(scratch.shares[g], { ...area, z: level * groups + g }); this.tint.write(scratch.tint, { ...area, z: level }); }
     this.version++;
   }
+  pick(at) {
+    const { now, scratch } = this, [names, weights] = scratch.shares, from = 4 * at;
+    let many = 0, upper = 0;
+    for (let k = 0; k < 4; k++) names[from + k] = weights[from + k] = 0;
+    for (let m = 0; m < now.shares.length && many < 3; m++) if (now.shares[m] > 0) { names[from + many] = m & 255; weights[from + many] = Math.round(255 * now.shares[m]); upper |= (m >> 8) << (2 * many); many++; }
+    names[from + 3] = upper;
+  }
 
-  reaches(level, ix, iz, out) { const its = this.levels[level]; if (!this.holds(its, ix, iz)) return false; const seat = slotOf(ix, iz); out[0] = its.low[seat]; out[1] = its.high[seat]; return out[0] <= out[1]; }
-  grows(level, ix, iz, cover) { const its = this.levels[level]; return this.holds(its, ix, iz) && its.most[slotOf(ix, iz) * Math.max(1, this.source.covers) + cover] > 0; }
+  reaches(level, ix, iz, out, storey = 0) { const its = this.levels[level]; if (storey >= its.floors || !this.holds(its, ix, iz)) return false; const seat = storey * ACROSS * ACROSS + slotOf(ix, iz); out[0] = its.low[seat]; out[1] = its.high[seat]; return out[0] <= out[1]; }
+  grows(level, ix, iz, cover, storey = 0) { const its = this.levels[level]; return storey < its.floors && this.holds(its, ix, iz) && its.most[(storey * ACROSS * ACROSS + slotOf(ix, iz)) * Math.max(1, this.source.covers) + cover] > 0; }
   heightAt(x, z) {
     for (const its of this.levels) {
       const { box, level } = its, size = tileWide(level), cell = cellAt(level);
@@ -150,7 +161,8 @@ export class Field {
       out[at] = box[0] * size + rim; out[at + 1] = box[1] * size + rim; out[at + 2] = box[2] * size - rim; out[at + 3] = box[3] * size - rim;
     }
   }
-  drop() { this.tall.drop(); this.shares.drop(); this.tint.drop(); this.cover?.drop(); this.levels.length = 0; }
+  holdsAround(tiles) { return this.levels.every(({ box, want }) => box && want && [0, 1, 2, 3].every((side) => Math.abs(box[side] - (want[side % 2] + HALF)) >= tiles)); }
+  drop() { this.tall.drop(); this.shares?.drop(); this.tint?.drop(); this.cover?.drop(); this.levels.length = 0; }
 }
 export { LOWEST };
 
@@ -197,13 +209,15 @@ const PAD = BRICK + 2, at3 = (x, y, z) => ((y + 1) * PAD + z + 1) * PAD + x + 1;
 const WAYS = [[1, 0, 0, 2, 1], [-1, 0, 0, 2, 1], [0, 1, 0, 0, 2], [0, -1, 0, 0, 2], [0, 0, 1, 0, 1], [0, 0, -1, 0, 1]];
 
 export function* readBrick(cells, bx, by, bz, step) {
-  const out = new Int16Array(PAD * PAD * PAD), size = cells.size, { min, max } = cells.range, { module } = step > 1 ? cells.ground.ready() : {}, { ctx } = cells.ground, chunkWide = 16;
+  const out = new Int16Array(PAD * PAD * PAD), size = cells.size, { min, max } = cells.range, { module } = step > 1 ? cells.ground.ready() : {}, { ctx } = cells.ground, { slice } = cells, chunkWide = 16;
   const isCoarse = step > 1 && module?.materialAt;
   let any = false;
   for (let y = -1; y <= BRICK; y++) {
     const wy = (by * BRICK + y) * step;
+    if (slice?.axis === 1 && wy !== slice.cell) continue;
     if ((wy + step) * size > min && wy * size < max) for (let z = -1; z <= BRICK; z++) {
       const wz = (bz * BRICK + z) * step;
+      if (slice?.axis === 2 && wz !== slice.cell) continue;
       let held = null, heldAt = NaN;
       for (let x = -1; x <= BRICK; x++) {
         if (step > 1 && (x < 0 || z < 0 || x === BRICK || z === BRICK)) continue;
@@ -228,10 +242,10 @@ export function* readBrick(cells, bx, by, bz, step) {
   return any ? out : null;
 }
 
-export function* meshBrick(brick, size, facts) {
+export function* meshBrick(brick, size, facts, { only = null, grown = null } = {}) {
   const slots = new Map(), mask = new Int32Array(BRICK * BRICK), shade = new Int32Array(BRICK * BRICK), pos = [0, 0, 0];
-  const slotFor = (key) => { let its = slots.get(key); if (!its) slots.set(key, (its = { positions: [], normals: [], uvs: [], what: [], indices: [] })); return its; };
-  const blocks = (id) => id !== 0 && !facts[id].isClear;
+  const slotFor = (key) => { let its = slots.get(key); if (!its) slots.set(key, (its = { positions: [], normals: [], uvs: [], what: [], indices: [], force: 0 })); return its; };
+  const blocks = (id) => id !== 0 && !facts[id].isClear, hides = (id) => blocks(id) && !facts[id].inset, above = PAD * PAD;
   for (let way = 0; way < 6; way++) {
     const [dx, dy, dz, u, v] = WAYS[way], axis = dx ? 0 : dy ? 1 : 2, sign = dx + dy + dz, step = [1, PAD * PAD, PAD], du = step[u], dv = step[v], out = sign * step[axis];
     for (let layer = 0; layer < BRICK; layer++) {
@@ -243,24 +257,28 @@ export function* meshBrick(brick, size, facts) {
         mask[n] = 0;
         if (!id) continue;
         const its = facts[id];
-        if (blocks(over) && !(its.inset && way === 2) || (over === id && !its.isCut) || (its.isLiquid && facts[over]?.isLiquid)) continue;
+        if (its.isShaped || (only && !only(its))) continue;
+        if (hides(over) && !(its.inset && way === 2) || (over === id && !its.isCut) || (its.isLiquid && facts[over]?.isLiquid)) continue;
         const front = here + out, ao = (s, t) => { const p = blocks(brick[front + s * du]) ? 1 : 0, q = blocks(brick[front + t * dv]) ? 1 : 0; return p && q ? 0 : 3 - p - q - (blocks(brick[front + s * du + t * dv]) ? 1 : 0); };
-        mask[n] = id; shade[n] = its.isClear ? 255 : ao(-1, -1) | (ao(1, -1) << 2) | (ao(1, 1) << 4) | (ao(-1, 1) << 6); any = true;
+        const isLow = its.inset > 0 && way !== 3 && brick[here + above] !== id && !(its.isLiquid && facts[brick[here + above]]?.isLiquid), dark = its.isClear ? 255 : ao(-1, -1) | (ao(1, -1) << 2) | (ao(1, 1) << 4) | (ao(-1, 1) << 6);
+        mask[n] = id; shade[n] = dark | (isLow ? 256 : 0); any = true;
+        if (grown && its.growsOn?.[way]) grown(id, way, pos[0], pos[1], pos[2], dark);
       }
       if (!any) continue;
       for (let b = 0; b < BRICK; b++) for (let a = 0; a < BRICK; a++) {
         const n = b * BRICK + a, id = mask[n], dark = shade[n];
         if (!id) continue;
         let wide = 1, high = 1;
-        const isEven = dark === 255 || dark === 0 || dark === 0x55 || dark === 0xaa;
+        const flat = dark & 255, isEven = flat === 255 || flat === 0 || flat === 0x55 || flat === 0xaa;
         if (isEven && !facts[id].isAlone) {
           while (a + wide < BRICK && mask[n + wide] === id && shade[n + wide] === dark) wide++;
           grow: while (b + high < BRICK) { for (let k = 0; k < wide; k++) { const m = n + high * BRICK + k; if (mask[m] !== id || shade[m] !== dark) break grow; } high++; }
         }
         for (let y = 0; y < high; y++) mask.fill(0, n + y * BRICK, n + y * BRICK + wide);
         const its = facts[id], to = slotFor(its.slot), base = to.positions.length / 3, plane = layer + (sign > 0 ? 1 - (way === 2 ? its.inset : 0) : 0), ao = [dark & 3, (dark >> 2) & 3, (dark >> 4) & 3, (dark >> 6) & 3];
+        if (its.force > to.force) to.force = its.force;
         for (let c = 0; c < 4; c++) {
-          const p = [0, 0, 0], s = a + (c === 1 || c === 2 ? wide : 0), t = b + (c > 1 ? high : 0);
+          const p = [0, 0, 0], s = a + (c === 1 || c === 2 ? wide : 0), t = b + (c > 1 ? high - (axis !== 1 && dark & 256 ? its.inset : 0) : 0);
           p[axis] = plane; p[u] = s; p[v] = t;
           to.positions.push(p[0] * size, p[1] * size, p[2] * size); to.normals.push(dx, dy, dz); to.uvs.push(s * size, t * size); to.what.push(id, ao[c] / 3);
         }
@@ -310,17 +328,31 @@ export function* smoothBrick(brick, size, facts) {
   return slots;
 }
 
-export function shapesOf(slots) {
+export function joinSlots(a, b) {
+  for (const [slot, its] of b) {
+    const had = a.get(slot);
+    if (!had) { a.set(slot, its); continue; }
+    const base = had.positions.length / 3;
+    for (const name of ["positions", "normals", "uvs", "what"]) for (const v of its[name]) had[name].push(v);
+    for (const i of its.indices) had.indices.push(base + i);
+    had.force = Math.max(had.force ?? 0, its.force ?? 0);
+  }
+  return a;
+}
+
+export function shapesOf(slots, colourOf = null) {
   const order = [...slots.keys()].sort((a, b) => a - b), total = { positions: 0, indices: 0 };
   for (const its of slots.values()) { total.positions += its.positions.length; total.indices += its.indices.length; }
   if (!total.indices) return null;
   const many = total.positions / 3, shape = { positions: new Float32Array(total.positions), normals: new Float32Array(total.positions), uvs: new Float32Array(2 * many), extra: { what: { data: new Float32Array(2 * many), size: 2 } }, indices: new Uint32Array(total.indices), parts: [] };
+  if (colourOf) shape.colours = new Float32Array(4 * many);
   let v = 0, n = 0;
   for (const slot of order) {
     const its = slots.get(slot);
     shape.positions.set(its.positions, 3 * v); shape.normals.set(its.normals, 3 * v); shape.uvs.set(its.uvs, 2 * v); shape.extra.what.data.set(its.what, 2 * v);
+    if (colourOf) for (let i = 0; i < its.what.length; i += 2) shape.colours.set(colourOf(its.what[i]), 4 * v + 2 * i);
     for (let i = 0; i < its.indices.length; i++) shape.indices[n + i] = its.indices[i] + v;
-    shape.parts.push({ first: n, count: its.indices.length, look: slot });
+    shape.parts.push({ first: n, count: its.indices.length, look: slot, force: its.force ?? 0 });
     v += its.positions.length / 3; n += its.indices.length;
   }
   return shape;

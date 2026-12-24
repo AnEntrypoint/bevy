@@ -1114,8 +1114,15 @@ function read(thing, prop) {
     const root = rootOf(prop, row);
     return prop.leaf !== null && prop.leaf.many !== 0 ? openItems(root, prop.leaf) : root;
   }
-  if (state.hand !== null && state.hand.thing === thing) return state.hand.values.get(prop);
-  return heldBy(thing)?.get(prop.name);
+  const values = state.hand !== null && state.hand.thing === thing ? state.hand.values : null;
+  const held = values === null && row === 0 ? heldBy(thing) : null;
+  const value = values === null ? held?.get(prop.name) : values.get(prop);
+  if (value !== undefined || prop.folder === null) return value;
+  const { view, type, inner } = prop.folder;
+  for (const other of inner) {
+    if (values !== null ? values.has(other) : row === 0 ? held?.has(other.name) : address(other.id, row) !== 0) return view(thing) ?? new type(thing);
+  }
+  return undefined;
 }
 
 function through(thing, name, value) {
@@ -1224,6 +1231,7 @@ function defineProp(prop) {
   prop.endings = [];
   prop.count = 0;
   prop.uses = new Map();
+  prop.folder = null;
   prop.isAt = prop.name === 'at';
   prop.isPlayer = prop.name === 'player';
   prop.stirs = prop.isAt || ['rotation', 'size', 'bone/rest'].includes(prop.name);
@@ -1291,14 +1299,6 @@ function defineFolders() {
   }
   for (const [path, Sub] of classes) {
     const prop = byName.get(path);
-    if (prop !== undefined) {
-      if (prop.plain || prop.View === View || Object.values(VIEWS).includes(prop.View)) continue;
-      for (const [name, to] of tree.get(path)) {
-        if (prop.entries.has(name) || !byName.has(to)) continue;
-        hidden(prop.View, name, function sub() { return things[this.__p.__r][to]; }, function all(value) { const thing = things[this.__p.__r]; if (thing !== 0) thing[to] = value; });
-      }
-      continue;
-    }
     const pages = [];
     const view = (thing) => {
       const row = rowOf(thing);
@@ -1308,6 +1308,15 @@ function defineFolders() {
       if (held !== undefined && held.__t === thing) return held;
       return (page[row & 255] = new Sub(thing));
     };
+    if (prop !== undefined) {
+      prop.folder = { view, type: Sub, inner: props.filter((other) => other.name.startsWith(`${path}/`)) };
+      if (prop.plain || prop.View === View || Object.values(VIEWS).includes(prop.View)) continue;
+      for (const [name, to] of tree.get(path)) {
+        if (prop.entries.has(name) || !byName.has(to)) continue;
+        hidden(prop.View, name, function sub() { return things[this.__p.__r][to]; }, function all(value) { const thing = things[this.__p.__r]; if (thing !== 0) thing[to] = value; });
+      }
+      continue;
+    }
     wear(path, function folder() { return lens.on === null ? view(this) : through(this, path, view); }, function all(value) { assignFolder(this, path, value); });
   }
 }

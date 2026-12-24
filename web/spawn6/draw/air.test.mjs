@@ -12,7 +12,18 @@ import { Mesh } from "./meshes.mjs";
 import { Look } from "./materials.mjs";
 import { weave } from "./weave.mjs";
 import { TSL } from "./nodes.mjs";
-import { target } from "./frame.mjs";
+import { target, paint } from "./frame.mjs";
+import * as PORTALS from "./portals.mjs";
+import { TURNS, fovOf, CUBE_AT } from "./cube.mjs";
+import { moduleOf } from "./pictures.mjs";
+import * as PAINTED from "./painted.mjs";
+import { sheetProgram } from "./fx.mjs";
+import { dressOf } from "./dress.mjs";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as SKY from "./sky.mjs";
 import * as WATER from "./water.mjs";
 import * as VIEWS from "./views.mjs";
@@ -142,7 +153,7 @@ test("the water's heights are one table on the processor and in the shader", () 
   assert.ok(Math.abs(WATER.heightAt(0, 0, 0, { intensity: 0, swell: 1 })) <= 1);
 });
 
-const LAYOUT = new Mesh(WATER.discShape(3)).layout, woven = (material) => weave(material, LAYOUT, { targets: ["target rgba16float 15"], depth: "depth depth32float 1 greater-equal 0 0 0" });
+const LAYOUT = new Mesh(WATER.discShape(3)).layout, kept = (made) => { shaders.push(made.words); return made; }, woven = (material) => kept(weave(material, LAYOUT, { targets: ["target rgba16float 15"], depth: "depth depth32float 1 greater-equal 0 0 0" }));
 test("water dresses a sheet with every key of its spec and bends with the waves", () => {
   const made = WATER.waterKind({ kind: "water" }, { field: { lifts: true, span: 40, level: 2 } }), look = new Look(made.kind);
   made.write(look, { kind: "water", color: "#204060", opacity: 0.8, waveIntensity: 0.7, waveHeightScale: 2, flowDirection: [0, 2], flowSpeed: 0.3, causticsEnabled: false, crestFoamStrength: 0.9, depthColorDistance: 11 });
@@ -183,7 +194,10 @@ test("a look keeps its parameters live, asks again for structure, and says what 
   assert.ok(its.fits({ params: { push: 9 } }) && !its.fits({ params: { push: 9, loud: true } }));
   assert.throws(() => asLook(() => 4), /no colour/);
   assert.throws(() => asLook((x) => { const a = x.target("a"); x.pass(a, () => x.scene); x.pass(a, () => x.scene); return x.scene; }), /two passes/);
-  const before = told(); asLook((x) => x.scene.add(x.cover.rgb)); assert.ok(told() > before);
+  const before = told(), all = asLook((x) => { const p = TSL.screenUV; return x.scene.mul(x.cover.sample(p).r.oneMinus()).add(x.data.sample(p).xyz).add(x.data.size().x).add(x.additive.rgb).add(x.normal(p, { shading: true })).add(x.normal(p, { liquid: true })).add(x.viewZAt(p, { liquid: true })).add(x.worldPosition(p, { liquid: true })).add(x.cube.sample(TSL.vec3(0, 1, 0)).rgb).add(x.cube.rgb); });
+  assert.equal(told(), before); assert.deepEqual([...all.wants].sort(), ["additive", "cover", "cube", "data", "normal"]); assert.deepEqual([...paint.extras.keys()].sort(), ["additive", "data", "normal"]);
+  assert.ok(all.final.words.includes("texture_depth_2d") && all.final.words.includes("texture_2d_array"));
+  all.drop(); assert.equal(paint.extras.size, 0); assert.ok(Object.values(POST.layersAsked).every((count) => count === 0));
 });
 
 const clipOf = (view, p) => { const m = view.clip.elements, q = [0, 1, 2, 3].map((k) => m[k] * p[0] + m[4 + k] * p[1] + m[8 + k] * p[2] + m[12 + k]); return [q[0] / q[3], q[1] / q[3], q[2] / q[3], q[3]]; };
@@ -217,11 +231,12 @@ test("views are drawn one a frame, at their cadence, only while their face is se
   const stage = await VIEWS.install({}), before = told(), dress = (its, view) => { const made = VIEWS.viewKind({ kind: "standard", view }, { row: its }), look = new Look(made.kind); made.write(look, { view }); return { made, look, picture: made.pictures.view?.held }; };
   const far = row("back", { state: { link: "+yard#gate" } }, { num: 30, place: "den" }); lots.get("den").rows.push(far);
   const a = dress(hang("mirror", 20, null), { camera: "mirror" }), b = dress(hang("tv", 21, null), { camera: { eye: [3, 3, 3], aim: [0, 0, 0] }, cadence: "1s", size: 200 }), c = dress(hang("gate", 22, null), { link: "+den#back", spill: 2 }), d = dress(hang("behind", 23, null, 40), { camera: "mirror" }), abroad = dress(hang("abroad", 24, null), { link: "@someone/castle" });
-  submits.length = 0; copies.length = 0;
+  stage.before(0.02); settle();
+  submits.length = 0; passes.length = 0;
   for (let k = 0; k < 12; k++) { desk.frame++; desk.time += 0.02; stage.before(0.02); }
   assert.equal(submits.length, 12); assert.ok(a.picture.texture && b.picture.texture && c.picture.texture && !d.picture.texture);
   assert.deepEqual([b.picture.texture.wide, b.picture.texture.high], [200, 150]);
-  assert.equal(copies.filter(([, to]) => to === b.picture.texture.id).length, 1);
+  const heard = []; VIEWS.soundsThrough((one) => heard.push(one)); assert.equal(heard.length, 1); assert.deepEqual([heard[0].place, heard[0].share, heard[0].row.name], ["den", 1, "gate"]);
   assert.equal(looks.data[a.look.at * looks.wide + 32], 1); assert.equal(looks.data[d.look.at * looks.wide + 32], 0);
   assert.equal(c.picture.view.place, "den"); assert.ok([...lamps].some((lamp) => lamp.place === "yard" && lamp.range > 4));
   assert.equal(abroad.picture, undefined); assert.ok(looks.data[abroad.look.at * looks.wide] < 0.2);
@@ -245,5 +260,101 @@ test("the picture is finished with bloom, tone, smoothing and marks", async () =
   POST.post.before(0.016, 1, new Budget(5)); POST.post.after(target, main); settle(); POST.post.before(0.016, 1, new Budget(5)); POST.post.after(target, main);
   POST.post.before(0.1, 1, new Budget(5)); assert.equal(POST.highlighted.size, 0); assert.equal(told(), before);
   POST.highlightSet(marked, { style: "sparkle" }); assert.equal(told(), before + 1);
+  for (const [name, count] of [["cover", 1], ["additive", 1]]) assert.equal(POST.layersAsked[name], 0, name + count);
   assert.equal(looked(8, 4).words, "looks[look_at + 8u]"); assert.ok(THREE.TSL && shared.blank);
+});
+
+const wearing = async (script, id, num, more = {}, data = {}) => { const its = hang(id, num, null); Object.assign(its.data, data); await moduleOf(script).ready; const dress = dressOf({ kind: "scripted", script, ...more }, { row: its, where: id }); await Promise.resolve(); return { its, dress }; };
+test("a scripted glass reads its portal: state, sides, edge, ripples of who crosses", async () => {
+  main.look(new Vector3(0, 1, 2), new Quaternion(), { fov: 60, near: 0.1, far: 200, wide: 800, high: 400 });
+  const { watchers } = await import("./rows.mjs"), stage = await VIEWS.install({}), before = told(), { its, dress } = await wearing("engine/portal-water", "pool", 40, {}, { state: { link: "+den" }, physics: { trigger: true } });
+  desk.world.crossings = []; shown[40].parts.set("primitive", { pieces: [{ dress }] });
+  assert.ok(dress.picture && dress.picture.seat > 0); const at = dress.picture.seat * PORTALS.ROOM, { cells } = PORTALS;
+  assert.equal(looks.data[dress.look.at * looks.wide + PORTALS.SEAT], dress.picture.seat);
+  let sawWaking = false;
+  for (let k = 0; k < 60; k++) { desk.frame++; desk.time += 0.02; desk.dt = 0.02; stage.before(0.02); settle(); sawWaking ||= cells[at].x === PORTALS.WAKING; }
+  assert.ok(sawWaking); assert.deepEqual([cells[at].x, cells[at].y, cells[at].w], [PORTALS.OPEN, 1, 1]);
+  near([cells[at + 1].x, cells[at + 1].y], [2, 1.5]); near([cells[at + 2].x, cells[at + 2].y, cells[at + 2].z], [0, 0, 7]);
+  near([cells[at + 3].x, cells[at + 3].y, cells[at + 3].z], [-1, -0.75, 0.5]);
+  desk.world.crossings.push({ id: "one", actorId: "pool", entityId: "me", state: "crossed" }); stage.before(0.02);
+  assert.ok(cells[at + 4].w === 1); for (let k = 0; k < 250; k++) stage.before(0.02); assert.equal(cells[at + 4].w, 0);
+  its.data.state = { link: "@far/world" }; for (const fn of watchers) fn(its, "state.link");
+  stage.before(0.02); assert.equal(cells[dress.picture.seat * PORTALS.ROOM].x, PORTALS.CLOSED);
+  assert.equal(told(), before); dress.drop(); assert.equal(cells[at].x, PORTALS.CLOSED); stage.end();
+});
+
+test("a gate's link wears the far place by itself, null leaves it plain, a flat glass is a hole", async () => {
+  const its = hang("gateway", 41, null); its.data.state = { link: "+den" }; its.data.physics = { trigger: true };
+  assert.equal(PORTALS.doorSpec({ kind: "standard" }, its).view.link, "+den"); assert.equal(PORTALS.doorSpec({ view: null }, its).view, null);
+  assert.equal(PORTALS.doorSpec({ view: { spill: 0 } }, its).view.link, "+den"); its.data.physics = {}; assert.equal(PORTALS.doorSpec({ kind: "standard" }, its).view, undefined);
+  its.data.physics = { trigger: true };
+  shown[41].matrix = new Matrix4().makeTranslation(0, 0, -5); const box = { min: [-2, -0.05, -2], max: [2, 0.05, 2] }; shown[41].box = () => box;
+  main.look(new Vector3(0, 6, 0), new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -0.8), { fov: 60, near: 0.1, far: 200, wide: 800, high: 400 });
+  const stage = await VIEWS.install({}), dress = dressOf({ kind: "standard" }, { row: its, where: "gateway" }), picture = dress.held.get("view");
+  for (let k = 0; k < 4; k++) { desk.frame++; desk.time += 0.02; stage.before(0.02); settle(); }
+  assert.ok(picture.texture && !picture.fault); near(picture.view.eye, [0, 1.8 + 6, 5], 1e-6); near(picture.view.ahead, main.ahead, 1e-6);
+  dress.drop(); stage.end();
+});
+
+test("an arch of glass fills the opening it stands in", async () => {
+  const { shapeOf } = await import("./shapes.mjs"), its = shapeOf(PORTALS.filledArch({ width: 2, height: 3, depth: 0.1 })), { positions: p, indices } = its;
+  let area = 0; for (let k = 0; k < indices.length; k += 3) { const [a, b, c] = [0, 1, 2].map((i) => 3 * indices[k + i]), z = ((p[b] - p[a]) * (p[c + 1] - p[a + 1]) - (p[c] - p[a]) * (p[b + 1] - p[a + 1])) / 2; if (z > 0) area += z; }
+  assert.ok(Math.abs(area - (4 + Math.PI / 2)) < 0.02, "area " + area);
+});
+
+test("every portal preset weaves and is one of the reference's names", async () => {
+  assert.deepEqual(Object.keys(PORTALS.STYLES).sort(), ["aurora", "ember", "glass", "honeycomb", "ink", "mirror-break", "oil-slick", "pixel", "rift", "stained-glass", "starfield", "static", "veil", "water"]);
+  const before = told(); let num = 42;
+  for (const name in PORTALS.STYLES) { const { dress } = await wearing("engine/portal-" + name, "p" + num, num++, { params: { warp: 0.5 } }); const made = woven(dress.kind.material); assert.ok(made.words.includes("portal_ripples"), name); dress.drop(); }
+  assert.equal(told(), before);
+});
+
+test("a material writes data and its own attribute, and shows its normals to a look", () => {
+  const { Painted } = PAINTED, m = new Painted(); m.colorNode = TSL.vec3(0.5); m.dataNode = TSL.vec4(1, 2, 3, 4); m.attributeNode = TSL.float(6); let read = null; m.lightingFn = (facts) => { read = facts.attribute; return facts.albedo; };
+  const words = (variant) => kept(weave(m, LAYOUT, { variant, targets: ["target rgba16float 15"], depth: "depth depth32float 0 greater-equal 4 1 0" })).words;
+  assert.match(words("data"), /vec4<f32>\( 1\.0, 2\.0, 3\.0, 4\.0 \)/); assert.ok(words("normal").includes("normal")); words("main"); assert.equal(read, m.attributeNode); assert.equal(m.outputNode, null);
+});
+
+test("the six turns of a cube look where its shader reads them", () => {
+  const side = 256, view = new View(); assert.match(CUBE_AT, /textureSampleLevel/);
+  for (const way of [[1, 0.2, 0.3], [-1, 0.4, -0.2], [0.1, 1, 0.3], [0.2, -1, -0.4], [0.3, 0.1, 1], [-0.2, 0.3, -1]]) {
+    const a = way.map(Math.abs), [face, ahead, up] = a[1] >= a[0] && a[1] >= a[2] ? [way[1] >= 0 ? 2 : 3, [0, Math.sign(way[1]), 0], [0, 0, Math.sign(way[1])]] : a[0] >= a[2] ? [way[0] >= 0 ? 0 : 1, [Math.sign(way[0]), 0, 0], [0, 1, 0]] : [way[2] >= 0 ? 4 : 5, [0, 0, Math.sign(way[2])], [0, 1, 0]];
+    const to = new Vector3(...way), right = new Vector3(...ahead).cross(new Vector3(...up)), deep = to.dot(new Vector3(...ahead)), at = [to.dot(right) / deep, -to.dot(new Vector3(...up)) / deep].map((v) => v * ((side - 2) / side) * 0.5 + 0.5), out = [];
+    view.look(new Vector3(), TURNS[face], { fov: fovOf(side), near: 0.1, far: 100, wide: side, high: side }); view.project(...way, out); near(out.slice(0, 2), at, 1e-6);
+  }
+});
+
+test("a look's layers, the cube and slow motion are drawn into the picture", () => {
+  const before = told(); POST.post.enter("yard");
+  PLACE.data.atmosphere = { ...PLACE.data.atmosphere, look: { params: {} } }; const look = asLook((x) => x.scene.mul(x.cover.r).add(x.additive.rgb).add(x.cube.rgb));
+  shared.behind = target.hdr; shared.deep = target.depth;
+  desk.world.slowed = { grade: true }; submits.length = 0;
+  for (let k = 0; k < 6; k++) { desk.frame++; POST.post.before(0.1, 1, new Budget(5)); settle(); passes.length = 0; POST.post.after(target, main, new Map(), []); }
+  assert.ok(submits.length >= 5, "the cube was drawn " + submits.length); assert.equal(told(), before); look.drop(); desk.world.slowed = null;
+  POST.post.before(0.1, 1, new Budget(5)); assert.throws(() => POST.onlyAdding("fn x() {}"), /add light/);
+  sheetProgram("grain", "over", true, false); const adds = POST.onlyAdding(shaders.find((words) => words.includes("struct Grain"))); shaders.push(adds); assert.ok(adds.includes("blend != 1u"));
+});
+
+test("a sky script reads the day, the night, the shine and the clouds of the world; the place's own stands first", async () => {
+  const its = new SKY.SkyScript((ray, world) => world.atmosphere.add(world.night).add(world.sun.radiance.mul(world.sun.disc())).add(world.moon.radiance.mul(world.moon.disc(2))).mul(world.clouds().a.oneMinus()).add(world.clouds().rgb), "sky.js", {});
+  assert.ok(its.main.words.includes("sky_stars_at") && its.main.words.includes("texture_3d<f32>")); its.step(new Float32Array(200)); its.drop();
+});
+
+test("a painted cloud cover is read, and water ends at a floor, in air and at its depth", async () => {
+  assert.ok(SKY.CLOUDS.includes("painted_"));
+  const stage = await WATER.install(), pool = hang("tank", 70, null), box = { min: [-5, -3, -5], max: [5, 3, 5] }; shown[70].box = () => box; shown[70].matrix = new Matrix4(); pool.data.material = { kind: "scripted", script: "x.js", underwater: { visibility: 7, color: "#ff0000" } };
+  const look = (y) => { main.look(new Vector3(0, y, 0), new Quaternion(), { fov: 60, near: 0.1, far: 200, wide: 800, high: 400 }); stage.before(0.016, 1, new Budget(5)); return WATER.under.on; };
+  WATER.noteSheet(pool, pool.data.material); assert.equal(look(0), true); assert.equal(WATER.under.visibility, 7); assert.equal(look(4), false);
+  desk.world.ports = { physics: { raycast: () => ({ distance: 1 }) } }; assert.equal(look(-0.5), false); pool.data.material.underwater.depth = 100; assert.equal(look(-0.5), true); desk.world.ports = null;
+  pool.data.material.underwater.depth = 1; assert.equal(look(-0.5), false); pool.data.material.underwater.depth = 100;
+  const bell = hang("bell", 71, null); bell.data.air = true; shown[71].matrix = new Matrix4(); const small = { min: [-1, -1, -1], max: [1, 1, 1] }; shown[71].box = () => small; stage.batch({ moved: [], spawned: [bell] }); assert.equal(look(0), false); assert.equal(look(-2), true);
+  assert.equal(WATER.inHull(new Float32Array([1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1]), small, { x: 0.8, y: 0.8, z: 0.8 }), false);
+  stage.end();
+});
+
+const CHECK = process.env.WGSL_CHECK ?? "/data/workspace/tmp/bevy-scratch/draw6/wgsl-check";
+test("every shader made here is sound", { skip: !existsSync(CHECK) }, async () => {
+  const folder = await mkdtemp(join(tmpdir(), "air-")), all = [...new Set(shaders)].filter((one) => one.length > 300);
+  try { for (const [k, words] of all.entries()) await writeFile(join(folder, k + ".wgsl"), words);
+    const said = await new Promise((done) => execFile(CHECK, [folder], { maxBuffer: 1 << 26 }, (error, out, err) => done(out + err))); assert.match(said, new RegExp("CHECKED " + all.length + " WRONG 0"), said.slice(0, 6000)); } finally { await rm(folder, { recursive: true, force: true }); }
 });

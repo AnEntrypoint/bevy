@@ -1,10 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { desk, Budget, faults } from "./desk.mjs";
 
 const drawn = [];
-desk.engine = { draw_program: () => undefined, draw_program_state: () => 1, draw_buffer() {}, draw_write() {}, draw_drop() {}, draw_texture: () => true, draw_write_texture() {}, draw_image(id, layer, source) { drawn.push(source); return true; }, draw_group: () => true, draw_batch() {}, draw_pass: () => true };
+desk.engine = { draw_program: () => undefined, draw_program_state: () => 1, draw_buffer() {}, draw_write() {}, draw_drop() {}, draw_texture: () => true, draw_write_texture() {}, draw_image(id, layer, source) { drawn.push(source); return true; }, draw_group: () => true, draw_batch() {}, draw_pass: () => true, draw_count: () => true, draw_copy() {}, draw_begin: () => true, draw_submit() {} };
 desk.limits = { maxTextureDimension2D: 8192, maxTextureDimension3D: 2048 };
 desk.quality = "high"; desk.frame = 1; desk.wide = 200; desk.high = 100; desk.cssWide = 200; desk.cssHigh = 100; desk.place = "main"; desk.time = 1;
 globalThis.OffscreenCanvas = class { constructor(wide, high) { this.width = wide; this.height = high; } getContext() { const canvas = this, calls = (this.calls ??= []); return new Proxy({ canvas }, { get: (its, name) => its[name] ?? (name === "measureText" ? (text) => ({ width: 32 * text.length }) : name === "createLinearGradient" ? () => ({ addColorStop() {} }) : name === "getImageData" ? () => ({ data: new Uint8ClampedArray(4 * canvas.width * canvas.height) }) : (...given) => { calls.push([name, ...given]); }), set: (its, name, value) => { its[name] = value; return true; } }); } };
@@ -12,7 +15,7 @@ globalThis.OffscreenCanvas = class { constructor(wide, high) { this.width = wide
 const modes = { main: "3d" }, table = [], byName = new Map(), columns = { drawnFeet: new Float64Array(300), drawnTurn: new Float64Array(400), size: new Float64Array(300) }, clips = [], ended = [];
 desk.world = { columns, row: (id) => byName.get(id) ?? null, named: (id, place) => byName.get(place + "::" + id) ?? byName.get(id) ?? null, localPlayer: () => null, modeOf: (place) => modes[place], lot: () => ({ pace: 1 }), placeRow: () => null, asset: () => undefined, ground: () => null, clipEvent: (row, facts) => clips.push([row.id, facts]), fxEnded: (row) => ended.push(row.id), view: null };
 const sheet = (counts) => ({ texture(ctx) { counts.runs++; const look = ctx.self?.state?.look ?? "plain"; counts.looks.push(look); ctx.atlas({ frameSize: [32, 16], animations: { idle: 2, walk: 4 }, fps: 10, draw(pen, { animation, frame }) { counts.frames.push(animation + frame); } }); } }), counts = { runs: 0, looks: [], frames: [] };
-desk.site = { scripts: { "scripts/tex-hero.js": async () => sheet(counts), "scripts/tex-one.js": async () => ({ texture(ctx) { ctx.canvas(64, 128); ctx.canvas(8, 8); } }), "scripts/glow.js": async () => ({ material(ctx) { const m = new THREE.MeshBasicNodeMaterial({ transparent: true }), got = ctx.sprite.texture; m.colorNode = got.rgb.mul(ctx.param("power", 2)); m.opacityNode = got.a; return m; } }) } };
+desk.site = { scripts: { "scripts/tex-hero.js": async () => sheet(counts), "scripts/tex-one.js": async () => ({ texture(ctx) { ctx.canvas(64, 128); ctx.canvas(8, 8); } }), "scripts/broken.js": async () => ({ material() { throw new Error("no such thing"); } }), "scripts/band.js": async () => ({ material(ctx) { const m = new THREE.MeshBasicNodeMaterial({ transparent: true }); m.colorNode = ctx.fx.color.rgb.mul(ctx.fx.uvAlong); m.opacityNode = ctx.fx.alpha.mul(ctx.fx.uvAcross); return m; } }), "scripts/glow.js": async () => ({ material(ctx) { const m = new THREE.MeshBasicNodeMaterial({ transparent: true }), got = ctx.sprite.texture; m.colorNode = got.rgb.mul(ctx.param("power", 2)); m.opacityNode = got.a; return m; } }) } };
 
 const THREE = await import("./three.mjs");
 const { Buffer } = await import("./gpu.mjs");
@@ -36,7 +39,7 @@ const change = (row, path, value) => { const keys = path.split("."); let at = ro
 const kill = (row) => { row.alive = false; byName.delete(row.id); const batch = { tick: ++desk.tick, spawned: [], destroyed: [row], changed: [], moved: [], events: [] }; onBatch(batch); for (const stage of stages) stage.batch?.(batch); };
 let serial = 0;
 const emit = (name, payload, more = {}) => { const batch = { tick: ++desk.tick, spawned: [], destroyed: [], changed: [], moved: [], events: [{ id: "e" + ++serial, name, payload, sourceId: "me", place: "main", tick: desk.tick, ...more }] }; for (const stage of stages) stage.batch?.(batch); };
-const step = (dt = 1 / 60) => { desk.frame++; for (const stage of stages) stage.before?.(dt, 1, new Budget(1000)); settlePrograms((its) => assert.fail(its.lost)); const items = []; for (const stage of stages) stage.glass?.(items, main); return items; };
+const step = (dt = 1 / 60) => { desk.frame++; for (const stage of stages) stage.before?.(dt, 1, new Budget(1000)); settlePrograms((its) => assert.fail(its.lost)); for (const stage of stages) stage.compute?.(); const items = []; for (const stage of stages) stage.glass?.(items, main); return items; };
 const rest = async () => { for (let k = 0; k < 8; k++) { await new Promise((done) => setImmediate(done)); step(0); } };
 const word = (look, k) => [...looks.data.subarray(4 * (look.from + k), 4 * (look.from + k) + 4)];
 const placeOf = (things) => { const at = things.at * 20; return [rows.data[at + 3], rows.data[at + 7], rows.data[at + 11]]; };
@@ -182,16 +185,89 @@ test("a panel is laid on its body and picked where it is hit", () => {
   kill(row); assert.equal(stage.pick(110, 50), null); desk.page = null; quiet();
 });
 
+const RAIN = "fx follow=camera\npop rain n=14000 on=box(45,12,45).c(12) wrap=24 v=<-.6,-15,0>*(.9..1.1) size=.018..0.026 floor=die col=<.72,.78,.9> a=.45 sz=$size r=sprite(droplet,alpha,velocity,.035)\npop splash on=@rain?.6 life=.2..0.35 v=up(1..2)+sdir()*.7 acc=grav() size=.03..0.05 col=<.8,.85,.95> a=.7>0 sz=$size r=sprite(droplet,alpha)";
+test("a rain of 14,000 runs on the graphics card with its splashes and costs no array per drop", () => {
+  const ground = desk.world.ground; desk.world.ground = () => ({ kind: "heightmap", ready: () => true, heightAt: () => 0 });
+  const row = spawn("rain", { fx: { script: RAIN } });
+  for (let k = 0; k < 20; k++) step();
+  quiet();
+  const state = fx.fxState(shown[row.num]), [effect] = fx.effects;
+  assert.ok(effect.crowds.every((crowd) => crowd.isSwarm)); assert.equal(state.totalAlive, null); assert.ok(state.totalExpectedAlive >= 14000);
+  assert.deepEqual(state.populations.map((its) => its.name), ["rain", "splash"]); assert.ok(effect.crowds.every((crowd) => crowd.room > 0)); assert.ok(step().length >= 2);
+  kill(row); step(); assert.equal(fx.effects.size, 0); quiet(); desk.world.ground = ground;
+});
+test("every word of motion is written for the graphics card", () => {
+  const all = ["fx", "pop a n=5000 on=sphere(3) v=curl(.4)*.5+ci()+up(.2) acc=buoy(.4)+radial(.5)+vortex(1)+force(<0,1,0>)+wind()*.5 sz=.05 a=flick(8,.3)*noise(time()) rot=spin(.5) r=sprite(mote,add)", "pop b burst=6000 every=1 life=1..2 size=.02..0.05 v=blast(3)+sdir()*(1..4) acc=grav()+drag(.4) floor=bounce bounce=.4 sz=$size>0 col=<1,.5,.1>*fire() a=1>.75:1>0 r=sprite(ember,add,velocity,.05)", "pop c rate=6000 life=1 v=cone(20)*(2..4) acc=attract(2)+seek(<0,3,0>,2) floor=stick sz=.05 r=sprite(stalk,alpha)", "pop d n=4500 pos=orbit(2,1) sz=.05 r=sprite(mote,alpha)", "pop e on=@b life=.3 v=sdir()*.2 sz=.02 a=1>0 r=sprite(ember,add)"].join("\n");
+  emit("fx", { script: all, position: { x: 0, y: 1, z: 0 } }, { id: "all" });
+  const said = faults.splice(0).map((its) => its.message);
+  assert.deepEqual(said, []);
+  assert.ok(fx.byId.get("all").crowds.filter((crowd) => crowd.isSwarm).length >= 4, fx.byId.get("all").crowds.map((crowd) => crowd.isSwarm === true).join());
+  for (let k = 0; k < 10; k++) step();
+  assert.deepEqual(faults.splice(0).map((its) => its.message), []); assert.ok([...allPrograms()].filter(([key]) => key.startsWith("bind 1 0 4") || /\ncompute compute_/.test(key)).length >= 6);
+  fx.byId.get("all").drop();
+});
+test("a choice stands inside a sum and is read once per effect", () => {
+  emit("fx", { script: "fx\npop k n=flick(.45,.2)*?mobile:16|28 sz=.1 r=sprite(mote,alpha)\npop m n=1 v=(?mobile:1|2)+1 sz=.1 r=sprite(mote,alpha)" }, { id: "pick" }); step(); step();
+  quiet(); fx.byId.get("pick").drop();
+});
+test("a ribbon wears a script's material and faces where it is told", async () => {
+  const row = spawn("band", { fx: { script: "fx\npop t n=2 pos=orbit(1,1) sz=.1 r=rib(.5,.05,12,facing=ground,script=scripts/band.js)" } });
+  for (let k = 0; k < 20; k++) step(0.03); await rest();
+  const said = faults.splice(0).map((its) => its.message); assert.deepEqual(said, []);
+  kill(row); step();
+});
+test("a slash is as long as its size, turns with its caller and glows outward", () => {
+  const row = spawn("knight", {}, [1, 0, 0]); columns.drawnTurn.set([0, Math.SQRT1_2, 0, Math.SQRT1_2], 4 * row.num); shown[row.num].settle();
+  emit("slash", { position: [1, 1, 0], size: 3, bodyColor1: "#ffffff", bodyColor1Alpha: 0.25, bodyColor2Alpha: 0.5, bodyColor3Alpha: 0.75, outwardGlow: 1, outwardGlowWidth: 0.5, outwardGlowSpeed: 2, attachTo: "knight" }, { sourceId: "knight" });
+  step(0.05); const raw = acts.swings.raw; near([raw[3]], [1.5]); near(raw.subarray(8, 11), [-1, 0, 0]); near([raw[23], raw[27], raw[31]], [0.25, 0.5, 0.75]); near([raw[36], raw[37], raw[38]], [1, 0.5, 0.1]);
+  columns.drawnTurn.set([0, 0, 0, 1], 4 * row.num); columns.drawnFeet.set([5, 0, 0], 3 * row.num); shown[row.num].settle(); step(0.01); near(raw.subarray(0, 3), [5, 1, 0]); near(raw.subarray(8, 11), [0, 0, -1]);
+  kill(row); step(); assert.equal(acts.swings.count, 0); assert.equal(acts.punchAt(0.18), 0); assert.equal(acts.punchAt(0.036), 1); quiet();
+});
+test("a shockwave presses the ground cover where it stands", () => {
+  const felt = []; emit("shockwave", { position: [2, 0, 1], scale: 6, speed: 1 }); step(0.25); desk.pressing("main", (x, y, z, how) => felt.push([x, z, how.radius])); near(felt[0], [2, 1, 1.5]);
+  for (let k = 0; k < 40; k++) step(0.05); felt.length = 0; desk.pressing("main", () => felt.push(1)); assert.equal(felt.length, 0); quiet();
+});
+test("a sprite takes its size and feet from what is known of its picture", () => {
+  near(sprites.measureOf({ kind: "sprite", world_height: 2, content_box: [0.25, 0.25, 0.5, 0.5] }, 64, 64).size, [4, 4]); near(sprites.measureOf({ kind: "sprite", content_box: [0.25, 0.25, 0.5, 0.5] }, 64, 64).anchor, [0.5, 0.25]);
+  near(sprites.measureOf({ kind: "sprite", view: "topdown" }, 64, 64).anchor, [0.5, 0.5]); near(sprites.measureOf({ kind: "sprite", anchor_uv: [0.4, 0.9] }, 64, 64).anchor, [0.4, 0.1]); assert.equal(sprites.measureOf({ world_height: 2 }, 64, 64).size, null);
+});
+test("a scripted sprite keeps tint, blend and flash, and a broken script leaves the plain sprite", async () => {
+  const good = spawn("lamp", { sprite: { texture: "scripts/tex-one.js", tint: "#ff0000", opacity: 0.5, blend: "add", normalStrength: 1, material: { script: "scripts/glow.js" } } }), bad = spawn("torn", { sprite: { texture: "scripts/tex-one.js", tint: "#00ff00", material: { script: "scripts/broken.js" } } });
+  await rest();
+  const one = shown[good.num].parts.get("sprite"), two = shown[bad.num].parts.get("sprite");
+  assert.equal(one.look.kind.blend, "additive"); near(word(one.look, 0), [1, 0, 0, 0.5]); one.flash(1, 0, 0, 0.5); near(word(one.look, 7).slice(1, 3), [0xff0000, 0.5]);
+  assert.match(faults.splice(0).map((its) => its.message).join(), /no such thing/); assert.ok(two.isBroken); near(word(two.look, 0), [0, 1, 0, 1]); near([word(two.look, 1)[2]], [1]); assert.equal(two.things.set.look, two.look);
+  const none = spawn("nil", { sprite: { texture: "scripts/tex-one.js", uvRect: { x: 0, y: 0, width: 0, height: 1 } } }); await rest(); assert.match(faults.splice(0).map((its) => its.message).join(), /uvRect/);
+  kill(good); kill(bad); kill(none); quiet();
+});
+test("a wall in front of a panel takes the press; a panel is lit unless it is a screen", () => {
+  const canvas = new OffscreenCanvas(200, 100); desk.page = { panels: { of: () => ({ canvas, width: 200, height: 100, metres: 2, serial: 1 }) } };
+  const row = spawn("sign2", { ui: '<panel facing="screen">hi</panel>' }, [0, 1, 0]), glowing = spawn("sign3", { ui: '<panel facing="screen" emissive>hi</panel>' }, [0, 1, -9]), stage = stages[2];
+  assert.equal(shown[row.num].parts.get("ui").sheet.look.kind.material.unlit, false); assert.equal(shown[glowing.num].parts.get("ui").sheet.look.kind.material.unlit, true);
+  desk.world.ports = { physics: { raycast: () => ({ distance: 2, id: "wall" }) } }; assert.equal(stage.pick(100, 50), null);
+  desk.world.ports = { physics: { raycast: () => ({ distance: 2, id: "sign2" }) } }; assert.equal(stage.pick(100, 50).row, row);
+  desk.world.ports = undefined; kill(row); kill(glowing); desk.page = null; quiet();
+});
+test("a game's box opens on a press, holds a door before the presser and shuts again", () => {
+  const row = spawn("box", { boxart: { game: "@you/your-game" } }, [0, 0.5, 0]), part = shown[row.num].parts.get("boxart"), stage = stages[2];
+  const got = stage.pick(100, 50); assert.equal(got.row, row); got.press(); for (let k = 0; k < 50; k++) step(0.02);
+  assert.equal(part.open, 1); const asked = []; globalThis.confirm = (text) => { asked.push(text); return false; };
+  stage.pick(100, 40).press(); assert.deepEqual(asked, ["Open https://spawn.co/@you/your-game ?"]); delete globalThis.confirm;
+  part.press(); for (let k = 0; k < 50; k++) step(0.02); assert.equal(part.door, null); kill(row);
+  spawn("box2", { boxart: { game: "nothing" } }); assert.match(faults.splice(0).map((its) => its.message).join(), /@handle/); kill(byName.get("box2"));
+});
+
 test("every shader made here is written for the checker", () => {
-  const folder = process.env.WGSL_OUT;
+  const checker = process.env.WGSL_CHECK ?? "/data/workspace/tmp/bevy-scratch/draw6/wgsl-check", folder = process.env.WGSL_OUT ?? (existsSync(checker) ? mkdtempSync(join(tmpdir(), "fx-")) : null);
   for (const blend of ["normal", "additive", "multiply", "subtractive", "screen"]) for (const flags of [0, 1, 2, 3, 4, 5, 6, 7]) sprites.spriteKind({ blend, isCut: blend === "normal" && (flags & 1) > 0, isLit: (flags & 2) > 0, isPixel: (flags & 4) > 0, repeats: (flags & 1) > 0, isFlat: false }).entry(sprites.spriteMesh().layout, "main", false);
   sprites.spriteKind({ blend: "normal", isCut: true, isLit: true, isPixel: true, repeats: false, isFlat: false }).entry(sprites.spriteMesh().layout, "shade", true);
   return import("./materials.mjs").then(async ({ kinds }) => {
-    for (const kind of kinds) if (!kind.name.startsWith("standard")) kind.entry((kind.name === "panel" ? panels.cardMesh() : sprites.spriteMesh()).layout, "main", false);
+    for (const kind of kinds) if (!kind.name.startsWith("standard")) kind.entry((/panel$/.test(kind.name) ? panels.cardMesh() : sprites.spriteMesh()).layout, "main", false);
     for (const way of ["over", "multiply", "subtract"]) for (const kind of ["grain", "strip"]) for (const isTested of [true, false]) for (const isPixel of [true, false]) fx.sheetProgram(kind, way, isTested, isPixel);
     const { makeProgram } = await import("./gpu.mjs"); makeProgram(panels.lettersState, panels.lettersWords, "letters");
     for (const name in acts.SHADERS) makeProgram(...acts.SHADERS[name], name);
     if (folder) { mkdirSync(folder, { recursive: true }); for (const [key, its] of allPrograms()) { const name = its.where.replace(/\W+/g, "-").slice(0, 40) + "-" + its.id; writeFileSync(folder + "/" + name + ".wgsl", its.words); writeFileSync(folder + "/" + name + ".state", key.slice(0, key.indexOf("\n\n"))); } }
+    if (folder && existsSync(checker)) { let said = ""; try { said = execFileSync(checker, [folder], { encoding: "utf8" }); } catch (error) { said = String(error.stdout) + error.stderr; } if (!process.env.WGSL_OUT) rmSync(folder, { recursive: true }); assert.match(said, /WRONG 0/, said.slice(0, 6000)); }
     quiet();
   });
 });

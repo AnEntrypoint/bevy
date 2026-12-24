@@ -10,6 +10,7 @@ import { readColour } from "./colour.mjs";
 import { watchers } from "./rows.mjs";
 import { moduleOf, pictureOf } from "./pictures.mjs";
 import { TSL } from "./nodes.mjs";
+import { hourOf, sunWay, isTurning } from "../world/sun.mjs";
 import { RAYS, weaveScreen, screenGroup, dropScreen, seatOf, writeSeats } from "./post.mjs";
 
 const { wgslFn, vec3, vec4, float, uniform, uniformArray, texture, screenCoordinate } = TSL;
@@ -17,32 +18,7 @@ const RAD = Math.PI / 180, BASE_R = [5.802e-3, 13.558e-3, 33.1e-3], BASE_M = 3.9
 export const weather = { wet: 0, rain: 0 };
 const mix = (a, b, t) => a + (b - a) * t, clamp = (v, a, b) => Math.min(b, Math.max(a, v)), smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
-export function hourOf(at, now, seconds = 0, tick = 0) {
-  const { cycle } = at;
-  if (!cycle) return at.timeOfDay ?? null;
-  if (cycle.frozen !== undefined) return cycle.frozen;
-  if (cycle.lengthSeconds) { const past = cycle.anchorTick !== undefined ? (tick - cycle.anchorTick) / 60 : seconds; return wrap24((cycle.anchorHour ?? cycle.startTime ?? at.timeOfDay ?? 12) + (past / cycle.lengthSeconds) * 24); }
-  if (!cycle.periodMs) return at.timeOfDay ?? null;
-  let share = ((now - (cycle.epoch ?? 0)) / cycle.periodMs) % 1;
-  if (share < 0) share++;
-  const bands = cycle.bands?.length ? [...cycle.bands].sort((a, b) => a[0] - b[0]) : null;
-  if (!bands) return share * 24;
-  const cuts = [[0, bands.at(-1)[1]], ...bands.filter(([hour]) => hour > 0)];
-  if (bands[0][0] === 0) cuts[0] = bands[0];
-  let whole = 0;
-  cuts.forEach(([hour, speed], i) => { whole += ((cuts[i + 1]?.[0] ?? 24) - hour) / Math.max(speed, 1e-3); });
-  let left = share * whole;
-  for (let i = 0; i < cuts.length; i++) { const [hour, speed] = cuts[i], long = ((cuts[i + 1]?.[0] ?? 24) - hour) / Math.max(speed, 1e-3); if (left <= long || i === cuts.length - 1) return Math.min(23.99999, hour + left * speed); left -= long; }
-}
-const wrap24 = (hour) => ((hour % 24) + 24) % 24;
-export const isTurning = (at) => Boolean(at.cycle && at.cycle.frozen === undefined && (at.cycle.periodMs || at.cycle.lengthSeconds));
-const wayOf = (yaw, pitch) => { const a = yaw * RAD, b = pitch * RAD; return [-Math.sin(a) * Math.cos(b), Math.sin(b), -Math.cos(a) * Math.cos(b)]; };
-export function sunWay(at, hour) {
-  const its = at.sun ?? {};
-  if (its.rotation && !isTurning(at)) return wayOf(its.rotation.yaw ?? 180, its.rotation.pitch ?? 45);
-  const yaw = its.orbit?.noonYaw ?? 190, top = its.orbit?.maxElevation ?? 65, turn = ((hour ?? 12) - 12) * 15 * RAD, noon = wayOf(yaw, top), side = wayOf(yaw - 90, 0), c = Math.cos(turn), s = Math.sin(turn);
-  return [0, 1, 2].map((k) => noon[k] * c + side[k] * s);
-}
+export { hourOf, sunWay, isTurning };
 export const sunShare = (up) => Math.pow(clamp(up / 10.2, 0, 1), 2.7);
 export const moonShare = (up) => smooth(6.1, 12.2, -up);
 
@@ -73,6 +49,7 @@ const ATMOSPHERE = `struct Sky { sun: vec4f, moon: vec4f, rayleigh: vec4f, mie: 
 @group(1) @binding(1) var clouds_old: texture_2d<f32>;
 @group(1) @binding(2) var clouds_new: texture_2d<f32>;
 @group(1) @binding(3) var noise_: texture_3d<f32>;
+@group(1) @binding(4) var painted_: texture_2d<f32>;
 fn column(X: f32, h: f32, c: f32) -> f32 { let k = sqrt(X + h); if (c >= 0.0) { return k / (k * c + 1.0) * exp(-h); } let x0 = sqrt(max(1.0 - c * c, 0.0)) * (X + h); return 2.0 * sqrt(x0) * exp(min(X - x0, 60.0)) - k / (1.0 - k * c) * exp(-h); }
 fn passed(r: f32, c: f32) -> vec3f { let h = max(r - ${EARTH}.0, 0.0); let a = ${RAY_KM}.0 * column(${EARTH / RAY_KM}.0, h / ${RAY_KM}.0, c); let b = ${MIE_KM} * column(${EARTH / MIE_KM}.0, h / ${MIE_KM}, c); let o = select(15.0, 30.0, c < 0.0) / sqrt(c * c + 0.02) * exp(-max(h - 25.0, 0.0) / 8.0); return exp(-(sky.rayleigh.rgb * a + sky.mie.rgb * 1.11 * b + vec3f(${OZONE.join(", ")}) * o)); }
 fn faces(c: f32) -> vec2f { let g = sky.mie.w; return vec2f(0.0596831 * (1.0 + c * c), 0.1193662 * ((1.0 - g * g) / (2.0 + g * g)) * (1.0 + c * c) / pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5)); }
@@ -130,6 +107,7 @@ const CLOUD = `fn thick_at(p: vec3f, fine: bool) -> f32 {
   let low = (p.y - sky.clouds.z) / sky.clouds.w; if (low <= 0.0 || low >= 1.0) { return 0.0; } let q = vec3f(p.x + sky.drift.x, p.y, p.z + sky.drift.y);
   let wide = textureSampleLevel(noise_, smooth_repeat, vec3f(q.x, 0.0, q.z) / 14000.0 + vec3f(0.0, 0.31, 0.0), 0.0); let lump = textureSampleLevel(noise_, smooth_repeat, q / vec3f(3600.0, 3000.0, 3600.0), 0.0);
   let cover = sky.clouds.y; let field = lump.r * 0.68 + wide.r * 0.32 + (lump.g - 0.5) * 0.18; let shape = smoothstep(0.0, 0.12, low) * (1.0 - smoothstep(mix(0.35, 0.8, cover), 1.0, low)); let edge = mix(0.74, 0.18, pow(cover, 0.8)); var d = (field - edge - (1.0 - shape) * 0.28) * 3.4;
+  if (sky.facts.y > 0.5) { let mark = textureSampleLevel(painted_, smooth_repeat, q.xz / 8192.0, 0.0); d = (max(mark.r, max(mark.g, mark.b)) * mark.a + (lump.r - 0.5) * 0.3 - (1.0 - cover) - (1.0 - shape) * 0.28) * 3.4; }
   if (d <= 0.0) { return 0.0; } if (fine) { let small = textureSampleLevel(noise_, smooth_repeat, q / 620.0, 0.0); let tiny = textureSampleLevel(noise_, smooth_repeat, q / 210.0, 0.0); d -= (small.b * 0.6 + tiny.b * 0.3) * mix(0.5, 0.2, clamp(d, 0.0, 1.0)); } return clamp(d, 0.0, 1.0);
 }
 `;
@@ -154,7 +132,7 @@ fn slope(cell: vec3f, f: vec3f, n: f32, seed: f32) -> f32 { return dot(dice(turn
 fn rolling(p: vec3f, n: f32, seed: f32) -> f32 { let c = floor(p); let f = p - c; let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0); var v: array<f32, 8>; for (var i = 0; i < 8; i++) { let o = vec3f(f32(i & 1), f32((i >> 1) & 1), f32(i >> 2)); v[i] = slope(c + o, f - o, n, seed); } return mix(mix(mix(v[0], v[1], u.x), mix(v[2], v[3], u.x), u.y), mix(mix(v[4], v[5], u.x), mix(v[6], v[7], u.x), u.y), u.z); }
 fn bubbles(p: vec3f, n: f32, seed: f32) -> f32 { let c = floor(p); let f = p - c; var best = 1.0; for (var i = 0; i < 27; i++) { let o = vec3f(f32(i % 3), f32((i / 3) % 3), f32(i / 9)) - 1.0; let d = o + dice(turned(c + o, n) + seed) - f; best = min(best, dot(d, d)); } return 1.0 - sqrt(best); }
 @fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let q = vec3f(p.xy / 64.0, pass_.a.x); var soft = 0.0; var part = 0.5; for (var i = 0; i < 4; i++) { let n = 4.0 * exp2(f32(i)); soft += rolling(q * n, n, f32(i) * 19.0) * part; part *= 0.5; } let big = bubbles(q * 4.0, 4.0, 7.0) * 0.6 + bubbles(q * 8.0, 8.0, 31.0) * 0.28 + bubbles(q * 16.0, 16.0, 53.0) * 0.12; let small = bubbles(q * 8.0, 8.0, 91.0) * 0.6 + bubbles(q * 16.0, 16.0, 13.0) * 0.4; let s = clamp(soft * 1.1 + 0.5, 0.0, 1.0); return vec4f(clamp(mix(s, big, 0.42) * 1.25 - 0.1, 0.0, 1.0), s, small, 1.0); }`;
-const BINDS = "bind 1 0 2 uniform\nbind 1 1 2 texture f32 2d\nbind 1 2 2 texture f32 2d\nbind 1 3 2 texture f32 3d\ntarget ", WIDE = MAIN_FORMAT + " 15";
+const BINDS = "bind 1 0 2 uniform\nbind 1 1 2 texture f32 2d\nbind 1 2 2 texture f32 2d\nbind 1 3 2 texture f32 3d\nbind 1 4 2 texture f32 2d\ntarget ", WIDE = MAIN_FORMAT + " 15";
 export const STATES = { sky: BINDS + WIDE + "\ndepth " + DEEP_FORMAT + " 0 equal 0 0 0", plain: BINDS + WIDE, noise: "target rgba8unorm 15" };
 
 const WORDS = 19 * 4, L = { sun: WORDS, to: WORDS + 3, shadow: WORDS + 6, soft: WORDS + 7, sky: WORDS + 8, ground: WORDS + 11, ambient: WORDS + 14, surround: WORDS + 17, fog: WORDS + 18, near: WORDS + 21, far: WORDS + 22, density: WORDS + 23, kind: WORDS + 24, base: WORDS + 25, falloff: WORDS + 26, follows: WORDS + 27, wind: WORDS + 28, blow: WORDS + 30, wet: WORDS + 31, rain: WORDS + 32, share: WORDS + 33, hour: WORDS + 34, night: WORDS + 35, body: WORDS + 36, horizon: WORDS + 37, zenith: WORDS + 40, shade: WORDS + 43, star: WORDS + 44, all: WORDS + 45 };
@@ -219,7 +197,7 @@ class Air {
   }
   step(dt) {
     if (this.isStale) { this.read(); this.want = true; }
-    const { world } = desk, hour = hourOf(this.at, world.now?.() ?? performance.now(), world.timeOf?.(this.place) ?? desk.time, desk.tick);
+    const { world } = desk, hour = hourOf(this.at, world.now?.() ?? performance.now(), world.timeOf?.(this.place) ?? desk.time, world.tick ?? 0, world.tickSeconds);
     if (this.want || this.quality !== desk.quality || (this.turns && Math.abs(hour - (this.hour ?? 99)) > 0.004)) {
       const terrain = world.placeRow?.(this.place)?.data.terrain;
       this.want = false; this.hour = hour; this.quality = desk.quality;
@@ -245,7 +223,7 @@ class Air {
   }
   send(isMain) {
     const words = this.now;
-    words[52 + 3] = isMain ? maps.blend : 0; words[56] = maps.moved[0]; words[57] = maps.moved[1];
+    words[73] = isMain && painting.gpu ? 1 : 0; words[52 + 3] = isMain ? maps.blend : 0; words[56] = maps.moved[0]; words[57] = maps.moved[1];
     const cloudsOn = words[48];
     if (!isMain) words[48] = 0;
     this.buffer ??= new Buffer(WORDS * 4);
@@ -255,22 +233,32 @@ class Air {
     words[48] = cloudsOn;
   }
   group(program, name) {
-    const old = maps.old ?? shared.blank, fresh = maps.fresh ?? shared.blank, noise = maps.noise, key = name + " " + old.id + " " + fresh.id, gen = this.buffer.gen + old.gen + fresh.gen + noise.gen, had = this.groups.get(key);
+    const old = maps.old ?? shared.blank, fresh = maps.fresh ?? shared.blank, noise = maps.noise, painted = painting.gpu ?? shared.blank, key = name + " " + old.id + " " + fresh.id + " " + painted.id, gen = this.buffer.gen + old.gen + fresh.gen + noise.gen + painted.gen, had = this.groups.get(key);
     if (had?.gen === gen && had.program === program) return had.id;
-    const id = makeGroup(program, [bufferRow(0, this.buffer), viewRow(1, old), viewRow(2, fresh), viewRow(3, noise, "3d")], had?.id);
+    const id = makeGroup(program, [bufferRow(0, this.buffer), viewRow(1, old), viewRow(2, fresh), viewRow(3, noise, "3d"), viewRow(4, painted)], had?.id);
     this.groups.set(key, { id, gen, program });
     return id;
   }
 }
 const airs = new Map(), drift = { metres: 0, x: 0, z: 0 };
 const maps = { old: null, fresh: null, next: null, noise: null, noised: 0, slice: 0, blend: 1, size: 0, full: true, isShaded: false, middle: [0, 0], moved: [0, 0], sweeps: 0, seen: "" };
+const painting = { name: "", gpu: null, offs: [] };
+function stepPainting(its) {
+  const { clouds } = its.at, name = clouds && clouds.enabled !== false ? clouds.texture ?? "" : "";
+  if (name === painting.name) return;
+  for (const off of painting.offs) off();
+  painting.name = name; painting.gpu = null; painting.offs = []; maps.full = true;
+  if (!name) return;
+  const picture = pictureOf(name, { flip: false, where: "atmosphere.clouds.texture" });
+  painting.offs.push(picture.onReady(({ texture: gpu }) => { painting.gpu = gpu; maps.full = true; maps.seen = ""; }), () => picture.drop());
+}
 const airOf = (place) => { let its = airs.get(place); if (!its) airs.set(place, (its = new Air(place))); return its; };
 const programs = {}, programOf = (name, state, words) => (programs[name] ??= screenProgram(state, words, "the sky's " + name));
 const ROUND_WAIT = 0.25;
 const roundSeen = { at: -9, sign: new Float32Array(16), place: null };
 let worn = null, script = null;
 
-export function wearSky(place) { const its = airOf(place); its.step(0); its.wear(); its.send(place === desk.place); worn = its; }
+export function wearSky(place) { const its = airOf(place); its.step(0); chooseScript(its); script?.step(its.now); its.wear(); its.send(place === desk.place); worn = its; }
 export function skyItem(items) {
   const its = script?.fits() ? script.item() : null;
   if (its) { items.push(its); return; }
@@ -305,7 +293,7 @@ function drawClouds(its) {
   drawPass({ camera: main.slot, own: slotOf([maps.middle[0], maps.middle[1], SPAN]), colours: [{ id: shared.surround.id, layer: 1, mip: 0 }], items: [plain(shade, spareGroup(its, shade))] });
   maps.isShaded = true;
 }
-function spareGroup(its, program) { const key = "spare" + program.id, had = its.groups.get(key), gen = its.buffer.gen + maps.noise.gen; if (had?.gen === gen) return had.id; const id = makeGroup(program, [bufferRow(0, its.buffer), viewRow(1, shared.blank), viewRow(2, shared.blank), viewRow(3, maps.noise, "3d")], had?.id); its.groups.set(key, { id, gen, program }); return id; }
+function spareGroup(its, program) { const painted = painting.gpu ?? shared.blank, key = "spare" + program.id + " " + painted.id, had = its.groups.get(key), gen = its.buffer.gen + maps.noise.gen + painted.gen; if (had?.gen === gen) return had.id; const id = makeGroup(program, [bufferRow(0, its.buffer), viewRow(1, shared.blank), viewRow(2, shared.blank), viewRow(3, maps.noise, "3d"), viewRow(4, painted)], had?.id); its.groups.set(key, { id, gen, program }); return id; }
 function drawNoise() {
   const program = programOf("noise", STATES.noise, NOISE);
   if (!program.ready) return;
@@ -315,20 +303,27 @@ function drawNoise() {
 
 const eyeRay = wgslFn("fn eye_ray(at: vec2<f32>) -> vec3<f32> { return view_ray(at * camera.size.zw); }"), eyeAngle = wgslFn("fn eye_angle() -> f32 { return 2.0 / (max(camera.projection[1].y, 0.05) * camera.size.y); }"), roundRay = wgslFn("fn round_ray(at: vec2<f32>) -> vec3<f32> { return unocta(clamp((at - 0.5) / " + (ENV_SIZE - 1) + ".0, vec2f(0.0), vec2f(1.0))); }"), octaOf = wgslFn("fn octa_of(way: vec3<f32>, size: f32) -> vec2<f32> { return octa(way) * (1.0 - 1.0 / size) + 0.5 / size; }"), discOf = wgslFn("fn disc_of(way: vec3<f32>, to: vec3<f32>, wide: f32, pixel: f32) -> f32 { return 1.0 - smoothstep(wide - pixel, wide + pixel, length(way - to)); }");
 const heldPicture = () => { const its = new THREE.Texture(); its.colorSpace = THREE.NoColorSpace; its.wrapS = its.wrapT = THREE.ClampToEdgeWrapping; its.minFilter = its.magFilter = THREE.LinearFilter; its.userData = { gpu: null }; return its; };
+const TERM = "a_: mat4x4<f32>, b_: mat4x4<f32>, c_: mat4x4<f32>, d_: mat4x4<f32>, e_: mat4x4<f32>";
+const NAMES = ["column", "passed", "faces", "scattered", "dome", "dice", "spun", "stars_at", "sun_disc", "moon_disc", "moon_face"];
+export const SKY_TERMS = NAMES.reduce((words, name) => words.replace(new RegExp("\\b" + name + "\\(", "g"), "sky_" + name + "("), ATMOSPHERE.replace(/@group[^\n]*\n/g, "").replace(/fn clouds_at[^\n]*\n/, "").split("fn sky_of(")[0].replace(/\bsky\./g, "sky_now.").replace("fn stars_at(way: vec3f, pixel: f32)", "fn stars_at(way: vec3f, pixel: f32, noise_: texture_3d<f32>)").replace("fn moon_face(way: vec3f)", "fn moon_face(way: vec3f, noise_: texture_3d<f32>)")) + "var<private> sky_now: Sky;\nfn sky_wear(" + TERM.replaceAll("<f32>", "f").replaceAll("mat4x4f", "mat4x4f") + ") { sky_now = Sky(" + Array.from({ length: 19 }, (_, k) => "abcde"[k >> 2] + "_[" + (k & 3) + "]").join(", ") + "); }\n";
+const skyTerms = TSL.code(SKY_TERMS, [], "wgsl"), WEAR = "sky_wear(a_, b_, c_, d_, e_); ", termFn = (words) => wgslFn(words.replace("TERM", TERM).replace("{", "{ " + WEAR), [skyTerms]);
+const dayOf = termFn("fn sky_day(way: vec3<f32>, TERM) -> vec3<f32> { sky_now.night.x = 0.0; return sky_dome(way, camera.eye.y); }");
+const nightOf = termFn("fn sky_dark(way: vec3<f32>, pixel: f32, noise_: texture_3d<f32>, TERM) -> vec3<f32> { let share = sky_now.night.x; let shown = smoothstep(-0.012, 0.004, way.y + select(0.0, 1.0, sky_now.ground.w < 0.5)); var c = vec3f(0.0011, 0.0018, 0.0042) * share * (1.0 - 0.6 * abs(way.y)); if (sky_now.stars.y > 0.0 && share > 0.0) { c += sky_stars_at(way, pixel, noise_) * share * shown; } if (sky_now.moon_look.w > 0.0) { let at = sky_moon_disc(way, pixel); if (at > 0.0) { c = mix(c, sky_moon_face(way, noise_) * sky_now.moon_look.w, at * shown); } let off = max(dot(way, sky_now.moon.xyz), 0.0); c += sky_now.moon_look.rgb * sky_now.moon_look.w * (0.03 * pow(off, 900.0) + 0.006 * pow(off, 60.0)); } return c; }");
+const sunShine = termFn("fn sky_sun_light(TERM) -> vec3<f32> { return sky_passed(" + EARTH + ".05, max(sky_now.sun.y, 0.0)) * sky_now.tint.rgb * sky_now.discs.y; }"), moonShine = termFn("fn sky_moon_light(TERM) -> vec3<f32> { return sky_now.moon_look.rgb * sky_now.moon_look.w; }");
 export class SkyScript {
   constructor(make, path, given) {
     Object.assign(this, { path, seats: new Map(), tables: new Map(), grids: new Map(), given, usesClouds: false, version: 1, isWanted: true, quality: desk.quality, picks: [] });
-    this.sun = uniform(new THREE.Vector3(0, 1, 0)); this.moon = uniform(new THREE.Vector3(0, -1, 0)); this.sizes = uniform(new THREE.Vector2(0.01, 0.015)); this.mapSize = uniform(1024); this.blend = uniform(1); this.oldMap = heldPicture(); this.newMap = heldPicture();
+    this.sun = uniform(new THREE.Vector3(0, 1, 0)); this.moon = uniform(new THREE.Vector3(0, -1, 0)); this.sizes = uniform(new THREE.Vector2(0.01, 0.015)); this.mapSize = uniform(1024); this.blend = uniform(1); this.oldMap = heldPicture(); this.newMap = heldPicture(); this.matrices = Array.from({ length: 5 }, () => new THREE.Matrix4()); this.terms = this.matrices.map((one) => uniform(one)); this.solid = new THREE.Data3DTexture(null, 1, 1, 1); this.solid.minFilter = this.solid.magFilter = THREE.LinearFilter; this.solid.userData = { gpu: maps.noise }; this.noise = TSL.texture3D(this.solid, vec3(0), 0);
     const depth = "depth " + DEEP_FORMAT + " 0 equal 0 0 0", build = (direction, pixelAngle, options) => { const out = make({ direction, pixelAngle }, this.world(direction, pixelAngle)); if (!out?.isNode) throw new Error(path + ": sky(ray, world) gave back no colour"); return weaveScreen(vec4(vec3(out.rgb ?? out).max(0), 1), { where: path, ...options }); };
     this.main = build(eyeRay(screenCoordinate.xy), eyeAngle(), { depth }); this.round = build(roundRay(screenCoordinate.xy), float(0.02), {});
   }
   world(way, pixel) {
-    const body = (to, size) => ({ direction: to, disc: (scale = 1) => discOf(way, to, size.mul(scale), pixel) });
-    return { sun: body(this.sun, this.sizes.x), moon: body(this.moon, this.sizes.y), quality: desk.quality, param: (name, value) => this.param(name, value), clouds: () => { this.usesClouds = true; const at = octaOf(way, this.mapSize); return texture(this.oldMap, at, 0).mix(texture(this.newMap, at, 0), this.blend); } };
+    const { terms, noise } = this, body = (to, size, radiance) => ({ direction: to, get radiance() { return radiance(...terms); }, disc: (scale = 1) => discOf(way, to, size.mul(scale), pixel) });
+    return { sun: body(this.sun, this.sizes.x, sunShine), moon: body(this.moon, this.sizes.y, moonShine), quality: desk.quality, param: (name, value) => this.param(name, value), clouds: () => { this.usesClouds = true; const at = octaOf(way, this.mapSize); const seen = texture(this.oldMap, at, 0).mix(texture(this.newMap, at, 0), this.blend).toVar(); return vec4(seen.rgb.div(seen.a.max(1e-4)), seen.a); }, get atmosphere() { return dayOf(way, ...terms); }, get night() { return nightOf(way, pixel, noise, ...terms); } };
   }
   param(name, value) {
     const now = this.given[name] ?? value;
-    if (Array.isArray(value)) {
+    if (Array.isArray(value) && (Array.isArray(value[0]) || value.length < 2 || value.length > 4)) {
       let its = this.tables.get(name);
       if (!its) { const wide = Array.isArray(value[0]) ? value[0].length : 1, room = Math.max(value.length, now.length), list = Array.from({ length: room }, () => (wide === 1 ? 0 : new THREE["Vector" + wide]())), node = uniformArray(list, wide === 1 ? "float" : "vec" + wide); this.tables.set(name, (its = { node, list, wide, value })); this.fill(its, now); }
       return its.node;
@@ -343,11 +338,11 @@ export class SkyScript {
   fill({ list, wide }, rows) { for (let k = 0; k < list.length; k++) { const row = rows[k] ?? (wide === 1 ? 0 : []); if (wide === 1) list[k] = +row; else list[k].fromArray([...row, 0, 0, 0, 0]); } }
   lay(its, { size: [wide, high], data }) { if (its.seen === data) return; its.seen = data; const half = new Uint16Array(wide * high); for (let k = 0; k < half.length; k++) half[k] = THREE.DataUtils.toHalfFloat(clamp(data[k] ?? 0, -65504, 65504)); if (!its.holder.userData.gpu) its.holder.userData.gpu = new Texture({ wide, high, format: "r16float" }); else its.holder.userData.gpu.fit(wide, high); its.holder.userData.gpu.write(half, { row: wide * 2 }); }
   write(given) { this.given = given; this.version++; writeSeats(this.seats, given); for (const [name, its] of this.tables) this.fill(its, given[name] ?? its.value); for (const [name, its] of this.grids) this.lay(its, given[name] ?? its.value); }
-  step(now) { this.sun.value.set(now[0], now[1], now[2]); this.moon.value.set(now[4], now[5], now[6]); this.sizes.value.set(now[32], now[34]); this.mapSize.value = maps.size || 1; this.blend.value = maps.blend; this.oldMap.userData.gpu = maps.old; this.newMap.userData.gpu = maps.fresh; }
+  step(now) { this.matrices.forEach((one, k) => { for (let i = 0; i < 16; i++) one.elements[i] = 16 * k + i < WORDS ? now[16 * k + i] : 0; }); this.solid.userData.gpu = maps.noise; this.sun.value.set(now[0], now[1], now[2]); this.moon.value.set(now[4], now[5], now[6]); this.sizes.value.set(now[32], now[34]); this.mapSize.value = maps.size || 1; this.blend.value = maps.blend; this.oldMap.userData.gpu = maps.old; this.newMap.userData.gpu = maps.fresh; }
   fits() { return this.main.program.ready; }
   item() { refresh(this.main, this.main.kind); return plain(this.main.program, screenGroup(this.main, shared.blank, shared.blankDeep, null, shared.blankRound)); }
   roundItem() { if (!this.round.program.ready) return null; refresh(this.round, this.round.kind); return plain(this.round.program, screenGroup(this.round, shared.blank, shared.blankDeep, null, shared.blankRound)); }
-  drop() { dropScreen(this.main); dropScreen(this.round); for (const { holder } of this.grids.values()) holder.userData.gpu?.drop(); for (const one of this.picks) one.drop(); }
+  drop() { this.isOver = true; dropScreen(this.main); dropScreen(this.round); for (const { holder } of this.grids.values()) holder.userData.gpu?.drop(); for (const one of this.picks) one.drop(); }
 }
 const equirect = wgslFn("fn equirect_of(way: vec3<f32>) -> vec2<f32> { return vec2f(atan2(way.z, way.x) * 0.15915494 + 0.5, 0.5 - asin(clamp(way.y, -1.0, 1.0)) * 0.31830989); }");
 function pictureSky(sky, where) {
@@ -357,15 +352,21 @@ function pictureSky(sky, where) {
   its.picks.push(picture, { drop: picture.onReady(({ texture: gpu }) => { holder.userData.gpu = gpu; its.version++; }) });
   return its;
 }
-let asked = 0, wanted = "";
+const scripts = new Map();
+function dropScripts() { for (const its of scripts.values()) { its.isOver = true; its.script?.drop(); } scripts.clear(); script = null; }
 function chooseScript(its) {
-  const sky = its.at.sky ?? {}, isPicture = PICTURE.has(sky.kind), path = isPicture ? "picture:" + JSON.stringify(sky) : desk.site?.config?.sky ?? desk.world?.config?.sky ?? "", key = typeof path === "string" ? path : path.script ?? "";
-  if (key === wanted && (!script || script.quality === desk.quality)) { if (script && its.given !== sky.params) { its.given = sky.params; script.write(sky.params ?? {}); } return; }
-  wanted = key; const mine = ++asked;
-  const wear = (make) => { if (mine !== asked) return; try { const next = make(); script?.drop(); script = next; } catch (error) { script?.drop(); script = null; tell(error, key); } };
-  if (!key) { script?.drop(); script = null; return; }
-  if (isPicture) { wear(() => pictureSky(sky, "atmosphere.sky")); return; }
-  moduleOf(key).ready.then((module) => wear(() => { const make = module.sky ?? module.default; if (typeof make !== "function") throw new Error(key + " exports no sky(ray, world)"); its.given = sky.params; return new SkyScript(make, key, sky.params ?? {}); }), (error) => tell(error, key));
+  const sky = its.at.sky ?? {}, isPicture = PICTURE.has(sky.kind), path = isPicture ? "picture:" + JSON.stringify(sky) : desk.world?.placeRow?.(its.place)?.data.sky ?? desk.site?.config?.sky ?? desk.world?.config?.sky ?? "", key = typeof path === "string" ? path : path.script ?? "";
+  if (!key) { script = null; return; }
+  let held = scripts.get(key);
+  if (held && held.quality !== desk.quality) { held.isOver = true; held.script?.drop(); scripts.delete(key); held = null; }
+  if (!held) {
+    scripts.set(key, (held = { script: null, params: sky.params, quality: desk.quality, isOver: false }));
+    const wear = (make) => { if (held.isOver) return; try { held.script = make(); } catch (error) { tell(error, key); } };
+    if (isPicture) wear(() => pictureSky(sky, "atmosphere.sky"));
+    else moduleOf(key).ready.then((module) => wear(() => { const make = module.sky ?? module.default; if (typeof make !== "function") throw new Error(key + " exports no sky(ray, world)"); return new SkyScript(make, key, held.params ?? {}); }), (error) => tell(error, key));
+  }
+  script = held.script;
+  if (held.params !== sky.params) { held.params = sky.params; script?.write(sky.params ?? {}); }
 }
 
 export async function install() {
@@ -377,7 +378,7 @@ export async function install() {
     before(dt) {
       if (!desk.place) return;
       const its = airOf(desk.place);
-      its.step(dt); chooseScript(its); stepClouds(its, dt); script?.step(its.now); its.wear(); its.send(true); worn = its;
+      its.step(dt); chooseScript(its); stepPainting(its); stepClouds(its, dt); script?.step(its.now); its.wear(); its.send(true); worn = its;
       roundSeen.at += dt;
       if (roundSeen.at >= ROUND_WAIT || roundSeen.place !== desk.place) { const sign = signNow(its); let isNews = roundSeen.place !== desk.place; for (let k = 0; k < 16; k++) if (Math.abs(sign[k] - roundSeen.sign[k]) > 0.03) isNews = true; if (isNews) { needRound(); roundSeen.asks = true; } }
     },
@@ -394,7 +395,7 @@ export async function install() {
     },
     compute() { if (maps.noised < 64) drawNoise(); if (worn) drawClouds(worn); },
     solid(items) { skyItem(items); },
-    end() { script?.drop(); script = null; wanted = ""; airs.clear(); },
+    end() { dropScripts(); for (const off of painting.offs) off(); Object.assign(painting, { name: "", gpu: null, offs: [] }); airs.clear(); },
   };
 }
 export { L as LIGHT_AT, WORDS as SKY_WORDS, maps as cloudMaps };

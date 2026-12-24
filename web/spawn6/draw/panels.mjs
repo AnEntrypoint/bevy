@@ -2,12 +2,13 @@ import * as THREE from "./three.mjs";
 import { desk, tell, dropId } from "./desk.mjs";
 import { Buffer, Texture, makeProgram, makeGroup, bufferRow, viewRow, plain, mipsOf } from "./gpu.mjs";
 import { COMMON } from "./words.mjs";
-import { Kind, Look, looked } from "./materials.mjs";
-import { Things, SHADES } from "./things.mjs";
+import { Kind, Look, looked, readColour } from "./materials.mjs";
+import { Things, SHADES, HIDDEN } from "./things.mjs";
 import { Mesh } from "./meshes.mjs";
 import { Painted } from "./painted.mjs";
 import { main, Matrix4, Vector3, Quaternion } from "./view.mjs";
-import { maker, makers, where } from "./rows.mjs";
+import { maker, makers, where, shown as rowsShown } from "./rows.mjs";
+import { lamps } from "./light.mjs";
 
 const { TSL } = THREE, { uv, texture } = TSL;
 const shrinking = [];
@@ -23,21 +24,21 @@ const shrinkOwed = () => { for (let i = shrinking.length - 1; i >= 0; i--) if (!
 
 let card = null;
 export const cardMesh = () => (card ??= new Mesh({ positions: new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0, 0.5, -0.5, 0, -0.5, -0.5, 0, -0.5, 0.5, 0, 0.5, 0.5, 0]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1]), uvs: new Float32Array([0, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0]), indices: new Uint32Array([0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]) }));
-let sheetKind = null;
-function kindOf() {
-  if (sheetKind) return sheetKind;
-  const m = new Painted(), holder = new THREE.Texture();
-  holder.wrapS = holder.wrapT = THREE.ClampToEdgeWrapping;
-  const got = texture(holder, uv()), base = looked(0, 4);
-  got.slot = "texture"; m.unlit = true; m.transparent = true; m.colorNode = got.rgb.mul(base.rgb); m.opacityNode = got.a.mul(base.a);
-  return (sheetKind = new Kind("panel", { material: m, phase: "glass", shades: false, blend: "normal", write: false, where: "a panel" }));
+const sheetKinds = [null, null];
+function printed() { const holder = new THREE.Texture(); holder.wrapS = holder.wrapT = THREE.ClampToEdgeWrapping; const got = texture(holder, uv()); got.slot = "texture"; return got; }
+export function sheetKind(isLit = false) {
+  if (sheetKinds[+isLit]) return sheetKinds[+isLit];
+  const m = new Painted(), got = printed(), base = looked(0, 4);
+  m.unlit = !isLit; m.side = THREE.DoubleSide; m.transparent = true; m.colorNode = got.rgb.mul(base.rgb); m.opacityNode = got.a.mul(base.a);
+  return (sheetKinds[+isLit] = new Kind(isLit ? "lit panel" : "panel", { material: m, phase: "glass", shades: false, blend: "normal", write: false, where: "a panel" }));
 }
 
 const right = new Vector3(), up = new Vector3(), at = new Vector3(), turn = new Quaternion(), size = new Vector3(), UP = new Vector3(0, 1, 0), TILT = new Quaternion();
 const FACES = { front: [2, -1, Math.PI, 0], back: [2, 1, 0, 0], left: [0, -1, -Math.PI / 2, 0], right: [0, 1, Math.PI / 2, 0], top: [1, 1, 0, -Math.PI / 2], bottom: [1, -1, 0, Math.PI / 2] };
 export class Sheet {
-  constructor(shown, order = 0) { this.shown = shown; this.order = order; this.things = new Things(1); this.things.block(0, 0, 1); this.look = new Look(kindOf()); this.matrix = new Matrix4(); this.wide = 1; this.high = 1; this.facing = "none"; this.face = null; this.spot = null; this.offset = 0.01; this.texture = null; this.seen = -1; }
+  constructor(shown, order = 0) { this.shown = shown; this.order = order; this.things = new Things(1); this.things.block(0, 0, 1); this.look = new Look(sheetKind()); this.matrix = new Matrix4(); this.wide = 1; this.high = 1; this.facing = "none"; this.face = null; this.spot = null; this.offset = 0.01; this.texture = null; this.seen = -1; }
   wear(canvas) { this.texture = canvasTexture(canvas, this.texture); this.look.wear({ texture: this.texture }); this.things.wear(cardMesh(), this.look, { place: this.shown.place, order: this.order }); }
+  light(isLit) { const kind = sheetKind(isLit), old = this.look; if (old.kind === kind) return; this.look = new Look(kind, old.pictures); if (this.texture) this.things.wear(cardMesh(), this.look, { place: this.shown.place, order: this.order }); old.drop(); }
   lay() {
     const { shown, things, wide, high } = this;
     shown.matrix.decompose(at, turn, size);
@@ -81,6 +82,7 @@ class Panel {
     if (face && !FACES[face]) tell(new Error("a panel's face is " + Object.keys(FACES).join(", ") + ", not '" + face + "'"), where(this.shown.row, "ui"));
     if (facing && facing !== "player" && facing !== "screen" && facing !== "none") tell(new Error("a panel's facing is player or screen, not '" + facing + "'"), where(this.shown.row, "ui"));
     sheet.facing = facing ?? "none"; sheet.face = sheet.facing === "none" ? (FACES[face] ? face : "front") : null; sheet.spot = spot ? spot.trim().split(/[\s,]+/).map(Number) : null; sheet.offset = metresOf(wordOf(tag, "offset")) ?? 0.01;
+    sheet.light(!/\semissive(?=[\s=>/])(?!=["']?false)/i.test(tag) && !(lamps.size === 0 && /^2d/.test(desk.world.modeOf?.(this.shown.place) ?? "3d")));
     if (sheet.facing === "none") turning.delete(sheet); else turning.add(sheet);
   }
   fresh() {
@@ -125,22 +127,89 @@ class Vector {
   drop() { this.turn++; if (this.sheet) { turning.delete(this.sheet); this.sheet.drop(); } }
 }
 
-const BOX_WIDE = 0.7, BOX_HIGH = 1;
+const BOX = { wide: 0.7, high: 1, deep: 0.16, lid: 0.02 }, PRINT = { front: [0, 448], spine: [448, 550], back: [550, 998], inside: [998, 1446], card: [1448, 1451], wide: 1452, high: 640 }, OPEN = (115 * Math.PI) / 180, OPENS = 0.7, DOOR = [1.1, 2], ACROSS = new Vector3(1, 0, 0);
+export function boxShape(x, y0, y1, z0, z1, prints) {
+  const positions = [], normals = [], uvs = [], indices = [], add = (print, normal, corners) => { const from = positions.length / 3, [u0, u1] = PRINT[print].map((k) => k / PRINT.wide); corners.forEach((corner, k) => { positions.push(...corner); normals.push(...normal); uvs.push(k === 1 || k === 2 ? u1 : u0, k < 2 ? 1 : 0); }); indices.push(from, from + 1, from + 2, from, from + 2, from + 3); };
+  add(prints.front, [0, 0, -1], [[x, y0, z0], [-x, y0, z0], [-x, y1, z0], [x, y1, z0]]); add(prints.back, [0, 0, 1], [[-x, y0, z1], [x, y0, z1], [x, y1, z1], [-x, y1, z1]]);
+  add(prints.spine, [1, 0, 0], [[x, y0, z1], [x, y0, z0], [x, y1, z0], [x, y1, z1]]); add("card", [-1, 0, 0], [[-x, y0, z0], [-x, y0, z1], [-x, y1, z1], [-x, y1, z0]]);
+  add("card", [0, 1, 0], [[-x, y1, z1], [x, y1, z1], [x, y1, z0], [-x, y1, z0]]); add("card", [0, -1, 0], [[-x, y0, z0], [x, y0, z0], [x, y0, z1], [-x, y0, z1]]);
+  return { positions: new Float32Array(positions), normals: new Float32Array(normals), uvs: new Float32Array(uvs), indices: new Uint32Array(indices) };
+}
+let boxMeshes = null, boxKind = null, doorKind = null;
+function readyBoxes() {
+  if (boxMeshes) return;
+  const { wide, high, deep, lid } = BOX, hinge = lid - deep / 2;
+  boxMeshes = [new Mesh(boxShape(wide / 2, 0, high, hinge, deep / 2, { front: "inside", back: "back", spine: "spine" })), new Mesh(boxShape(wide / 2, -high, 0, -lid, 0, { front: "front", back: "card", spine: "card" }))];
+  const m = new Painted(), got = printed();
+  m.colorNode = got.rgb; m.roughnessNode = TSL.float(0.45); boxKind = new Kind("a game box", { material: m, where: "boxart" });
+  const d = new Painted(), base = looked(0, 4), p = uv().mul(2).sub(1), r = p.length(), swirl = TSL.sin(TSL.atan(p.y, p.x).mul(3).add(r.mul(9)).sub(TSL.time.mul(2.2))).mul(0.5).add(0.5);
+  d.unlit = true; d.transparent = true; d.colorNode = base.rgb.mul(r.pow(4).mul(2.4).add(swirl.mul(r.oneMinus().max(0)).mul(0.9)).add(0.12)); d.opacityNode = TSL.smoothstep(1, 0.95, r).mul(base.a);
+  doorKind = new Kind("a game door", { material: d, phase: "glass", shades: false, blend: "normal", write: false, where: "boxart" });
+}
+const titleOf = (game) => game.split("/").at(-1).replace(/[-_]+/g, " ").trim(), hueOf = (name) => [...name].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 360, 7);
+function written(pen, words, x, y, wide, size, most = 6) {
+  pen.font = "800 " + size + "px system-ui, sans-serif";
+  const lines = []; let line = "";
+  for (const word of words.split(" ")) { const next = line ? line + " " + word : word; if (pen.measureText(next).width > wide && line) { lines.push(line); line = word; } else line = next; }
+  lines.push(line); lines.length = Math.min(lines.length, most);
+  lines.forEach((words_, k) => pen.fillText(words_, x, y + (k - (lines.length - 1) / 2) * size * 1.15, wide));
+}
+function printOf(game) {
+  const name = titleOf(game), by = game.split("/")[0], hue = hueOf(name), canvas = new OffscreenCanvas(PRINT.wide, PRINT.high), pen = canvas.getContext("2d"), { high } = PRINT;
+  const wash = (from, to, light, dark) => { const its = pen.createLinearGradient(from, 0, to, high); its.addColorStop(0, "hsl(" + hue + " 62% " + light + "%)"); its.addColorStop(1, "hsl(" + ((hue + 50) % 360) + " 70% " + dark + "%)"); return its; };
+  pen.fillStyle = "hsl(" + hue + " 30% 12%)"; pen.fillRect(0, 0, PRINT.wide, high); pen.textAlign = "center"; pen.textBaseline = "middle";
+  for (const [side, light, dark] of [["front", 46, 18], ["back", 30, 12], ["inside", 78, 60]]) { const [from, to] = PRINT[side]; pen.fillStyle = wash(from, to, light, dark); pen.fillRect(from + 10, 10, to - from - 20, high - 20); }
+  pen.fillStyle = "#fff"; written(pen, name, 224, 300, 380, 52); pen.font = "600 24px system-ui, sans-serif"; pen.fillText(by, 224, 580, 380);
+  pen.save(); pen.translate((PRINT.spine[0] + PRINT.spine[1]) / 2, high / 2); pen.rotate(Math.PI / 2); written(pen, name, 0, 0, high - 60, 40, 1); pen.restore();
+  const back = (PRINT.back[0] + PRINT.back[1]) / 2; written(pen, name, back, 200, 380, 34); pen.font = "400 22px system-ui, sans-serif"; pen.fillText("spawn.co/" + game, back, 560, 390);
+  pen.fillStyle = "hsl(" + hue + " 60% 16%)"; const inside = (PRINT.inside[0] + PRINT.inside[1]) / 2; written(pen, name, inside, 240, 380, 40); pen.font = "600 24px system-ui, sans-serif"; pen.fillText(by, inside, 420, 380);
+  return canvas;
+}
+const boxes = new Set(), inverse = new Matrix4(), swing = new Matrix4(), from_ = new Vector3(), way_ = new Vector3();
+export const boxHit = (from, way, min, max) => { let near = 0, far = Infinity; for (let k = 0; k < 3; k++) { const o = from.getComponent(k), d = way.getComponent(k); if (Math.abs(d) < 1e-12) { if (o < min[k] || o > max[k]) return null; continue; } const a = (min[k] - o) / d, b = (max[k] - o) / d; near = Math.max(near, Math.min(a, b)); far = Math.min(far, Math.max(a, b)); } return near <= far && far > 0 ? near : null; };
 class BoxArt {
   constructor(shown, spec) {
-    this.shown = shown; this.sheet = new Sheet(shown);
-    const name = String(spec.game ?? "").split("/").at(-1).replace(/[-_]+/g, " "), canvas = new OffscreenCanvas(448, 640), pen = canvas.getContext("2d"), hue = [...name].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) % 360, 7), wash = pen.createLinearGradient(0, 0, 448, 640);
-    wash.addColorStop(0, "hsl(" + hue + " 62% 46%)"); wash.addColorStop(1, "hsl(" + ((hue + 50) % 360) + " 70% 18%)");
-    pen.fillStyle = "#0c0d11"; pen.fillRect(0, 0, 448, 640); pen.fillStyle = wash; pen.fillRect(14, 14, 420, 612); pen.fillStyle = "#fff"; pen.textAlign = "center"; pen.font = "800 52px system-ui, sans-serif";
-    const lines = []; let line = "";
-    for (const word of name.split(" ")) { const next = line ? line + " " + word : word; if (pen.measureText(next).width > 380 && line) { lines.push(line); line = word; } else line = next; }
-    lines.push(line); lines.forEach((words, k) => pen.fillText(words, 224, 340 + (k - (lines.length - 1) / 2) * 62, 392));
-    this.sheet.wear(canvas);
+    if (typeof spec?.game !== "string" || !/^@[^/\s]+\/[^/\s]+$/.test(spec.game)) throw new Error("boxart names a game as \"@handle/slug\"");
+    readyBoxes();
+    this.shown = shown; this.game = spec.game; this.texture = canvasTexture(printOf(spec.game)); this.open = 0; this.want = 0; this.door = null;
+    this.parts = boxMeshes.map((mesh) => { const things = new Things(1), look = new Look(boxKind); things.block(0, 0, 1); things.tint(0, 1, 1, 1); look.wear({ texture: this.texture }); things.wear(mesh, look, { place: shown.place }); return { things, look }; });
+    boxes.add(this);
   }
-  place(shown) { const by = shown.matrix.getMaxScaleOnAxis(), { sheet } = this; sheet.wide = BOX_WIDE * by; sheet.high = BOX_HIGH * by; shown.matrix.decompose(at, turn, size); at.addScaledVector(up.set(0, 1, 0).applyQuaternion(turn), sheet.high / 2); turn.multiply(TILT.setFromAxisAngle(UP, Math.PI)); sheet.matrix.compose(at, turn, size.set(sheet.wide, sheet.high, 1)); sheet.things.matrix(0, sheet.matrix.elements); sheet.things.ball(0, at.x, at.y, at.z, sheet.high); }
-  dress(shown) { this.sheet.dress(shown); }
+  place(shown) {
+    const e = shown.matrix.elements, x = e[12] + e[4] * BOX.high * 0.5, y = e[13] + e[5] * BOX.high * 0.5, z = e[14] + e[6] * BOX.high * 0.5, r = 1.7 * shown.matrix.getMaxScaleOnAxis(), eased = this.open * this.open * (3 - 2 * this.open);
+    swing.makeRotationAxis(ACROSS, OPEN * eased).setPosition(0, BOX.high, BOX.lid - BOX.deep / 2).premultiply(shown.matrix);
+    this.parts[0].things.matrix(0, e); this.parts[1].things.matrix(0, swing.elements);
+    for (const { things } of this.parts) things.ball(0, x, y, z, r);
+  }
+  dress(shown) { for (const { things } of this.parts) shown.dressThings(things); this.door?.things.flag(HIDDEN, shown.isHidden); }
+  press() {
+    this.want = this.want ? 0 : 1;
+    if (!this.want) return;
+    const { shown } = this, me = desk.world.localPlayer?.(), its = me ? rowsShown[me.num] : null;
+    shown.matrix.decompose(at, turn, size);
+    const x = its ? its.matrix.elements[12] : main.eye[0], y = its ? its.matrix.elements[13] : at.y, z = its ? its.matrix.elements[14] : main.eye[2], far = Math.hypot(at.x - x, at.z - z) || 1, step = Math.max(0.8, Math.min(1.6, far - 0.6));
+    if (!this.door) { const things = new Things(1), look = new Look(doorKind), tone = readColour("hsl(" + hueOf(titleOf(this.game)) + ", 85%, 60%)"); things.block(0, 0, 1); things.tint(0, 1, 1, 1); look.write(0, [tone[0], tone[1], tone[2], 1]); things.wear(cardMesh(), look, { place: shown.place }); this.door = { things, look, matrix: new Matrix4(), at: new Vector3(), turn: new Quaternion() }; }
+    this.door.at.set(x + ((at.x - x) / far) * step, y + DOOR[1] / 2, z + ((at.z - z) / far) * step); this.door.turn.setFromAxisAngle(UP, Math.atan2(x - at.x, z - at.z));
+    this.lay();
+  }
+  lay() { const { door } = this; if (!door) return; const by = Math.max(1e-3, this.open); door.matrix.compose(door.at, door.turn, size.set(DOOR[0] * by, DOOR[1] * by, 1)); door.things.matrix(0, door.matrix.elements); door.things.ball(0, door.at.x, door.at.y, door.at.z, DOOR[1]); }
+  move(dt) {
+    if (this.open === this.want) return;
+    this.open = this.want ? Math.min(1, this.open + dt / OPENS) : Math.max(0, this.open - dt / OPENS);
+    if (this.shown.isUp) this.place(this.shown);
+    if (this.open === 0) this.shut(); else this.lay();
+  }
+  shut() { this.door?.things.drop(); this.door?.look.drop(); this.door = null; }
+  go() { const address = "https://spawn.co/" + this.game; if (globalThis.confirm?.("Open " + address + " ?")) globalThis.open?.(address, "_blank", "noopener,noreferrer"); }
+  hits(o) {
+    const { shown } = this, meet = (matrix, min, max) => { inverse.copy(matrix).invert(); from_.set(o[0], o[1], o[2]).applyMatrix4(inverse); const e = inverse.elements; way_.set(e[0] * o[3] + e[4] * o[4] + e[8] * o[5], e[1] * o[3] + e[5] * o[4] + e[9] * o[5], e[2] * o[3] + e[6] * o[4] + e[10] * o[5]); return boxHit(from_, way_, min, max); };
+    const door = this.door && this.open > 0.5 ? meet(this.door.matrix, [-0.5, -0.5, -0.02], [0.5, 0.5, 0.02]) : null, box = this.box(), body = meet(shown.matrix, box.min, box.max);
+    if (door !== null && (body === null || door < body)) return { row: shown.row, distance: door, press: () => this.go() };
+    return body === null ? null : { row: shown.row, distance: body, press: () => this.press() };
+  }
+  box() { return { min: [-BOX.wide / 2, 0, -BOX.deep / 2], max: [BOX.wide / 2, BOX.high, BOX.deep / 2] }; }
   change() { return false; }
-  drop() { this.sheet.drop(); }
+  drop() { boxes.delete(this); this.shut(); for (const { things, look } of this.parts) { things.drop(); look.drop(); } this.texture.drop(); }
 }
 
 const GLYPH = 64, SIDE = 1024, GRAIN = 16;
@@ -191,20 +260,27 @@ export class Writer {
   drop() { this.buffer?.drop(); this.texture?.drop(); dropId("group", this.group); }
 }
 
-const pickRay = new Float64Array(6);
+const pickRay = new Float64Array(6), kin = (row, other) => { for (let up = row; up; up = up.parent) if (up === other) return true; for (let up = other; up; up = up.parent) if (up === row) return true; return false; };
+function isBehind(best) {
+  const { world } = desk, hit = world.ports?.physics?.raycast?.(desk.place, { x: pickRay[0], y: pickRay[1], z: pickRay[2] }, { x: pickRay[3], y: pickRay[4], z: pickRay[5] }, { distance: best.distance, maxDistance: best.distance }, world.localPlayer?.() ?? null);
+  if (!hit || hit.distance >= best.distance - 0.02) return false;
+  const row = world.named?.(hit.id, desk.place);
+  return !(row && kin(row, best.row));
+}
 export function install() {
   maker("ui", (shown, text) => (typeof text === "string" && text ? new Panel(shown, text) : null), ["model", "primitive"]);
   if (!makers.has("vector")) maker("vector", (shown, text) => new Vector(shown, text));
   if (!makers.has("boxart")) maker("boxart", (shown, spec) => new BoxArt(shown, spec));
   desk.onPanel = (shown) => shown?.parts.get("ui")?.fresh();
   return {
-    before() { for (const sheet of turning) sheet.turnTo(); },
+    before(dt) { for (const sheet of turning) sheet.turnTo(); for (const its of boxes) its.move(dt); },
     compute() { shrinkOwed(); },
     pick(x, y) {
       let best = null;
       main.ray(x / desk.cssWide, y / desk.cssHigh, pickRay);
       for (const { sheet, shown } of panels) { if (!sheet.texture || shown.isHidden || shown.place !== desk.place) continue; const got = sheet.hit(pickRay); if (got && (!best || got.distance < best.distance)) best = got; }
-      return best;
+      for (const its of boxes) { if (its.shown.isHidden || its.shown.place !== desk.place) continue; const got = its.hits(pickRay); if (got && (!best || got.distance < best.distance)) best = got; }
+      return best && !isBehind(best) ? best : null;
     },
     end() { desk.onPanel = null; },
   };

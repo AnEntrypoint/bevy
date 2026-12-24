@@ -2,6 +2,7 @@ import * as THREE from "./three.mjs";
 import { normalsOf, boxOf } from "./meshes.mjs";
 import { readColour } from "./colour.mjs";
 import { Line } from "../world/curve.mjs";
+import { eulerToQuat, turned as spun } from "../world/turn.mjs";
 import { simplex3 } from "../builtin/noise.mjs";
 
 const { PI, sin, cos, hypot, abs, max, min, round, ceil, floor, sqrt } = Math, RAD = PI / 180, UP = [0, 1, 0];
@@ -338,13 +339,30 @@ export function lineShape({ points, segments = false, count, bounds }) {
     for (let k = 0; k < 4; k++) { const i = 4 * s + k, e = k >> 1; if (list) { positions.set(list[ends[e]], 3 * i); tail.set(list[ends[1 - e]], 3 * i); } corner[2 * i] = e ? 1 : -1; corner[2 * i + 1] = k & 1 ? 1 : -1; knot[2 * i] = ends[e]; knot[2 * i + 1] = ends[1 - e]; copy[i] = s; uvs[2 * i] = e; uvs[2 * i + 1] = k & 1; }
     indices.set([4 * s, 4 * s + 2, 4 * s + 1, 4 * s + 1, 4 * s + 2, 4 * s + 3], 6 * s);
   }
-  return { topology: "line", positions, normals: new Float32Array(3 * n).fill(0).map((_, i) => (i % 3 === 1 ? 1 : 0)), uvs, indices, extra: { tail: { data: tail, size: 3 }, corner: { data: corner, size: 2 }, knot: { data: knot, size: 2 }, copy: { data: copy, size: 1 } }, box: grown(bounds ? boxFrom(bounds) : list ? boxOf(positions) : { min: [-1, -1, -1], max: [1, 1, 1] }, 0.05) };
+  return { topology: "line", positions, normals: new Float32Array(3 * n).fill(0).map((_, i) => (i % 3 === 1 ? 1 : 0)), uvs, indices, extra: { tail: { data: tail, size: 3 }, corner: { data: corner, size: 2 }, knot: { data: knot, size: 2 }, copy: { data: copy, size: 1 } }, box: grown(bounds ? boxFrom(bounds) : list ? boxOf(positions) : { min: [-1, -1, -1], max: [1, 1, 1] }, 0.05), ends: { count: many, at: list, bounds } };
 }
-export function pointShape({ count = 0, bounds }) {
+const DOT = [[-1, -1], [1, -1], [-1, 1], [1, 1]], LANES = [["positions", 3], ["normals", 3], ["uvs", 2], ["uvs1", 2], ["surface", 4], ["glow", 3], ["joints", 4], ["weights", 4]];
+export function dotShape(shape) {
+  if (shape.topology === "points") return shape;
+  if (shape.ends) return pointShape(shape.ends);
+  const whole = shape.positions.length / 3, index = shape.indices ?? Uint32Array.from({ length: whole }, (_, i) => i), dots = [], parts = [], seen = new Int32Array(whole).fill(-1);
+  (shape.parts?.length ? shape.parts : [{ first: 0, count: index.length }]).forEach((part, k) => { const first = 6 * dots.length; for (let i = part.first; i < part.first + part.count; i++) if (seen[index[i]] !== k) { seen[index[i]] = k; dots.push(index[i]); } parts.push({ ...part, first, count: 6 * dots.length - first }); });
+  const n = 4 * dots.length, laid = (data, size) => { const out = new data.constructor(size * n); for (let i = 0; i < n; i++) for (let k = 0; k < size; k++) out[size * i + k] = data[size * dots[i >> 2] + k]; return out; }, out = { topology: "points", box: shape.box ?? boxOf(shape.positions), extra: {}, indices: new Uint32Array(6 * dots.length), parts: shape.parts?.length ? parts : undefined, sways: shape.sways, wears: shape.wears };
+  for (const [name, size] of LANES) if (shape[name]) out[name] = laid(shape[name], size);
+  if (shape.colours) out.colours = laid(shape.colours, shape.colours.length / whole);
+  for (const name in shape.extra ?? {}) out.extra[name] = { data: laid(shape.extra[name].data, shape.extra[name].size), size: shape.extra[name].size };
+  out.extra.corner = { data: Float32Array.from({ length: 2 * n }, (_, i) => DOT[(i >> 1) & 3][i & 1]), size: 2 };
+  out.extra.knot = { data: Float32Array.from({ length: 2 * n }, (_, i) => dots[i >> 3]), size: 2 };
+  out.extra.copy ??= { data: Float32Array.from({ length: n }, (_, i) => dots[i >> 2]), size: 1 };
+  dots.forEach((_, s) => out.indices.set([4 * s, 4 * s + 1, 4 * s + 2, 4 * s + 2, 4 * s + 1, 4 * s + 3], 6 * s));
+  return out;
+}
+export function pointShape({ count = 0, bounds, at = null }) {
   if (!(count > 0)) throw new Error("points need a count");
   const n = 4 * count, corner = new Float32Array(2 * n), copy = new Float32Array(n), uvs = new Float32Array(2 * n), indices = new Uint32Array(6 * count);
   for (let s = 0; s < count; s++) { for (let k = 0; k < 4; k++) { const i = 4 * s + k; corner[2 * i] = k & 1 ? 1 : -1; corner[2 * i + 1] = k >> 1 ? 1 : -1; uvs[2 * i] = k & 1; uvs[2 * i + 1] = k >> 1; copy[i] = s; } indices.set([4 * s, 4 * s + 1, 4 * s + 2, 4 * s + 2, 4 * s + 1, 4 * s + 3], 6 * s); }
-  return { topology: "points", positions: new Float32Array(3 * n), normals: new Float32Array(3 * n).map((_, i) => (i % 3 === 1 ? 1 : 0)), uvs, indices, extra: { corner: { data: corner, size: 2 }, copy: { data: copy, size: 1 } }, box: bounds ? boxFrom(bounds) : { min: [-1, -1, -1], max: [1, 1, 1] } };
+  const spots = at ? Float32Array.from({ length: 3 * n }, (_, i) => at[floor(i / 12)][i % 3]) : new Float32Array(3 * n), knot = Float32Array.from({ length: 2 * n }, (_, i) => i >> 3);
+  return { topology: "points", positions: spots, normals: new Float32Array(3 * n).map((_, i) => (i % 3 === 1 ? 1 : 0)), uvs, indices, extra: { corner: { data: corner, size: 2 }, knot: { data: knot, size: 2 }, copy: { data: copy, size: 1 } }, box: bounds ? boxFrom(bounds) : at ? grown(boxOf(spots), 0.05) : { min: [-1, -1, -1], max: [1, 1, 1] } };
 }
 
 export function roomBoxes({ width, depth, height = 4, wallThickness: t = 0.5, floorThickness: f = 0.2, ceiling = false, openings = [] }) {
@@ -385,16 +403,16 @@ export class Rail {
       return at;
     };
     this.knots = points.map(knot);
-    let line = new Line({ points: this.knots, beziers: spec.beziers?.map((b) => bezierOf(b, knot)), closed, corners, samples: spec.samples, up: spec.up });
+    let line = new Line({ points: this.knots, beziers: spec.beziers?.map((b) => bezierOf(b, knot)), closed, corners, samples: spec.samples, up: spec.up, tangentAxis: spec.tangentAxis });
     if (line.points.length < 2) throw new Error("a spline needs two points or more");
     const lift = spec.yOffset ?? 0;
     if (snaps || lift !== 0) {
       const n = max(2, ceil(line.length)), out = [];
       for (let i = 0; i <= n; i++) { const { position: p } = line.sample(closed && i === n ? 0 : (line.length * i) / n); out.push([p.x, (snaps ? (over(p.x, p.z) ?? 0) + p.y : p.y) + lift, p.z]); }
       if (closed) out.pop();
-      line = new Line({ points: out, closed, corners: "hard", bends: line.bends, up: spec.up });
+      line = new Line({ points: out, closed, corners: "hard", bends: line.bends, up: spec.up, tangentAxis: spec.tangentAxis });
     }
-    Object.assign(this, { line, closed, length: line.length, ground: over, rolls: spec.rolls ?? null, isUpright: !spec.up && kind !== "pipe" && kind !== "coaster" && kind !== "scripted", drapes: snaps && !stands });
+    Object.assign(this, { line, overlap: max(0, spec.overlap ?? 0), closed, length: line.length, ground: over, rolls: spec.rolls ?? null, isUpright: !spec.up && kind !== "pipe" && kind !== "coaster" && kind !== "scripted", drapes: snaps && !stands });
     if (this.rolls || Array.isArray(spec.width)) this.marks = this.knots.length ? this.knots.map((p, i) => (i === 0 ? 0 : i === this.knots.length - 1 && !closed ? line.length : line.project(p[0], snaps ? (over(p[0], p[2]) ?? 0) + p[1] : p[1], p[2])?.distance ?? 0)) : [0];
   }
   along(list, d) { const { marks } = this; let i = 0; while (i < marks.length - 1 && marks[i + 1] < d) i++; const j = min(i + 1, marks.length - 1), t = marks[j] > marks[i] ? min(1, max(0, (d - marks[i]) / (marks[j] - marks[i]))) : 0, a = list[i] ?? list.at(-1), b = list[j] ?? list.at(-1); return a + (b - a) * t; }
@@ -513,7 +531,7 @@ const LAY = {
     if (hedges) { const { sides, width: w = 0.7, height = 1, gap = 0.3, style } = hedges; for (const s of sidesOf(sides)) yield* hedge(m, { __proto__: rail, put: (f, u, v) => rail.put(f, u + s * (wide(f.d) / 2 + past + gap + w / 2), v) }, w, height, style, 0, 0, all); }
     if (lamps) { const { sides, spacing = 18, offset = 0.5, poleHeight = 5, style } = lamps; for (const s of sidesOf(sides)) for (const d of rail.stops(spacing, min(spacing / 2, all / 4))) { yield; const f = rail.at(d), foot = rail.put(f, s * (wide(d) / 2 + offset), top); lampPost(m, foot, poleHeight, times(upright(f)[0], -s), style); } }
   },
-  *fence(m, rail, { style = "picket", height, spacing }, isOwned) { const [high, gap, panel, colour] = FENCES[style], h = height ?? high, metal = colour === IRON || colour === STEEL; own(m, isOwned, colour, metal ? 0.5 : 0.9, metal ? 0.6 : 0); const stops = rail.stops(spacing ?? gap); for (const d of stops) post(m, rail, rail.at(d), metal ? 0.06 : 0.1, h + 0.04, { tip: metal ? 0 : 0.05 }); for (const [a, b] of rail.spans(stops)) { yield; panel(m, rail.at(a).p, rail.at(b).p, h); } },
+  *fence(m, rail, { style = "picket", height, spacing }, isOwned) { const [high, gap, panel, colour] = FENCES[style], h = height ?? high, metal = colour === IRON || colour === STEEL; own(m, isOwned, colour, metal ? 0.5 : 0.9, metal ? 0.6 : 0); const stops = rail.stops(spacing ?? gap); for (const d of stops) post(m, rail, rail.at(d), metal ? 0.06 : 0.1, h + 0.04, { tip: metal ? 0 : 0.05 }); for (const [a, b] of rail.spans(stops)) { yield; const p = rail.at(a).p, q = rail.at(b).p, over = times(unit(sub(q, p)), rail.overlap / 2); panel(m, sub(p, over), add(q, over), h); } },
   *hedge(m, rail, { width = 0.8, height = 1.2, style = "trimmed" }, isOwned) { if (isOwned) yield* sweep(own(m, true), rail, leafy(style, width, height)(0), { most: 0.5 }); else yield* hedge(m.wears(0), rail, width, height, style, 0, 0, rail.length); },
   *wall(m, rail, { height = 2.5, thickness, width }, isOwned) { const t = thickness ?? width ?? 0.3; own(m, isOwned, STONE, 0.95); yield* sweep(m, rail, slab(-t / 2, t / 2, -0.3, height - 0.08), { closed: true }); yield* sweep(m, rail, slab(-t / 2 - 0.05, t / 2 + 0.05, height - 0.08, height), { closed: true }); },
   *guardrail(m, rail, { height = 0.75, spacing = 2 }, isOwned) { own(m, isOwned, STEEL, 0.45, 0.8); yield* sweep(m, rail, [[-0.05, height - 0.3], [0.02, height - 0.3], [0.07, height - 0.24], [0.02, height - 0.17], [0.02, height - 0.13], [0.07, height - 0.06], [0.02, height], [-0.05, height]], { closed: true }); for (const d of rail.stops(spacing)) post(m, rail, rail.at(d), 0.08, height - 0.02, { deep: 0.12, side: -0.1 }); },
@@ -535,12 +553,12 @@ const LAY = {
   *stairs(m, rail, { width = 1.5, height = 0.18, spacing = 0.28, thickness = 0.25 }, isOwned) {
     own(m, isOwned, STONE, 0.95);
     const rise = abs(rail.at(rail.length).p[1] - rail.at(0).p[1]), n = max(1, rise > height * 0.5 ? round(rise / height) : round(rail.length / spacing));
-    for (let k = 0; k < n; k++) { const a = rail.at((rail.length * k) / n), b = rail.at((rail.length * (k + 1)) / n), top = max(a.p[1], b.p[1]), low = min(a.p[1], b.p[1]) - thickness, z = unit([b.p[0] - a.p[0], 0, b.p[2] - a.p[2]], [0, 0, 1]), long = hypot(b.p[0] - a.p[0], b.p[2] - a.p[2]), mid = mix(a.p, b.p, 0.5); m.box([mid[0], (top + low) / 2, mid[2]], [width, top - low, long + 0.004], [cross(UP, z), UP, z]); }
+    for (let k = 0; k < n; k++) { const a = rail.at((rail.length * k) / n), b = rail.at((rail.length * (k + 1)) / n), top = max(a.p[1], b.p[1]), low = min(a.p[1], b.p[1]) - thickness, z = unit([b.p[0] - a.p[0], 0, b.p[2] - a.p[2]], [0, 0, 1]), long = hypot(b.p[0] - a.p[0], b.p[2] - a.p[2]), mid = mix(a.p, b.p, 0.5); m.box([mid[0], (top + low) / 2, mid[2]], [width, top - low, long + 0.004 + rail.overlap], [cross(UP, z), UP, z]); }
   },
   *boardwalk(m, rail, { width = 2, thickness = 0.05, spacing = 2.5 }, isOwned) {
     const lift = 0.12, n = max(1, round(rail.length / 0.16));
     own(m, isOwned, WOOD, 0.9);
-    for (let k = 0; k < n; k++) { if (k % 32 === 0) yield; const f = rail.at((rail.length * (k + 0.5)) / n), a = rail.put(f, -width / 2, lift), b = rail.put(f, width / 2, lift), x = unit(sub(b, a), f.across), z = unit(cross(x, UP)); m.box(add(mix(a, b, 0.5), UP, -thickness / 2), [hypot(...sub(b, a)), thickness, rail.length / n - 0.012], [x, cross(z, x), z]); }
+    for (let k = 0; k < n; k++) { if (k % 32 === 0) yield; const f = rail.at((rail.length * (k + 0.5)) / n), a = rail.put(f, -width / 2, lift), b = rail.put(f, width / 2, lift), x = unit(sub(b, a), f.across), z = unit(cross(x, UP)); m.box(add(mix(a, b, 0.5), UP, -thickness / 2), [hypot(...sub(b, a)), thickness, rail.length / n - 0.012 + rail.overlap], [x, cross(z, x), z]); }
     m.wears(1).paint(DARK_WOOD, 0.95);
     for (const u of [-width * 0.4, width * 0.4]) yield* sweep(m, rail, slab(u - 0.04, u + 0.04, lift - thickness - 0.12, lift - thickness - 0.004), { closed: true });
     for (const d of rail.stops(spacing)) for (const u of [-width * 0.4, width * 0.4]) { const top = rail.put(rail.at(d), u, lift - thickness - 0.02), low = rail.floorAt(top) - 0.2; m.box([top[0], (top[1] + low) / 2, top[2]], [0.12, max(0.02, top[1] - low), 0.12]); }
@@ -553,11 +571,14 @@ const LAY = {
     for (const d of stops) m.round(add(rail.at(d).p, UP, height * 0.82), radius * 1.04, light?.width ?? 0.06, { sides: 14 });
   },
   *barrier(m, rail, { height = 0.8, width = 0.6 }, isOwned) { const h = width / 2, s = height / 0.8; yield* sweep(own(m, isOwned, CONCRETE, 0.95), rail, [[-h, 0], [h, 0], [h, 0.075 * s], [h * 0.6, 0.33 * s], [h * 0.36, height], [-h * 0.36, height], [-h * 0.6, 0.33 * s], [-h, 0.075 * s]], { closed: true }); },
-  *conveyor(m, rail, { width = 1, height = 0.8, spacing = 2, lightStrips }, isOwned) {
-    const first = rail.at(0).p, g = rail.ground(first[0], first[2]), lift = first[1] - (g ?? 0) < 0.2 ? height : 0, h = width / 2, light = told(lightStrips);
+  *conveyor(m, rail, { width = 1, height = 0.8, spacing = 2, lightStrips, beltSpeed = 0 }, isOwned) {
+    const first = rail.at(0).p, g = rail.ground(first[0], first[2]), lift = first[1] - (g ?? 0) < 0.2 ? height : 0, h = width / 2, light = told(lightStrips), cleats = max(1, round(rail.length / 0.5)), gap = rail.length / cleats, run = -beltSpeed / (2 * width + 0.24), motion = (m.motion = beltSpeed ? { runs: [], steps: [] } : null);
     yield* sweep(own(m, isOwned, "#26282c", 0.8), rail, slab(-h, h, lift - 0.12, lift), { closed: true });
+    if (motion) { const each = 2 * rail.marksIn(0, rail.length).length; motion.runs.push([0, each, -run], [each, 4 * each, run]); }
     m.wears(1).paint("#3b3e44", 0.8);
-    for (const d of rail.stops(0.5, 0.25)) yield* strip(m, rail, -h * 0.94, h * 0.94, lift + 0.004, max(0, d - 0.03), min(rail.length, d + 0.03));
+    const cleat = (d) => { const a = rail.at(rail.closed ? d % rail.length : min(rail.length, d)), b = rail.at(rail.closed ? (d + 0.06) % rail.length : min(rail.length, d + 0.06)), w = h * 0.94, v = lift + 0.004; return [rail.put(a, -w, v), rail.put(a, w, v), rail.put(b, w, v), rail.put(b, -w, v)]; };
+    for (let k = 0; k < cleats; k++) { if (k % STRETCH === STRETCH - 1) yield; const d = (motion ? k : k + 0.5) * gap; if (motion) motion.steps.push([m.positions.length / 3, cleat(d + gap)]); m.face(...cleat(d)); }
+    if (motion) motion.beat = beltSpeed / gap;
     m.paint("#c99a2e", 0.5, 0.3);
     for (const s of [-1, 1]) yield* sweep(m, rail, s > 0 ? slab(h, h + 0.06, lift - 0.16, lift + 0.08) : slab(-h - 0.06, -h, lift - 0.16, lift + 0.08), { closed: true });
     if (light) { m.paint(light.color ?? "#59e3ff", 0.3, 0, light.intensity ?? 3); const w = light.width ?? 0.04; for (const s of [-1, 1]) yield* sweep(m, rail, s > 0 ? slab(h + 0.06, h + 0.07, lift - w, lift) : slab(-h - 0.07, -h - 0.06, lift - w, lift), { closed: true }); }
@@ -639,8 +660,9 @@ export function* splineSteps(spec, { ground = null, isOwned = false, script = nu
   const rail = new Rail({ ...spec, kind }, ground), m = new Mould();
   if (kind === "scripted") {
     if (!script) throw new Error("a scripted spline needs its script");
-    const section = script(rail);
-    if (section?.positions) return section;
+    let section = script(rail);
+    for (; section === null; section = script(rail)) yield;
+    if (section?.positions) return { ...section, isBuilt: true };
     const { points, closed = true, holes = [], edges = null, capEnds = true } = section ?? {}, path = typeof points === "string" ? svgPath(points)[0] : null, ring = path ? path.points.map(([x, y]) => [x, -y]) : points?.map((p) => (Array.isArray(p) ? p : [p.x ?? p.u, p.y ?? p.v]));
     if (!(ring?.length > 1)) throw new Error("profile(ctx) gave back no points");
     const isRing = path ? path.closed || closed : closed, isBack = isRing && areaOf(ring) < 0, turnedRing = isBack ? [...ring].reverse() : ring, strips = isRing ? ring.length : ring.length - 1, styles = edges ? Array.from({ length: strips }, (_, j) => edges[isBack ? (2 * ring.length - 2 - j) % ring.length : j] ?? null) : null;
@@ -648,7 +670,56 @@ export function* splineSteps(spec, { ground = null, isOwned = false, script = nu
     for (const hole of holes) { const its = hole.map((p) => (Array.isArray(p) ? p : [p.x, p.y])); yield* sweep(m.wears(0).paint("#ffffff", 0.9), rail, areaOf(its) > 0 ? its.reverse() : its, { closed: true, caps: false }); }
   } else yield* LAY[kind](m, rail, spec, isOwned);
   yield;
-  const shape = m.done(), far = rail.line.points;
-  shape.reach = far;
+  const shape = m.done(), { motion } = m;
+  if (motion) {
+    const n = shape.positions.length / 3, run = new Float32Array(n), next = Float32Array.from(shape.positions), beat = new Float32Array(n);
+    for (const [from, to, by] of motion.runs) run.fill(by, from, to);
+    for (const [from, corners] of motion.steps) { next.set(corners.flat(), 3 * from); beat.fill(motion.beat, from, from + 4); }
+    shape.extra = { belt_run: { data: run, size: 1 }, belt_next: { data: next, size: 3 }, belt_beat: { data: beat, size: 1 } };
+  }
+  shape.reach = rail.line.points;
   return shape;
+}
+
+export function hullOf(points) {
+  const many = floor(points.length / 3), p = (i) => [points[3 * i], points[3 * i + 1], points[3 * i + 2]], all = Array.from({ length: many }, (_, i) => p(i)), { min: low, max: high } = boxOf(points), slack = 1e-6 * (hypot(...sub(high, low)) || 1);
+  const farthest = (measure) => all.reduce((best, point, i) => { const far = measure(point); return far > best[0] ? [far, i] : best; }, [slack, -1])[1], a = all.reduce((best, point, i) => (point[0] < all[best][0] ? i : best), 0), b = farthest((q) => hypot(...sub(q, all[a]))), way = b < 0 ? null : unit(sub(all[b], all[a])), c = b < 0 ? -1 : farthest((q) => hypot(...cross(sub(q, all[a]), way))), flat = c < 0 ? null : unit(cross(way, sub(all[c], all[a]))), d = c < 0 ? -1 : farthest((q) => abs(dot(sub(q, all[a]), flat)));
+  if (d < 0) throw new Error("the points of a hull lie in one plane");
+  const facet = (i, j, k) => { const n = unit(cross(sub(all[j], all[i]), sub(all[k], all[i]))); return { corners: [i, j, k], n, at: dot(n, all[i]) }; };
+  let facets = dot(sub(all[d], all[a]), flat) < 0 ? [facet(a, b, c), facet(a, d, b), facet(b, d, c), facet(c, d, a)] : [facet(a, c, b), facet(a, b, d), facet(b, c, d), facet(c, a, d)];
+  for (let i = 0; i < many; i++) {
+    const seen = facets.filter(({ n, at }) => dot(n, all[i]) - at > slack);
+    if (!seen.length) continue;
+    const edges = new Set(seen.flatMap(({ corners: [x, y, z] }) => [x + " " + y, y + " " + z, z + " " + x]));
+    facets = facets.filter((one) => !seen.includes(one));
+    for (const edge of edges) { const [x, y] = edge.split(" ").map(Number); if (!edges.has(y + " " + x)) facets.push(facet(x, y, i)); }
+  }
+  return Uint32Array.from(facets.flatMap(({ corners }) => corners));
+}
+const turnFrom = (r) => (r === undefined || r === null ? [0, 0, 0, 1] : Array.isArray(r) ? (r.length === 4 ? r : eulerToQuat(r[1] ?? 0, r[0] ?? 0, r[2] ?? 0, [0, 0, 0, 1])) : typeof r === "number" ? eulerToQuat(r, 0, 0, [0, 0, 0, 1]) : r.w !== undefined ? [r.x ?? 0, r.y ?? 0, r.z ?? 0, r.w] : eulerToQuat(r.yaw ?? 0, r.pitch ?? 0, r.roll ?? 0, [0, 0, 0, 1]));
+function pieceShape(one) {
+  const given = one.positions ?? one.vertices ?? (one.kind === "hull" ? one.points : undefined);
+  if (given) {
+    const list = Array.from(given), positions = Float32Array.from(typeof list[0] === "number" ? list : list.flatMap(pointOf)), faces = one.indices ?? one.faces, indices = faces && Array.from(faces).flat();
+    return { positions, indices: one.kind === "hull" ? hullOf(positions) : indices ? Uint32Array.from(indices) : Uint32Array.from({ length: positions.length / 3 }, (_, i) => i) };
+  }
+  if (one.kind === "heightfield") {
+    const rows = one.heights ?? one.rows, count = rows.length, wide = rows[0].length, step = one.cellSize ?? one.spacing ?? 1, w = one.width ?? (wide - 1) * step, d = one.depth ?? (count - 1) * step, positions = new Float32Array(3 * count * wide), indices = [];
+    for (let i = 0; i < count; i++) for (let j = 0; j < wide; j++) positions.set([(j / (wide - 1) - 0.5) * w, rows[i][j] ?? 0, (i / (count - 1) - 0.5) * d], 3 * (i * wide + j));
+    for (let i = 0; i < count - 1; i++) for (let j = 0; j < wide - 1; j++) { const a = i * wide + j, corners = [a, a + 1, a + wide, a + wide + 1]; if (corners.some((k) => (rows[floor(k / wide)][k % wide] ?? null) === null)) continue; indices.push(a, a + wide, a + 1, a + 1, a + wide, a + wide + 1); }
+    return { positions, indices: Uint32Array.from(indices) };
+  }
+  const shape = shapeOf(one), { box } = shape, mid = (box.min[1] + box.max[1]) / 2, positions = Float32Array.from(shape.positions);
+  for (let i = 1; i < positions.length; i += 3) positions[i] -= mid;
+  return { positions, indices: shape.indices };
+}
+export function solidOf(answer) {
+  const positions = [], indices = [], spot = [0, 0, 0];
+  for (const one of Array.isArray(answer) ? answer : [answer]) {
+    if (one === null || one === undefined) continue;
+    const its = pieceShape(one), at = pointOf(one.center ?? one.position ?? [0, 0, 0]), turn = turnFrom(one.rotation), first = positions.length / 3;
+    for (let i = 0; i < its.positions.length; i += 3) { spun(turn, 0, its.positions[i], its.positions[i + 1], its.positions[i + 2], spot); positions.push(spot[0] + at[0], spot[1] + at[1], spot[2] + at[2]); }
+    for (const k of its.indices) indices.push(first + k);
+  }
+  return { positions: Float32Array.from(positions), indices: Uint32Array.from(indices), isEmpty: indices.length === 0 };
 }

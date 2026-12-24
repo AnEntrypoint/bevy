@@ -9,6 +9,12 @@ export const FORMATS = {
   snorm16x4: [8, Int16Array, 4, true], unorm16x4: [8, Uint16Array, 4, true], unorm8x4: [4, Uint8Array, 4, true], snorm8x4: [4, Int8Array, 4, true], uint8x4: [4, Uint8Array, 4, false], uint16x4: [8, Uint16Array, 4, false], uint32: [4, Uint32Array, 1, false], uint16x2: [4, Uint16Array, 2, false], unorm16x2: [4, Uint16Array, 2, true],
 };
 
+const TYPED = new Map([[THREE.FloatType, "32float"], [THREE.HalfFloatType, "16float"], [THREE.UnsignedByteType, "8unorm"], [THREE.ByteType, "8snorm"]]), CHANNELS = new Map([[THREE.RGBAFormat, "rgba"], [THREE.RGFormat, "rg"], [THREE.RedFormat, "r"]]);
+export function storedFormat(texture) {
+  const lanes = CHANNELS.get(texture.format), type = TYPED.get(texture.type), name = lanes + type;
+  if (!lanes || !type || !/^(rgba(8|16|32)|r32|rg32)/.test(name)) throw new Error("a compute pass writes rgba8, rgba16f, rgba32f, rg32f or r32f, not " + name);
+  return name;
+}
 const layouts = new Map();
 export class Layout {
   constructor(list) {
@@ -53,7 +59,14 @@ export class Weaver extends THREE.WGSLNodeBuilder {
     this.camera = eyes[isFlat ? 1 : 0]; this.variant = variant; this.scene = null; this.lightsNode = null;
     this.owns = []; this.pictures = []; this.stores = []; this.parts = {}; this.byNode = new Map(); this.libraries = new Set(); this.binding = 11; this.words = "";
   }
-  getInstanceIndex() { return this.geometry.hasAttribute("copy") ? "u32(" + this.getAttribute("copy", "float").name + ")" : "thing_at"; }
+  getAttribute(name, type) {
+    if (!this.geometry) return super.getAttribute(name, type);
+    const its = super.getAttribute(name, type), { geometry } = this, says = (words) => Object.create(its, { name: { value: words } });
+    if (name === "uv" && geometry.hasAttribute("belt_run")) return says("(" + its.name + " + vec2f(0.0, " + super.getAttribute("belt_run", "float").name + " * camera.eye.w))");
+    if (name === "position" && geometry.hasAttribute("belt_next")) return says("mix(" + its.name + ", " + super.getAttribute("belt_next", "vec3").name + ", fract(" + super.getAttribute("belt_beat", "float").name + " * camera.eye.w))");
+    return its;
+  }
+  getInstanceIndex() { return this.variant === "count" ? "instanceIndex" : this.geometry.hasAttribute("copy") ? "u32(" + this.getAttribute("copy", "float").name + ")" : "(thing_at - u32(looks[look_at + 4u].w))"; }
   getVertexIndex() { return this.geometry.hasAttribute("knot") ? "u32(" + this.getAttribute("knot", "vec2").name + (this.context.knot ? ".y" : ".x") + ")" : this.getBuiltin("vertex_index", "vertexIndex", "u32", "attribute"); }
   getUniformFromNode(node, type, stage = this.shaderStage, name = null) {
     const its = THREE.NodeBuilder.prototype.getUniformFromNode.call(this, node, type, stage, name);
@@ -84,6 +97,7 @@ export class Weaver extends THREE.WGSLNodeBuilder {
   }
   _getWGSLVertexCode(data) { this.parts.vertex = data; return ""; }
   _getWGSLFragmentCode(data) { this.parts.fragment = data; return ""; }
+  _getWGSLComputeCode(data, size) { this.parts.count = data; this.workgroup = size; return ""; }
 
   ownWords() {
     let at = 0;
@@ -107,7 +121,13 @@ export class Weaver extends THREE.WGSLNodeBuilder {
       row.binding = this.binding++;
       row.dimension = texture.is3DTexture || texture.isData3DTexture ? "3d" : texture.isArrayTexture || texture.isDataArrayTexture ? "2d-array" : "2d";
       if (texture.isCubeTexture) throw new Error("cube pictures are not drawn: give the surroundings as one wide picture");
-      if (node.isStorageTextureNode) throw new Error("a material cannot write a picture");
+      if (node.isStorageTextureNode) {
+        if (this.variant !== "count") throw new Error("a picture is written by a compute pass (m.computeNode), not by a material");
+        if (node.access !== "writeOnly") throw new Error("a compute pass writes a picture or reads it, not both: read it with textureLoad(texture, at)");
+        row.isWritten = true; row.sample = storedFormat(texture);
+        lines.push("@group(1) @binding(" + row.binding + ") var " + row.name + ": texture_storage_" + row.dimension.replace("-", "_") + "<" + row.sample + ", write>;");
+        continue;
+      }
       row.sample = isDeep ? "depth" : this.isUnfilterable(texture) && texture.type === THREE.FloatType ? "loaded" : "f32";
       const kind = row.dimension.replace("-", "_");
       lines.push("@group(1) @binding(" + row.binding + ") var " + row.name + ": " + (isDeep ? "texture_depth_" + kind : "texture_" + kind + "<f32>") + ";");
@@ -120,8 +140,9 @@ export class Weaver extends THREE.WGSLNodeBuilder {
     const lines = [];
     for (const row of this.stores) {
       const { node } = row, count = node.bufferCount, isUniform = row.type === "buffer";
-      row.binding = this.binding++; row.isUniform = isUniform;
-      lines.push("struct " + row.name + "_ { value: array<" + this.getType(node.getNodeType(this)) + (count > 0 && isUniform ? ", " + count : "") + "> }\n@group(1) @binding(" + row.binding + ") var<" + (isUniform ? "uniform" : "storage, read") + "> " + row.name + ": " + row.name + "_;");
+      const own = this.getType(node.getNodeType(this)), isCount = this.variant === "count", access = isUniform ? "uniform" : "storage, " + (isCount ? this.getStorageAccess(node, "compute") : "read");
+      row.binding = this.binding++; row.isUniform = isUniform; row.isWritten = /write/.test(access);
+      lines.push("struct " + row.name + "_ { value: array<" + (isCount && node.isAtomic ? "atomic<" + own + ">" : own) + (count > 0 && isUniform ? ", " + count : "") + "> }\n@group(1) @binding(" + row.binding + ") var<" + access + "> " + row.name + ": " + row.name + "_;");
     }
     return lines.join("\n") + "\n";
   }
@@ -140,6 +161,19 @@ export class Weaver extends THREE.WGSLNodeBuilder {
     for (const row of this.pictures) words = words.replaceAll(new RegExp("\\b" + row.name + "_sampler(?:_f)?\\b", "g"), row.sampler);
     this.words = words;
     return words;
+  }
+
+  composeCount() {
+    const { count } = this.parts, [x, y, z] = this.workgroup;
+    let words = [COMMON, SCENE, LIGHTS, ...this.libraries, this.ownWords(), this.pictureWords(), this.storeWords(), "var<private> instanceIndex : u32;", count.scopedArrays, count.structs, count.vars, count.codes, "@compute @workgroup_size(" + x + ", " + y + ", " + z + ") fn count_( " + count.attributes + " ) {\n thing_at = own.its_thing; look_at = own.its_look; instanceIndex = globalId.x + globalId.y * (" + x + "u * numWorkgroups.x) + globalId.z * (" + x + "u * numWorkgroups.x) * (" + y + "u * numWorkgroups.y);\n" + count.flow + "\n}\n"].join("\n");
+    for (const row of this.pictures) if (row.sampler) words = words.replaceAll(new RegExp("\\b" + row.name + "_sampler\\b", "g"), row.sampler);
+    return words;
+  }
+  countWords() {
+    const binds = ["0 4 read", "2 4 read", "4 4 uniform", "10 4 uniform"];
+    for (const row of this.pictures) binds.push(row.binding + (row.isWritten ? " 4 storage " : " 4 texture ") + row.sample + " " + row.dimension);
+    for (const row of this.stores) binds.push(row.binding + " 4 " + (row.isUniform ? "uniform" : row.isWritten ? "write" : "read"));
+    return [...binds.map((bind) => "bind 1 " + bind), "compute count_"].join("\n");
   }
 
   stateWords(targets, depth) {
@@ -162,4 +196,12 @@ export function weave(material, layout, { variant = "main", isFlat = false, targ
   const before = weaver.updateBeforeNodes.find((node) => node.isPassNode || node.isViewportTextureNode || node.constructor.type?.startsWith("Viewport"));
   if (before) throw new Error(where + ": '" + before.constructor.type + "' needs three's own renderer; read ctx.scene or the scene helpers of builtin/tsl");
   return { program: makeProgram(state, words, where), owns: weaver.owns, ownBytes: weaver.ownBytes, pictures: weaver.pictures, stores: weaver.stores, updates: weaver.updateNodes.filter((node) => !(node instanceof THREE.Object3DNode) && !wires.has(node) && !(node.isUniformNode && NAMED[node.name])), words, state };
+}
+
+export function weaveCount(pass, { where = "a compute pass" } = {}) {
+  const weaver = new Weaver(pass, { variant: "count" }), lookAt = { value: 0 }, thingAt = { value: 0 };
+  weaver.owns.push({ name: "its_look", type: "uint", node: lookAt }, { name: "its_thing", type: "uint", node: thingAt });
+  weaver.build();
+  const words = weaver.composeCount(), state = weaver.countWords();
+  return { program: makeProgram(state, words, where), owns: weaver.owns, ownBytes: weaver.ownBytes, pictures: weaver.pictures, stores: weaver.stores, updates: weaver.updateNodes.filter((node) => !(node instanceof THREE.Object3DNode) && !wires.has(node) && !(node.isUniformNode && NAMED[node.name])), words, state, lookAt, thingAt };
 }

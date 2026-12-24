@@ -64,11 +64,11 @@ class Recorder {
     this.has = { colours: false, roughness: false, metalness: false, glow: false, sway: false, bone: false };
     const its = this, given = paramsOf(module, params), roll = random ?? noises.makeSeededRng(seed).next, high = (x, z) => ground?.height?.(x, z) ?? 0, lean = (x, z) => ground?.normal?.(x, z) ?? { x: 0, y: 1, z: 0 };
     const ctx = (this.ctx = {
-      params: given, param: (key, value) => given[key] ?? value, random: roll, noise: noiseOf(seed), seed, quality, device, place,
+      params: given, param: (key, value) => given[key] ?? value, random: roll, noise: noiseOf(seed), noise2d: (x = 0, y = 0) => noises.simplex2({ x, z: y, seed }), noise3d: (x = 0, y = 0, z = 0) => noises.simplex3({ x, y, z, seed }), seed, quality, device, place,
       get lod() { its.isLodRead = true; return lod; },
       tri: (...n) => { its.face(typeof n[0] === "number" ? n : n.flatMap(pointOf), 9, "tri"); },
       quad: (...n) => { its.face(typeof n[0] === "number" ? n : n.flatMap(pointOf), 12, "quad"); },
-      color: (value, g, b, a = 1) => { its.ink = value === null || value === undefined ? WHITE : typeof g === "number" ? [value, g, b, a] : readColour(value); if (its.ink !== WHITE) its.has.colours = true; return ctx; },
+      color: (value, g, b, a = 1) => { its.ink = value === null || value === undefined ? WHITE : typeof g !== "number" ? readColour(value) : typeof value === "number" ? [value, g, b, a] : [...readColour(value).slice(0, 3), g]; if (its.ink !== WHITE) its.has.colours = true; return ctx; },
       emissive: (value, g, b) => { its.light = value === null || value === undefined ? NONE : typeof g === "number" ? [value, g, b] : readColour(value).slice(0, 3); if (its.light !== NONE) its.has.glow = true; return ctx; },
       roughness: (value) => { its.finish = [value ?? 1, its.finish[1]]; if (value !== null && value !== undefined) its.has.roughness = true; return ctx; },
       metalness: (value) => { its.finish = [its.finish[0], value ?? 0]; if (value !== null && value !== undefined) its.has.metalness = true; return ctx; },

@@ -3,11 +3,13 @@ import { Texture, mipsOf } from "./gpu.mjs";
 import { scriptPath, cdnName } from "../read/shape.mjs";
 
 const held = new Map(), waiting = [], playing = new Set();
+let loading = 0;
 const MOST = { low: 1024, medium: 2048, high: 4096, ultra: 4096 }, TEXELS = 3 << 20;
 export const media = (name) => { const { site } = desk, key = cdnName(name) ?? name, from = site?.media; if (typeof from === "function") return from(key) ?? from("/" + key); return from?.[key] ?? from?.["/" + key] ?? null; };
-export const scriptOf = (path) => { const { site } = desk, table = site?.scripts ?? site?.load ?? {}, key = scriptPath(path); const load = table[key] ?? table["/" + key]; if (!load) throw new Error("there is no script '" + path + "'"); return load; };
+export const engineScripts = new Map();
+export const scriptOf = (path) => { const known = engineScripts.get(path); if (known) return known; const { site } = desk, table = site?.scripts ?? site?.load ?? {}, key = scriptPath(path); const load = table[key] ?? table["/" + key]; if (!load) throw new Error("there is no script '" + path + "'"); return load; };
 const loaded = new Map();
-export function moduleOf(path) { const key = scriptPath(path.split("?")[0]).split("#")[0]; let its = loaded.get(key); if (!its) loaded.set(key, (its = { module: null, ready: null })), (its.ready = Promise.resolve(scriptOf(key)()).then((module) => { its.module = module; return module; })); return its; }
+export function moduleOf(path) { const key = scriptPath(path.split("?")[0]).split("#")[0]; let its = loaded.get(key); if (!its) loaded.set(key, (its = { module: null, ready: null })), loading++, (its.ready = Promise.resolve().then(scriptOf(key)).then((module) => { its.module = module; return module; }).finally(() => loading--)); return its; }
 export function rolls(seed) { let s = typeof seed === "number" ? seed | 0 : [...String(seed)].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261); return () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 
 class Picture {
@@ -85,7 +87,7 @@ export function settlePictures(budget) {
 }
 const shrinking = [];
 export function shrinkPictures() { for (let i = shrinking.length - 1; i >= 0; i--) { const [picture, texture] = shrinking[i]; if (texture.mips > 1 && !texture.shrink(picture.facts.srgb !== false)) continue; shrinking.splice(i, 1); picture.land(texture); } }
-export const owedPictures = () => waiting.length + shrinking.length;
+export const owedPictures = () => waiting.length + shrinking.length + loading;
 
 export async function pictureLayers(names, { size = 1024, srgb = true, flip = true } = {}) {
   const side = Math.min(size, desk.quality === "low" ? 512 : size), texture = new Texture({ wide: side, high: side, layers: Math.max(2, names.length), mips: mipsOf(side, side), format: srgb ? "rgba8unorm-srgb" : "rgba8unorm" });

@@ -48,9 +48,10 @@ function fill(view, layout, start, name, count, values, size, encode, fallback) 
 
 const same = (v) => v, FULL = [1, 1, 1, 1], NONE = [0, 0, 0, 0];
 export class Mesh {
-  constructor(given) {
-    this.id = next++;
+  constructor(given, isKept = false) {
+    this.id = next++; this.source = null; this.dots = null;
     const levels = Array.isArray(given) ? given : [given];
+    if (isKept) this.source = levels[0];
     this.lay(levels);
   }
   lay(levels) {
@@ -86,6 +87,6 @@ export class Mesh {
     this.triangles = this.levels[0].count / 3;
     this.gen = (this.gen ?? 0) + 1;
   }
-  drop() { this.vertices.drop(); this.index.drop(); this.vertices = this.index = null; }
+  drop() { this.dots?.drop(); this.dots = null; this.vertices.drop(); this.index.drop(); this.vertices = this.index = null; }
 }
 const KNOWN = new Set(["position", "normal", "uv", "uv1", "tangent", "color", "surface", "glow", "joints", "weights"]);

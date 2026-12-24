@@ -752,6 +752,7 @@ function gatherPresses() {
     for (const { shown, list } of presses) if (shown.isUp && shown.place === site.place && !shown.isHidden) { const e = shown.matrix.elements; for (const one of list) { const [x, y, z] = one.at; push(e[0] * x + e[4] * y + e[8] * z + e[12], e[1] * x + e[5] * y + e[9] * z + e[13], e[2] * x + e[6] * y + e[10] * z + e[14], one); } }
     const feet = desk.world.columns?.drawnFeet;
     for (const row of desk.world.players?.(site.place) ?? []) if (row.data.press === undefined && feet) push(feet[3 * row.num], feet[3 * row.num + 1], feet[3 * row.num + 2], STEPPED);
+    desk.pressing?.(site.place, push);
     if (near.length > PRESSES) near.sort((a, b) => a[4] - b[4]);
   }
   const many = Math.min(PRESSES, near.length);

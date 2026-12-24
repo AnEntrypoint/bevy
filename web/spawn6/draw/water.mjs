@@ -107,6 +107,37 @@ export function writeWater(look, spec, field = null) {
   look.write(8, [...clear, Math.min(1, a * s.opacity), s.waveIntensity * s.waveHeightScale, s.waveFrequency / FREQUENCY, field?.span ?? 1e5, s.roughness, ...flow, s.flowSpeed, s.normalScale, fr, fg, fb, s.foamStrength, s.foamScale, s.contactFoamWidth, s.shorelineFoamStrength, s.shorelineFoamSoftness, s.crestFoamCoverage, s.crestFoamStrength, s.causticsEnabled === false ? 0 : s.causticStrength, s.causticScale, s.depthColorDistance, s.refractionStrength, s.swellAmplitude, s.surfWidth, ...swell, s.detailNormalStrength, 0, ...reach, field?.reachKind ?? 0, 0, field?.level ?? 0, field?.streams ? 1 : 0, r * 0.32, g * 0.32, b * 0.32, 0]);
   if (s.wakeSeconds !== undefined) wakes.seconds = Math.max(0.1, s.wakeSeconds);
 }
+const AIRS = new Set();
+export function noteSheet(row, spec) { if (spec?.underwater) sheets.set(row.num, { row, spec }); else sheets.delete(row.num); }
+const inAir = (x, y, z) => {
+  for (const row of AIRS) {
+    if (!row.alive || row.place !== desk.place || row.data.air !== true) continue;
+    const its = shown[row.num], box = its?.box?.();
+    if (!box) continue;
+    lower.set(x, y, z).applyMatrix4(back.copy(its.matrix).invert());
+    if (lower.x < box.min[0] || lower.x > box.max[0] || lower.y < box.min[1] || lower.y > box.max[1] || lower.z < box.min[2] || lower.z > box.max[2]) continue;
+    if (inHull(its.parts.get("primitive")?.triangles?.()?.positions ?? null, box, lower)) return true;
+  }
+  return false;
+};
+const WAYS = Array.from({ length: 96 }, (_, k) => { const y = 1 - (2 * k + 1) / 96, r = Math.sqrt(1 - y * y), a = k * 2.399963; return [r * Math.cos(a), y, r * Math.sin(a)]; }), hulls = new WeakMap();
+export function inHull(positions, box, at) {
+  if (!positions) return true;
+  let reach = hulls.get(positions);
+  if (!reach) { reach = new Float64Array(WAYS.length).fill(-Infinity); WAYS.forEach(([a, b, c], k) => { for (let i = 0; i < positions.length; i += 3) reach[k] = Math.max(reach[k], a * positions[i] + b * positions[i + 1] + c * positions[i + 2]); }); hulls.set(positions, reach); }
+  for (let k = 0; k < WAYS.length; k++) if (WAYS[k][0] * at.x + WAYS[k][1] * at.y + WAYS[k][2] * at.z > reach[k]) return false;
+  return true;
+}
+const floors = new Map();
+function hasFloor(row, top, x, y, z) {
+  let its = floors.get(row.num);
+  if (!its) floors.set(row.num, (its = { at: [Infinity, 0, 0], is: false }));
+  if (Math.abs(its.at[0] - x) + Math.abs(its.at[1] - y) + Math.abs(its.at[2] - z) < 0.05) return its.is;
+  its.at = [x, y, z];
+  const reach = top - y - 0.04;
+  its.is = reach > 0 && Boolean(desk.world.ports?.physics?.raycast?.(row.place, { x, y: top - 0.02, z }, { x: 0, y: -1, z: 0 }, { distance: reach, maxDistance: reach, bodies: "static" }, row));
+  return its.is;
+}
 export function waterKind(spec, facts = {}) {
   const lifts = facts.field?.lifts === true, streams = facts.field?.streams === true, key = lifts + " " + streams;
   let kind = kinds.get(key);
@@ -199,12 +230,14 @@ const places = new Map();
 const placeWaters = (place) => { let its = places.get(place); if (!its) places.set(place, (its = new Waters(place))); return its; };
 const lower = new THREE.Vector3(), back = new THREE.Matrix4();
 function findUnder() {
+  under.on = false;
+  if (inAir(...main.eye)) return;
   const [x, y, z] = main.eye, ground = desk.world.lots?.get(desk.place)?.ground, level = ground?.kind === "heightmap" && seesWater() ? ground.waterAt(x, z) : null;
   let spec = null, top = 0;
   if (level !== null && level > y) { top = level; spec = {}; for (const mark of ground.ready().marks) if (mark.water?.(x, z, y) === level) spec = liquidOf(mark.mark.liquid); }
   for (const [num, sheet] of sheets) {
     const { row } = sheet, its = shown[num];
-    if (!row.alive || row.data.material?.kind !== "water") { sheets.delete(num); continue; }
+    if (!row.alive || (row.data.material?.kind !== "water" && !row.data.material?.underwater)) { sheets.delete(num); floors.delete(num); continue; }
     if (row.place !== desk.place || !its || its.isHidden) continue;
     const box = its.box?.();
     if (!box) continue;
@@ -212,10 +245,11 @@ function findUnder() {
     if (lower.x < box.min[0] || lower.x > box.max[0] || lower.z < box.min[2] || lower.z > box.max[2] || lower.y > box.max[1]) continue;
     lower.y = box.max[1]; lower.applyMatrix4(its.matrix);
     if (lower.y - y > (row.data.material.underwater?.depth ?? 100) || lower.y <= y) continue;
+    if (row.data.material.underwater?.depth === undefined && its.matrix.elements[5] > 0.99 * Math.hypot(its.matrix.elements[4], its.matrix.elements[5], its.matrix.elements[6]) && hasFloor(row, lower.y, x, y, z)) continue;
     spec = row.data.material; top = lower.y;
   }
   const its = spec?.underwater ?? {};
-  under.on = spec !== null && its.enabled !== false && (spec.kind ?? "water") === "water";
+  under.on = spec !== null && its.enabled !== false;
   if (!under.on) return;
   const [r, g, b] = readColour(its.color ?? spec.color ?? DEFAULTS.color), dim = its.color ? 1 : 0.4;
   under.level = top; under.colour[0] = r * dim; under.colour[1] = g * dim; under.colour[2] = b * dim; under.visibility = its.visibility ?? 18; under.scatter = its.scatter ?? 0.8; under.distortion = its.distortion ?? 1;
@@ -261,7 +295,7 @@ function drawWakes() {
 export async function install() {
   ({ dressOf } = await import("./dress.mjs"));
   wakes.now = null;
-  watchers.push((row, path) => { if (row.kind === "place" && path.startsWith("terrain")) { const its = places.get(row.id); if (its) its.terrain = null; } });
+  watchers.push((row, path) => { if (row.data.air === true) AIRS.add(row); else if (path === "air") AIRS.delete(row); if (row.kind === "place" && path.startsWith("terrain")) { const its = places.get(row.id); if (its) its.terrain = null; } });
   return {
     enter(place, old) { if (old) { places.get(old)?.drop(); places.delete(old); } placeWaters(place); wakes.last.clear(); wakes.left = 0; wakes.middle.value.set(1e6, 1e6); },
     before(dt, alpha, budget) {
@@ -271,8 +305,8 @@ export async function install() {
       findUnder();
       if (wakes.left > 0) { wakes.left -= dt; if (wakes.left <= 0) wakes.middle.value.set(1e6, 1e6); }
     },
-    batch({ moved }) { stampWakes(moved); },
+    batch({ moved, spawned }) { for (const its of spawned ?? []) if (its.data.air === true) AIRS.add(its); stampWakes(moved); },
     compute() { drawWakes(); },
-    end() { for (const its of places.values()) its.drop(); places.clear(); sheets.clear(); },
+    end() { for (const its of places.values()) its.drop(); places.clear(); sheets.clear(); floors.clear(); AIRS.clear(); },
   };
 }

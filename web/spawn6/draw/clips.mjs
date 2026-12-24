@@ -243,7 +243,7 @@ export function inline(spec) {
   const duration = spec.duration ?? 1, bones = Object.entries(spec.tracks ?? {}).map(([bone, keys]) => { for (const part in keys) if (!PARTS.has(part)) throw new Error("a clip's track has '" + part + "'; it reads " + [...PARTS].join(", ")); return [bone, Object.fromEntries(Object.entries(keys).map(([part, value]) => [part, reader(value, duration)]))]; });
   return baked("an inline clip", (t) => Object.fromEntries(bones.map(([bone, read]) => {
     const out = {}, number = (part) => read[part]?.(t) ?? 0;
-    if (read.pitch || read.yaw || read.roll) out.rotation = { pitch: number("pitch"), yaw: number("yaw"), roll: number("roll") };
+    if (read.pitch || read.yaw || read.roll) out.rotation = [number("pitch"), number("yaw"), number("roll")];
     if (read.x || read.y || read.z) out.position = [number("x"), number("y"), number("z")];
     if (read.scale) out.scale = read.scale(t);
     return [bone, out];
@@ -279,26 +279,32 @@ export function clipFor(ref, clips) {
     return its;
   }
   if (ref.includes("#")) return authoredClip(ref);
-  if (isAddress(ref)) { const its = library.file(ref); if (its.error) return fallback(clips, ref, its.error); return its.isRead ? its.clips[0] ?? fallback(clips, ref, new Error("it holds no clip")) : null; }
+  if (isAddress(ref)) { const its = library.file(ref); if (its.error) return fallback(clips, ref, its.error); return its.isRead ? its.clips[0] ?? (its.isStandIn ? standsIn(clips, ref) : fallback(clips, ref, new Error("it holds no clip"))) : null; }
   const at = nearest(clips.map((clip) => clip.name), ref);
   if (at >= 0) return clips[at];
   const words = snake(ref).replaceAll("_", "-");
   for (const name of ["cdn/clip-" + words + "-loop.glb", "cdn/clip-" + words + ".glb"]) if (library.has(name)) return clipFor(name, clips);
   return fallback(clips, ref, new Error("no such clip"));
 }
+const missed = new Set();
+export function warnOnce(name, words) { if (missed.has(name)) return; missed.add(name); console.warn(words); }
+const calm = (clips) => clips[Math.max(0, nearest(clips.map((clip) => clip.name), "idle"))] ?? false;
+function standsIn(clips, ref) { warnOnce(ref, "the clip '" + ref + "' is an empty stand-in until the pages workflow has fetched the real one"); return calm(clips); }
 function fallback(clips, ref, error) {
   tell(new Error("the clip '" + ref + "' is not played: " + error.message + (clips.length ? "; this body has " + clips.map((clip) => clip.name).join(", ") : "")), ref);
-  const at = nearest(clips.map((clip) => clip.name), "idle");
-  return clips[Math.max(0, at)] ?? false;
+  return calm(clips);
 }
 
+const VOICE = 0.15;
 const ONCE = /^(jump|land|die|death|dead|attack|hit|kick|throw|roll|open|close|fire|shoot|reload)/i, EASE = 0.2;
-const loopOf = (spec, clip) => { const { loop } = spec; if (loop !== undefined && loop !== null) return loop === true || loop === "loop" || loop === "repeat" ? 1 : loop === "pingpong" ? 2 : 0; if (typeof spec.clip === "string" && isAddress(spec.clip)) return /-loop\.glb/.test(spec.clip) ? 1 : 0; if (clip.loops !== null) return clip.loops ? 1 : 0; return ONCE.test(clip.name.replace(/^.*\|/, "")) ? 0 : 1; };
+const loopOf = (spec, clip) => { const { loop } = spec, own = plainLoop(spec, clip); return own === 1 && spec.direction === "alternate" ? 2 : own; };
+const plainLoop = (spec, clip) => { const { loop } = spec; if (loop !== undefined && loop !== null) return loop === true || loop === "loop" || loop === "repeat" ? 1 : loop === "pingpong" ? 2 : 0; if (typeof spec.clip === "string" && isAddress(spec.clip)) return /-loop\.glb/.test(spec.clip) ? 1 : 0; if (clip.loops !== null) return clip.loops ? 1 : 0; return ONCE.test(clip.name.replace(/^.*\|/, "")) ? 0 : 1; };
 const keyOf = (ref) => (typeof ref === "object" && ref !== null ? JSON.stringify(ref) : ref);
-const isAdded = (spec) => spec.additive === true || spec.blend === "additive" || spec.blend === "add";
+const isAdded = (spec) => spec.additive === true || spec.blend === "additive" || spec.blend === "add", isOver = (spec) => spec.blend === "override", paceIn = (spec) => (spec.speed ?? 1) * (spec.direction === "reverse" ? -1 : 1);
 
+const seekOf = (spec) => (spec.time === undefined || spec.time === null ? null : spec.timeAt === undefined || spec.timeAt === null ? spec.time : spec.time + (paceIn(spec) * ((desk.world?.now?.() ?? spec.timeAt) - spec.timeAt)) / 1000);
 class Play {
-  constructor(channel, spec) { this.channel = channel; this.key = keyOf(spec.clip); this.spec = spec; this.clip = null; this.bound = null; this.at = 0; this.ran = 0; this.fade = 0; this.leaves = false; this.done = false; this.lost = false; this.mask = null; this.cursors = null; this.seek = spec.time ?? null; this.loop = 0; }
+  constructor(channel, spec) { this.channel = channel; this.key = keyOf(spec.clip); this.spec = spec; this.clip = null; this.bound = null; this.at = 0; this.ran = 0; this.fade = 0; this.leaves = false; this.done = false; this.lost = false; this.mask = null; this.cursors = null; this.seek = seekOf(spec); this.loop = 0; this.voice = 1; }
 }
 let sumTurn = new Float32Array(256), sumFeet = new Float32Array(192), sumSize = new Float32Array(192), weighs = new Float32Array(192), fades = new Float32Array(192);
 const roomFor = (n) => { if (4 * n > sumTurn.length) { sumTurn = new Float32Array(8 * n); sumFeet = new Float32Array(6 * n); sumSize = new Float32Array(6 * n); weighs = new Float32Array(6 * n); fades = new Float32Array(6 * n); } };
@@ -318,17 +324,60 @@ export function sample(track, t, cursor, out, wide = WIDE[track.kind]) {
   return i;
 }
 
+function treadsOf(skeleton) {
+  if (skeleton.treads) return skeleton.treads;
+  const { byMeaning, world, count, first } = skeleton, sides = ["Left", "Right"].map((side) => ["Foot", "ToeBase"].map((name) => byMeaning.get(side + name)).filter((at) => at !== undefined));
+  let low = Infinity, top = -Infinity;
+  for (let i = 0; i < count; i++) { low = Math.min(low, world[12 * i + 7]); top = Math.max(top, world[12 * i + 7]); }
+  const isPair = sides.every((side) => side.length > 0), feet = isPair ? sides : Array.from({ length: count }, (_, i) => [i]).filter(([i]) => first[i] < 0 && skeleton.parent[i] >= 0 && world[12 * i + 7] <= low + 0.15 * (top - low));
+  return (skeleton.treads = { feet, isPair, high: isPair ? skeleton.high : top - low });
+}
+const middleOf = (list) => list.sort((a, b) => a - b)[list.length >> 1];
+const LEAST_PACE = 0.12, PLANTED = 0.15, LEAST_LIFT = 0.02;
+export function paceOf(skeleton, clip) {
+  const { feet: sides, isPair, high } = treadsOf(skeleton), { tracks } = clip.bind(skeleton);
+  if (!sides.length || !tracks.length || clip.duration < 0.1) return 0;
+  const many = Math.max(24, Math.min(240, Math.ceil(clip.duration * 60))), dt = clip.duration / many, n = skeleton.count, feet = Float32Array.from(skeleton.feet), turn = Float32Array.from(skeleton.turn), size = Float32Array.from(skeleton.size), world = new Float32Array(12 * n), whole = new Float32Array(4 * n), value = new Float32Array(4), cursors = new Uint16Array(tracks.length);
+  const joints = sides.flat(), lead = skeleton.hips >= 0 ? skeleton.hips : Math.max(0, skeleton.parent.findIndex((up) => up < 0)), paths = joints.map(() => new Float32Array(3 * (many + 1))), way = [0, 0], from = [0, 0];
+  for (let k = 0; k <= many; k++) {
+    for (let i = 0; i < tracks.length; i++) { const { at, kind } = tracks[i], wide = WIDE[kind], out = kind === "turn" ? turn : kind === "feet" ? feet : size; cursors[i] = sample(tracks[i], k * dt, cursors[i], value); for (let e = 0; e < wide; e++) out[wide * at + e] = value[e]; }
+    layWorld(skeleton, feet, turn, size, world, whole);
+    joints.forEach((at, j) => { for (let e = 0; e < 3; e++) paths[j][3 * k + e] = world[12 * at + 4 * e + 3]; });
+    if (k === 0) { from[0] = world[12 * lead + 3]; from[1] = world[12 * lead + 11]; }
+  }
+  const drift = [(world[12 * lead + 3] - from[0]) / clip.duration, (world[12 * lead + 11] - from[1]) / clip.duration], steps = [];
+  for (const path of paths) {
+    let low = Infinity, top = -Infinity;
+    for (let i = 1; i < path.length; i += 3) { low = Math.min(low, path[i]); top = Math.max(top, path[i]); }
+    if (top - low < LEAST_LIFT * high) continue;
+    const least = low + PLANTED * (top - low);
+    for (let k = 0; k < many; k++) { const a = 3 * k, b = a + 3; if (path[a + 1] <= least && path[b + 1] <= least) steps.push([(path[b] - path[a]) / dt - drift[0], (path[b + 2] - path[a + 2]) / dt - drift[1]]); }
+  }
+  if (!steps.length) return 0;
+  for (const [x, z] of steps) { way[0] += x; way[1] += z; }
+  const long = Math.hypot(way[0], way[1]);
+  if (long < 1e-6) return 0;
+  way[0] /= long; way[1] /= long;
+  const pace = middleOf(steps.map(([x, z]) => x * way[0] + z * way[1]));
+  if (pace < LEAST_PACE || long / steps.length < 0.5 * middleOf(steps.map(([x, z]) => Math.hypot(x, z)))) return 0;
+  if (isPair) {
+    const along = (path) => { const list = Array.from({ length: many + 1 }, (_, k) => path[3 * k] * way[0] + path[3 * k + 2] * way[1] - k * dt * (drift[0] * way[0] + drift[1] * way[1])), mean = list.reduce((sum, v) => sum + v, 0) / list.length; return list.map((v) => v - mean); }, left = along(paths[0]), right = along(paths[sides[0].length]);
+    if (left.reduce((sum, v, k) => sum + v * right[k], 0) >= 0) return 0;
+  }
+  return pace;
+}
+
 export class Mixer {
-  constructor(skeleton, clips, { morphs = [], where = "a clip", onEnd = null } = {}) { Object.assign(this, { skeleton, clips, morphs, where, onEnd, plays: [], hasPosed: false }); }
+  constructor(skeleton, clips, { morphs = [], where = "a clip", onEnd = null, talks = null } = {}) { Object.assign(this, { skeleton, clips, morphs, where, onEnd, talks, plays: [], hasPosed: false, keys: new Float32Array(3 * morphs.length) }); }
   play(channel) { for (const play of this.plays) if (play.channel === channel && !play.leaves) return play; return null; }
   set(channel, given) {
-    const spec = typeof given === "string" ? { clip: given } : given, had = this.play(channel);
+    const had = this.play(channel), spec = typeof given === "string" ? { clip: given } : typeof given === "number" ? had && { ...had.spec, weight: given } : given && typeof given === "object" && !given.clip && had ? { ...had.spec, ...given, clip: had.spec.clip } : given;
     if (!spec || typeof spec !== "object" || !spec.clip) { if (had) this.leave(had); return; }
-    if (had && had.key === keyOf(spec.clip)) { if (spec.time !== undefined && spec.time !== had.spec.time) had.seek = spec.time; if (JSON.stringify(spec.mask) !== JSON.stringify(had.spec.mask)) had.mask = this.maskOf(spec.mask); had.spec = spec; if (had.clip) had.loop = loopOf(spec, had.clip); return; }
+    if (had && had.key === keyOf(spec.clip)) { if (spec.time !== undefined && (spec.time !== had.spec.time || spec.timeAt !== had.spec.timeAt)) had.seek = seekOf(spec); if (JSON.stringify(spec.mask) !== JSON.stringify(had.spec.mask)) had.mask = this.maskOf(spec.mask); had.spec = spec; if (had.clip) had.loop = loopOf(spec, had.clip); return; }
     if (had) this.leave(had, spec.blendIn);
     this.plays.push(new Play(channel, spec));
   }
-  sync(anim) { for (const play of this.plays) if (!play.leaves && !(anim?.[play.channel])) this.leave(play); for (const channel in anim ?? {}) this.set(channel, anim[channel]); }
+  sync(anim) { for (const play of this.plays) if (!play.leaves && (anim?.[play.channel] ?? null) === null) this.leave(play); for (const channel in anim ?? {}) this.set(channel, anim[channel]); }
   leave(play, blend) { play.leaves = true; play.blend = play.spec.blendOut ?? blend ?? EASE; }
   maskOf(mask) {
     if (!mask) return null;
@@ -348,7 +397,7 @@ export class Mixer {
     if (clip === null) return false;
     if (clip === false) { play.lost = true; return false; }
     play.clip = clip; play.cursors = new Uint16Array(play.bound.tracks.length + play.bound.morphs.length); play.mask = this.maskOf(play.spec.mask); play.loop = loopOf(play.spec, clip);
-    if ((play.spec.speed ?? 1) < 0) play.at = clip.duration;
+    if (paceIn(play.spec) < 0) play.at = clip.duration;
     if (!this.hasPosed) play.fade = 1;
     return true;
   }
@@ -358,9 +407,10 @@ export class Mixer {
     for (let i = this.plays.length - 1; i >= 0; i--) {
       const play = this.plays[i];
       if (!this.ready(play)) { if (play.leaves) this.plays.splice(i, 1); else if (!play.lost) isLive = true; continue; }
-      const { spec, clip } = play, { duration } = clip, step = dt * (spec.speed ?? 1);
+      const { spec, clip } = play, { duration } = clip, step = dt * paceIn(spec);
       if (play.seek !== null) { play.at = play.seek; play.seek = null; play.done = false; } else if (!play.done) play.at += step;
       play.ran += dt;
+      if (spec.talking === true) { const wants = this.talks?.() === false ? 0 : 1; if (play.voice !== wants) { play.voice = wants ? Math.min(1, play.voice + dt / VOICE) : Math.max(0, play.voice - dt / VOICE); isLive = true; } } else play.voice = 1;
       if (play.loop === 1) play.at = ((play.at % duration) + duration) % duration; else if (play.loop === 2) play.at = ((play.at % (2 * duration)) + 2 * duration) % (2 * duration);
       const isPast = play.loop === 0 && (step < 0 ? play.at <= 0 : play.at >= duration), isOut = spec.duration !== undefined && play.ran >= spec.duration;
       if (!play.done && !play.leaves && (isPast || isOut)) { play.done = true; others--; this.onEnd?.(play.channel); }
@@ -382,19 +432,21 @@ export class Mixer {
     if (!this.plays.length) return;
     roomFor(n);
     sumTurn.fill(0, 0, 4 * n); sumFeet.fill(0, 0, 3 * n); sumSize.fill(0, 0, 3 * n); weighs.fill(0, 0, 3 * n); fades.fill(0, 0, 3 * n);
+    const { keys } = this, many = this.morphs.length;
+    keys.fill(0);
     for (const play of this.plays) {
       if (!play.clip || play.fade <= 0) continue;
       this.hasPosed = true;
-      const { tracks, morphs } = play.bound, { mask, cursors } = play, weight = play.fade * (play.spec.weight ?? 1), t = this.time(play);
+      if (isAdded(play.spec) || isOver(play.spec)) continue;
+      const { tracks, morphs } = play.bound, { mask, cursors } = play, share = play.fade * play.voice, weight = share * (play.spec.weight ?? 1), t = this.time(play);
       if (weight <= 0) continue;
-      if (morph) for (let k = 0; k < morphs.length; k++) { const track = morphs[k]; cursors[tracks.length + k] = sample(track, t, cursors[tracks.length + k], got, 1); const at = this.morphs.indexOf(track.bone); if (at >= 0) morph[at] += got[0] * Math.min(1, weight); }
-      if (isAdded(play.spec)) continue;
+      if (morph) for (let k = 0; k < morphs.length; k++) { const track = morphs[k]; cursors[tracks.length + k] = sample(track, t, cursors[tracks.length + k], got, 1); const at = this.morphs.indexOf(track.bone); if (at >= 0) { keys[at] += got[0] * weight; keys[many + at] += weight; keys[2 * many + at] += share; } }
       for (let k = 0; k < tracks.length; k++) {
         const track = tracks[k], { at, kind } = track;
         if (mask && !mask[at]) continue;
         cursors[k] = sample(track, t, cursors[k], got);
-        if (kind === "turn") { const o = 4 * at, sign = sumTurn[o] * got[0] + sumTurn[o + 1] * got[1] + sumTurn[o + 2] * got[2] + sumTurn[o + 3] * got[3] < 0 ? -weight : weight; for (let e = 0; e < 4; e++) sumTurn[o + e] += got[e] * sign; weighs[at] += weight; fades[at] += play.fade; }
-        else { const out = kind === "feet" ? sumFeet : sumSize, o = 3 * at, w = (kind === "feet" ? n : 2 * n) + at; for (let e = 0; e < 3; e++) out[o + e] += got[e] * weight; weighs[w] += weight; fades[w] += play.fade; }
+        if (kind === "turn") { const o = 4 * at, sign = sumTurn[o] * got[0] + sumTurn[o + 1] * got[1] + sumTurn[o + 2] * got[2] + sumTurn[o + 3] * got[3] < 0 ? -weight : weight; for (let e = 0; e < 4; e++) sumTurn[o + e] += got[e] * sign; weighs[at] += weight; fades[at] += share; }
+        else { const out = kind === "feet" ? sumFeet : sumSize, o = 3 * at, w = (kind === "feet" ? n : 2 * n) + at; for (let e = 0; e < 3; e++) out[o + e] += got[e] * weight; weighs[w] += weight; fades[w] += share; }
       }
     }
     for (let i = 0; i < n; i++) {
@@ -402,19 +454,33 @@ export class Mixer {
       if (weighs[n + i] > 0) { const share = Math.min(1, fades[n + i]), by = share / weighs[n + i]; for (let e = 0; e < 3; e++) feet[3 * i + e] = feet[3 * i + e] * (1 - share) + sumFeet[3 * i + e] * by; }
       if (weighs[2 * n + i] > 0) { const share = Math.min(1, fades[2 * n + i]), by = share / weighs[2 * n + i]; for (let e = 0; e < 3; e++) size[3 * i + e] = size[3 * i + e] * (1 - share) + sumSize[3 * i + e] * by; }
     }
-    for (const play of this.plays) if (play.clip && play.fade > 0 && isAdded(play.spec)) this.add(play, feet, turn);
+    if (morph) for (let k = 0; k < many; k++) if (keys[many + k] > 0) morph[k] = (keys[k] / keys[many + k]) * Math.min(1, keys[2 * many + k]);
+    for (const play of this.plays) if (play.clip && play.fade > 0 && isOver(play.spec) && !isAdded(play.spec)) this.cover(play, feet, turn, size, morph);
+    for (const play of this.plays) if (play.clip && play.fade > 0 && isAdded(play.spec)) this.add(play, feet, turn, morph);
   }
-  add(play, feet, turn) {
-    const { tracks } = play.bound, { mask, cursors } = play, weight = play.fade * (play.spec.weight ?? 1), t = this.time(play), { skeleton } = this, isOver = play.clip.offsets;
+  cover(play, feet, turn, size, morph) {
+    const { tracks, morphs } = play.bound, { mask, cursors } = play, weight = Math.min(1, play.fade * play.voice * (play.spec.weight ?? 1)), t = this.time(play);
+    if (weight <= 0) return;
+    for (let k = 0; k < tracks.length; k++) {
+      const track = tracks[k], { at, kind } = track;
+      if (mask && !mask[at]) continue;
+      cursors[k] = sample(track, t, cursors[k], got);
+      if (kind === "turn") toward(turn, 4 * at, got, 0, weight); else { const out = kind === "feet" ? feet : size; for (let e = 0; e < 3; e++) out[3 * at + e] += (got[e] - out[3 * at + e]) * weight; }
+    }
+    if (morph) for (let k = 0; k < morphs.length; k++) { const n = tracks.length + k, at = this.morphs.indexOf(morphs[k].bone); cursors[n] = sample(morphs[k], t, cursors[n], got, 1); if (at >= 0) morph[at] += (got[0] - morph[at]) * weight; }
+  }
+  add(play, feet, turn, morph) {
+    const { tracks, morphs } = play.bound, { mask, cursors } = play, weight = play.fade * play.voice * (play.spec.weight ?? 1), t = this.time(play), { skeleton } = this, isOffset = play.clip.offsets;
+    if (morph) for (let k = 0; k < morphs.length; k++) { const n = tracks.length + k, at = this.morphs.indexOf(morphs[k].bone); cursors[n] = sample(morphs[k], t, cursors[n], got, 1); if (at >= 0) morph[at] += (got[0] - morphs[k].values[0]) * weight; }
     for (let k = 0; k < tracks.length; k++) {
       const track = tracks[k], { at, kind, values } = track;
       if (mask && !mask[at]) continue;
       cursors[k] = sample(track, t, cursors[k], got);
       if (kind === "turn") {
-        const from = isOver ? skeleton.turn : values, o = isOver ? 4 * at : 0;
+        const from = isOffset ? skeleton.turn : values, o = isOffset ? 4 * at : 0;
         first[0] = -from[o]; first[1] = -from[o + 1]; first[2] = -from[o + 2]; first[3] = from[o + 3];
         times(first, 0, first, 0, got, 0); got.set(none); toward(got, 0, first, 0, Math.min(1, weight)); times(turn, 4 * at, turn, 4 * at, got, 0);
-      } else if (kind === "feet") for (let e = 0; e < 3; e++) feet[3 * at + e] += weight * (got[e] - (isOver ? skeleton.feet[3 * at + e] : values[e]));
+      } else if (kind === "feet") for (let e = 0; e < 3; e++) feet[3 * at + e] += weight * (got[e] - (isOffset ? skeleton.feet[3 * at + e] : values[e]));
     }
   }
 }

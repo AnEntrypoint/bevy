@@ -20,7 +20,7 @@ registerHooks({
 const { desk, Budget, faults } = await import("./desk.mjs"), THREE = await import("./three.mjs");
 const engine = new Proxy({ draw_program: () => undefined, draw_texture: () => true, draw_image: () => true, draw_group: () => true, draw_program_state: () => 1 }, { get: (its, name) => its[name] ?? (() => undefined) });
 Object.assign(desk, { engine, wide: 1600, high: 900, cssWide: 800, cssHigh: 450, ratio: 2, limits: { maxTextureDimension2D: 8192 } });
-const shapes = await import("./shapes.mjs"), scripted = await import("./scripted.mjs"), lines = await import("./lines.mjs"), { Mesh } = await import("./meshes.mjs"), { makers } = await import("./rows.mjs"), { settleMeshes, owedMeshes } = await import("./bodies.mjs"), { weave, Weaver, layoutOf } = await import("./weave.mjs"), { takeOver } = await import("./dress.mjs");
+const shapes = await import("./shapes.mjs"), scripted = await import("./scripted.mjs"), lines = await import("./lines.mjs"), { Mesh } = await import("./meshes.mjs"), { makers } = await import("./rows.mjs"), { settleMeshes, owedMeshes } = await import("./bodies.mjs"), { weave, Weaver, layoutOf } = await import("./weave.mjs"), { takeOver, bends, scriptedKind } = await import("./dress.mjs");
 const { shapeOf, KINDS, splineShape, SPLINES, LAMP_STYLES, room, roomBoxes, pathShape, svgPath, turned } = shapes, { buildGeometry, contextOf, lodsOf, slicedLods } = scripted;
 Weaver.prototype.getInstanceIndex = function () { return this.geometry.hasAttribute("copy") ? "u32(" + this.getAttribute("copy", "float").name + ")" : "thing_at"; };
 Weaver.prototype.getVertexIndex = function () { return this.geometry.hasAttribute("knot") ? "u32(" + this.getAttribute("knot", "vec2").name + (this.context.knot ? ".y" : ".x") + ")" : this.getBuiltin("vertex_index", "vertexIndex", "u32", "attribute"); };
@@ -249,6 +249,13 @@ test("the shaders of lines, points and drawings are right", { skip: !existsSync(
   const stars = new THREE.PointsNodeMaterial(); stars.positionNode = TSL.vec3(TSL.hash(TSL.instanceIndex), TSL.hash(TSL.float(TSL.instanceIndex).add(7)), 0).mul(5); stars.sizeNode = TSL.float(4).add(TSL.hash(TSL.instanceIndex)); stars.opacityNode = TSL.uv().x; stars.transparent = true;
   assert.ok(/copy/.test(woven("points", bent(stars, lines.pointBend), dots).words), "a point knows its number");
   for (const billboard of ["none", "yaw", "full"]) woven("vector-" + billboard, lines.signKind(billboard).material, quad);
+  const belt = meshOf(splineShape({ kind: "conveyor", points: [[0, 0, 0], [6, 0, 0]], beltSpeed: 1.5 })), lit = takeOver(new THREE.MeshStandardNodeMaterial(), told);
+  lit.colorNode = TSL.vec3(TSL.uv(), 0);
+  const ran = woven("belt", lit, belt).words;
+  assert.ok(/belt_run\s*\* camera\.eye\.w/.test(ran) && /mix\(\s*position, belt_next/.test(ran), "the belt runs in the shader");
+  woven("belt-shade", takeOver(new THREE.MeshStandardNodeMaterial(), told), belt, { variant: "shade", targets: [], depth: "depth depth32float 1 less-equal 2 2.5 0" });
+  for (const [name, spec] of [["box", { kind: "box" }], ["ball", { kind: "sphere", radius: 2 }], ["wire", { kind: "line", points: POINTS }]]) { const made = new THREE.PointsNodeMaterial(); made.sizeNode = TSL.float(3).add(TSL.hash(TSL.vertexIndex)); made.positionNode = TSL.positionLocal.add(TSL.vec3(0, TSL.sin(TSL.time), 0)); made.sizeAttenuation = name !== "ball"; const { words } = woven("dots-" + name, bent(made, bends.points), meshOf(shapes.dotShape(shapeOf(spec)))); assert.ok(/knot/.test(words) && /corner/.test(words), name + " is drawn as dots"); }
+  for (const spec of [{ size: 5 }, { size: 2, sizeAttenuation: false, blending: "additive" }]) woven("plain-dots-" + spec.size, lines.strokeKind(spec, true).material, dots);
   const said = execFileSync(CHECK, [WGSL]).toString();
   console.log(said.trim().split("\n").slice(-6).join("\n"));
   assert.match(said, new RegExp("CHECKED " + written.length + " WRONG 0"));
@@ -259,7 +266,7 @@ globalThis.OffscreenCanvas = class { constructor(width, height) { this.width = w
 test("a drawing is read and painted, and what lies outside is told", () => {
   const text = "<svg viewBox='0 0 320 180' width='9m'><defs><linearGradient id='g'><stop offset='0%' stop-color='red'/><stop offset='1' stop-color='#00f' stop-opacity='0.5'/></linearGradient></defs><g transform='translate(4 5) rotate(10)' opacity='0.5'><rect x='1' y='2' width='30' height='20' rx='4' fill='url(#g)' filter='drop-shadow(0 0 4 oklch(0.7 0.1 20))'/></g><text x='16' y='30' font-family='display' font-size='20' fill='#f8fafc'>Tom &amp; Kit → on</text><line x1='0' y1='0' x2='9' y2='9' stroke='#ffd9a0' stroke-dasharray='4 3'/><path d='M0 0L5 5' stroke='red'/><image href='x'/></svg>";
   const svg = lines.svgTree(text), pen = new Pen(), odd = [];
-  assert.deepEqual(lines.svgFacts(svg), { x: 0, y: 0, w: 320, h: 180, wide: 9, high: 5.0625, billboard: "none" });
+  assert.deepEqual(lines.svgFacts(svg), { x: 0, y: 0, w: 320, h: 180, order: null, wide: 9, high: 5.0625, billboard: "none" });
   lines.paintSvg(pen, svg, (error) => odd.push(error.message));
   const names = pen.said.map(([name]) => name), told = (name) => pen.said.find((one) => one[0] === name);
   assert.deepEqual(odd, ["<image> is outside what a vector draws"]);
@@ -296,4 +303,94 @@ test("paths, rooms, splines, lines and drawings live, change, follow the ground 
   const kind = line.slots.get(0).dress.look.kind; strokes.data.material = { opacity: 0.5 }; line.change("material", "", null); assert.notEqual(line.slots.get(0).dress.look.kind, kind);
   assert.deepEqual(faults, []);
   for (const part of [path, walls, road, line, sign]) part.drop();
+});
+
+test("a running belt carries its speed in its mesh and a still one does not", () => {
+  const still = splineShape({ kind: "conveyor", points: [[0, 0, 0], [6, 0, 0]] }), runs = splineShape({ kind: "conveyor", points: [[0, 0, 0], [6, 0, 0]], beltSpeed: 2 }), back = splineShape({ kind: "conveyor", points: [[0, 0, 0], [6, 0, 0]], beltSpeed: -2 });
+  assert.equal(still.extra, undefined);
+  const { belt_run: run, belt_next: next, belt_beat: beat } = runs.extra;
+  sound(runs, "belt");
+  let tops = 0, moved = 0;
+  for (let i = 0; i < runs.positions.length / 3; i++) {
+    if (run.data[i] < 0 && runs.normals[3 * i + 1] > 0.9) { tops++; assert.ok(Math.abs(run.data[i] + 2 / 2.24) < 1e-5); }
+    if (run.data[i] > 0) assert.ok(runs.normals[3 * i + 1] < -0.9, "only the belly runs back");
+    const step = Math.hypot(...[0, 1, 2].map((k) => next.data[3 * i + k] - runs.positions[3 * i + k]));
+    if (beat.data[i]) { moved++; assert.ok(Math.abs(beat.data[i] - 4) < 1e-6 && step <= 0.5 + 1e-5 && next.data[3 * i] >= runs.positions[3 * i] - 1e-6); } else assert.equal(step, 0);
+  }
+  assert.ok(tops > 0); assert.equal(moved, 48); assert.ok(back.extra.belt_beat.data.some((v) => v === -4));
+});
+test("any shape is drawn as dots, one a vertex and part by part", () => {
+  const cube = shapeOf({ kind: "cube" }), dots = shapes.dotShape({ ...cube, colours: new Float32Array(4 * cube.positions.length / 3).fill(0.5), parts: [{ first: 0, count: 6, look: 0 }, { first: 6, count: cube.indices.length - 6, look: 1 }] });
+  assert.equal(dots.topology, "points"); assert.equal(dots.indices.length, (6 * cube.positions.length) / 3); assert.deepEqual(dots.parts.map((part) => part.count), [24, dots.indices.length - 24]);
+  for (let s = 0; s < dots.positions.length / 12; s++) { const from = dots.extra.knot.data[8 * s]; for (let c = 0; c < 4; c++) for (let k = 0; k < 3; k++) assert.equal(dots.positions[12 * s + 3 * c + k], cube.positions[3 * from + k]); }
+  assert.equal(shapes.dotShape(shapeOf({ kind: "line", points: POINTS })).positions.length, 12 * POINTS.length);
+  new Mesh(dots).drop();
+  const made = scriptedKind({ material: () => new THREE.PointsNodeMaterial({ size: 4 }) }, "dots.js", {}, { colours: false, surface: false, glow: false, where: "a test" });
+  assert.ok((made.kind ?? made).isDots && !(made.kind ?? made).shades);
+});
+test("the numbers and colours a geometry script asks for are there", () => {
+  const ctx = contextOf({}, "n.js", { seed: 4 }), again = contextOf({}, "n.js", { seed: 4 });
+  assert.equal(ctx.noise2d(0.3, 1.7), again.noise2d(0.3, 1.7)); assert.notEqual(ctx.noise2d(0.3, 1.7), contextOf({}, "n.js", { seed: 5 }).noise2d(0.3, 1.7)); assert.ok(Math.abs(ctx.noise3d(0.3, 1.7, 2)) <= 1);
+  const { colours } = buildGeometry({ geometry(c) { c.color("#ff0000", 0.25); c.tri(0, 0, 0, 1, 0, 0, 0, 1, 0); } }, "c.js");
+  assert.deepEqual([...colours.slice(0, 4)], [1, 0, 0, 0.25]);
+});
+test("a spline's panels reach over each other and its caps wear the last strip's look", () => {
+  const spec = { kind: "wall", points: [[0, 0, 0], [8, 0, 0]] };
+  sound(splineShape({ ...spec, overlap: 0.2 }), "overlap");
+  const ring = [[0, 0], [1, 0], [1, 1], [0, 1]], edges = ["#ff0000", "#00ff00", "#0000ff", "#ffffff"].map((color) => ({ color })), of = (points, list) => splineShape({ kind: "scripted", points: [[0, 0, 0], [4, 0, 0]] }, { script: () => ({ points, edges: list }) });
+  for (const [points, list, want] of [[ring, edges, [1, 1, 1]], [[...ring].reverse(), [edges[3], edges[2], edges[1], edges[0]], [1, 0, 0]]]) { const { colours } = of(points, list), last = colours.length - 4; assert.deepEqual([...colours.slice(last, last + 3)], want); }
+});
+test("pieces of a collider become triangles around their centre", () => {
+  const box = shapes.solidOf({ kind: "box", width: 2, height: 4, depth: 2, center: [1, 5, 0] }), { min, max } = shapeBox(box);
+  assert.deepEqual([min, max], [[0, 3, -1], [2, 7, 1]]);
+  const tilted = shapeBox(shapes.solidOf({ kind: "box", width: 2, height: 4, depth: 2, rotation: { yaw: 0, pitch: 0, roll: 90 } })); assert.ok(Math.abs(tilted.max[0] - 2) < 1e-5 && Math.abs(tilted.max[1] - 1) < 1e-5);
+  const cloud = []; for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) cloud.push([x, y, z]);
+  const hull = shapes.solidOf([{ kind: "hull", points: cloud }]); let volume = 0;
+  for (let i = 0; i < hull.indices.length; i += 3) { const [a, b, c] = cornersOf(hull, i); volume += (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6; }
+  assert.ok(Math.abs(volume - 8) < 1e-6, "hull volume " + volume);
+  const field = shapes.solidOf({ kind: "heightfield", heights: [[0, 1, 0], [0, null, 0], [0, 0, 0]], cellSize: 2 }); assert.equal(field.positions.length, 27); assert.equal(field.indices.length, 0);
+  assert.equal(shapes.solidOf({ kind: "heightfield", heights: [[0, 1], [2, 0]] }).indices.length, 6);
+  assert.equal(shapes.solidOf(null).isEmpty, true); assert.throws(() => shapes.solidOf({ kind: "hull", points: [[0, 0, 0], [1, 0, 0], [0, 1, 0]] }), /one plane/);
+});
+const shapeBox = ({ positions }) => { const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]; positions.forEach((v, i) => { min[i % 3] = Math.min(min[i % 3], v); max[i % 3] = Math.max(max[i % 3], v); }); return { min, max }; };
+test("a scripted spline has its children and its own collider, and a new revision lays it again", async () => {
+  const stage = await lines.install({}), made = [], gone = [], told = [], module = { profile: () => ({ points: [[0, 0], [1, 0], [1, 1], [0, 1]] }), children: (ctx) => [{ id: "lamp", feetPosition: ctx.sample(ctx.length / 2).position, light: { kind: "point" } }, { primitive: { kind: "box" } }], collider: () => ({ kind: "box", width: 1, height: 2, depth: 3 }) };
+  desk.site = { scripts: { "scripts/rail.js": async () => module } }; desk.onBody = (shown) => told.push(shown.row.id);
+  desk.world = { ground: () => null, scripts: { need: () => ({}) }, lotOf: () => "lot", make: (spec, lot, options) => { const row = { ...spec, options, alive: true }; made.push(row); return row; }, destroy: (id) => { gone.push(id); made.find((row) => row.id === id && row.alive).alive = false; }, fault: (fault) => { throw fault.error; } };
+  const data = { spline: { kind: "scripted", script: "scripts/rail.js", points: [[0, 0, 0], [10, 0, 0]] } }, shown = { row: { num: 900, id: "rail", place: "main", data }, data, place: "main", matrix: new THREE.Matrix4(), isUp: true, dressThings() {}, settle() {} }, part = makers.get("spline")(shown, data.spline);
+  const turn = async () => { for (let k = 0; k < 8; k++) { await new Promise((done) => setTimeout(done, 1)); stage.before(0.016, 1, new Budget(1000)); settleMeshes(new Budget(1000)); desk.frame++; } };
+  await turn();
+  assert.deepEqual(made.map((row) => [row.id, row.parent, row.options.local]), [["rail/lamp", "rail", true], ["rail/1", "rail", true]]); assert.equal(made[0].feetPosition.x ?? made[0].feetPosition[0], 5);
+  const solid = part.triangles(); assert.equal(solid.indices.length, 36); assert.equal(part.triangles(), solid); assert.ok(told.includes("rail"));
+  data.spline = { ...data.spline, revision: 2 }; part.change("spline", "revision", 2); await turn();
+  assert.ok(part.triangles().version > solid.version, "Physics sees another shape"); assert.equal(gone.length, 0, "the same children stay");
+  module.children = () => []; module.collider = () => null; data.spline = { ...data.spline, revision: 3 }; part.change("spline", "revision", 3); await turn();
+  assert.deepEqual(gone, ["rail/lamp", "rail/1"]); assert.equal(part.triangles().isEmpty, true);
+  part.drop(); desk.onBody = undefined; desk.site = null;
+});
+test("the lanes a spline lacks are not asked for, plain points are dots, a vector keeps its order and turns into another", async () => {
+  const stage = await lines.install({}), notes = []; desk.world = { ground: () => null, fault: (fault) => notes.push(fault.message) };
+  const shownOf = (data) => ({ row: { num: 950, id: "v", place: "main", data }, data, place: "main", matrix: new THREE.Matrix4(), isUp: true, dressThings() {}, settle() {} }), turn = () => { for (let k = 0; k < 200; k++) { stage.before(0.016, 1, new Budget(1000)); settleMeshes(new Budget(1000)); desk.frame++; } };
+  const road = makers.get("spline")(shownOf({ spline: { kind: "road", points: [[0, 0, 0], [5, 0, 0]] } }), {}), dots = lines.makeLines(shownOf({ primitive: { kind: "points", count: 4 }, material: { color: "#ff0000", size: 9 } }), { kind: "points", count: 4 });
+  turn();
+  assert.equal(road.dressing(1).facts.glow, Boolean(road.held.facts.glow)); assert.equal(road.dressing(1).facts.glow, false);
+  assert.ok(dots.box() && dots.slots.get(0).dress.isDots && notes.some((note) => /PointsNodeMaterial/.test(note)));
+  const facts = (at) => lines.svgFacts(lines.svgTree("<svg viewBox='0 0 2 2' " + at + "><rect width='2' height='2'/></svg>"));
+  assert.equal(facts("sortingLayer='2' sortingOrder='-3'").order, 197); assert.equal(facts("").order, null); assert.throws(() => facts("sortingLayer='front'"), /are numbers/);
+  const odd = []; lines.paintSvg(new Pen(), lines.svgTree("<svg viewBox='0 0 2 2'><rect width='2' height='2' mask='url(#m)'/></svg>"), (error) => odd.push(error.message)); assert.deepEqual(odd, ["a vector does not draw the attribute mask of <rect>"]);
+  const from = lines.svgTree("<svg viewBox='0 0 2 2'><circle r='1' fill='#000000'/><g/></svg>"), to = lines.svgTree("<svg viewBox='0 0 4 2'><circle r='3' fill='#ffffff'/><rect width='1' height='1'/></svg>"), half = lines.svgBetween(from, to, 0.5);
+  assert.equal(half.at.viewBox, "0 0 3 2"); assert.equal(half.kids[0].at.r, "2"); assert.match(half.kids[0].at.fill, /^rgba\((\d+),\1,\1,1\)$/); assert.deepEqual(half.kids.slice(1).map((kid) => [kid.tag, kid.at.opacity]), [["g", "0.5"], ["rect", "0.5"]]); assert.equal(lines.svgBetween(from, to, 1), to);
+  road.drop(); dots.drop(); faults.length = 0;
+});
+test("overrides win over the material, a materialKey splits no mesh, a revision builds again, dots stand in for a shape", async () => {
+  const stage = await (await import("./bodies.mjs")).install({}), module = { material: () => new THREE.PointsNodeMaterial({ size: 4 }) };
+  desk.site = { scripts: { "scripts/dots.js": async () => module } }; desk.world = { ground: () => null, fault: (fault) => { throw fault.error; } };
+  const shownOf = (data) => ({ row: { num: 960, id: "b", place: "main", data }, data, place: "main", matrix: new THREE.Matrix4(), isUp: true, dressThings() {}, settle() {} }), make = (data) => makers.get("primitive")(shownOf(data), data.primitive), turn = async () => { for (let k = 0; k < 12; k++) { await new Promise((done) => setTimeout(done, 1)); stage.before(0.016, 1, new Budget(1000)); desk.frame++; } };
+  const kind = "torus", plain = make({ primitive: { kind }, material: { color: "#ff0000" } }), keyed = make({ primitive: { kind, materialKey: "a", overrides: { color: "#0000ff" } }, material: { color: "#ff0000" } }), later = make({ primitive: { kind, revision: 2 } }), dotted = make({ primitive: { kind }, material: { kind: "scripted", script: "scripts/dots.js" } });
+  await turn();
+  assert.equal(plain.held, keyed.held); assert.notEqual(plain.held, later.held);
+  assert.deepEqual([keyed.pieces[0].dress.look.get(0), keyed.pieces[0].dress.look.get(2)], [0, 1]); assert.deepEqual([plain.pieces[0].dress.look.get(0), plain.pieces[0].dress.look.get(2)], [1, 0]);
+  assert.ok(plain.held.mesh.dots, "the dots of the shape are made once and kept with it"); assert.equal(dotted.held, plain.held);
+  for (const part of [plain, keyed, later, dotted]) part.drop();
+  desk.site = null;
 });
