@@ -512,6 +512,14 @@ impl Tree {
         })
     }
 
+    fn at_least_high(self, height: f32) -> Tree {
+        self.node(|n| n.min_height = Val::Px(height))
+    }
+
+    fn tiles(gap: f32, kids: Vec<Tree>) -> Tree {
+        Tree::wrapped(gap, kids).node(|n| n.align_items = AlignItems::Stretch)
+    }
+
     pub fn wide(self, width: f32) -> Tree {
         self.node(|n| n.width = Val::Px(width))
     }
@@ -1547,7 +1555,8 @@ fn shop_card(scene: &Scene, row: &ShopRow) -> Tree {
     let name = if row.in_reach && row.stock != 0 { PLAIN_COLOUR } else { DIM };
     let card = Tree::column(1.0, vec![Tree::small(item_title(&row.name), name), Tree::small(format!("{}g", info.price(row)), price)])
         .padded(4.0, 3.0)
-        .sized(132.0, 38.0)
+        .wide(132.0)
+        .at_least_high(38.0)
         .fill(CELL_FILL)
         .edge(if picked { ARMED_EDGE } else { EDGE })
         .act(UiAct::Pick(row.index));
@@ -1649,7 +1658,8 @@ fn stash_part(scene: &Scene) -> Tree {
             let count = if held.count > 1 { format!(" x{}", held.count) } else { String::new() };
             Tree::column(0.0, vec![Tree::small(format!("{}{count}", item_title(&held.name)), if held.refusal.is_empty() { PLAIN_COLOUR } else { DIM })])
                 .padded(3.0, 2.0)
-                .sized(88.0, 30.0)
+                .wide(88.0)
+                .at_least_high(30.0)
                 .fill(CELL_FILL)
                 .edge(EDGE)
                 .act(UiAct::Unstash(held.slot))
@@ -1664,7 +1674,7 @@ fn stash_part(scene: &Scene) -> Tree {
         buttons.push(Tree::button("Stash armed item", UiAct::StashArmed).tip("Put the armed item into the stash (at a shop)"));
         buttons.push(Tree::button("Sell", UiAct::SellArmed));
     }
-    Tree::column(4.0, vec![Tree::small("stash", DIM), Tree::wrapped(3.0, cells), Tree::wrapped(4.0, buttons)])
+    Tree::column(4.0, vec![Tree::small("stash", DIM), Tree::tiles(3.0, cells), Tree::wrapped(4.0, buttons)])
 }
 
 fn shop_panel(scene: &Scene) -> Tree {
@@ -1677,13 +1687,13 @@ fn shop_panel(scene: &Scene) -> Tree {
     let pinned: Vec<Tree> = shop.iter().filter(|row| panels.pinned.contains(&row.index)).map(|row| shop_card(scene, row)).collect();
     if !pinned.is_empty() {
         goods.push(Tree::small("Pinned items", DIM));
-        goods.push(Tree::wrapped(4.0, pinned));
+        goods.push(Tree::tiles(4.0, pinned));
     }
     for name in price_bands(shop) {
         let cards: Vec<Tree> = shop.iter().filter(|row| row.group == name && shop_matches(info, row, category, &panels.search)).map(|row| shop_card(scene, row)).collect();
         if !cards.is_empty() {
             goods.push(Tree::small(name, DIM));
-            goods.push(Tree::wrapped(4.0, cards));
+            goods.push(Tree::tiles(4.0, cards));
         }
     }
     let mut plan: Vec<Tree> = panels
@@ -2237,6 +2247,28 @@ mod tests {
             .add_systems(Update, (draw_panels, show_scroll_bars).chain());
         settle(&mut app);
         app
+    }
+
+    #[test]
+    fn every_tile_of_the_shop_holds_its_whole_name_and_its_price() {
+        let names: Vec<String> = crate::games::moba::item_words::NAMES.iter().map(|(id, _)| (*id).to_owned()).collect();
+        assert!(["Gauntlets of Strength", "Slippers of Agility", "Belt of Giant Strength", "Circlet of Nobility", "Ring of Regeneration"].iter().all(|long| names.iter().any(|name| item_title(name) == *long)));
+        let shop: Vec<ShopRow> = names.iter().enumerate().map(|(at, name)| shop_row(at as i32, name, 5000 + at as i64)).collect();
+        let mut panels = PanelState::default();
+        panels.flip(Window::Shop);
+        panels.info.held = names.iter().take(6).enumerate().map(|(slot, name)| Held { place: STASH.to_owned(), slot: slot as u8, name: name.clone(), count: 2, ..Default::default() }).collect();
+        let app = page_of(AppState::Match, panels, HudView { shop, ..HudView::default() }, Notices::default());
+        let window = &app.world().resource::<Mounts>().0[&PanelId::Shop];
+        let tiles = parts(window, &|act| matches!(act, UiAct::Pick(_) | UiAct::Unstash(_)));
+        assert_eq!(tiles.len(), names.len() + 6);
+        for tile in tiles {
+            let frame = drawn_rect(app.world(), tile.entity).inflate(-1.0);
+            let lines: Vec<(Rect, String)> = texts(tile).into_iter().map(|(entity, _, text)| (drawn_rect(app.world(), entity), text)).collect();
+            for (at, (line, text)) in lines.iter().enumerate() {
+                assert!(frame.inflate(0.5).contains(line.min) && frame.inflate(0.5).contains(line.max), "{text} at {line:?} leaves its tile {frame:?}");
+                assert!(lines[at + 1..].iter().all(|(other, _)| line.inflate(-0.5).intersect(*other).is_empty()), "{lines:?}");
+            }
+        }
     }
 
     #[test]

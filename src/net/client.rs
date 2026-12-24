@@ -6,6 +6,7 @@ use super::follow::{Follow, BULK_TICKS};
 use super::frames::{put_orders, Frame, WireOrder, GAME_PROTOCOL, ROLE_HOST, ROLE_JOINER};
 use super::host::life_of;
 use super::past::{take_recorded, Part, Tick};
+use super::rhythm::Rhythm;
 use super::stale::{is_movement, is_strike};
 use super::transport::{Net, PeerChange};
 
@@ -99,6 +100,7 @@ pub struct ClientLink {
     want_id: u32,
     history_due: bool,
     silence: Silence,
+    rhythm: Rhythm,
     newest: u64,
 }
 
@@ -123,6 +125,7 @@ impl ClientLink {
             want_id: 0,
             history_due: false,
             silence: Silence::default(),
+            rhythm: Rhythm::default(),
             newest: 0,
         }
     }
@@ -346,6 +349,7 @@ impl ClientLink {
     }
 
     pub fn turn(&mut self, now_ms: f64, net: &mut Net) {
+        self.rhythm.turn(now_ms);
         let Some(host) = self.host.filter(|_| self.host_open) else {
             self.away_since.get_or_insert(now_ms);
             return;
@@ -367,6 +371,7 @@ impl ClientLink {
             net.send_frame_to(host, &Frame::Want { from: want.from, id: want.id, fresh: want.fresh });
             return;
         }
+        self.history_due |= self.want.is_none() && self.rhythm.take_slowed_down() && self.life == u64::MAX;
         if self.history_due || stalled || mends {
             let fresh = self.history_due || stalled || self.want.as_ref().is_some_and(|want| want.fresh);
             self.history_due = false;

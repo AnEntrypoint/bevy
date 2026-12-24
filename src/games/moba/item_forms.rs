@@ -346,7 +346,7 @@ fn watch(rules: &mut MobaRules, w: &mut EngineWorld, u: usize, now: i64) {
 
 pub fn on_tick(rules: &mut MobaRules, w: &mut EngineWorld) {
     let now = i64::from(w.ticks);
-    rules.issued.push(Command::TakeBlocks {}.encode());
+    rules.note(&Command::TakeBlocks {});
     absorb_blocks(rules, w, now);
     let heroes: Vec<usize> = (0..w.n).filter(|&u| w.alive[u] != 0 && w.attributed.is_attributed.get(u).copied().unwrap_or(0) != 0).collect();
     for hero in heroes {

@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use jayzee_engine::acquire::acquire_of;
 use jayzee_engine::aggro::aggro_target;
 use jayzee_engine::chase::chase_get;
-use jayzee_engine::combat::strike::{dist2, is_structure};
+use jayzee_engine::combat::strike::is_structure;
 use jayzee_engine::combat::targeting::{can_target, hostile};
 use jayzee_engine::fixed::from_milli;
 use jayzee_engine::native_hooks::sight_of;
+use jayzee_engine::near::living_within;
 use jayzee_engine::orders::{ORDER_ATTACK_MOVE, ORDER_HOLD, ORDER_MOVE, ORDER_STOP};
 use jayzee_engine::replay_commands::Command;
 use jayzee_engine::world::EngineWorld;
@@ -72,8 +73,7 @@ fn within(w: &EngineWorld, a: usize, b: usize, range_fixed: i32) -> bool {
 }
 
 fn units_near(w: &EngineWorld, x: i32, y: i32, radius: i32) -> Vec<usize> {
-    let r = i64::from(radius.max(0));
-    (0..w.n).filter(|&k| w.alive[k] != 0 && dist2(w.pos_x[k], w.pos_y[k], x, y) <= r * r).collect()
+    living_within(w, x, y, radius.max(0))
 }
 
 fn can_target_now(w: &EngineWorld, u: usize, j: usize) -> bool {

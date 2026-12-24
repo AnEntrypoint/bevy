@@ -22,6 +22,7 @@ const NEAR_TICKS = 64;
 const TICKS_PER_MS = 16 / 1000;
 const NEAR_LOOKS = 2;
 const FRAME_ROWS = 5;
+const PROFILE_ROWS = 25;
 const results = [];
 const check = (name, ok) => {
   results.push(ok);
@@ -32,6 +33,13 @@ const frameMs = (rows) => {
   return first && last[8] > first[8] ? (last[0] - first[0]) / (last[8] - first[8]) : 0;
 };
 const nearTicks = (...pages) => Math.round(NEAR_TICKS + TICKS_PER_MS * pages.reduce((sum, rows) => sum + frameMs(rows), 0));
+const tellProfile = ({ nodes, samples, timeDeltas }) => {
+  const nameOf = new Map(nodes.map(({ id, callFrame }) => [id, callFrame.functionName || '(anonymous)']));
+  const own = new Map();
+  samples.forEach((id, at) => own.set(nameOf.get(id), (own.get(nameOf.get(id)) ?? 0) + timeDeltas[at]));
+  const whole = [...own.values()].reduce((sum, us) => sum + us, 0);
+  for (const [name, us] of [...own].sort((a, b) => b[1] - a[1]).slice(0, PROFILE_ROWS)) console.log('OWN ' + (us * 100 / whole).toFixed(1).padStart(5) + '% ' + name.slice(0, 140));
+};
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const observe = () => {
@@ -210,6 +218,7 @@ const linkOf = (page) => page.evaluate(() => window.__link);
         await client.send('Profiler.start');
         await sleep(profileMs);
         const { profile } = await client.send('Profiler.stop');
+        tellProfile(profile);
         fs.writeFileSync(path.join(out, 'joiner.cpuprofile'), JSON.stringify(profile));
       }
     }
