@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { existsSync, readFileSync, readdirSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, join, relative } from "node:path";
 
-const HERE = dirname(fileURLToPath(import.meta.url)), WEB = dirname(HERE), WGSL = "/data/workspace/tmp/bevy-scratch/draw6/a", CHECK = "/data/workspace/tmp/bevy-scratch/draw6/wgsl-check";
+const HERE = dirname(fileURLToPath(import.meta.url)), WEB = dirname(HERE), WGSL = mkdtempSync(join(tmpdir(), "draw6-")), CHECK = process.env.WGSL_CHECK ?? "/data/workspace/tmp/bevy-scratch/draw6/wgsl-check";
 const GAMES = ["/data/workspace/game-25", "/data/workspace/game-28", "/data/workspace/bush-doof", "/workspace/extra/game-16"].filter(existsSync);
 const absent = (file) => { const names = new Set(["install"]); for (const one of readdirSync(HERE)) if (one.endsWith(".mjs") && !one.endsWith(".test.mjs")) for (const [, list] of readFileSync(join(HERE, one), "utf8").matchAll(new RegExp("import \\{([^}]*)\\} from \"" + file.replaceAll(".", "\\.") + "\"", "g"))) for (const name of list.split(",")) names.add(name.trim().split(" ")[0]); return "data:text/javascript," + encodeURIComponent([...names].filter(Boolean).map((name) => "export const " + name + " = Object.assign(() => null, { wet: 0, rain: 0 });").join("\n")); };
 registerHooks({
