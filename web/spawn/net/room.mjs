@@ -29,6 +29,10 @@ export function makeRoom({ session, go, memory, isBuild }) {
     set spectating(watches) { go.spectate(Boolean(watches)); },
     get spectators() { return go.spectators(); },
     count: (group, most = Infinity) => Math.min(most, memory.count?.(group, most) ?? 0),
+    hear: async (groups) => {
+      if (!Array.isArray(groups) || groups.some((group) => !Number.isInteger(group))) throw new Error('room.hear takes the list of the groups this device asks for, whole numbers');
+      return 0;
+    },
     join: (name) => go.to(String(name)),
     rejoin: () => go.again(),
     remove: (player) => { if (player) session().remove(player.number); },

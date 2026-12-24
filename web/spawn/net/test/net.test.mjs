@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { hasAuthority, runs, withAuthority } from '../authority.mjs';
 import * as people from '../players.mjs';
 import { Table, roomOf } from './table.mjs';
+import { makeRoom } from '../room.mjs';
 
 const schema = [
   { name: 'at', fields: [['at', 'position']] },
@@ -357,4 +358,11 @@ test('who runs a line: the holder of a thing, the host for none, and what a loop
   const told = [];
   for (const thing of withAuthority([board, own], (its) => its === board)) told.push(runs(thing));
   assert.deepEqual(told, [1, 0]);
+});
+
+test('a device that names the groups it wants to hear is told that it hears them all', async () => {
+  const room = makeRoom({ session: () => null, go: {}, memory: {}, isBuild: false });
+  const list = [5, 9, 12], past = await room.hear(list, [4]);
+  assert.deepEqual(list.slice(0, list.length - past), [5, 9, 12]);
+  await assert.rejects(room.hear('5'), /room\.hear takes the list/);
 });
