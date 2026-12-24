@@ -12,7 +12,7 @@ const { contentOfFile, sayContent } = require('./lib/picture-content.cjs');
 const { CHROME_ARGS, mirrorFrames } = require('./kaggle/browser.cjs');
 const { SOFTWARE_ARGS } = require('./lib/game-renderer.cjs');
 
-const USAGE = 'usage: spawn-room-witness.cjs <site folder or https address> <out folder> [--host-gpu=nvidia|amd|software] [--joiner-gpu=nvidia|amd|software] [--walks=keys|mover|none] [--person=<property that only the bodies of players have, else found>] [--host-way=x,z] [--joiner-way=x,z] [--pushes=<block name or property@joiner>] [--from=x,z] [--press=KeyE] [--tells=<property.field that is true while its player holds a key>@<key>] [--push-way=x,z] [--push-seconds=n] [--shares=property.field,... or, of a Spawn 6 game, <row id, player or @world>:<path>,...] [--expect=<part of a missing file or of an error that is known>,...] [--relay=own|<wss address>, own (the relay of the site itself) for an https address, else one started here] [--cache=<folder that keeps the files of an https address>]';
+const USAGE = 'usage: spawn-room-witness.cjs <site folder or https address> <out folder> [--host-gpu=nvidia|amd|software] [--joiner-gpu=nvidia|amd|software] [--walks=keys|pointer|mover|none] [--person=<property that only the bodies of players have, else found>] [--host-way=x,z] [--joiner-way=x,z] [--pushes=<block name or property@joiner>] [--from=x,z] [--press=KeyE] [--tells=<property.field that is true while its player holds a key>@<key>] [--push-way=x,z] [--push-seconds=n] [--shares=property.field,... or, of a Spawn 6 game, <row id, player or @world>:<path>,...] [--expect=<part of a missing file or of an error that is known>,...] [--relay=own|<wss address>, own (the relay of the site itself) for an https address, else one started here] [--cache=<folder that keeps the files of an https address>]';
 const ICDS = { nvidia: '/usr/share/vulkan/icd.d/nvidia_icd.json', amd: '/usr/share/vulkan/icd.d/radeon_icd.json' };
 const SOFTWARE_CHROME_ARGS = ['--no-sandbox', ...SOFTWARE_ARGS, '--disable-gpu-watchdog', '--disable-hang-monitor'];
 const ROOM_ARGS = ['--no-proxy-server', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns', '--autoplay-policy=no-user-gesture-required', '--mute-audio'];
@@ -37,6 +37,9 @@ const PRESSES = 4;
 const STANDS_MS = 700;
 const SHOT_TRIES = 3;
 const LAG_WITHIN_MS = 60000;
+const MOST_LAG_MS = 1000;
+const PACE_MS = 3000;
+const SLOWEST_PACE = 0.8;
 const RELAY_WITHIN_MS = 20000;
 const DRIVES_WITHIN_MS = 15000;
 const DRIVE_KEYS = ['KeyW', 'KeyS'];
@@ -103,6 +106,8 @@ const inPage7 = async (person) => {
   };
   const view = {
     want: null,
+    seconds: 0,
+    clock: () => view.seconds,
     drawn: () => device.glass.drawn && !device.glass.making,
     net: () => ({ ...net.state(), me: players.me.id, number: net.me, online: net.players.here().map((player) => player.id) }),
     invite: () => net.invite(),
@@ -117,7 +122,8 @@ const inPage7 = async (person) => {
       }).sort()];
     })),
   };
-  world.on('tick', () => {
+  world.on('tick', (tick, dt) => {
+    view.seconds += dt;
     if (view.want === null) return;
     const mover = mine()?.motion?.move;
     if (!mover) throw new Error('this page has no mover of its own');
@@ -145,6 +151,7 @@ const inPage6 = async () => {
   const at = (row, path) => path.split('.').reduce((from, field) => from?.[field], row?.data);
   globalThis.__roomView = {
     want: null,
+    clock: () => world.timeOf(bodyOf(rooms.clientId).place),
     drawn: () => kit.drawn === true,
     net: () => ({ ...rooms.state(), me: rooms.clientId, number: rooms.clientId, online: rooms.people() }),
     invite: () => rooms.invite().url,
@@ -231,6 +238,7 @@ class Seat {
     this.problems = [];
     this.files = new Map();
     this.shots = [];
+    this.paces = [];
     this.held = new Set();
   }
 
@@ -282,7 +290,21 @@ class Seat {
     await this.ready();
   }
 
+  async pace(name) {
+    const seen = await this.page.evaluate(async (ms) => {
+      const at = () => ({ ms: performance.now(), clock: globalThis.__roomView.clock(), asked: globalThis.__framesSeen.asked, presented: globalThis.__framesSeen.presented });
+      const from = at();
+      await new Promise((done) => setTimeout(done, ms));
+      const to = at(), seconds = (to.ms - from.ms) / 1000;
+      return { pace: (to.clock - from.clock) / seconds, asked: (to.asked - from.asked) / seconds, drawn: (to.presented - from.presented) / seconds };
+    }, PACE_MS);
+    const lag = await this.page.evaluate((withinMs) => globalThis.__framesSeen.behind?.(withinMs), LAG_WITHIN_MS) ?? 0;
+    this.paces.push({ ...seen, lag });
+    console.log('PACE ' + name + '-' + this.name + ' ' + seen.pace.toFixed(2) + ' game seconds a second, ' + Math.round(seen.drawn) + ' pictures and ' + Math.round(seen.asked) + ' animation frames a second, the graphics device ' + Math.round(lag) + ' ms behind');
+  }
+
   async shot(name) {
+    await this.pace(name);
     const file = path.join(this.out, name + '-' + this.name + '.png');
     const frames = () => this.page.evaluate(() => {
       const { asked, presented } = globalThis.__framesSeen;
@@ -318,6 +340,11 @@ class Seat {
   }
 
   async go([x, z], walks) {
+    if (walks === 'pointer') {
+      await this.page.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);
+      await this.page.mouse.down();
+      return;
+    }
     if (walks === 'mover') {
       const long = Math.hypot(x, z) || 1;
       await this.page.evaluate((want) => { globalThis.__roomView.want = want; }, [x / long * 4, z / long * 4]);
@@ -329,6 +356,7 @@ class Seat {
   }
 
   async let(walks) {
+    if (walks === 'pointer') return this.page.mouse.up();
     if (walks === 'mover') await this.page.evaluate(() => { globalThis.__roomView.want = [0, 0, true]; });
     else await this.hold([]);
   }
@@ -543,6 +571,10 @@ async function witness({ site, out, options }) {
       const lacking = files.filter((text) => !isExpected(text));
       const some = (list) => list.length + (list.length ? ': ' + list.slice(0, PROBLEMS_SHOWN).map((text) => text.slice(0, SAID_CHARS)).join(' | ') : '');
       check('every picture of the ' + seat.name + ' has content', seat.shotCount > 0 && seat.shots.length === 0, seat.shots.length + ' of ' + (seat.shotCount ?? 0) + ' are empty' + (seat.shots.length ? ': ' + seat.shots.join(' | ') : ''));
+      const middle = (what) => seat.paces.map((one) => one[what]).sort((a, b) => a - b)[seat.paces.length >> 1] ?? 0;
+      const pace = middle('pace'), lag = middle('lag'), kept = pace.toFixed(2) + ' game seconds a second and ' + Math.round(lag) + ' ms behind in the middle of ' + seat.paces.length + ' looks';
+      if (seat.gpu === 'software') console.log('SKIP the ' + seat.name + ' keeps its ticks and its graphics device keeps up: drawn in software, ' + kept);
+      else check('the ' + seat.name + ' keeps its ticks and its graphics device keeps up', pace >= SLOWEST_PACE && lag <= MOST_LAG_MS, kept);
       check('every file the ' + seat.name + ' asked for came', lacking.length === 0, some(lacking) + (files.length > lacking.length ? '; expected: ' + some(files.filter(isExpected)) : ''));
       check('the graphics device of the ' + seat.name + ' had no fault', gpu.length === 0, some(gpu));
       check('the page of the ' + seat.name + ' reported no error', faults.length === 0, some(faults));

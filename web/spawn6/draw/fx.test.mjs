@@ -218,8 +218,8 @@ test("a ribbon wears a script's material and faces where it is told", async () =
 });
 test("a slash is as long as its size, turns with its caller and glows outward", () => {
   const row = spawn("knight", {}, [1, 0, 0]); columns.drawnTurn.set([0, Math.SQRT1_2, 0, Math.SQRT1_2], 4 * row.num); shown[row.num].settle();
-  emit("slash", { position: [1, 1, 0], size: 3, bodyColor1: "#ffffff", bodyColor1Alpha: 0.25, bodyColor2Alpha: 0.5, bodyColor3Alpha: 0.75, outwardGlow: 1, outwardGlowWidth: 0.5, outwardGlowSpeed: 2, attachTo: "knight" }, { sourceId: "knight" });
-  step(0.05); const raw = acts.swings.raw; near([raw[3]], [1.5]); near(raw.subarray(8, 11), [-1, 0, 0]); near([raw[23], raw[27], raw[31]], [0.25, 0.5, 0.75]); near([raw[36], raw[37], raw[38]], [1, 0.5, 0.1]);
+  emit("slash", { position: [1, 1, 0], size: 3, bodyColor1: "#ffffff", bodyColor1Alpha: 0.25, bodyColor2Alpha: 0.5, bodyColor3Alpha: 0.75, edgeAlpha: 0.6, outwardGlow: 1, outwardGlowWidth: 0.5, outwardGlowSpeed: 2, attachTo: "knight" }, { sourceId: "knight" });
+  step(0.05); const raw = acts.swings.raw; near([raw[3]], [1.5]); near(raw.subarray(8, 11), [-1, 0, 0]); near([raw[19], raw[23], raw[27], raw[31]], [0.6, 0.25, 0.5, 0.75]); near([raw[36], raw[37], raw[38]], [1, 0.5, 0.1]);
   columns.drawnTurn.set([0, 0, 0, 1], 4 * row.num); columns.drawnFeet.set([5, 0, 0], 3 * row.num); shown[row.num].settle(); step(0.01); near(raw.subarray(0, 3), [5, 1, 0]); near(raw.subarray(8, 11), [0, 0, -1]);
   kill(row); step(); assert.equal(acts.swings.count, 0); assert.equal(acts.punchAt(0.18), 0); assert.equal(acts.punchAt(0.036), 1); quiet();
 });

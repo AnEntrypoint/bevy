@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ruleOf, makeUtilities } from './utilities.mjs';
-import { busOf, choose, cutOf, headOf, loudAt, musicPlan, nearOf, placeIn } from './audio-plan.mjs';
+import { busOf, choose, cutOf, headOf, loudAt, musicPlan, nearOf, pathThrough, bend, placeIn } from './audio-plan.mjs';
 import { fillPanel, readPanel } from './panels.mjs';
 import { mediaIn } from './hud.mjs';
 import { factsOf } from './tags.mjs';
@@ -81,4 +81,13 @@ test('a vibe pattern gives its events by cycle', async () => {
   const its = compile({ pattern: () => note('c4 e4') }, {}, { bpm: 120 }), events = its.events(0, 1);
   assert.equal(its.cps, 0.5);
   assert.deepEqual(events.map((event) => [event.at, event.value.note]), [[0, 60], [0.5, 64]]);
+});
+test('a sound behind a door is heard from the door, as far off as its whole way', () => {
+  const door = { at: [3, 0, 0], exit: [100, 0, 0] }, ear = [0, 0, 0], out = [104, 3, 0];
+  assert.equal(pathThrough(door, ear, out), 8);
+  bend(door, ear, out);
+  assert.deepEqual(out, [8, 0, 0]);
+  const at = [100, 0, 2];
+  bend({ at: [0, 0, 0], exit: [100, 0, 0] }, ear, at);
+  assert.deepEqual(at, [0, 0, -2]);
 });

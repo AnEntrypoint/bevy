@@ -7,7 +7,7 @@ import { lamps, air, SCREEN, CAMERA, heaven as more } from "./light.mjs";
 import { shown, layerBit, where, watchers } from "./rows.mjs";
 import { roomFor, drawRoom, dropRooms } from "./rooms.mjs";
 import { COMMON } from "./words.mjs";
-import { picturedAt, takeSeat, giveSeat, writeSeat, strikeSeat, crossingsSince } from "./portals.mjs";
+import { picturedAt, takeSeat, giveSeat, writeSeat, strikeSeat, strikeAt, crossingsSince } from "./portals.mjs";
 import { View, main, Matrix4, Vector3, Quaternion } from "./view.mjs";
 import { wearSky } from "./sky.mjs";
 import { readLink } from "../world/travel.mjs";
@@ -15,8 +15,8 @@ import { TSL } from "./nodes.mjs";
 
 const { vec2, vec3, uv, screenUV, mix, float } = TSL;
 const WORD = 8, ONE = new Vector3(1, 1, 1), UP = new Vector3(0, 1, 0), NORTH = new Vector3(0, 0, -1), HALF_TURN = new Matrix4().makeRotationY(Math.PI);
-const SHARE = { low: 0.4, medium: 0.7, high: 1, ultra: 1 }, WAIT = { low: 0.1, medium: 0.03, high: 0, ultra: 0 }, LONGEST = { low: 256, medium: 512, high: 768, ultra: 1024 }, STEP = 64, BODY = 1.8, FLAT = 0.7;
-export const METRES = COMMON + "@group(1) @binding(0) var hdr: texture_2d<f32>;\n@group(1) @binding(1) var deep: texture_depth_2d;\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let at = vec2i(p.xy); let d = textureLoad(deep, at, 0); var metres = camera.range.y; if (d > 0.0) { let uv = p.xy * camera.size.zw; let q = camera.unprojection * vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0); metres = clamp(dot(q.xyz / q.w - camera.eye.xyz, camera.ahead.xyz), 0.0, camera.range.y); } return vec4f(textureLoad(hdr, at, 0).rgb, metres); }";
+const SHARE = { low: 0.4, medium: 0.7, high: 1, ultra: 1 }, WAIT = { low: 0.1, medium: 0.03, high: 0, ultra: 0 }, LONGEST = { low: 256, medium: 512, high: 768, ultra: 1024 }, STEP = 64, BODY = 1.8, BREAST = 1, FLAT = 0.7;
+export const METRES = COMMON + "@group(1) @binding(0) var hdr: texture_2d<f32>;\n@group(1) @binding(1) var deep: texture_depth_2d;\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let at = vec2i(p.xy); let d = textureLoad(deep, at, 0); var metres = camera.range.y; if (d > 0.0) { let uv = p.xy * camera.size.zw; let q = camera.unprojection * vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0); metres = clamp(-q.z / q.w, 0.0, camera.range.y); } return vec4f(textureLoad(hdr, at, 0).rgb, metres); }";
 const finish = { program: null };
 const finisher = () => (finish.program ??= screenProgram("bind 1 0 2 texture f32 2d\nbind 1 1 2 texture depth 2d\ntarget " + MAIN_FORMAT + " 15", METRES, "the picture of a view"));
 const a = new Vector3(), b = new Vector3(), c = new Vector3(), d = new Vector3(), n = new Vector3(), eye = new Vector3(), turn = new Quaternion(), basis = new Matrix4(), near = new Matrix4(), far = new Matrix4(), pose = new Float64Array(7), size = new Vector3();
@@ -221,7 +221,16 @@ export function dueOf(pictures, now) {
 export function soundsThrough(fn) {
   for (const its of held) { const { row, view, spec, face } = its; if (its.mode !== "door" || its.isOut || its.fault || !face || row.place !== desk.place || !its.texture) continue; fn({ row, place: view.place, share: spec.sound ?? 1, at: face.at, exit: its.exitAt }); }
 }
-function crossed(note) { for (const its of held) if (its.seat && its.row.name === note.actorId) strikeSeat(its.seat, 0.5, 0.35, note.state === "refused" ? 0.5 : 1); }
+function crossed(note) {
+  for (const its of held) {
+    if (!its.seat || its.row.name !== note.actorId) continue;
+    const { face, row } = its, strength = note.state === "refused" ? 0.5 : 1, matrix = shown[row.num]?.matrix;
+    if (!note.feet || !face || !matrix) { strikeSeat(its.seat, 0.5, 0.35, strength); continue; }
+    point(note.feet, a);
+    if (Math.abs(face.out.y) <= FLAT) a.y += BREAST;
+    strikeAt(its.seat, a.applyMatrix4(basis.copy(matrix).invert()), strength);
+  }
+}
 function relink(row, path) {
   if (path !== "state" && path !== "state.link" && path !== "physics" && path !== "physics.trigger") return;
   for (const part of shown[row.num]?.parts.values() ?? []) for (const { dress } of part.pieces ?? []) dress?.relink?.();

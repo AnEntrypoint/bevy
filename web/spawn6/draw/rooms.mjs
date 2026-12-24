@@ -41,6 +41,7 @@ function listed(views, room, many, isAway) {
   return out;
 }
 export function drawRoom(views, room, { isAway = false, finish }) {
+  views[0].casts = isAway;
   const { engine } = desk, hasShades = shared.shades !== shared.blankShades, many = isAway ? light(views[0], views[0].place, hasShades ? AWAY_CASCADES : 0) : 0, lists = listed(views, room, many, isAway && hasShades);
   moved.main++;
   if (isAway) moved.shade++;
