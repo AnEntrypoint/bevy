@@ -2,7 +2,7 @@ name: compile
 
 on:
   push:
-    branches: ['compile/**']
+    branches: ['compile/**', '!compile/spawn-**']
 
 concurrency:
   group: compile-${{ github.ref }}

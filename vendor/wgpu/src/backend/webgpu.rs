@@ -3382,6 +3382,9 @@ impl dispatch::CommandEncoderInterface for WebCommandEncoder {
                         mapped_color_attachment
                             .set_resolve_target_gpu_texture_view(resolve_target_view);
                     }
+                    if let Some(depth_slice) = ca.depth_slice {
+                        mapped_color_attachment.set_depth_slice(depth_slice);
+                    }
                     mapped_color_attachment.set_store_op(map_store_op(ca.ops.store));
 
                     js_sys::JsNullable::wrap(mapped_color_attachment)

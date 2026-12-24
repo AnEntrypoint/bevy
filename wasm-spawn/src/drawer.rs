@@ -123,6 +123,9 @@ pub struct Drawer {
     meter: Option<Meter>,
     lags: Arc<AtomicBool>,
     lag: Arc<AtomicU32>,
+    open: Arc<AtomicU32>,
+    is_fenced: bool,
+    is_fresh: bool,
     dirty: Vec<Range<u32>>,
     shown: u32,
     show_layout: BindGroupLayout,
@@ -205,6 +208,9 @@ pub fn begin(device: Device, queue: Queue) {
         meter,
         lags: Arc::default(),
         lag: Arc::default(),
+        open: Arc::default(),
+        is_fenced: true,
+        is_fresh: false,
         dirty: Vec::new(),
         shown: 0,
         show_layout,
@@ -213,7 +219,7 @@ pub fn begin(device: Device, queue: Queue) {
         draws: 0,
     };
     let (uniform, vertex) = (BufferUsages::UNIFORM | BufferUsages::COPY_DST, BufferUsages::VERTEX | BufferUsages::COPY_DST);
-    for (id, size, usage) in [(CAMERAS, 120 * 512, uniform), (FIELDS, 1024, BufferUsages::STORAGE | BufferUsages::COPY_DST), (PASSES, 512 * 256, uniform), (FOURS, 4096, uniform), (ROWS, 8 << 12, vertex), (ZEROS, 256, vertex), (LONE, 256, vertex)] {
+    for (id, size, usage) in [(CAMERAS, 512 * CAMERA_STRIDE as u64, uniform), (FIELDS, 1024, BufferUsages::STORAGE | BufferUsages::COPY_DST), (PASSES, 512 * 256, uniform), (FOURS, 4096, uniform), (ROWS, 8 << 12, vertex), (ZEROS, 256, vertex), (LONE, 256, vertex)] {
         drawer.make_buffer(id, size, usage);
     }
     let mut lone = [0f32; 64];
@@ -225,7 +231,7 @@ pub fn begin(device: Device, queue: Queue) {
 }
 
 pub fn has_picture() -> bool {
-    with(|drawer| at(&drawer.pictures, drawer.shown).is_some())
+    with(|drawer| drawer.is_fresh && at(&drawer.pictures, drawer.shown).is_some())
 }
 
 pub fn show(surface: &Texture) {
@@ -248,6 +254,7 @@ impl Drawer {
             (meter.read.clone(), bytes as usize)
         });
         self.queue.submit([encoder.finish()]);
+        self.is_fenced = false;
         let (lags, lag) = (self.lags.clone(), self.lag.clone());
         if let Some((read, bytes)) = metered {
             self.lags.store(true, Relaxed);
@@ -303,7 +310,7 @@ impl Drawer {
             let part = |id: u32, size: Option<u64>| Some(BindingResource::Buffer(BufferBinding { buffer: at(&self.buffers, id)?, offset: 0, size: size.and_then(NonZeroU64::new) }));
             let entries = [
                 BindGroupEntry { binding: 0, resource: part(CAMERAS, Some(CAMERA_WORDS_BYTES))? },
-                BindGroupEntry { binding: 1, resource: part(CAMERAS, None)? },
+                BindGroupEntry { binding: 1, resource: part(CAMERAS, Some(120 * CAMERA_STRIDE as u64))? },
                 BindGroupEntry { binding: 2, resource: part(FIELDS, None)? },
                 BindGroupEntry { binding: 3, resource: part(PASSES, Some(PASS_BYTES))? },
                 BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&self.samplers[0]) },
@@ -376,6 +383,7 @@ impl Drawer {
             let entries = [BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&view) }, BindGroupEntry { binding: 1, resource: BindingResource::Sampler(&self.samplers[0]) }];
             self.show_group = Some((self.shown, self.device.create_bind_group(&BindGroupDescriptor { label: None, layout: &self.show_layout, entries: &entries })));
         }
+        self.is_fresh = false;
         let view = surface.create_view(&TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: None });
         {
@@ -1196,8 +1204,26 @@ pub fn draw_lag() -> f32 {
 }
 
 #[wasm_bindgen]
+pub fn draw_open() -> u32 {
+    with(|drawer| {
+        if !drawer.is_fenced {
+            drawer.is_fenced = true;
+            drawer.open.fetch_add(1, Relaxed);
+            let open = drawer.open.clone();
+            drawer.queue.on_submitted_work_done(move || {
+                open.fetch_sub(1, Relaxed);
+            });
+        }
+        drawer.open.load(Relaxed)
+    })
+}
+
+#[wasm_bindgen]
 pub fn draw_show(texture: u32) {
-    with(|drawer| drawer.shown = texture);
+    with(|drawer| {
+        drawer.shown = texture;
+        drawer.is_fresh = true;
+    });
 }
 
 #[wasm_bindgen]
