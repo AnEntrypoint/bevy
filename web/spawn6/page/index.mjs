@@ -291,6 +291,7 @@ export function createPage(kit) {
       if (musicMoved) { musicMoved = false; audio.music(its.world.rowAt(0)?.data?.music, { music: player?.data?.music, ambience: player?.data?.ambience }); }
       if (keepsState) { keepsState = false; kept.write(player.data.state); }
       if (rolled && player !== null) { rolled = false; const others = []; if ((its.world.rowAt?.(0)?.data?.nameplates ?? config.nameplates) !== false) for (const row of its.world.rows(placeName)) if (row.kind === 'player' && row !== player) others.push(row); tags.roll(others); }
+      if (its.draw?.soundsThrough) audio.through(its.draw.soundsThrough);
       audio.frame(ms, earNow());
       if ((its.world.replaying ?? null) !== replayed) replay(its.world.replaying ?? null);
       chat.frame(ms);

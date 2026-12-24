@@ -35,7 +35,7 @@ export class Travel {
 
   cross(ctx, entity, link, options = {}) {
     const { world } = this, row = world.rowFrom(entity), to = readLink(link ?? ctx.row.data.state?.link), gate = ctx.row;
-    const refuse = (out) => { this.note(row, gate, link, "refused", out.verdict); world.life.tell(gate, "onRefuse", world.handle(row), out.verdict); return out; };
+    const refuse = (out) => { this.note(row, gate, link, "refused", out.verdict, this.stepOf(row, gate)); world.life.tell(gate, "onRefuse", world.handle(row), out.verdict); return out; };
     if (to === null) return refuse(no("bad_link", `"${link}" is no address of a place`));
     if (to.world !== null) return refuse(no("other_world", "that door leads to another world of Spawn, which this site cannot reach"));
     if (row.latch !== null && row.latch === gate.id) return no("latched", "you have just come through this door");
@@ -56,18 +56,24 @@ export class Travel {
     if (exit !== null && exit.place !== name) exit = null;
     if (exit === null && to.exit !== null) world.fault(new Error(`the door leads to #${to.exit}, which is not in ${name}`), { script: null, hook: "cross", rowId: gate.id });
     if (exit === null && gate.kind === "object") exit = this.backTo(gate, lot);
-    const spot = exit === null ? this.spawnPoint(lot) : this.infront(exit), from = row.place;
+    const spot = exit === null ? this.spawnPoint(lot) : this.infront(exit), feet = this.stepOf(row, gate);
     this.move(row, lot, spot);
     row.latch = exit?.id ?? null;
     const outcome = { crossed: true };
-    this.note(row, gate, link, "crossed", null, from);
+    this.note(row, gate, link, "crossed", null, feet);
     world.life.tell(gate, "onCross", world.handle(row), outcome);
     return outcome;
   }
 
-  note(row, gate, link, state, verdict) {
+  stepOf(row, gate) {
+    if (row.place !== gate.place) return null;
+    const [x, y, z] = this.world.poseOf(row, new Float64Array(7));
+    return { x, y, z };
+  }
+
+  note(row, gate, link, state, verdict, feet) {
     const list = this.world.crossings;
-    list.push({ id: this.world.newId(), entityId: row.name, actorId: gate.name, link, state, verdict, at: this.world.now(), world: this.world.site.id ?? null });
+    list.push({ id: this.world.newId(), entityId: row.name, actorId: gate.name, link, state, verdict, feet, at: this.world.now(), world: this.world.site.id ?? null });
     if (list.length > 256) list.shift();
   }
 

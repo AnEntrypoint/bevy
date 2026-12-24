@@ -84,7 +84,7 @@ function clusters(view, place) {
   const count = chosen.length;
   if (!count && !hadLamps) return 0;
   hadLamps = count;
-  const isFanned = layFans(), shaders = sized && view.isMain ? shadersOf(view, place) : NONE;
+  const isFanned = layFans(), shaders = sized && (view.isMain || view.casts) ? shadersOf(view, place) : NONE;
   words.fill(0, CLUSTER_AT * 4, FAN_AT * 4);
   const v = view.view.elements, p = view.projection.elements, [across, down] = TILES, scale = SLICES / Math.log2(1 + view.far), whole = (CLUSTER_AT + across * down + SLICES) * 4;
   chosen.forEach((lamp, i) => {

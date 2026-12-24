@@ -190,12 +190,19 @@ test("places: scopes fall back to the files on delete, doors cross, policies gre
   delete ctx.place.gravity;
   assert.equal(ctx.place.gravity.y, -9);
   assert.equal(ctx.self.state.hp, 3);
+  on("player/me").feetPosition = { x: 2, y: 0, z: 3 };
+  on("g1").state.link = "+nowhere";
+  ctx.emit("go", { id: "player/me" }, { to: "g1" });
+  run(1);
+  assert.equal(on("g1").state.out, false);
+  on("g1").state.link = "+cave#g2";
   ctx.emit("go", { id: "player/me" }, { to: "g1" });
   run(2);
   assert.equal(on("g1").state.out, true);
   assert.equal(on("g1").state.took, "player/me");
   assert.equal(on("player/me").place, "cave");
   near(on("player/me").feetPosition.z, 11.2);
+  assert.deepEqual(world.crossings.map((c) => [c.state, c.actorId, c.verdict?.code, c.feet]), [["refused", "g1", "no_place", { x: 2, y: 0, z: 3 }], ["crossed", "g1", undefined, { x: 2, y: 0, z: 3 }]]);
   assert.deepEqual(greeted, [["cave", "player/me"]]);
   assert.equal(ctx.place.id, "cave");
   assert.equal(ctx.place.players.length, 1);
@@ -400,13 +407,22 @@ const answersOf = async (world, ask) => { let got; ask((r) => { got = r; }); for
 test("jobs run in the browser: words are passed, a model answers, a game's own job runs", async () => {
   const scripts = { "jobs/count.js": { async *run(job, { to }) { for (let i = 1; i <= to; i++) yield i; return { sum: to }; } }, "scripts/a.js": { heard(ctx, r, more) { ctx.self.state.heard = [r.ok, more.x]; }, ears: { go(ctx) { ctx.job("text:check", { text: "hi" }, "heard", { x: 4 }); } } } };
   const { world, player, on } = await start({ places: main([{ id: "a", behavior: "scripts/a.js" }]), scripts }), ctx = world.pageContext(player), parts = [];
-  globalThis.LanguageModel = { availability: async () => "available", create: async () => ({ async *promptStreaming() { yield "a"; yield "b"; }, prompt: async (text, { responseConstraint: { properties } }) => JSON.stringify(properties.buy ? { buy: 3, leave: 0.25 } : properties.mood ? { mood: 1.25 } : { name: "x" }), destroy() {} }) };
+  const opened = [];
+  globalThis.LanguageModel = { availability: async (how) => { opened.push(how); return "available"; }, create: async (how) => (opened.push(how), { async *promptStreaming() { yield "a"; yield "b"; }, prompt: async (text, { responseConstraint: { properties } }) => JSON.stringify(properties.buy ? { buy: 3, leave: 0.25 } : properties.mood ? { mood: 1.25 } : { name: "x" }), destroy() {} }) };
   try {
     assert.deepEqual((await answersOf(world, (done) => ctx.job("llm:chat", { message: "hello" }, done, { onPart: (p) => parts.push(p) }))).data, { text: "ab" });
     assert.deepEqual(parts, [{ text: "a", first: true }, { text: "b", first: false }]);
     const { answers } = (await answersOf(world, (done) => ctx.job("jev:decide", { state: { gold: 1 }, questions: { act: { type: "choice", criteria: { buy: "b", leave: "l" } }, mood: { type: "score", criteria: ["sour", "flat", "glad"] } } }, done))).data;
     assert.deepEqual(answers, { act: { type: "choice", choice: "buy", probabilities: { buy: 0.8, leave: 0.2 } }, mood: { type: "score", score: 1.25, probabilities: [0, 0.75, 0.25] } });
-    assert.deepEqual((await answersOf(world, (done) => ctx.job("llm:generate", { prompt: "p", schema: { type: "object", properties: { name: {} } } }, done))).data, { object: { name: "x" } });
+    assert.equal(opened.length, 6);
+    assert.ok(opened.every((how) => how?.expectedOutputs?.[0].languages[0] === "en"));
+    for (const [lang, said] of [["fr-CA", "fr"], ["pt", "en"], [undefined, "en"]]) {
+      if (lang !== undefined) globalThis.document = { documentElement: { lang } }; else delete globalThis.document;
+      opened.length = 0;
+      assert.deepEqual((await answersOf(world, (done) => ctx.job("llm:generate", { system: "s", prompt: "p", schema: { type: "object", properties: { name: {} } } }, done))).data, { object: { name: "x" } });
+      assert.deepEqual(opened.map((how) => how.expectedOutputs), Array(2).fill([{ type: "text", languages: [said] }]));
+      assert.equal(opened[1].initialPrompts[0].content, "s");
+    }
   } finally { delete globalThis.LanguageModel; }
   parts.length = 0;
   assert.deepEqual((await answersOf(world, (done) => ctx.job("count", { to: 2 }, done, { onPart: (p) => parts.push(p) }))).data, { sum: 2 });

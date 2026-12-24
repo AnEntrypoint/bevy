@@ -14,6 +14,7 @@ import { runTexture, owedPictures } from "./pictures.mjs";
 import { owedMeshes } from "./bodies.mjs";
 import * as models from "./models.mjs";
 import { fxState } from "./fx.mjs";
+import { soundsThrough } from "./views.mjs";
 import { watchLoss } from "../../spawn/draw/loss.mjs";
 
 const WAIT_MS = 60000, LONGEST_MS = 20000, CALM = 3, SHARE = { desktop: 2, tablet: 1.75, mobile: 1.5 };
@@ -39,7 +40,7 @@ export function createDraw(kit) {
     stats: () => stats, fxState: (row) => fxState(rowOf(row)),
   };
   const draw = {
-    ...ports, progress: { done: 0, of: 1 }, faults, desk,
+    ...ports, progress: { done: 0, of: 1 }, faults, desk, soundsThrough,
     async ready() {
       if (!globalThis.navigator?.gpu) throw new Error("this browser has no WebGPU, which the picture needs");
       watchLoss();

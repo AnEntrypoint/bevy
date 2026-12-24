@@ -42,3 +42,10 @@ export function choose(voices, most) {
   voices.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0) || b.loud - a.loud || a.born - b.born);
   return most;
 }
+
+export function pathThrough(door, ear, from) { return Math.hypot(from[0] - door.exit[0], from[1] - door.exit[1], from[2] - door.exit[2]) + Math.hypot(door.at[0] - ear[0], door.at[1] - ear[1], door.at[2] - ear[2]); }
+export function bend(door, ear, out) {
+  const whole = pathThrough(door, ear, out), x = door.at[0] - ear[0], y = door.at[1] - ear[1], z = door.at[2] - ear[2], near = Math.hypot(x, y, z);
+  if (near < 1e-6) { out[0] = ear[0]; out[1] = ear[1]; out[2] = ear[2] - whole; return; }
+  out[0] = ear[0] + (x / near) * whole; out[1] = ear[1] + (y / near) * whole; out[2] = ear[2] + (z / near) * whole;
+}

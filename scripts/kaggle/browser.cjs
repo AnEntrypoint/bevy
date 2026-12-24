@@ -6,6 +6,7 @@ const NO_ADAPTER = 'no WebGPU adapter';
 const ADAPTER_WITHIN_MS = 60000;
 const ASK_MS = 20000;
 const ANSWER_MS = 5000;
+const FRAME_MS = 5000;
 const FIRST_PAUSE_MS = 500;
 const LONGEST_PAUSE_MS = 4000;
 const LAUNCHES = 2;
@@ -153,11 +154,10 @@ const watchPages = (context, adapter) => {
   return { look, why, adapterLost, stop: () => { watching = false; } };
 };
 
-const mirrorInPage = ({ idleMs }) => {
+const mirrorInPage = ({ idleMs, frameMs }) => {
   if (typeof GPUCanvasContext === 'undefined') return;
   const IN_FLIGHT = 4;
   const DRAWN_MS = 2000;
-  const FRAME_MS = 5000;
   const { configure, getCurrentTexture } = GPUCanvasContext.prototype;
   const { createCommandEncoder, createBuffer } = GPUDevice.prototype;
   const { copyTextureToBuffer, finish } = GPUCommandEncoder.prototype;
@@ -266,9 +266,9 @@ const mirrorInPage = ({ idleMs }) => {
     const canvas = [...document.querySelectorAll('canvas')].find((entry) => surfaces.has(entry));
     if (!canvas) return;
     const surface = surfaces.get(canvas);
-    const drawn = await Promise.race([new Promise((done) => surface.waiting.push(done)), new Promise((done) => setTimeout(done, FRAME_MS, false))]);
+    const drawn = await Promise.race([new Promise((done) => surface.waiting.push(done)), new Promise((done) => setTimeout(done, frameMs, false))]);
     if (!drawn) {
-      console.error('[frame-mirror] the canvas gave no frame: ' + (surface.error || 'nothing was presented in ' + FRAME_MS / 1000 + ' s'));
+      console.error('[frame-mirror] the canvas gave no frame: ' + (surface.error || 'nothing was presented in ' + frameMs / 1000 + ' s'));
       return;
     }
     const picture = new Image();
@@ -284,8 +284,8 @@ const mirrorInPage = ({ idleMs }) => {
   window.__frameMirror = { show, hide };
 };
 
-const mirrorFrames = async (context, { idleMs = 0 } = {}) => {
-  await context.addInitScript(mirrorInPage, { idleMs });
+const mirrorFrames = async (context, { idleMs = 0, frameMs = FRAME_MS } = {}) => {
+  await context.addInitScript(mirrorInPage, { idleMs, frameMs });
   onNewPage(context, (page) => {
     const screenshot = page.screenshot.bind(page);
     page.screenshot = async (options) => {

@@ -1,4 +1,4 @@
-import { BUSES, busOf, loudAt, brightAt, headOf, cutOf, placeIn, musicPlan, choose, nearOf, REACH } from './audio-plan.mjs';
+import { BUSES, busOf, loudAt, brightAt, headOf, cutOf, placeIn, musicPlan, choose, nearOf, pathThrough, bend, REACH } from './audio-plan.mjs';
 import { makeVibe } from './vibe.mjs';
 
 const HELD = 96 * 1024 * 1024, JUDGE = 250, READ = 250, CEILING_DB = -1.5, MAKEUP = 10 ** (((CEILING_DB * 0.95) * 0.6) / 20), QUIET = 0.0005;
@@ -12,6 +12,23 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
   const bins = new Uint8Array(1024), spectrum = new Uint8Array(256), wave = new Float32Array(1024);
   let level = 0;
   const most = config.maxVoices ?? 32, far = config.cullBeyond ?? 200;
+  const doors = [];
+  let open = 0, isMoved = false;
+  function doorOf(place, from) {
+    let best = null, least = Infinity;
+    for (let i = 0; i < open; i += 1) { const door = doors[i]; if (door.place !== place) continue; const path = from === null ? 0 : pathThrough(door, ear, from); if (path < least) { least = path; best = door; } }
+    return best;
+  }
+  const isNear = (row) => isEar(row) || (open > 0 && doorOf(row.place, null) !== null);
+  const shareOf = (row) => (open === 0 || isEar(row) ? 1 : doorOf(row.place, null)?.share ?? 1);
+  function door({ place, share, at: face, exit }) {
+    if (!(share > 0)) return;
+    const its = (doors[open] ??= { place: null, share: 0, at: new Float64Array(3), exit: new Float64Array(3) });
+    if (its.place !== place || its.share !== share) { its.place = place; its.share = share; isMoved = true; }
+    its.at[0] = face.x; its.at[1] = face.y; its.at[2] = face.z;
+    its.exit[0] = exit[0]; its.exit[1] = exit[1]; its.exit[2] = exit[2];
+    open += 1;
+  }
   const say = (where, error) => { const key = where + (error?.message ?? error); if (!told.has(key)) { told.add(key); fault(where, error); } };
 
   const gainOf = (name) => { const v = volumes(), said = (gains[name] ?? 1) * (config.gains?.[name] ?? 1); return Math.max(0, said) * (name === 'Master' ? v.all : name === 'Music' ? v.music : name === 'Voice' ? v.voice : 1); };
@@ -163,7 +180,8 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
     const { row } = voice, audio = row.data?.audio;
     if (!audio || !row.alive) { quiet(voice); rows.delete(row.num); return; }
     if (!isOn) return;
-    const kind = audio.kind ?? 'clip', isHeard = hears(audio) && isEar(row);
+    const kind = audio.kind ?? 'clip', isHeard = hears(audio) && isNear(row);
+    voice.isHeard = isHeard;
     if (voice.kind !== kind || voice.script !== audio.script) { quiet(voice); voice.kind = kind; voice.script = audio.script; voice.failed = false; }
     if (!isHeard) { quiet(voice); return; }
     if (kind === 'clip' && !audio.clip) { quiet(voice); say(row.id, new Error(`audio has no clip: ${JSON.stringify(audio).slice(0, 200)}`)); return; }
@@ -172,7 +190,7 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
     if (voice.cut !== cut || isNew) { if (voice.isPlaying) stop(voice); voice.cut = cut; voice.failed = false; voice.isDone = false; voice.bornAt = now(); }
     if (isPaused) { if (voice.isPlaying) { voice.foldedAt = now(); stop(voice); } voice.isPaused = true; return; }
     if (voice.isPaused) { voice.isPaused = false; if (audio.time === undefined && voice.foldedAt !== undefined) voice.bornAt += now() - voice.foldedAt; }
-    if (voice.isPlaying) { near(voice.out.gain, Math.max(0, audio.gain ?? 1), ctx); near(voice.source.playbackRate, audio.pitch ?? 1, ctx); if (voice.isSpatial) reach(voice, audio); return; }
+    if (voice.isPlaying) { near(voice.out.gain, Math.max(0, audio.gain ?? 1) * shareOf(row), ctx); near(voice.source.playbackRate, audio.pitch ?? 1, ctx); if (voice.isSpatial) reach(voice, audio); return; }
     if (voice.isDone || voice.failed || voice.isCut) return;
     if (voice.isStarting) return;
     voice.isStarting = true;
@@ -186,7 +204,7 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
   }
   async function program(voice, audio, kind) {
     const { row } = voice, params = JSON.stringify([audio.params, audio.paused === true]);
-    if (voice.out) { near(voice.out.gain, Math.max(0, audio.gain ?? 1), ctx); if (voice.isSpatial) reach(voice, audio); }
+    if (voice.out) { near(voice.out.gain, Math.max(0, audio.gain ?? 1) * shareOf(row), ctx); if (voice.isSpatial) reach(voice, audio); }
     if (voice.hooks) { if (voice.params !== params) { voice.params = params; try { voice.hooks.update?.(plain(audio.params), audio.paused === true); } catch (error) { say(audio.script, error); } } return; }
     if (voice.isMaking || voice.failed || !wantsProgram(row)) return;
     voice.isMaking = true;
@@ -195,7 +213,7 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
       const its = kind === 'vibe' ? null : await loadOf(audio.script);
       if (voice.turn !== turn) return;
       const live = row.data.audio;
-      wire(voice, { ...live, spatial: live.spatial ?? (live.maxDistance !== undefined || live.refDistance !== undefined), bus: live.bus ?? (kind === 'vibe' ? 'Music' : 'SFX') });
+      wire(voice, { ...live, gain: (live.gain ?? 1) * shareOf(row), spatial: live.spatial ?? (live.maxDistance !== undefined || live.refDistance !== undefined), bus: live.bus ?? (kind === 'vibe' ? 'Music' : 'SFX') });
       if (voice.isSpatial) { voice.where(at); put(voice, at[0], at[1], at[2], true); }
       const input = live.input === undefined ? undefined : tapOf(live.input, voice.out), said = plain(live.params), isPaused = live.paused === true;
       voice.params = JSON.stringify([live.params, isPaused]);
@@ -275,9 +293,9 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
     const live = [];
     for (const voice of rows.values()) {
       const audio = voice.row.data?.audio;
-      if (!audio || (audio.kind ?? 'clip') !== 'clip' || voice.isDone || voice.failed || audio.paused === true) continue;
+      if (!audio || voice.isHeard !== true || (audio.kind ?? 'clip') !== 'clip' || voice.isDone || voice.failed || audio.paused === true) continue;
       voice.priority = audio.priority ?? 0;
-      voice.loud = audio.gain ?? 1;
+      voice.loud = (audio.gain ?? 1) * shareOf(voice.row);
       if (audio.spatial !== false && voice.spec().spatial) { voice.where(at); voice.loud *= loudAt(Math.hypot(at[0] - ear[0], at[1] - ear[1], at[2] - ear[2]), nearOf(audio.refDistance, audio.maxDistance), Math.min(far, audio.maxDistance ?? REACH), audio.rolloffFactor ?? 1); }
       live.push(voice);
     }
@@ -310,8 +328,8 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
       let voice = rows.get(row.num);
       if (voice === undefined || voice.row !== row) {
         if (voice !== undefined) quiet(voice);
-        voice = { row, born: (born += 1), loud: 1, priority: 0, where: (out) => world.poseOf(row, out, true) };
-        voice.spec = () => { const audio = row.data.audio ?? {}; return { ...audio, bus: busOf(audio.clip ?? '', audio.bus), spatial: audio.spatial !== false }; };
+        voice = { row, born: (born += 1), loud: 1, priority: 0, where: (out) => { world.poseOf(row, out, true); if (open > 0 && !isEar(row)) { const its = doorOf(row.place, out); if (its !== null) bend(its, ear, out); } } };
+        voice.spec = () => { const audio = row.data.audio ?? {}; return { ...audio, gain: (audio.gain ?? 1) * shareOf(row), bus: busOf(audio.clip ?? '', audio.bus), spatial: audio.spatial !== false }; };
         voice.over = (reason) => { voice.isDone = true; if (row.alive) world.soundEnded(row, { soundId: row.id, clip: voice.ref, reason }); };
         voice.began = (durationSeconds) => world.soundPlaying?.(row, { soundId: row.id, clip: voice.ref, durationSeconds, onPlaying: row.data.audio?.onPlaying });
         rows.set(row.num, voice);
@@ -319,6 +337,13 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
       dress(voice, isNew);
     },
     gone(row) { const voice = rows.get(row.num); if (voice === undefined) return; quiet(voice); rows.delete(row.num); },
+    through(each) {
+      const was = open;
+      open = 0;
+      isMoved = false;
+      each?.(door);
+      if (isOn && (isMoved || was !== open)) for (const voice of [...rows.values()]) if (!isEar(voice.row) && (voice.isHeard === true || isNear(voice.row))) dress(voice, false);
+    },
     again() { for (const voice of [...rows.values()]) dress(voice, false); },
     event(event) {
       if (event.name === 'playSound') playSound(event);

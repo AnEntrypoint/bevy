@@ -337,3 +337,9 @@ test("no frame is begun while more than two are open on the device, and the deta
   open = 9; const stuck = begun(); step(100); assert.ok(begun() > stuck, "a device that never answers stops the picture for good"); desk.detail = 1; for (let i = 0; i < 12; i++) { open = 3; step(9); open = 0; step(1); }
   assert.ok(desk.detail < 1, "the detail stays at " + desk.detail); engine.draw_open = was.open; step(2); desk.detail = was.detail; assert.deepEqual(faults, []);
 });
+
+test("a library's pass through a camera that no part joins only clears its pictures", () => {
+  const say = (path, label) => { draw.part(path, { textures: { [label + "Ids"]: { format: "r32uint", size: 1 }, [label + "Deep"]: { format: "depth32float", size: 1 } }, passes: [{ label, shader: label + "Id", target: [label + "Ids", label + "Deep"], camera: (main, view) => { view.at.y += 1; } }], shader: "const " + label + "One_ = 1u;" }, { game: !path.startsWith("lib/") }); step(4); };
+  say("lib/openings.js", "lonely"); assert.deepEqual(faults, []); assert.equal(desk.registry.kindOf(desk.registry.passes.find((p) => p.label === "lonely")), "draw");
+  say("misnamed.js", "misnamed"); assert.equal(faults.length, 1); assert.match(faults[0], /names fn misnamedId/); faults.length = 0;
+});

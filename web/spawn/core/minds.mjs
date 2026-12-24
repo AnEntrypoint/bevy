@@ -3,9 +3,16 @@ import { Refusal } from './refusal.mjs';
 const talks = new Map();
 const WHOLE = new Set(['u8', 'u16', 'u32', 'i8', 'i16', 'i32']);
 
-async function modelOf() {
+const SPOKEN = new Set(['en', 'de', 'es', 'fr', 'ja']);
+
+export function spoken() {
+  const lang = globalThis.document?.documentElement?.lang?.slice(0, 2).toLowerCase();
+  return { expectedOutputs: [{ type: 'text', languages: [SPOKEN.has(lang) ? lang : 'en'] }] };
+}
+
+async function modelOf(tongue) {
   const model = globalThis.LanguageModel;
-  if (model === undefined || await model.availability() !== 'available') throw new Refusal('lost', 'this browser has no model of its own');
+  if (model === undefined || await model.availability(tongue) !== 'available') throw new Refusal('lost', 'this browser has no model of its own');
   return model;
 }
 
@@ -20,7 +27,8 @@ const objectOf = (shapes) => ({ type: 'object', properties: shapes, required: Ob
 
 async function sessionOf(system, name) {
   if (name !== null && talks.has(name)) return talks.get(name);
-  const session = await (await modelOf()).create(system === '' ? {} : { initialPrompts: [{ role: 'system', content: system }] });
+  const tongue = spoken();
+  const session = await (await modelOf(tongue)).create(system === '' ? tongue : { ...tongue, initialPrompts: [{ role: 'system', content: system }] });
   if (name !== null) talks.set(name, session);
   return session;
 }

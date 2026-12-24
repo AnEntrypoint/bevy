@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { start, main } from "./test/site.mjs";
+import { roomsOf } from "./rooms.mjs";
 
 const near = (a, b, e = 1e-6) => assert.ok(Math.abs(a - b) < e, `${a} is not ${b}`);
 const quiet = console.error, warned = console.warn;
@@ -422,4 +423,24 @@ test("a picture drawn in words fades into the next one, a made shape has its soc
   const yaw = (id) => { const { rotation: r } = world.lineOf(id).sample(5); return JSON.stringify(r); };
   assert.notEqual(yaw("along"), yaw("across"));
   assert.deepEqual(faults, []);
+});
+
+test("joined rooms share one light unless perRoom is false; past 256 the largest keep theirs and a warning says so", async (t) => {
+  const legend = { a: {}, b: {} }, plan = (layout, lighting) => ({ kind: "3d-rooms", tileSize: 2, wallHeight: 3, origin: { x: 0, y: 0, z: 0 }, layout, legend, lighting }), lights = (def) => roomsOf(def).filter((one) => one.light);
+  const { world, player, faults } = await start({ places: { main: { rows: [], terrain: plan("aab\n   \nbb ", { perRoom: true, intensity: 2 }) } } }), ctx = world.pageContext(player), lit = () => ctx.query({ tags: ["light"] });
+  assert.deepEqual(lit().map((o) => [o.feetPosition.x, o.feetPosition.z, o.light.kind, o.light.intensity]), [[3, 1, "spot", 2], [1, 5, "spot", 2]]);
+  assert.equal(lights(plan("aab\n   \nbb ")).length, 2);
+  ctx.place.terrain.lighting.perRoom = false;
+  assert.deepEqual(lit().map((o) => [o.feetPosition.x, o.feetPosition.z]), [[1, 1], [3, 1], [5, 1], [1, 5], [3, 5]]);
+  ctx.place.terrain.lighting = { enabled: false };
+  assert.equal(lit().length, 0);
+  assert.deepEqual(faults, []);
+  const warned = t.mock.method(console, "warn", () => {}), row = "a ".repeat(20), many = Array(15).fill(row).join("\n\n") + "\n\naaa";
+  const kept = lights(plan(many));
+  assert.equal(kept.length, 256);
+  assert.deepEqual([kept[0].feetPosition.x, kept[0].feetPosition.z], [3, 61]);
+  assert.equal(warned.mock.callCount(), 1);
+  assert.match(warned.mock.calls[0].arguments[0], /301 rooms: the 256 largest/);
+  assert.equal(lights(plan("a a")).length, 2);
+  assert.equal(warned.mock.callCount(), 1);
 });

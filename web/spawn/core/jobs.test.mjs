@@ -138,9 +138,10 @@ test('milestones, scores and stats are kept in the browser, what needs a server 
 });
 
 test('a prompt grows as the browser\'s model writes it, odds are numbers', async () => {
+  const told = [];
   globalThis.LanguageModel = {
-    availability: async () => 'available',
-    create: async () => ({
+    availability: async (how) => (told.push(how), 'available'),
+    create: async (how) => (told.push(how), {
       async *promptStreaming(text) { yield 'to '; yield text; },
       prompt: async (text, { responseConstraint }) => JSON.stringify(Object.fromEntries(Object.keys(responseConstraint.properties).map((name) => [name, name === 'say' ? 'hi' : 0.25]))),
     }),
@@ -154,6 +155,8 @@ test('a prompt grows as the browser\'s model writes it, odds are numbers', async
     const [a, b, c] = [spawnAt(s, { ask: { q: 'you' } }), spawnAt(s, { both: {} }), spawnAt(s, { fair: { words: 'x' } })];
     await until(() => a.ask.done && b.both.done && c.fair.done);
     assert.deepEqual([a.ask.answer, b.both.say, b.both.much, c.fair.kind, c.fair.cruel], ['to you', 'hi', 0.25, 0.25, 0.25]);
+    assert.equal(told.length, 6);
+    for (const how of told) assert.deepEqual(how.expectedOutputs, [{ type: 'text', languages: ['en'] }]);
   } finally {
     delete globalThis.LanguageModel;
   }

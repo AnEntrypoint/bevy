@@ -17,9 +17,9 @@ async function chat({ system, message, prompt, conversationId, ...more }, onPart
 
 async function generate({ system, message, prompt, schema, ...more }) {
   wordsAlone(more);
-  const model = globalThis.LanguageModel;
-  if (model === undefined || (await model.availability()) !== "available") throw new Refusal("lost", "this browser has no model of its own");
-  const session = await model.create(system === undefined ? {} : { initialPrompts: [{ role: "system", content: wordsOf(system) }] });
+  const model = globalThis.LanguageModel, tongue = (await minds()).spoken();
+  if (model === undefined || (await model.availability(tongue)) !== "available") throw new Refusal("lost", "this browser has no model of its own");
+  const session = await model.create(system === undefined ? tongue : { ...tongue, initialPrompts: [{ role: "system", content: wordsOf(system) }] });
   try { return { object: JSON.parse(await session.prompt(wordsOf(message ?? prompt), { responseConstraint: schema ?? { type: "object" } })) }; } finally { session.destroy?.(); }
 }
 

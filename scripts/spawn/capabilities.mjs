@@ -90,14 +90,19 @@ async function gameFiles(dir, generation) {
   return list(dir).map((p) => relative(dir, p)).filter((p) => reached.has(p) || (generation === 6 ? /^world\.config\.yaml$|^places\/.*\.(yaml|scene)$|^mods\/[^/]+\/mod\.json$/ : /\.yml$|^world\.config\.yaml$/).test(p)).map((p) => [p, readFileSync(join(dir, p), "utf8")]);
 }
 
-const AWAY = "away on purpose", STATES = ["there and tested", "there, untested", "partly", "missing", AWAY];
+const AWAY = "away on purpose", NODE_ONLY = "there, tested in node only", DONE = new Set(["there and tested", NODE_ONLY, AWAY]), STATES = ["there and tested", NODE_ONLY, "there, untested", "partly", "missing", AWAY];
 
 export const onlyNames = (areas) => areas.map((a) => ({ ...a, names: a.names.filter((n) => !STAND_IN.has(n) && !(a.generation === 6 && NO_NAMES[a.area]?.includes(n))) })).filter((a) => a.names.length);
 
 export function owe(rows, owed) {
-  const open = rows.filter((r) => r.state !== "there and tested"), of = (r) => owed.find((o) => o.generation === r.generation && o.area === r.area);
+  const of = (r) => owed.find((o) => o.generation === r.generation && o.area === r.area), open = rows.filter((r) => {
+    if (r.missing.length) { r.missing = r.missing.filter((n) => !(of(r)?.built?.includes(n) && r.tried?.includes(n))); if (!r.missing.length) r.state = "there and tested"; else if (r.missing.length < (r.names?.length ?? Infinity)) r.state = "partly"; }
+    return r.state !== "there and tested";
+  });
   for (const r of open) { const o = of(r); r.part = o?.owner ?? r.part; r.owes = o?.owes ?? ""; if (r.missing.length && r.missing.every((n) => o?.stays?.includes(n))) r.state = AWAY; if (o?.witness && r.state === "there, untested") { r.state = "there and tested"; r.witness = [o.witness]; r.owes = ""; } }
-  return { silent: open.filter((r) => !r.owes && r.state !== "there and tested").map((r) => `Spawn ${r.generation}, ${r.area}`), done: owed.filter((o) => !open.some((r) => r.generation === o.generation && r.area === o.area)).map((o) => `Spawn ${o.generation}, ${o.area}`) };
+  const needed = (o) => open.some((r) => r.generation === o.generation && r.area === o.area) || o.built;
+  for (const r of rows) if (r.state === "there and tested" && r.witness?.length && r.witness.every((p) => p.startsWith("web/spawn6/draw/"))) r.state = NODE_ONLY;
+  return { silent: open.filter((r) => !r.owes && r.state !== "there and tested").map((r) => `Spawn ${r.generation}, ${r.area}`), done: owed.filter((o) => !needed(o)).map((o) => `Spawn ${o.generation}, ${o.area}`) };
 }
 
 function learn(folder7, folder6) {
@@ -117,7 +122,7 @@ export function judge({ areas, games, runtime, tests }) {
     const users = games.filter((game) => game.generation === g).map((game) => ({ name: game.name, names: rare.filter((n) => game.words.has(n)), lacks: missing.filter((n) => game.words.has(n)) })).filter((u) => u.names.length);
     const seen = new Map(); for (const n of area.names) { const at = tests[g].get(n); if (at) seen.set(at[0], (seen.get(at[0]) ?? 0) + 1); }
     const state = missing.length === area.names.length ? "missing" : missing.length ? "partly" : seen.size ? "there and tested" : "there, untested";
-    return { ...area, part: partOf(g, area.area), missing, users, state, witness: [...seen].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([p]) => p) };
+    return { ...area, part: partOf(g, area.area), missing, tried: missing.filter((n) => tests[g].has(n)), users, state, witness: [...seen].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([p]) => p) };
   });
 }
 
@@ -134,7 +139,7 @@ const some = (names, most) => names.length > most ? `${names.slice(0, most).join
 
 export function page(rows, told, games) {
   const total = (g) => rows.reduce((n, r) => n + (r.generation === g ? r.names.length : 0), 0), early = games.filter((g) => (g.asked ?? 0) < total(g.generation));
-  const lines = ["# What converted games can use", "", "Written by `node scripts/spawn/capabilities.mjs`; do not edit it by hand. What the games use was read from them with `--read <game folders>` and stands in `scripts/spawn/capabilities.used.json`. A row is one part of a reference. A name of the reference counts as there when the code that carries it over (the runtime of its generation, or for Spawn 7 also the game library, which goes with the site) names it, or when it is the browser's own; a row is tested when a test uses some of its names, which does not prove every one of them. Away on purpose is what a site cannot or need not have, with the reason beside it. A word can also stand for something else than the reference means, in a game and in the runtime. Only files a game reaches are read. The games' column counts the names of the row that a game uses and that few other rows share.", "", `Games read: ${games.map((g) => `${g.name} (Spawn ${g.generation})`).join(", ")}.`, "", ...(early.length ? [`Read before names were added to this table, so their use of the newest names is not known yet: ${early.map((g) => g.name).join(", ")}.`, ""] : [])];
+  const lines = ["# What converted games can use", "", "Written by `node scripts/spawn/capabilities.mjs`; do not edit it by hand. What the games use was read from them with `--read <game folders>` and stands in `scripts/spawn/capabilities.used.json`. A row is one part of a reference. A name of the reference counts as there when the code that carries it over (the runtime of its generation, or for Spawn 7 also the game library, which goes with the site) names it, or when it is the browser's own; a row is tested when a test uses some of its names, which does not prove every one of them. Tested in node only means that every test found for a row is a node test of the drawing: no GPU has shown it as far as this table knows. Away on purpose is what a site cannot or need not have, with the reason beside it. A word can also stand for something else than the reference means, in a game and in the runtime. Only files a game reaches are read. The games' column counts the names of the row that a game uses and that few other rows share.", "", `Games read: ${games.map((g) => `${g.name} (Spawn ${g.generation})`).join(", ")}.`, "", ...(early.length ? [`Read before names were added to this table, so their use of the newest names is not known yet: ${early.map((g) => g.name).join(", ")}.`, ""] : [])];
   for (const g of [7, 6]) {
     const of = rows.filter((r) => r.generation === g), notes = told.filter((r) => r.generation === g), count = (s) => of.filter((r) => r.state === s).length;
     lines.push(`## Spawn ${g}`, "", `${of.length} parts: ${STATES.map((s) => `${count(s)} ${s}`).join(", ")}.`, "");
@@ -160,7 +165,7 @@ async function main(argv) {
   const tests = { 6: wordsOf([...sources("web/spawn6", true), ...sources("scripts/spawn6", true)]), 7: wordsOf([...sources("web/spawn", true), ...sources("scripts/spawn", true)]) };
   const rows = judge({ areas, games, runtime, tests }), told = saidRows(said, games), { silent, done } = owe(rows, JSON.parse(readFileSync(OWED, "utf8")));
   if (!missing) { writeFileSync(DOC, page(rows, told, games)); console.log(`${rows.length + told.length} rows in ${relative(ROOT, DOC)}`); if (done.length) console.log(`no longer owed, take out of ${relative(ROOT, OWED)}: ${done.join("; ")}`); if (silent.length) throw new Error(`open, with no sentence in ${relative(ROOT, OWED)}: ${silent.join("; ")}`); return; }
-  for (const r of rows) if (r.state !== "there and tested" && r.state !== AWAY && (!missing[0] || r.part === missing[0])) { const wanted = [...new Set(r.users.flatMap((u) => u.lacks.map((n) => `${n} (${u.name})`)))]; console.log(`${r.part}, Spawn ${r.generation}, ${r.area}: ${wanted.length ? `a game uses ${some(wanted, 6)}; ` : ""}${r.missing.length} of ${r.names.length} not there: ${some(r.missing, 30)}. ${r.owes}`); }
+  for (const r of rows) if (!DONE.has(r.state) && (!missing[0] || r.part === missing[0])) { const wanted = [...new Set(r.users.flatMap((u) => u.lacks.map((n) => `${n} (${u.name})`)))]; console.log(`${r.part}, Spawn ${r.generation}, ${r.area}: ${wanted.length ? `a game uses ${some(wanted, 6)}; ` : ""}${r.missing.length} of ${r.names.length} not there: ${some(r.missing, 30)}. ${r.owes}`); }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) try { await main(process.argv.slice(2)); } catch (error) { console.error(error.message); process.exit(1); }

@@ -36,8 +36,10 @@ export function writeSeat(its, dt) {
   const { thin, low, top, spans, shape, axes } = face, u = thin === 0 ? 2 : 0, v = thin === 1 ? 2 : 1, flip = thin === 0 ? side < 0 : side > 0, turned = thin === 1;
   cell(1).set(spans[u], spans[v], 0, thin); cell(2).set(axes[0], axes[1], axes[2], shape);
   const du = Math.max(1e-6, top[u] - low[u]), dv = Math.max(1e-6, top[v] - low[v]);
+  const wasFlipped = cell(3).z;
   cell(3).set(flip ? top[u] : low[u], turned ? top[v] : low[v], (flip ? -1 : 1) / du, (turned ? -1 : 1) / dv);
-  for (let k = 0; k < HITS; k++) { const hit = cell(4 + k); if (hit.w > 0) { hit.z += dt; if (hit.z > 4) hit.w = 0; } }
+  const isTurned = wasFlipped * cell(3).z < 0;
+  for (let k = 0; k < HITS; k++) { const hit = cell(4 + k); if (isTurned) hit.x = 1 - hit.x; if (hit.w > 0) { hit.z += dt; if (hit.z > 4) hit.w = 0; } }
 }
 export function strikeSeat(at, u = 0.5, v = FIRST_HIT, strength = 1) {
   if (!at) return;
@@ -45,6 +47,8 @@ export function strikeSeat(at, u = 0.5, v = FIRST_HIT, strength = 1) {
   for (let k = 0; k < HITS; k++) { const hit = cells[at * ROOM + 4 + k]; if (hit.w <= 0) { old = hit; break; } if (hit.z > old.z) old = hit; }
   old.set(u, v, 0, strength);
 }
+const within = (value) => Math.min(1, Math.max(0, value));
+export function strikeAt(at, point, strength = 1) { const fit = cells[at * ROOM + 3], { w: thin } = cells[at * ROOM + 1]; strikeSeat(at, within(((thin === 0 ? point.z : point.x) - fit.x) * fit.z), within(((thin === 1 ? point.z : point.y) - fit.y) * fit.w), strength); }
 const seen = { id: null };
 export function crossingsSince(world, fn) {
   const { crossings } = world;

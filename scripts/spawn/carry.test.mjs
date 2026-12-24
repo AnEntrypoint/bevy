@@ -105,6 +105,13 @@ test("a fuller reference adds only names the table lacks, to the part it belongs
   assert.deepEqual(withShapes([{ generation: 6, area: "Walks", names: ["walk"] }], text), [{ generation: 6, area: "Walks", names: ["walk", "hop"] }, { generation: 6, area: "Swims", names: ["hop", "dive"] }]);
 });
 
+test("a name the runtime handles without spelling it counts only when a test spells it, and drawing seen by no GPU is said", () => {
+  const row = (area, missing, tried, witness = []) => ({ generation: 6, area, names: ["x", "y", "z"], state: "partly", missing, tried, witness, part: "Draw6" }), rows = [row("a", ["x"], ["x"], ["web/spawn6/draw/a.test.mjs"]), row("b", ["x"], []), row("c", ["x", "y"], ["x", "y"], ["web/spawn6/world/a.test.mjs"])];
+  const said = (area, built) => ({ generation: 6, area, owner: "Draw6", owes: "o", built });
+  owe(rows, [said("a", ["x"]), said("b", ["x"]), said("c", ["x"])]);
+  assert.deepEqual(rows.map((r) => [r.state, r.missing]), [["there, tested in node only", []], ["partly", ["x"]], ["partly", ["y"]]]);
+});
+
 test("files that import each other start in an order in which nothing is used too early", () => {
   const g = opened({ "a.js": 'import "./b.js"; export const SIDE = 4; export const go = () => 1;', "b.js": 'import { SIDE, go } from "./a.js"; export const later = () => go(); const make = () => ({ size: SIDE }); export const t = make();', "c.js": 'import "./a.js";', "x.js": 'import { Y } from "./y.js"; export const X = Y;', "y.js": 'import { X } from "./x.js"; export const Y = X;' });
   assert.deepEqual(startOrder(g.world, ["c.js", "a.js", "b.js"]), { order: ["b.js", "c.js", "a.js"], early: [] });

@@ -118,6 +118,7 @@ export class Registry {
     this.measure();
     const fn = this.fnOf(p);
     if (p.entry === "fragment" || p.entry === "overlay") return (p.kind = "draw");
+    if (!fn && p.pass.camera !== undefined && p.file.startsWith("lib/")) return (p.kind = "draw");
     if (!fn) throw new Error(p.file + ": the pass '" + p.label + "' names fn " + p.entry + " and no shader says it");
     if (fn.params.some((x) => x.type === "Pixel") || (fn.params.length === 0 && p.targets.length > 0 && !this.world.buffers.has(p.targets[0]))) return (p.kind = "screen");
     const first = fn.params[0];

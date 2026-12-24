@@ -2,8 +2,11 @@ name: spawn-rooms
 
 on:
   push:
-    branches: ['main', 'compile/spawn-rooms*']
-    paths: ['web/spawn/**', 'web/spawn6/**', 'scripts/spawn/**', 'scripts/spawn6/**', 'scripts/spawn-room-witness.cjs', 'scripts/lib/picture-content.cjs', '.github/workflows/spawn-rooms.yml']
+    branches: ['compile/spawn-rooms*']
+  workflow_run:
+    workflows: ['spawn']
+    branches: ['main']
+    types: [completed]
   workflow_dispatch:
 
 concurrency:
@@ -15,6 +18,7 @@ permissions:
 
 jobs:
   two-players:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
@@ -24,11 +28,15 @@ jobs:
           - generation: 7
             game: scripts/spawn/fixtures/small
             more: --library scripts/spawn/fixtures/small
+            walks: pointer
           - generation: 6
             game: scripts/spawn6/fixtures/small
             more: ''
+            walks: keys
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -42,7 +50,7 @@ jobs:
         env:
           GPU_CHROME_BIN: /usr/bin/google-chrome
           DRAWN_WITHIN_MS: 600000
-        run: node scripts/spawn-room-witness.cjs "$RUNNER_TEMP/site" "$RUNNER_TEMP/room" --host-gpu=software --joiner-gpu=software
+        run: node scripts/spawn-room-witness.cjs "$RUNNER_TEMP/site" "$RUNNER_TEMP/room" --host-gpu=software --joiner-gpu=software --walks=${{ matrix.walks }}
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
