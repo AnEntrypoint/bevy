@@ -1,0 +1,63 @@
+name: replay-cost
+
+on:
+  push:
+    branches: ['compile/replay-**']
+  workflow_dispatch:
+
+concurrency:
+  group: replay-cost-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  replay-cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-C force-frame-pointers=yes"
+      REPLAY_MINUTES: "45"
+      WASM_BINDGEN_VERSION: 0.2.129
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: replay-cost
+          workspaces: |
+            .
+            wasm-game
+          cache-on-failure: true
+      - name: System libraries for Bevy
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Build
+        run: |
+          set -o pipefail
+          cargo test -p bevy-jayzee --lib --no-run --message-format=json \
+            --config 'profile.dev.opt-level=3' --config 'profile.dev.debug=0' \
+            --config 'profile.dev.debug-assertions=false' --config 'profile.dev.overflow-checks=false' \
+            --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package."*".debug=0' \
+            --config 'profile.dev.package.jayzee-engine.opt-level=3' \
+            | jq -r 'select(.executable != null and .profile.test) | .executable' | tail -1 > "$RUNNER_TEMP/test-binary"
+      - name: Build the old ticks
+        run: |
+          set -o pipefail
+          cp "$(cat "$RUNNER_TEMP/test-binary")" "$RUNNER_TEMP/new-ticks"
+          git fetch -q --depth 1 origin base/replay
+          git checkout -q -f FETCH_HEAD
+          cargo test -p bevy-jayzee --lib --no-run --message-format=json \
+            --config 'profile.dev.opt-level=3' --config 'profile.dev.debug=0' \
+            --config 'profile.dev.debug-assertions=false' --config 'profile.dev.overflow-checks=false' \
+            --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package."*".debug=0' \
+            --config 'profile.dev.package.jayzee-engine.opt-level=3' \
+            | jq -r 'select(.executable != null and .profile.test) | .executable' | tail -1 > "$RUNNER_TEMP/test-binary"
+      - name: Old and new in turns
+        run: |
+          cp "$(cat "$RUNNER_TEMP/test-binary")" "$RUNNER_TEMP/old-ticks"
+          for arm in old new; do REPLAY_FILE="$RUNNER_TEMP/$arm.replay" "$RUNNER_TEMP/$arm-ticks" replay_cost::record --ignored --nocapture | grep RECORDED; done
+          for round in 1 2 3; do for arm in old new; do echo "ARM $arm $round"; REPLAY_FILE="$RUNNER_TEMP/$arm.replay" "$RUNNER_TEMP/$arm-ticks" replay_cost::replay --ignored --nocapture | grep REPLAYED; done; done

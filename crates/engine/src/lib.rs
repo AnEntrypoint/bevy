@@ -79,6 +79,7 @@ pub mod spawn;
 pub mod slot_reuse;
 pub mod buckets;
 pub mod native_hooks;
+pub mod near;
 pub mod api_drive;
 pub mod movement_step;
 pub mod ground_splat;

@@ -388,6 +388,30 @@ fn a_page_with_very_long_frames_gains_on_a_host_that_draws_seldom_too() {
 }
 
 #[test]
+fn a_page_whose_frames_become_very_long_still_follows_a_busy_match() {
+    const LONG: u32 = 64;
+    const ORDERS_PER_TICK: i32 = 3;
+    let mut table = Table::started(8, GOOD, 1, toy);
+    let mut behind = Vec::new();
+    for step in 0..6000 {
+        if step == 1600 {
+            table.pages[1].steps_per_frame = LONG;
+        }
+        for order in 0..ORDERS_PER_TICK {
+            table.pages[0].order(0, step * ORDERS_PER_TICK + order);
+        }
+        table.step();
+        if step > 4000 {
+            behind.push(table.pages[0].engine().tick_number() - table.pages[1].engine().tick_number());
+        }
+    }
+    let most = behind.iter().max().expect("the match went on");
+    assert!(*most < 6 * LONG, "{most} ticks behind");
+    table.meet();
+    assert_eq!(table.pages[1].check().mismatches, 0);
+}
+
+#[test]
 fn a_page_knows_how_far_it_is_from_the_first_part_of_the_history_on() {
     let mut table = Table::started(28, GOOD, 1, toy);
     table.play(2000);

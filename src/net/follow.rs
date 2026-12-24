@@ -1,5 +1,6 @@
 use super::frames::WireOrder;
 use super::past::{Tick, TickLog};
+use super::standing::Standing;
 use crate::shell::seam::{Engine, Order, OutEvent};
 
 pub const BULK_TICKS: u64 = 64;
@@ -81,11 +82,13 @@ impl Pace {
 struct Shadow {
     engine: Option<Box<dyn Engine>>,
     log: TickLog,
+    standing: Standing,
 }
 
 pub struct Follow {
     first: u64,
     main: TickLog,
+    standing: Standing,
     shadow: Option<Shadow>,
     pace: Pace,
     mends: u32,
@@ -104,7 +107,7 @@ fn play(engine: &mut dyn Engine, record: &Tick) -> Option<String> {
 
 impl Follow {
     pub fn new(first: u64) -> Follow {
-        Follow { first, main: TickLog::new(first), shadow: None, pace: Pace::default(), mends: 0, hopeless: false, history_due: false }
+        Follow { first, main: TickLog::new(first), standing: Standing::default(), shadow: None, pace: Pace::default(), mends: 0, hopeless: false, history_due: false }
     }
 
     pub fn stream(&mut self, tick: u64, record: Tick) {
@@ -164,7 +167,10 @@ impl Follow {
             ran.error = play(engine.as_mut(), &record).or(ran.error.take());
             let events = engine.take_out();
             if self.main.backlog() <= BULK_TICKS {
+                ran.out.extend(self.standing.take());
                 ran.out.extend(events);
+            } else {
+                self.standing.keep(events);
             }
             if self.shadow.is_none() && !self.hopeless && went_astray(engine.as_ref(), tick, &record) {
                 ran.mismatches += 1;
@@ -181,7 +187,7 @@ impl Follow {
             return self.give_up(ran, "this device computes a different match than the host");
         }
         self.mends += 1;
-        self.shadow = Some(Shadow { engine: None, log: TickLog::new(self.first) });
+        self.shadow = Some(Shadow { engine: None, log: TickLog::new(self.first), standing: Standing::default() });
         self.history_due = true;
     }
 
@@ -203,7 +209,7 @@ impl Follow {
         while shadow.log.next() < self.main.next() && spare() {
             let Some((tick, record)) = shadow.log.take() else { break };
             play(fresh.as_mut(), &record);
-            fresh.take_out();
+            shadow.standing.keep(fresh.take_out());
             if went_astray(fresh.as_ref(), tick, &record) {
                 ran.mismatches += 1;
                 return self.give_up(ran, "replaying the host's orders gives a different match than the host's");
@@ -212,6 +218,10 @@ impl Follow {
         if shadow.log.next() == self.main.next() {
             *engine = fresh;
             ran.mended += 1;
+            self.standing.keep(shadow.standing.take());
+            if self.main.backlog() <= BULK_TICKS {
+                ran.out.extend(self.standing.take());
+            }
             return;
         }
         shadow.engine = Some(fresh);
@@ -335,6 +345,39 @@ mod tests {
             assert_eq!(follow.step(&mut engine, &mut adder, &mut || true).mismatches, 0);
         }
         assert_eq!(engine.hash(), hash);
+    }
+
+    #[test]
+    fn the_report_of_a_match_that_ended_in_the_past_reaches_the_page_that_catches_up() {
+        use crate::games::moba::hud::{INFO_EVENT, ITEMS};
+        use crate::games::moba::live::MobaEngine;
+        use crate::games::moba::post_view::REPORT;
+        use crate::games::moba::scoreboard::Panel;
+        use crate::games::moba::witness::MOBA;
+        let mut ended = MobaEngine::new(jayzee_engine::adapter::load_native(MOBA.image, MOBA.rules, 1024).expect("the pack loads"));
+        ended.draft_heroes(&[0, 1]);
+        ended.world.declare_winner(1);
+        let mut engine: Box<dyn Engine> = Box::new(ended);
+        let mut follow = Follow::new(0);
+        let ticks = BULK_TICKS + 40;
+        (0..ticks).for_each(|tick| follow.past(tick, Vec::new()));
+        follow.past_until(0, ticks, None);
+        let (mut during, mut after) = (Vec::new(), Vec::new());
+        while follow.behind() > 0 {
+            engine.hud(0);
+            let bulk = follow.behind() > BULK_TICKS + BULK_LEAST;
+            let ran = follow.step(&mut engine, &mut || None, &mut || false);
+            if bulk { &mut during } else { &mut after }.extend(ran.out);
+        }
+        let reports = |events: &[OutEvent]| {
+            let panels = events.iter().filter_map(|event| match event {
+                OutEvent::Event { name, player: Some(0), text, .. } if name == INFO_EVENT => Panel::decode(text),
+                _ => None,
+            });
+            panels.filter(|panel| panel.id == REPORT || panel.id == ITEMS).map(|panel| panel.id).collect::<std::collections::BTreeSet<String>>()
+        };
+        assert!(during.is_empty(), "nothing is shown while the past runs: {during:?}");
+        assert_eq!(reports(&after).into_iter().collect::<Vec<_>>(), [ITEMS, REPORT]);
     }
 
     #[test]
