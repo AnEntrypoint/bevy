@@ -38,7 +38,7 @@ function keepsAsking(turn, reads, isWanted, comes) {
   asksAgain(turn, async (next) => { if (!isWanted()) return; let got = null; try { got = await reads(); } catch { keepsAsking(next, reads, isWanted, comes); return; } if (isWanted()) comes(got); else got.close?.(); });
 }
 const always = () => true;
-const sizedTo = (small, isValues) => ({ resizeWidth: small.wide, resizeHeight: small.high, resizeQuality: isValues ? "pixelated" : "high" });
+const sizedTo = (small, isValues) => ({ resizeWidth: small.wide, resizeHeight: small.high, resizeQuality: isValues || small.cells ? "pixelated" : "high" });
 async function wholeAlone(path, isValues, name) {
   if (isPreviewed(path)) { const small = files.preview(path); return wholeOf(path, small, sizedTo(small, isValues), name); }
   return bitmapOf(path, null, isValues, name);
@@ -175,7 +175,7 @@ function begin(t) {
   t.count = list.length; t.isTold = false;
   if (list.every((one) => isCanvas(one) || isBitmap(one))) { list.length ? lay(t, list.slice()) : hold(t); return; }
   if (t.isLaid && list.length > 1 === t.d > 1 && Array.isArray(source)) t.isLaid = false; else hold(t);
-  if (isFile(source) && desk.registry.readBeside(t.name) && isStandIn(joinPath(t.path, source))) { t.isFull = true; tell(new Error(source + ": only a stand-in of this picture is here, so what is cut from it is not drawn"), t.path + ": textures." + t.name); return; }
+  if (isFile(source) && desk.registry.readBeside(t.name) && isStandIn(joinPath(t.path, source))) tell(new Error(source + ": only a stand-in of this picture is here, so what is cut from it has not its own shape"), t.path + ": textures." + t.name);
   if (!t.isWhole && isLean() && isPlain(t, list)) { t.isDeep = isReadDeep(t); const name = joinPath(t.path, list[0]), isMine = () => textures.get(t.name) === t && t.turn === turn; fly(leanPicture(name, t.isDeep).then((its) => { if (!isMine()) return; if (its) arrive(t, (to) => layPacked(to, its)); else { t.isWhole = true; begin(t); } }, (error) => { tell(error, t.path + ": textures." + t.name); if (isMine()) { t.isWhole = true; begin(t); } })); return; }
   const isValues = !/srgb/.test(t.format), early = new Map(), isMine = () => textures.get(t.name) === t && t.turn === turn, fails = (error) => { if (isMine()) t.isFull = true; tell(error, t.path + ": textures." + t.name); };
   if (isFile(source) && desk.registry.readBeside(t.name)) {

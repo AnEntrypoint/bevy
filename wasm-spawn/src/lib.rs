@@ -1,61 +1,27 @@
 #![cfg(target_arch = "wasm32")]
 
-use bevy::asset::{AssetMetaCheck, AssetPlugin};
-use bevy::prelude::*;
-use bevy::render::error_handler::{ErrorType, RenderError, RenderErrorHandler, RenderErrorPolicy};
-use bevy::render::renderer::{RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue};
-use bevy::render::view::{ExtractedWindow, prepare_windows};
-use bevy::render::{Render, RenderApp};
-use bevy::winit::WinitSettings;
+use bevy::render::renderer::initialize_renderer;
+use bevy::render::settings::{RenderResources, WgpuSettings};
 use jayzee_spawn as _;
 use wasm_bindgen::prelude::wasm_bindgen;
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::HtmlCanvasElement;
+use wgpu::{Backends, SurfaceTarget};
 
 mod drawer;
 
-struct GlassPlugin;
-
-impl Plugin for GlassPlugin {
-    fn build(&self, app: &mut App) {
-        let Some(render) = app.get_sub_app_mut(RenderApp) else { return };
-        render.add_systems(Render, keep_the_glass.before(prepare_windows)).add_systems(RenderGraph, show.in_set(RenderGraphSystems::Finish));
-    }
-
-    fn finish(&self, app: &mut App) {
-        let Some(render) = app.get_sub_app(RenderApp) else { return };
-        let world = render.world();
-        drawer::begin(world.resource::<RenderDevice>().wgpu_device().clone(), (**world.resource::<RenderQueue>()).clone());
-    }
-}
-
-fn goes_on(error: &RenderError, _: &mut World, _: &mut World) -> RenderErrorPolicy {
-    if matches!(error.ty, ErrorType::DeviceLost) { RenderErrorPolicy::StopRendering } else { RenderErrorPolicy::Ignore }
-}
-
-fn keep_the_glass(mut windows: Query<&mut ExtractedWindow>) {
-    for mut window in &mut windows {
-        window.needs_initial_present = drawer::has_picture();
-    }
-}
-
-fn show(windows: Query<&ExtractedWindow>) {
-    for window in &windows {
-        if let Some(surface) = &window.swap_chain_texture {
-            drawer::show(&surface.texture);
-        }
-    }
+async fn begin(canvas: HtmlCanvasElement) {
+    let settings = WgpuSettings::default();
+    let RenderResources(device, queue, _, adapter, instance) = initialize_renderer(settings.backends.unwrap_or(Backends::BROWSER_WEBGPU), None, &settings).await;
+    let surface = instance.create_surface(SurfaceTarget::Canvas(canvas)).expect("the canvas takes a picture of the graphics card");
+    drawer::begin(device.wgpu_device().clone(), (*queue).clone(), surface, &adapter);
 }
 
 #[wasm_bindgen]
-pub fn draw_boot(canvas: String) {
-    App::new()
-        .add_plugins(
-            DefaultPlugins.set(AssetPlugin { meta_check: AssetMetaCheck::Never, ..default() }).set(WindowPlugin {
-                primary_window: Some(Window { canvas: Some(canvas), fit_canvas_to_parent: true, prevent_default_event_handling: false, ..default() }),
-                ..default()
-            }),
-        )
-        .insert_resource(RenderErrorHandler(goes_on))
-        .insert_resource(WinitSettings::continuous())
-        .add_plugins(GlassPlugin)
-        .run();
+pub fn draw_boot(canvas: &str) -> Result<(), JsValue> {
+    std::panic::set_hook(Box::new(|fault| web_sys::console::error_1(&JsValue::from_str(&fault.to_string()))));
+    let page = web_sys::window().and_then(|window| window.document()).ok_or("there is no page to draw on")?;
+    let canvas = page.query_selector(canvas)?.and_then(|element| element.dyn_into().ok()).ok_or("the page has no such canvas")?;
+    wasm_bindgen_futures::spawn_local(begin(canvas));
+    Ok(())
 }

@@ -7,6 +7,31 @@ const PICTURE = /\.(png|jpe?g|webp)$/, SOUND = /\.(wav|mp3|ogg|m4a|flac)$/, DATA
 const keyOf = (p) => (p.type === "Property" && !p.computed ? p.key.name ?? String(p.key.value) : null);
 const plain = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+function functionsIn(text) {
+  const all = new Map();
+  for (const m of text.matchAll(/\bfn\s+(\w+)\s*\(/g)) {
+    const from = text.indexOf("{", m.index);
+    if (from < 0) continue;
+    let depth = 0, to = from;
+    for (; to < text.length; to++) if (text[to] === "{") depth++; else if (text[to] === "}" && --depth === 0) break;
+    all.set(m[1], new Set(text.slice(from, to).match(/[A-Za-z_]\w*/g)));
+  }
+  return all;
+}
+export function shapeReads(texts) {
+  const files = texts.map(functionsIn), anywhere = new Map(files.flatMap((all) => [...all])), shapes = new Set(), cuts = new Set();
+  const wordsFrom = (own, name) => {
+    const seen = new Set([name]), words = new Set(), work = [own.get(name)];
+    while (work.length) for (const word of work.pop()) { words.add(word); if (seen.has(word)) continue; seen.add(word); const next = own.get(word) ?? anywhere.get(word); if (next) work.push(next); }
+    return words;
+  };
+  for (const own of files) {
+    if (own.has("vertex")) for (const word of wordsFrom(own, "vertex")) shapes.add(word);
+    for (const name of ["fragment", "castShadow"]) if (own.has(name)) { const words = wordsFrom(own, name); if (words.has("discard")) for (const word of words) cuts.add(word); }
+  }
+  return (key) => (shapes.has(key) ? "depth" : cuts.has(key) ? "cut" : null);
+}
+
 export function pictureUses(world, paths, blocks) {
   const texts = paths.map((path) => world.module(path).text), said = blocks.map((b) => JSON.stringify(b.props)), tables = new Map();
   for (const path of paths) walk(world.module(path).ast, (n) => {
@@ -26,11 +51,12 @@ export function pictureUses(world, paths, blocks) {
     })));
     return sampled.get(key);
   };
+  const shapeOf = shapeReads(texts);
   return (name) => {
     if (!PICTURE.test(name.replace(/[?#].*$/, ""))) return { kind: "file", halve: false, normal: false };
     const uses = tables.get(name) ?? [], times = [...texts, ...said].reduce((sum, text) => sum + text.split(name).length - 1, 0);
     const known = uses.length > 0 && uses.length === times, colour = known && uses.every((u) => u.colour && !DATA.test(u.key));
-    return { kind: colour ? "colour" : "data", halve: known && uses.every((u) => onlySampled(u.key)), normal: uses.some((u) => /norma?l/i.test(u.key)) };
+    return { kind: colour ? "colour" : "data", halve: known && uses.every((u) => onlySampled(u.key)), normal: uses.some((u) => /norma?l/i.test(u.key)), shape: uses.map((u) => shapeOf(u.key)).sort((a, b) => (b === "depth") - (a === "depth") || (b === "cut") - (a === "cut"))[0] ?? null };
   };
 }
 export { mapUse };
@@ -53,9 +79,11 @@ function emptyModel() {
   out.write("glTF", 0); out.writeUInt32LE(2, 4); out.writeUInt32LE(out.length, 8); out.writeUInt32LE(room, 12); out.write("JSON", 16); said.copy(out, 20);
   return out;
 }
-export function standIn(name, { normal, surface } = {}) {
-  const bare = name.replace(/[?#].*$/, "");
-  if (PICTURE.test(bare)) return { bytes: plainPicture([128, 128, normal ? 255 : 128, surface ? 255 : 0]), what: normal ? "a plain picture of a flat normal" : surface ? "a plain grey surface" : "a plain grey picture" };
+export const SHOWN = "the file a published site shows";
+export const standsIn = ({ here }) => here !== "itself" && here !== "nothing" && here !== SHOWN;
+export function standIn(name, { normal, surface, shape } = {}) {
+  const bare = name.replace(/[?#].*$/, ""), isWhole = surface || shape === "cut";
+  if (PICTURE.test(bare)) return { bytes: plainPicture([128, 128, normal ? 255 : 128, shape === "depth" ? 128 : isWhole ? 255 : 0]), what: normal ? "a plain picture of a flat normal" : shape === "depth" ? "a plain grey picture of middle depth" : isWhole ? "a plain grey surface" : "a plain grey picture" };
   if (SOUND.test(bare)) return { bytes: silence(), what: "a tenth of a second of silence" };
   if (/\.glb$/.test(bare)) return { bytes: emptyModel(), what: "an empty model" };
   return null;

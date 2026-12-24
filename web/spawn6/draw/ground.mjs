@@ -3,7 +3,7 @@ import { desk, tell, Budget } from "./desk.mjs";
 import { Texture } from "./gpu.mjs";
 import { Mesh } from "./meshes.mjs";
 import { Kind, Look, looked } from "./materials.mjs";
-import { Things, HIDDEN, SHADES } from "./things.mjs";
+import { Things, HIDDEN, SHADES, moved } from "./things.mjs";
 import { Painted } from "./painted.mjs";
 import { maker, where } from "./rows.mjs";
 import { main, WIND } from "./view.mjs";
@@ -12,6 +12,7 @@ import { readColour } from "./colour.mjs";
 import { dressOf } from "./dress.mjs";
 import { moduleOf, pictureLayers, media, runTexture, deviceNow } from "./pictures.mjs";
 import { lodsOf } from "./scripted.mjs";
+import { leaner, broadest, sideOf } from "./lean.mjs";
 import { bringsBlob } from "../../spawn/device/lasting.mjs";
 import { simplex2 } from "../builtin/noise.mjs";
 import { hashOf, mixed } from "../world/value.mjs";
@@ -26,7 +27,7 @@ const { TSL } = THREE;
 const { wgslFn, wgsl, attribute, varying, positionGeometry, normalGeometry, positionLocal, positionWorld, vec2, vec3, vec4, float } = TSL;
 const IDENTITY = new THREE.Matrix4().elements, PLAIN = [1, 1, 1], NO_DRIFT = { scale: 20, hue: 0, value: 0 }, DRIFT = { scale: 20, hue: 10, value: 0.12 };
 const NOWHERE = { x: 0, z: 0 }, EVERYWHERE = { minX: -Infinity, minZ: -Infinity, maxX: Infinity, maxZ: Infinity };
-const PRESSES = 8, TABLE = 4, COVER_ROW = 6, BLOCK_ROW = GROW_AT + GROW_WIDE, SPOTS = 700, MOST_NAMED = 1024, UNDERGROUND = 64, CAVE_REACH = 90, NEAR_TILES = 5, NEAR_BRICKS = 48, SOON = 60;
+const UNDER = 0.5, PRESSES = 8, TABLE = 4, COVER_ROW = 6, BLOCK_ROW = GROW_AT + GROW_WIDE, SPOTS = 700, MOST_NAMED = 1024, UNDERGROUND = 64, CAVE_REACH = 90, NEAR_TILES = 5, NEAR_BRICKS = 48, SOON = 60;
 const KEPT = { low: 64, medium: 160, high: 320, ultra: 512 };
 const layersNow = () => desk.limits?.maxTextureArrayLayers ?? 256;
 const weigh = (shape) => { let sum = 0; for (const its of [shape.positions, shape.normals, shape.uvs, shape.colours, shape.surface, shape.glow, shape.indices, ...Object.values(shape.extra ?? {}).map(({ data }) => data)]) sum += its?.byteLength ?? 0; return sum; };
@@ -189,8 +190,8 @@ fn tuft_lay(at: vec3f, n: vec3f, tuft: vec2f, bend: f32, own: f32, tall: texture
   if (d.z > 0.0) { size *= smoothstep(d.z * 0.8, d.z, away); }
   if (d.w > 0.0) { size *= 1.0 - smoothstep(d.w * 0.8, d.w, away); }
   if (size <= 0.0) { return; }
-  let lean_far = min(1.0, e.w * near * near); tuft_far = 1.0 - lean_far;
-  let up = field_way(tall, feet, k); let big = mix(b.x, b.y, r2.x) * size; let wide = min(2.6, 1.0 / sqrt(max(lean_far, 1e-3)));
+  let lean_far = min(1.0, e.w * near * near * max(rest.y, 1.0)); tuft_far = 1.0 - lean_far;
+  let up = field_way(tall, feet, k); let big = mix(b.x, b.y, r2.x) * size; let filled = min(1.0 / max(e.w, 1e-4), near * near * rest.y) / keep; let wide = min(2.6, 1.0 / sqrt(max(lean_far, 1e-3))) * clamp(filled, 1.0, 2.0 * clamp(away / max(rest.w, 1.0), 1.0, 2.5));
   var q = at * big; var w = n;
   if (own < 0.5) { q.x *= wide; q.z *= wide; }
   if (own < 0.5 && (flags & 1u) != 0u) { let turn = r2.y * 6.2831853; let co = cos(turn); let si = sin(turn); q = vec3f(q.x * co + q.z * si, q.y, q.z * co - q.x * si); w = vec3f(w.x * co + w.z * si, w.y, w.z * co - w.x * si); }
@@ -426,7 +427,7 @@ export class GroundSource {
 }
 
 export const keepAt = (near, away) => Math.min(1, (near / Math.max(away, 1e-3)) ** 2);
-export const PREFIXES = [1, 0.42, 0.17, 0.07, 0.03, 0.012];
+const PREFIX = 0.66, LEAST_SHARE = 0.012;
 export function turnedShape(shape, yaw) {
   const co = Math.cos(yaw), si = Math.sin(yaw), out = { ...shape };
   for (const name of ["positions", "normals"]) if (shape[name]) { const from = shape[name], to = (out[name] = new Float32Array(from)); for (let i = 0; i < from.length; i += 3) { to[i] = from[i] * co + from[i + 2] * si; to[i + 2] = from[i + 2] * co - from[i] * si; } }
@@ -442,32 +443,44 @@ export function budgeted(density, near, reach, share) {
   for (let i = 0; i < 40; i++) { const middle = (low + high) / 2; if (standing(density, middle, reach) <= share) low = middle; else high = middle; }
   return [low, reach];
 }
-export function tuftShape(shapes, many, near, isTurned = false) {
-  if (isTurned) shapes = Array.from({ length: Math.min(many, Math.max(24, shapes.length)) }, (_, n) => turnedShape(shapes[n % shapes.length], n * 2.399963));
-  const wide = shapes.map((shape) => shape.positions.length / 3), tall = Math.max(1e-3, ...shapes.map((shape) => { let top = 0; for (let i = 1; i < shape.positions.length; i += 3) top = Math.max(top, shape.positions[i]); return top; }));
-  const levels = [];
-  PREFIXES.forEach((share, l) => {
-    const count = l === 0 ? many : Math.max(1, Math.ceil(many * share)), next = PREFIXES[l + 1];
-    if (l > 0 && count === levels.at(-1).tufts) return;
-    let vertices = 0, corners = 0;
-    for (let t = 0; t < count; t++) { const shape = shapes[t % shapes.length]; vertices += wide[t % shapes.length]; corners += shape.indices ? shape.indices.length : wide[t % shapes.length]; }
-    const has = (name) => shapes.some((shape) => shape[name]), out = { positions: new Float32Array(3 * vertices), normals: new Float32Array(3 * vertices), uvs: has("uvs") ? new Float32Array(2 * vertices) : undefined, colours: has("colours") ? new Float32Array(4 * vertices).fill(1) : undefined, surface: has("surface") ? new Float32Array(4 * vertices) : undefined, glow: has("glow") ? new Float32Array(3 * vertices) : undefined, extra: { tuft: { data: new Float32Array(2 * vertices), size: 2 }, bend: { data: new Float32Array(vertices), size: 1 } }, indices: new Uint32Array(corners), tufts: count, to: next === undefined ? Infinity : near / Math.sqrt(next / 1.15) };
-    let v = 0, n = 0;
-    for (let t = 0; t < count; t++) {
-      const shape = shapes[t % shapes.length], here = wide[t % shapes.length], across = shape.colours ? shape.colours.length / here : 0;
-      out.positions.set(shape.positions, 3 * v); if (shape.normals) out.normals.set(shape.normals, 3 * v); else for (let i = 0; i < here; i++) out.normals[3 * (v + i) + 1] = 1;
-      if (shape.uvs) out.uvs.set(shape.uvs, 2 * v); if (shape.surface) out.surface.set(shape.surface, 4 * v); else if (out.surface) for (let i = 0; i < here; i++) { out.surface[4 * (v + i)] = 1; out.surface[4 * (v + i) + 2] = 1; } if (shape.glow) out.glow.set(shape.glow, 3 * v);
-      for (let i = 0; i < here; i++) {
-        for (let c = 0; c < across; c++) out.colours[4 * (v + i) + c] = shape.colours[across * i + c];
-        out.extra.tuft.data[2 * (v + i)] = t; out.extra.tuft.data[2 * (v + i) + 1] = (t + 0.5) / many;
-        out.extra.bend.data[v + i] = shape.surface && shape.sways !== false ? shape.surface[4 * i + 3] : Math.max(0, shape.positions[3 * i + 1] / tall) ** 1.5;
-      }
-      if (shape.indices) for (let i = 0; i < shape.indices.length; i++) out.indices[n + i] = shape.indices[i] + v; else for (let i = 0; i < here; i++) out.indices[n + i] = v + i;
-      n += shape.indices ? shape.indices.length : here; v += here;
+function tuftSheet(shapes, count, many, tall) {
+  const wide = shapes.map((shape) => shape.positions.length / 3);
+  let vertices = 0, corners = 0;
+  for (let t = 0; t < count; t++) { const shape = shapes[t % shapes.length]; vertices += wide[t % shapes.length]; corners += shape.indices ? shape.indices.length : wide[t % shapes.length]; }
+  const has = (name) => shapes.some((shape) => shape[name]), out = { positions: new Float32Array(3 * vertices), normals: new Float32Array(3 * vertices), uvs: has("uvs") ? new Float32Array(2 * vertices) : undefined, colours: has("colours") ? new Float32Array(4 * vertices).fill(1) : undefined, surface: has("surface") ? new Float32Array(4 * vertices) : undefined, glow: has("glow") ? new Float32Array(3 * vertices) : undefined, extra: { tuft: { data: new Float32Array(2 * vertices), size: 2 }, bend: { data: new Float32Array(vertices), size: 1 } }, indices: new Uint32Array(corners), ends: new Uint32Array(count) };
+  let v = 0, n = 0;
+  for (let t = 0; t < count; t++) {
+    const shape = shapes[t % shapes.length], here = wide[t % shapes.length], across = shape.colours ? shape.colours.length / here : 0;
+    out.positions.set(shape.positions, 3 * v); if (shape.normals) out.normals.set(shape.normals, 3 * v); else for (let i = 0; i < here; i++) out.normals[3 * (v + i) + 1] = 1;
+    if (shape.uvs) out.uvs.set(shape.uvs, 2 * v); if (shape.surface) out.surface.set(shape.surface, 4 * v); else if (out.surface) for (let i = 0; i < here; i++) { out.surface[4 * (v + i)] = 1; out.surface[4 * (v + i) + 2] = 1; } if (shape.glow) out.glow.set(shape.glow, 3 * v);
+    for (let i = 0; i < here; i++) {
+      for (let c = 0; c < across; c++) out.colours[4 * (v + i) + c] = shape.colours[across * i + c];
+      out.extra.tuft.data[2 * (v + i)] = t; out.extra.tuft.data[2 * (v + i) + 1] = (t + 0.5) / many;
+      out.extra.bend.data[v + i] = shape.surface && shape.sways !== false ? shape.surface[4 * i + 3] : Math.max(0, shape.positions[3 * i + 1] / tall) ** 1.5;
     }
-    levels.push(out);
-  });
-  levels.at(-1).to = Infinity;
+    if (shape.indices) for (let i = 0; i < shape.indices.length; i++) out.indices[n + i] = shape.indices[i] + v; else for (let i = 0; i < here; i++) out.indices[n + i] = v + i;
+    n += shape.indices ? shape.indices.length : here; v += here; out.ends[t] = n;
+  }
+  return out;
+}
+export function tuftShape(shapes, many, near, isTurned = false, thin = null) {
+  if (isTurned) shapes = Array.from({ length: Math.min(many, Math.max(24, shapes.length)) }, (_, n) => turnedShape(shapes[n % shapes.length], n * 2.399963));
+  const tall = Math.max(1e-3, ...shapes.map((shape) => { let top = 0; for (let i = 1; i < shape.positions.length; i += 3) top = Math.max(top, shape.positions[i]); return top; }));
+  const steps = [{ from: 0, shapes }], levels = [];
+  if (thin) for (const [k, from] of thin.entries()) { const less = shapes.map((shape) => leaner(shape, k > 0) ?? steps.at(-1).shapes[shapes.indexOf(shape)]), sum = (list) => list.reduce((all, shape) => all + (shape.indices ? shape.indices.length : shape.positions.length / 3), 0); if (sum(less) <= 0.8 * sum(steps.at(-1).shapes)) steps.push({ from, shapes: less }); }
+  let step = 0, sheet = null, sheetAt = 0, from = 0;
+  const put = (count, to) => {
+    if (!sheet) { sheet = tuftSheet(steps[step].shapes, count, many, tall); sheetAt = levels.length; levels.push(Object.assign(sheet, { tufts: count, to })); }
+    else levels.push({ within: sheetAt, count: sheet.ends[count - 1], tufts: count, to });
+    from = to;
+  };
+  for (let share = 1, had = 0; ; share *= PREFIX) {
+    const count = share === 1 ? many : Math.max(1, Math.ceil(many * share)), isLast = share * PREFIX < LEAST_SHARE || count === 1, to = isLast ? Infinity : near / Math.sqrt((share * PREFIX) / 1.15);
+    if (count === had && !isLast) { levels.at(-1).to = from = to; continue; }
+    while (step + 1 < steps.length && steps[step + 1].from < to) { const { from: edge } = steps[step + 1]; if (edge > from) put(count, edge); step++; sheet = null; }
+    put(count, to); had = count;
+    if (isLast) break;
+  }
   levels[0].tall = tall;
   return levels;
 }
@@ -477,10 +490,31 @@ export function cardShape({ uvRect, anchor = [0.5, 0], width = [1, 1], height = 
   return { positions: new Float32Array(positions), uvs: new Float32Array(uvs), indices: new Uint32Array(indices) };
 }
 
+export function nearFor({ density, tall, side, whole, pixels }) {
+  const cover = density * side;
+  return Math.min(whole, Math.max(8, whole / Math.sqrt(Math.max(1, cover / 0.5)), Math.sqrt((11.3 * pixels) / (Math.max(1e-3, tall) * Math.max(1e-4, density)))));
+}
+const STEADY = 90, HEAVY = 1 / 50, LIGHT = 1 / 57, LAG_SHARE = 1.2, METERED_SHARE = 0.4, LEAST_THRIFT = 0.6;
+export class Thrift {
+  constructor() { this.now = 1; this.want = 1; this.sum = 0; this.lag = 0; this.count = 0; this.calm = 0; this.hold = 480; }
+  step(dt, lag, isBusy, isMetered = false) {
+    if (!(dt > 0) || dt > 0.25 || isBusy) { this.sum = this.lag = this.count = 0; return this.now; }
+    this.sum += dt; this.lag += lag; this.count++;
+    if (this.count >= STEADY) {
+      const mean = this.sum / this.count, isGpu = isMetered ? this.lag > this.sum * METERED_SHARE : this.lag > this.sum * LAG_SHARE;
+      this.sum = this.lag = this.count = 0;
+      if (mean > HEAVY && isGpu) { if (this.calm > 0 && this.want < 1) this.hold = Math.min(7200, this.hold * 2); this.calm = 0; this.want = Math.max(LEAST_THRIFT, this.want * 0.88); }
+      else if (mean < LIGHT && this.want < 1 && (this.calm += STEADY) >= this.hold) { this.want = Math.min(1, this.want / 0.88); this.calm = 1; }
+    }
+    if (this.now !== this.want) this.now = Math.abs(this.now - this.want) < 0.004 ? this.want : this.now + Math.sign(this.want - this.now) * 0.004;
+    return this.now;
+  }
+}
+const thrift = new Thrift();
 const SHARE = { low: 0.35, medium: 0.65, high: 1, ultra: 1.4 };
 class Cover {
   constructor(site, its, k) {
-    this.site = site; this.its = its; this.k = k; this.rings = []; this.dress = null; this.isOver = false; this.bytes = 0;
+    this.site = site; this.its = its; this.k = k; this.rings = []; this.sheets = []; this.thrift = 1; this.dress = null; this.isOver = false; this.bytes = 0;
     const { item } = its, at = lineOf(site.place, "terrain.decorations.layers." + its.name);
     this.at = at;
     if (item.kind === "sprite") { let s = 1; this.make([...Array(8)].map(() => cardShape(item, () => (s = (s * 16807) % 2147483647) / 2147483647))); return; }
@@ -504,17 +538,21 @@ class Cover {
     if (!shapes.length) return;
     const tall = Math.max(...shapes.map((shape) => shape.positions.reduce((top, v, i) => (i % 3 === 1 ? Math.max(top, v) : top), 0.01))), most = Array.isArray(item.scale) ? Math.max(...item.scale) : item.scale ?? 1;
     const reach = Math.min(item.maxDistance ?? settings.maxDistance ?? 200, settings.maxDistance ?? 200, Math.max(12, tall * most * 460), tileWide(COVER_LEVELS - 1) * 6) * (desk.quality === "low" ? 0.6 : desk.quality === "medium" ? 0.8 : 1);
-    const [near, limit] = budgeted(density, Math.min(reach, Math.max(8, Math.sqrt((320000 * share) / (Math.max(density, 1e-4) * triangles * Math.PI)))), reach, site.source.shareFor(its)), isOwn = shapes[0].isShaped === true;
+    const size_ = Array.isArray(item.scale) ? (Math.min(...item.scale) + most) / 2 : most, pixels = 0.866 * Math.max(480, desk.high), side = shapes.reduce((sum, shape) => sum + sideOf(shape), 0) / shapes.length;
+    const whole = Math.min(reach, Math.max(8, Math.sqrt((320000 * share) / (Math.max(density, 1e-4) * triangles * Math.PI)))), wanted = nearFor({ density, tall: tall * size_, side: side * size_ * size_, whole, pixels: pixels * share });
+    const [near, limit] = budgeted(density, wanted, reach, site.source.shareFor(its)), isOwn = shapes[0].isShaped === true, fill = Math.max(1, (whole / wanted) ** 2), slim = (side / tall) * size_ * 5.2 * pixels / 2.2;
+    const isCut = item.kind === "sprite" || Boolean(layer.material?.texture || layer.material?.alphaTest), from1 = Math.max(10, (Math.max(...shapes.map(broadest)) * size_ * 1.6 * pixels) / 4), thin = isCut ? null : [from1, 2.2 * from1];
     const spec = layer.material ?? (item.kind === "sprite" ? { texture: item.texture, alphaTest: item.alphaTest ?? 0.5, side: "double" } : { color: item.color ?? "#ffffff", side: "double" });
     this.dress = dressWith(spec, { where: this.at, scatter: coverNodes(), shows: "cover", colours: Boolean(shapes[0].colours), surface: Boolean(shapes[0].surface), glow: Boolean(shapes[0].glow), sways: false, ...(item.kind === "sprite" && layer.material ? { picture: "clamp", pictureName: item.texture } : {}) }, (kind) => onCover(kind, !layer.material));
     let size = density >= 16 ? 4 : density >= 2 ? 8 : 16, start = 0, base = density, from = near, using = shapes;
     const vertices = shapes[0].positions.length / 3;
     while (size > 2 && size * size * base * vertices > 90000) size /= 2;
     for (let ring = 0; ring < 3 && start < limit; ring++) {
-      const many = Math.max(1, Math.round(size * size * base)), end = ring === 2 || from * 4 >= limit ? 0 : from * 4, far = end ? Math.min(limit, end) : limit, row = 3 * k + ring, sheet = tuftShape(using, many, from, Boolean(layer.material?.script) && item.randomRotation !== false);
+      const many = Math.max(1, Math.round(size * size * base)), end = ring === 2 || from * 4 >= limit ? 0 : from * 4, far = end ? Math.min(limit, end) : limit, row = 3 * k + ring, sheet = tuftShape(using, many, from, Boolean(layer.material?.script) && item.randomRotation !== false, thin);
       const mesh = new Mesh(sheet);
       this.bytes += sheet.reduce((sum, level) => sum + weigh(level), 0);
-      this.write(row, { size, near: from, reach: limit, start, end, many, tall, isOwn, far: density / base });
+      this.write(row, { size, near: from, reach: limit, start, end, many, tall, isOwn, far: density / base, fill, slim });
+      this.sheets.push({ row, near: from, mesh, ends: mesh.levels.map((level) => level.to) });
       this.rings.push(new Ring(this, { row, size, start: start * 0.8, far, mesh, high: tall * most * 1.5 }));
       if (ring === 0) for (let storey = 1; storey <= site.source.storeys; storey++) this.rings.unshift(new Ring(this, { row, size, start: 0, far: Math.min(far, CAVE_REACH), mesh, high: tall * most * 1.5, storey }));
       if (!end) break;
@@ -522,15 +560,21 @@ class Cover {
     }
     site.isStirred = true;
   }
-  write(row, { size, near, reach, start, end, many, tall, isOwn, far }) {
+  write(row, { size, near, reach, start, end, many, tall, isOwn, far, fill, slim }) {
     const { item } = this.its, { settings } = this.site.source, wind = item.wind ?? {}, scale = Array.isArray(item.scale) ? item.scale : [item.scale ?? 1, item.scale ?? 1], jitter = item.colorJitter ?? {}, seed = hashOf(this.its.key) % 100000;
     const flags = (item.randomRotation !== false ? 1 : 0) | (item.up === "local" ? 2 : 0) | (item.useTerrainColor ? 4 : 0) | (isOwn ? 16 : 0);
-    this.site.rows.set([this.k, size, near, reach, scale[0], scale[1], item.sink ?? 0, Math.min(reach, settings.fadeDistance ?? reach * 0.2), wind.force ?? 0, wind.scale ?? 1, wind.speed ?? 1, flags, ((jitter.hue ?? 0) * Math.PI) / 180, jitter.value ?? 0, start, end, tall, seed, Math.min(1, 1.2 / Math.sqrt(many)), 1 / far, Math.ceil(this.site.source.covers / 4), 0, item.terrainPatternStrength ?? 1, 0], row * COVER_ROW * 4);
+    this.site.rows.set([this.k, size, near, reach, scale[0], scale[1], item.sink ?? 0, Math.min(reach, settings.fadeDistance ?? reach * 0.2), wind.force ?? 0, wind.scale ?? 1, wind.speed ?? 1, flags, ((jitter.hue ?? 0) * Math.PI) / 180, jitter.value ?? 0, start, end, tall, seed, Math.min(1, 1.2 / Math.sqrt(many)), 1 / far, Math.ceil(this.site.source.covers / 4), fill, item.terrainPatternStrength ?? 1, slim], row * COVER_ROW * 4);
     this.site.isRowNews = true;
+  }
+  spare(thrift) {
+    if (this.thrift === thrift) return;
+    this.thrift = thrift;
+    for (const { row, near, mesh, ends } of this.sheets) { this.site.rows[row * COVER_ROW * 4 + 2] = near * thrift; for (let l = 0; l < ends.length; l++) mesh.levels[l].to = ends[l] * thrift; }
+    this.site.isRowNews = true; moved.main++;
   }
   settle() { if (!this.owed) return; try { if (this.owed()) this.owed = null; } catch (error) { this.owed = null; tell(error, this.its.item.script); } }
   update(isAll) { for (const ring of this.rings) ring.update(isAll); }
-  drop() { this.isOver = true; for (const ring of this.rings) ring.drop(); this.rings.length = 0; this.dress?.drop(); }
+  drop() { this.isOver = true; for (const ring of this.rings) ring.drop(); this.rings.length = this.sheets.length = 0; this.dress?.drop(); }
 }
 class Ring {
   constructor(cover, { row, size, start, far, mesh, high, storey = 0 }) {
@@ -571,11 +615,11 @@ class Patches {
     this.sign = sign;
     this.dress?.drop(); this.dress = null;
     this.look ??= new Look(groundKind(site.source.hasHoles));
-    if (this.look.kind !== groundKind(site.source.hasHoles)) { const old = this.look; this.look = new Look(groundKind(site.source.hasHoles)); this.things.wear(this.mesh, this.look, { place: site.place }); old.drop(); }
-    this.things.wear(this.mesh, this.look, { place: site.place });
+    if (this.look.kind !== groundKind(site.source.hasHoles)) { const old = this.look; this.look = new Look(groundKind(site.source.hasHoles)); this.things.wear(this.mesh, this.look, { place: site.place, order: UNDER }); old.drop(); }
+    this.things.wear(this.mesh, this.look, { place: site.place, order: UNDER });
     if (!spec) return;
     if (spec.kind !== "scripted") { tell(new Error("terrain.material is a scripted material, not '" + spec.kind + "'"), lineOf(site.place, "terrain.material")); return; }
-    moduleOf(spec.script).ready.then(() => { if (this.isOver || this.sign !== sign) return; this.dress = dressWith(spec, { where: spec.script, colours: true, shows: "ground", scatter: { id: "ground" }, terrain: scriptedGround() }, onGround); if (this.dress.look) this.dress.wear(this.things, this.mesh, { place: site.place }); }, (error) => tell(error, spec.script));
+    moduleOf(spec.script).ready.then(() => { if (this.isOver || this.sign !== sign) return; this.dress = dressWith(spec, { where: spec.script, colours: true, shows: "ground", scatter: { id: "ground" }, terrain: scriptedGround() }, onGround); if (this.dress.look) this.dress.wear(this.things, this.mesh, { place: site.place, order: UNDER }); }, (error) => tell(error, spec.script));
   }
   update() {
     const { field } = this.site, { eye } = main;
@@ -843,7 +887,7 @@ export class Site {
     more[28] = main.eye[0]; more[29] = main.eye[1]; more[30] = main.eye[2]; more[31] = this.source.first > 0 ? 1 : 0;
     this.patches?.update();
     const isAll = this.isStirred || (this.version !== field.version && (desk.frame % 8 === 0 || !field.owes));
-    for (const cover of this.covers) { if (cover.owed && budget.has()) cover.settle(); cover.update(isAll || this.isStirred); }
+    for (const cover of this.covers) { if (cover.owed && budget.has()) cover.settle(); cover.spare(thrift.now); cover.update(isAll || this.isStirred); }
     if (isAll) this.version = field.version;
     this.isStirred = false;
     if (this.isRowNews) { this.isRowNews = false; this.rowSheet.write(this.rows, { row: COVER_ROW * 16 }); }
@@ -913,7 +957,7 @@ export function install() {
   const enter = (place) => { leave(); if (place) try { site = arrive(place); } catch (error) { tell(error, lineOf(place, "terrain")); } };
   return {
     enter,
-    before(dt, alpha, budget) { if (!site) return; const time = site.isNear ? budget : new Budget(SOON); try { site.update(time); gatherPresses(); stepFields(site.place, time); } catch (error) { tell(error, lineOf(site.place, "terrain")); } },
+    before(dt, alpha, budget) { if (!site) return; const time = site.isNear ? budget : new Budget(SOON); thrift.step(dt, (desk.engine.draw_lag?.() ?? 0) / 1000, !site.isNear || site.owes, desk.features.has("timestamp-query")); try { site.update(time); gatherPresses(); stepFields(site.place, time); } catch (error) { tell(error, lineOf(site.place, "terrain")); } },
     batch(batch) { site?.footing?.batch(batch); for (const its of resting) its.footing?.batch(batch); },
     end() { site?.drop(); site = null; for (const its of resting.splice(0)) its.drop(); dropFields(); },
   };

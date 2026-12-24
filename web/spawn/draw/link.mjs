@@ -6,6 +6,7 @@ const LAST = "lib/frame/words.js";
 const ADDED = { at: "vec3f", thing: "Thing", frontFacing: "bool", pixel: "vec2f", instanceIndex: "u32", normal: "vec3f", flat: "bool", slot: "f32", uv: "vec2f", local: "vec3f", axes: "mat3x3f" };
 const UNSAID = new Map([["irradiance", "openAt"]]);
 const FOLDS = /(_said|_asked)$|^(isEye|isDepth_|isMainCamera)$/;
+const NONE = [];
 const ZERO = { roughness: "1.0", metalness: "0.0", emissive: "vec3f(0.0)", alpha: "1.0", air: "false" };
 
 export const FORMATS = {
@@ -36,6 +37,7 @@ export class World {
     this.files = new Map(); this.order = 0; this.accessor = accessor; this.isFast = isFast;
     this.textures = new Map(); this.buffers = new Map(); this.surfaces = new Map(); this.lists = new Map(); this.cameras = new Map();
     this.globals = null; this.asked = null; this.folded = new WeakMap(); this.generated = new Map();
+    this.named = new Map(); this.questions = new Map(); this.turn = 0; this.askedBy = null; this.linked = new Map(); this.fresh = [];
     this.kernel = this.add("", [prelude], { rank: -1 });
   }
 
@@ -54,12 +56,14 @@ export class World {
     const was = this.files.get(path);
     const file = { path, lib, rank: rank ?? (path === LAST ? 0 : lib ? (isTool(path) ? 1.5 : 1) : 2), order: was?.order ?? this.order++, items, directives, listed: listed && lib ? new Set(listed) : null, textures, buffers, surfaces, lists };
     for (const item of items.values()) item.file = file;
+    this.forgets(was); for (const name of items.keys()) { const had = this.named.get(name); if (had === undefined) this.named.set(name, [file]); else { had.push(file); if (had.length > 1) had.sort((a, b) => a.order - b.order); } }
     this.files.set(path, file); this.stale();
     return file;
   }
 
-  drop(path) { if (this.files.delete(path)) this.stale(); }
-  stale() { this.globals = null; this.asked = null; this.generated.clear(); this.folded = new WeakMap(); }
+  forgets(file) { if (file !== undefined) for (const name of file.items.keys()) { const had = this.named.get(name), at = had?.indexOf(file) ?? -1; if (at >= 0) had.splice(at, 1); } }
+  drop(path) { const was = this.files.get(path); if (was === undefined) return; this.files.delete(path); this.forgets(was); this.stale(); }
+  stale() { this.turn++; this.globals = null; this.asked = null; this.generated.clear(); this.folded = new WeakMap(); }
 
   table() {
     if (this.globals !== null) return this.globals;
@@ -82,13 +86,13 @@ export class World {
 
   said(name) {
     this.table();
-    for (const f of this.files.values()) if (f.rank > 0 && f.items.has(name)) return true;
+    for (const f of OWN.has(name) ? this.files.values() : this.named.get(name) ?? NONE) if (f.rank > 0 && f.items.has(name)) return true;
     return false;
   }
 
   sized(name, many) {
     let got = null;
-    for (const f of this.files.values()) { const item = f.items.get(name); if (item?.kind !== "fn" || item.params.length !== many || (f.listed !== null && !f.listed.has(name))) continue; if (got === null || f.rank > got.file.rank || (f.rank === got.file.rank && f.order > got.file.order)) got = item; }
+    for (const f of OWN.has(name) ? this.files.values() : this.named.get(name) ?? NONE) { const item = f.items.get(name); if (item?.kind !== "fn" || item.params.length !== many || (f.listed !== null && !f.listed.has(name))) continue; if (got === null || f.rank > got.file.rank || (f.rank === got.file.rank && f.order > got.file.order)) got = item; }
     return got;
   }
 
@@ -105,26 +109,57 @@ export class World {
 
   nearby(name, file) {
     const folder = file.path.slice(0, file.path.lastIndexOf("/") + 1); let any;
-    for (const f of this.files.values()) { if (!f.lib || f === file) continue; const item = f.items.get(name); if (!item) continue; if (folder !== "" && f.path.startsWith(folder)) return item; any ??= item; }
+    for (const f of this.named.get(name) ?? NONE) { if (!f.lib || f.path === file.path) continue; const item = f.items.get(name); if (folder !== "" && f.path.startsWith(folder)) return item; any ??= item; }
     return any;
   }
 
+  question(kind, name, path = "", part = "") {
+    const key = kind + "\n" + name + "\n" + path + "\n" + part; let one = this.questions.get(key);
+    if (one === undefined) this.questions.set(key, (one = { key, kind, name, path, part, turn: -1, answer: 0 })); return one;
+  }
+  questionOf(key) { const [kind, name, path, part] = key.split("\n"); return this.question(kind, name, path, part); }
+
+  answer(q) {
+    if (LIVE.has(q.kind)) return this.answerOf(q); if (q.turn !== this.turn) { const turn = this.turn; q.answer = this.answerOf(q); q.turn = turn; }
+    return q.answer;
+  }
+  answerOf({ kind, name, path, part }) {
+    if (kind === "texture") { const t = this.textureOf(name); return t ? t.format + " " + t.dimension + " " + (t.tiled === true) : ""; }
+    if (kind === "camera") { this.table(); const c = this.cameras.get(name); return c ? c.first + " " + c.layers : ""; }
+    if (kind === "buffer" || kind === "list") { this.table(); return (kind === "buffer" ? this.buffers : this.lists).has(name); }
+    if (kind === "words") { const said = this.words(name); return said === null ? 0 : hashOf(said); }
+    if (kind === "said") return this.said(name);
+    if (kind === "asked") return this.asks().has(name);
+    if (kind === "sized") return stampOf(this.sized(name, +path));
+    const file = this.files.get(path), beside = part === "" ? null : this.files.get(part);
+    if (kind === "file") return file !== undefined; if (file === undefined || beside === undefined) return "gone";
+    if (kind === "own") return stampOf(file.items.get(name));
+    if (kind === "owns") return this.owns(name, file);
+    if (kind === "surface") { const s = this.surfaceOf(name, file, beside); return s === undefined ? "" : s.run + " " + s.layer; }
+    return stampOf(this.findOf(name, kind === "loose" ? { ...file, lib: false } : file, beside));
+  }
+  textureOf(name) { this.table(); return this.textures.get(name); }
+  surfaceOf(name, file, part) { return file.surfaces?.[name] ?? part?.surfaces?.[name] ?? this.surfaces.get(name); }
+  recalls(entries) { for (const one of entries) { const had = this.linked.get(one.want) ?? []; if (had.length < MOST_ANSWERS) this.linked.set(one.want, [...had, one]); } }
+  isAnswered(questions, answers) { for (let i = 0; i < questions.length; i++) if (this.answer(questions[i]) !== answers[i]) return false; return true; }
+
   asks() {
     if (this.asked !== null) return this.asked;
-    let had = new Set();
+    if (this.askedBy !== null && this.isAnswered(this.askedBy.questions, this.askedBy.answers)) return (this.asked = this.askedBy.names);
+    let had = new Set(); const by = new Asks(this, true);
     for (let turn = 0; turn < 6; turn++) {
       this.asked = had; this.folded = new WeakMap();
       const seen = new Set(), names = new Set(), work = [];
-      const root = this.table().get("lit"); if (root) work.push(root);
+      const root = this.table().get("lit"); by.findOf("lit", this.kernel, null); if (root) work.push(root);
       while (work.length) {
         const item = work.pop(); if (seen.has(item)) continue; seen.add(item); names.add(item.name);
-        const now = this.fold(item, { eye: true, depth: false, main: true });
-        for (const i of now.names) { const to = this.findOf(now.words[i], item.file, null); if (to) work.push(to); }
+        const now = by.fold(item, { eye: true, depth: false, main: true });
+        for (const i of now.names) { const to = by.findOf(now.words[i], item.file, null); if (to) work.push(to); }
       }
       const same = names.size === had.size && [...names].every((n) => had.has(n)); had = names; if (same) break;
     }
-    this.folded = new WeakMap();
-    return (this.asked = had);
+    this.folded = new WeakMap(); this.asked = had; this.askedBy = { ...by.said(), names: had };
+    return had;
   }
 
   truth(name, flags) {
@@ -154,6 +189,50 @@ export class World {
     let kept = this.generated.get(name);
     if (kept === undefined) { kept = this.accessor(name)?.replace(/\.row\b/g, ".at") ?? null; this.generated.set(name, kept); }
     return kept;
+  }
+}
+
+const LIVE = new Set(["texture", "camera", "surface"]);
+export function hashOf(text) {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i); a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677); }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909); b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return 4294967296 * (2097151 & b) + (a >>> 0);
+}
+const stampOf = (item) => (item ? (item.stamp ??= hashOf([item.kind, item.file.path, item.file.lib, [...item.file.directives].join(), JSON.stringify(item.attributes), item.words.join(" ")].join("\n"))) : 0);
+
+class Over {
+  constructor(map, note) { this.map = map; this.note = note; this.own = new Map(); this.asked = new Map(); }
+  get(name) { if (this.own.has(name)) return this.own.get(name); let got = this.asked.get(name); if (got === undefined) { got = this.map.get(name) ?? null; this.asked.set(name, got); this.note(name); } return got ?? undefined; }
+  has(name) { return this.get(name) !== undefined; }
+  set(name, value) { this.own.set(name, value); }
+}
+
+class Asks {
+  constructor(world, isAsking = false) {
+    world.table(); this.world = world; this.kernel = world.kernel; this.isAsking = isAsking; this.asked = new Set(); this.found = new Map(); this.part = null; this.folded = new Map();
+    const over = (map, kind) => new Over(map, (name) => this.note(kind, name));
+    this.textures = over(world.textures, "texture"); this.buffers = over(world.buffers, "buffer"); this.lists = over(world.lists, "list"); this.cameras = over(world.cameras, "camera"); this.says = over({ get: (name) => world.words(name) ?? undefined }, "words");
+  }
+  note(kind, name, path, part) { this.asked.add(this.world.question(kind, name, path, part)); }
+  said() { const questions = [...this.asked]; return { questions, answers: questions.map((q) => this.world.answer(q)) }; }
+  fileOf(path) { if (path === undefined) return undefined; this.note("file", "", path); return this.world.files.get(path); }
+  own(file, name) { this.note("own", name, file.path); return file.items.get(name); }
+  words(name) { return this.says.get(name) ?? null; }
+  surfaceOf(name, file, part) { this.note("surface", name, file.path, part?.path); return this.world.surfaceOf(name, file, part); }
+  sized(name, many) { this.note("sized", name, "" + many); return this.world.sized(name, many); }
+  findOf(name, file, part) {
+    if (part !== this.part) { this.part = part; this.found.clear(); }
+    let of = this.found.get(file); if (of === undefined) this.found.set(file, (of = new Map())); if (of.has(name)) return of.get(name);
+    const got = this.world.findOf(name, file, part); of.set(name, got); this.note(this.world.files.get(file.path) === file ? "find" : "loose", name, file.path, part?.path); return got;
+  }
+  fold(item, flags) {
+    let is = this.folded.get(item);
+    if (is === undefined) {
+      const names = new Set(); for (const i of item.names) if (FOLDS.test(item.words[i])) names.add(item.words[i]); this.folded.set(item, (is = names.size > 0));
+      for (const name of names) { this.note("owns", name, item.file.path); const met = /^(.*)_(said|asked)$/.exec(name); if (met && !(this.isAsking && met[2] === "asked")) this.note(met[2], met[1]); }
+    }
+    return is ? this.world.fold(item, flags) : item;
   }
 }
 
@@ -224,15 +303,17 @@ export function wordsOfLit(world) {
   return n;
 }
 
+const spoken = new Map();
+function ownWords(text) { let got = spoken.get(text); if (got === undefined) { if (spoken.size > 4096) spoken.clear(); spoken.set(text, (got = parse(text, "the drawing part's own words").items)); } return got; }
+
 class Program {
   constructor(world, want) {
-    this.world = world; this.want = want; this.part = want.part ? world.files.get(want.part) : null;
+    this.world = world = new Asks(world); this.want = want; this.part = want.part ? world.fileOf(want.part) : null;
     if (want.part && !this.part) throw new Error(want.part + " is no file that draws");
     this.kernel = world.kernel; this.extra = new Map(); this.bindings = new Map(); this.done = new Map(); this.names = new Map(); this.taken = new Map();
     this.flags = { eye: (want.eye ?? want.main) === true, main: want.main === true, depth: want.depth === true };
     this.enables = new Set(); this.added = new Set(); this.wide = new Set(); this.stage = 0; this.stages = new Map();
     this.out = "VertexOutput"; this.consts = new Map();
-    world.table(); world.asks();
     this.find = Object.assign((name) => this.look(name, this.part ?? this.kernel), { number: (text) => this.number(text) });
   }
 
@@ -244,7 +325,7 @@ class Program {
     throw new Error("no number is known of " + text);
   }
 
-  say(text) { for (const item of parse(text, "the drawing part's own words").items) { item.file = this.kernel; this.extra.set(item.name, item); } }
+  say(text) { for (const one of ownWords(text)) { const item = { ...one }; item.file = this.kernel; this.extra.set(item.name, item); } }
 
   look(name, file) {
     if (this.outItem && (name === "VertexOutput" || name === this.out)) return this.outItem;
@@ -291,7 +372,7 @@ class Program {
       return { item: this.extra.get(name) };
     }
     if (name.endsWith("_list_") && w.lists.has(name.slice(0, -6))) return { text: name, on: this.bind("list " + name, () => ({ name, resource: "buffer", list: name.slice(0, -6), type: "array<u32>", access: "read" })) };
-    const surface = item.file.surfaces?.[name] ?? this.part?.surfaces?.[name] ?? w.surfaces.get(name);
+    const surface = w.surfaceOf(name, item.file, this.part);
     if (surface !== undefined) return { text: "" + (item.name === "meshFirst_" ? surface.run : surface.layer) };
     if (name === "surfaces_color" || name === "surfaces_normal") return { text: name, on: this.bind("texture " + name, () => ({ name, resource: "texture", texture: name, type: "texture_2d_array<f32>", sample: "f32", dimension: "2d-array", format: "rgba8unorm" })) };
     const kept = w.words(name);
@@ -368,7 +449,7 @@ class Program {
         if (to === this.outItem && args > 0) { this.makes(to); const f = this.extra.get(to.name + "_made_"); made.needs.add(f); text = this.nameOf(f); }
         else if (args > 0 && args < to.fields.length && (to.name === "Lit" || to.name === "Painted_")) { const end = closes(list, i + 1); list[end] = to.fields.slice(args).map((x) => ", " + (ZERO[x.name] ?? this.spell(x.type, made, to) + "()")).join("") + ")"; }
       }
-      if (list[i + 1] === "(" && !name.endsWith("_") && this.world.generated.get(name) && this.extra.get(name) === to && (to.returns === "u32" || to.returns === "f32")) {
+      if (list[i + 1] === "(" && !name.endsWith("_") && this.world.words(name) && this.extra.get(name) === to && (to.returns === "u32" || to.returns === "f32")) {
         const end = closes(list, i + 1), want = this.numberAt(list, i, end, item);
         if (want !== null && want !== to.returns) wraps.push([i, end, want + "("]);
       }
@@ -380,8 +461,8 @@ class Program {
   }
 
   closed(item, list, made) {
-    let deep = 0, from = item.body + 1; const last = list.lastIndexOf("}");
-    for (let i = item.body + 1; i < last; i++) { const w = list[i]; if (w === "{") deep++; else if (w === "}") deep--; if (deep === 0 && (w === ";" || (w === "}" && list[i + 1] !== "else")) && list.slice(i + 1, last).some((x) => x !== "")) from = i + 1; }
+    let deep = 0, from = item.body + 1; const last = list.lastIndexOf("}"); let filled = last - 1; while (filled > item.body && list[filled] === "") filled--;
+    for (let i = item.body + 1; i < last; i++) { const w = list[i]; if (w === "{") deep++; else if (w === "}") deep--; if (deep === 0 && (w === ";" || (w === "}" && list[i + 1] !== "else")) && i < filled) from = i + 1; }
     while (from < last && list[from] === "") from++; if (list[from] === "return") return;
     const type = this.spell(item.returns.replace(/^(@\w+(\([^)]*\))?\s*)+/, ""), made, item); list[last] = "return " + type + "();\n}";
   }
@@ -519,12 +600,12 @@ class Program {
 
   draw() {
     const w = this.want, part = this.part;
-    const own = part.items.get("vertex"), attributes = w.attributes ?? {}, more = w.instanceAttributes ?? {};
+    const own = this.world.own(part, "vertex"), attributes = w.attributes ?? {}, more = w.instanceAttributes ?? {};
     this.setOut(own);
-    let frag = null, keep = part.items.get("keep") ?? null;
+    let frag = null, keep = this.world.own(part, "keep") ?? null;
     if (w.entry) frag = w.entry === "fragment" || w.entry === "overlay" ? this.need(w.entry) : this.need(w.entry);
     this.root = frag;
-    if (frag && w.entry === "fragment" && !part.items.has("fragment") && w.model) { this.modelWords(); frag = this.extra.get("modelFace_"); }
+    if (frag && w.entry === "fragment" && !this.world.own(part, "fragment") && w.model) { this.modelWords(); frag = this.extra.get("modelFace_"); }
     if (keep && keep.params[0]?.type !== this.out) keep = null;
     const type = frag?.returns ?? "", drops = type === "bool" && !(w.targets?.length), store = w.store ?? 0;
     const out = w.pick ? { lines: ["o_.c0 = vec4u(drawnRow_, bitcast<u32>(i_.place_.z), camera.slot_);"], fields: ["@location(0) c0: vec4u"], needs: [] } : store ? this.stored(type, store, frag.name + "(c_)") : type === "bool" || !frag ? { lines: [], fields: [], needs: [] } : this.written(type, frag.name + "(" + (frag.params.length ? "c_" : "") + ")", w.encode);
@@ -651,7 +732,7 @@ class Program {
 
   storedWords() {
     const s = this.want.stored; if (!s) return;
-    const lit = this.need("Lit", this.world.files.get(this.want.file) ?? this.kernel);
+    const lit = this.need("Lit", this.world.fileOf(this.want.file) ?? this.kernel);
     let k = 0; const set = ["l.color = word_light_(s.a.y);", "l.at = s.at;", "l.normal = s.normal;"], has = new Set(lit.fields.map((f) => f.name));
     if (has.has("roughness")) set.push("l.roughness = s.rough;");
     if (has.has("metalness")) set.push("l.metalness = f32(s.a.w & 0xffffu) / 65535.0;");
@@ -665,7 +746,7 @@ class Program {
   }
 
   screen() {
-    const w = this.want, file = this.world.files.get(w.file) ?? this.kernel;
+    const w = this.want, file = this.world.fileOf(w.file) ?? this.kernel;
     this.part = null; this.storedWords();
     const fn = this.look(w.entry, file); if (!fn || fn.kind !== "fn") throw new Error(w.file + ": no shader says fn " + w.entry);
     this.root = fn;
@@ -685,7 +766,7 @@ class Program {
   }
 
   compute() {
-    const w = this.want, file = this.world.files.get(w.file) ?? this.kernel; this.part = null;
+    const w = this.want, file = this.world.fileOf(w.file) ?? this.kernel; this.part = null;
     const fn = this.look(w.entry, file); if (!fn || fn.kind !== "fn") throw new Error(w.file + ": no shader says fn " + w.entry);
     this.root = fn; const held = [], args = [], value = fn.returns !== ""; let counts = 0, numbers = 0, uses = false;
     fn.params.forEach((p, i) => {
@@ -748,7 +829,7 @@ class Program {
       out.push((entry ? entry[1] + " " : "") + joined(renamed(list)));
     }
     const enables = [...this.enables].filter((d) => !/^diagnostic/.test(d));
-    return { wgsl: enables.join("\n") + "\ndiagnostic(off, derivative_uniformity);\n" + out.join("\n"), groups, vertex: this.vertexInput ?? [], entries: this.entries.map((e) => e[0]), round: this.round ?? 0, outputs: null };
+    return { pieces: [enables.join("\n") + "\ndiagnostic(off, derivative_uniformity);", ...out], groups, vertex: this.vertexInput ?? [], entries: this.entries.map((e) => e[0]), round: this.round ?? 0, outputs: null };
   }
 
   writers(names) {
@@ -801,4 +882,16 @@ function soften(list, names) {
   return out;
 }
 
-export function link(world, want) { return new Program(world, want).text(); }
+const MOST_ANSWERS = 4;
+const wantKey = (want) => JSON.stringify(want, (name, value) => (name === "pass" ? undefined : value));
+const given = ({ made }) => ({ wgsl: (made.wgsl ??= made.pieces.join("\n")), groups: { 0: made.groups[0].map((row) => ({ ...row })), 1: made.groups[1].map((row) => ({ ...row })) }, vertex: made.vertex, entries: made.entries, round: made.round, outputs: null });
+
+export function link(world, want) {
+  const key = wantKey(want), had = world.linked.get(key) ?? [];
+  for (const one of had) {
+    if (typeof one.questions[0] === "string") one.questions = one.questions.map((q) => world.questionOf(q));
+    if (world.isAnswered(one.questions, one.answers)) { one.isUsed = true; return given(one); }
+  }
+  const program = new Program(world, want), made = program.text(), one = { want: key, ...program.world.said(), made, isUsed: true };
+  world.linked.set(key, [one, ...had].slice(0, MOST_ANSWERS)); world.fresh.push(one); return given(one);
+}

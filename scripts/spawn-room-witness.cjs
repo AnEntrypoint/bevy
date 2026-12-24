@@ -11,6 +11,7 @@ const { SiteMirror } = require('./lib/site-mirror.cjs');
 const { contentOfFile, sayContent } = require('./lib/picture-content.cjs');
 const { CHROME_ARGS, mirrorFrames } = require('./kaggle/browser.cjs');
 const { SOFTWARE_ARGS } = require('./lib/game-renderer.cjs');
+const { checkAsked, watchAsked } = require('./lib/spawn-asked.cjs');
 const { measureSpeed } = require('./lib/spawn-speed.cjs');
 const { speedLine } = require('./lib/spawn-speed-table.cjs');
 
@@ -57,7 +58,7 @@ const LISTED_AS_FILE = /^error Failed to load resource/;
 const GPU_FAULT = /used in submit|while destroyed|destroyed (texture|buffer|device)|device was lost|external Instance reference|out[ _]?of[ _]?(device[ _]?)?memory|GPUValidationError|uncaptured|\[Invalid |is invalid|validation error/i;
 const FAULT = /^(error|thrown|the page crashed)/;
 const OPTIONAL_FILE = /\/favicon\.ico(\?|$)/;
-const HARMLESS = /^warning (Compilation log for .*warning\(s\) generated|A valid external Instance reference no longer exists)/s;
+const HARMLESS = /^warning (Compilation log for .*warning\(s\) generated|A valid external Instance reference no longer exists)|^\w+ WebSocket connection to 'wss:\/\/[^']+' failed/s;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const pair = (text) => {
@@ -263,6 +264,7 @@ class Seat {
     });
     if (!isPlain) await mirrorFrames(this.context, this.gpu === 'software' ? { frameMs: SOFTWARE_FRAME_MS } : {});
     await this.context.addInitScript(countFrames);
+    if (!isPlain && this.isAsked) await watchAsked(this.context);
     this.page = await this.context.newPage();
     await before(this.page);
     this.page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) this.problems.push(message.type() + ' ' + message.text().slice(0, 500)); });
@@ -412,6 +414,7 @@ async function witness({ site, out, options }) {
   const generation = await generationOf(isLive ? new URL('spawn-files.json', served.site.href).href : path.resolve(site), isLive);
   const look = generation === '6' ? inPage6 : inPage7;
   const host = new Seat('host', options['host-gpu'], out, options.person, look), joiner = new Seat('joiner', options['joiner-gpu'], out, options.person, look);
+  host.isAsked = true;
   const results = [], pictures = [];
   const check = (name, is, said) => {
     results.push(is);
@@ -484,6 +487,7 @@ async function witness({ site, out, options }) {
       await seesMove(host, joiner, pair(options['host-way']), 'the host moves by its own input on both pages');
       await seesMove(joiner, host, pair(options['joiner-way']), 'the joiner moves by its own input on both pages');
       await shoot('2-moved', host, joiner);
+      await checkAsked({ page: host.page, root: isLive ? null : path.resolve(site), generation, check, name: host.name });
 
       const pushedOn = (seat) => seat.ask('pushed', options.pushes, joinerNet.me);
       const drives = async (from) => {

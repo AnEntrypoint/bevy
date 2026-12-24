@@ -24,7 +24,7 @@ const touch = (at, count) => { if (at < low) low = at; if (at + count > high) hi
 export function sendBones() {
   if (!isNews || !shared.bones) return;
   if (shared.bones.room(bones.byteLength)) { shared.gen++; shared.bones.write(0, bones.subarray(0, 4 * taken)); } else shared.bones.write(16 * low, bones.subarray(4 * low, 4 * high));
-  isNews = false; low = Infinity; high = 0; moved.shade++; moved.main++;
+  isNews = false; low = Infinity; high = 0; moved.shade++; moved.main++; moved.bones++;
 }
 export const paletteOf = (rig) => bones.subarray(4 * rig.offset, 4 * (rig.offset + rig.many * ROWS));
 

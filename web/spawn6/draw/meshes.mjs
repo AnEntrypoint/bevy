@@ -43,6 +43,14 @@ function fill(view, layout, start, name, count, values, size, encode, fallback) 
   const its = layout.at[name];
   if (!its) return;
   const [, Type] = FORMATS[its.format], wide = Type.BYTES_PER_ELEMENT, out = new Type(view.buffer), step = layout.stride / wide, first = (start * layout.stride + its.offset) / wide, across = FORMATS[its.format][2];
+  if (values && size === across) {
+    if (encode === snorm) { for (let i = 0, from = 0, to = first; i < count; i++, to += step) for (let k = 0; k < across; k++) { const v = values[from++]; out[to + k] = Math.round((v < -1 ? -1 : v > 1 ? 1 : v) * 32767); } }
+    else if (encode === unorm) { for (let i = 0, from = 0, to = first; i < count; i++, to += step) for (let k = 0; k < across; k++) { const v = values[from++]; out[to + k] = Math.round((v < 0 ? 0 : v > 1 ? 1 : v) * 65535); } }
+    else if (encode === null || encode === same) { for (let i = 0, from = 0, to = first; i < count; i++, to += step) for (let k = 0; k < across; k++) out[to + k] = values[from++]; }
+    else for (let i = 0, from = 0, to = first; i < count; i++, to += step) for (let k = 0; k < across; k++) out[to + k] = encode(values[from++]);
+    return;
+  }
+  if (values && size === 3 && encode === snorm) { for (let i = 0, from = 0, to = first; i < count; i++, to += step) { for (let k = 0; k < 3; k++) { const v = values[from++]; out[to + k] = Math.round((v < -1 ? -1 : v > 1 ? 1 : v) * 32767); } out[to + 3] = encode(fallback[3]); } return; }
   for (let i = 0; i < count; i++) for (let k = 0; k < across; k++) { const v = values && k < size ? values[i * size + k] : fallback[k]; out[first + i * step + k] = encode ? encode(v) : v; }
 }
 
@@ -55,11 +63,12 @@ export class Mesh {
     this.lay(levels);
   }
   lay(levels) {
-    const layout = (this.layout = layoutOf(listOf(levels))), whole = (shape) => shape.positions.length / 3;
-    const vertices = levels.reduce((sum, shape) => sum + whole(shape), 0), count = levels.reduce((sum, shape) => sum + (shape.indices ? shape.indices.length : whole(shape)), 0);
+    const layout = (this.layout = layoutOf(listOf(levels))), whole = (shape) => (shape.within === undefined ? shape.positions.length / 3 : 0), longOf = (shape) => (shape.within !== undefined ? 0 : shape.indices ? shape.indices.length : whole(shape));
+    const vertices = levels.reduce((sum, shape) => sum + whole(shape), 0), count = levels.reduce((sum, shape) => sum + longOf(shape), 0), laid = [];
     const bytes = new Uint8Array(Math.max(4, vertices * layout.stride)), index = new Uint32Array(count);
     let v = 0, n = 0;
     this.levels = levels.map((shape) => {
+      if (shape.within !== undefined) { const { base, first } = laid[shape.within], level = { base, first, count: shape.count, parts: [{ first, count: shape.count }], to: shape.to ?? Infinity }; laid.push(level); return level; }
       const many = whole(shape), normals = shape.normals ?? normalsOf(shape.positions, shape.indices), long = shape.indices ? shape.indices.length : many;
       fill(bytes, layout, v, "position", many, shape.positions, 3, null, NONE);
       fill(bytes, layout, v, "normal", many, normals, 3, snorm, NONE);
@@ -74,7 +83,7 @@ export class Mesh {
       for (const name in layout.at) if (!KNOWN.has(name)) { const its = shape.extra?.[name], size = its?.size ?? 1; fill(bytes, layout, v, name, many, its?.data, size, null, NONE); }
       if (shape.indices) index.set(shape.indices, n); else for (let i = 0; i < long; i++) index[n + i] = i;
       const level = { base: v, first: n, count: long, parts: shape.parts?.length ? shape.parts.map((part) => ({ ...part, first: n + part.first })) : [{ first: n, count: long }], to: shape.to ?? Infinity };
-      v += many; n += long;
+      v += many; n += long; laid.push(level);
       return level;
     });
     this.vertices = this.vertices ? (this.vertices.room(bytes.length), this.vertices.write(0, bytes), this.vertices) : new Buffer(bytes.length, bytes);

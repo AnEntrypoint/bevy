@@ -1,36 +1,40 @@
-const NAME = /[A-Za-z_]/, WORD = /[A-Za-z0-9_]/, DIGIT = /[0-9]/;
-const LONG = ["<<=", ">>=", "->", "&&", "||", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "++", "--", "<<", ">>"];
+export const isName = (word) => word !== undefined && word !== "" && kindAt(word, 0) === 1;
 
-export const isName = (word) => word !== undefined && NAME.test(word[0]);
+const CLASS = new Uint8Array(128); for (let c = 0; c < 128; c++) CLASS[c] = c === 95 || (c > 64 && c < 91) || (c > 96 && c < 123) ? 1 : c > 47 && c < 58 ? 2 : 0;
+const kindAt = (text, i) => { const c = text.charCodeAt(i); return c < 128 ? CLASS[c] : 0; };
+const isPower = (c, hex) => c === 112 || c === 80 || (!hex && (c === 101 || c === 69));
+function markAt(text, i) {
+  const c = text.charCodeAt(i), next = text.charCodeAt(i + 1);
+  if (c === 60 && next === 60) return text.charCodeAt(i + 2) === 61 ? 3 : 2;
+  if (c === 62 && next === 62) return 1;
+  if (next === 61) return c === 61 || c === 33 || c === 60 || c === 62 || c === 43 || c === 45 || c === 42 || c === 47 || c === 37 || c === 38 || c === 124 || c === 94 ? 2 : 1;
+  return (c === 45 && next === 62) || (c === next && (c === 38 || c === 124 || c === 43 || c === 45)) ? 2 : 1;
+}
 
 export function words(text) {
-  const out = [], lines = [];
+  const out = [], lines = [], n = text.length;
   let i = 0, line = 1;
-  const n = text.length;
   while (i < n) {
-    const c = text[i];
-    if (c === "\n") { line++; i++; continue; }
-    if (c === " " || c === "\t" || c === "\r") { i++; continue; }
-    if (c === "/" && text[i + 1] === "/") { while (i < n && text[i] !== "\n") i++; continue; }
-    if (c === "/" && text[i + 1] === "*") {
+    const c = text.charCodeAt(i);
+    if (c === 10) { line++; i++; continue; }
+    if (c === 32 || c === 9 || c === 13) { i++; continue; }
+    if (c === 47 && text.charCodeAt(i + 1) === 47) { i = text.indexOf("\n", i); if (i < 0) i = n; continue; }
+    if (c === 47 && text.charCodeAt(i + 1) === 42) {
       let deep = 1; i += 2;
       while (i < n && deep > 0) {
-        if (text[i] === "\n") line++;
-        if (text[i] === "/" && text[i + 1] === "*") { deep++; i += 2; } else if (text[i] === "*" && text[i + 1] === "/") { deep--; i += 2; } else i++;
+        const d = text.charCodeAt(i), next = text.charCodeAt(i + 1);
+        if (d === 10) line++;
+        if (d === 47 && next === 42) { deep++; i += 2; } else if (d === 42 && next === 47) { deep--; i += 2; } else i++;
       }
       continue;
     }
-    const from = i;
-    if (NAME.test(c)) { do i++; while (i < n && WORD.test(text[i])); }
-    else if (DIGIT.test(c) || (c === "." && DIGIT.test(text[i + 1] ?? ""))) {
-      const hex = c === "0" && (text[i + 1] === "x" || text[i + 1] === "X");
+    const from = i, kind = c < 128 ? CLASS[c] : 0;
+    if (kind === 1) { do i++; while (i < n && kindAt(text, i) !== 0); }
+    else if (kind === 2 || (c === 46 && kindAt(text, i + 1) === 2)) {
+      const hex = c === 48 && (text.charCodeAt(i + 1) | 32) === 120;
       if (hex) i += 2;
-      while (i < n && (WORD.test(text[i]) || text[i] === "." || ((text[i] === "+" || text[i] === "-") && (hex ? /[pP]/ : /[eEpP]/).test(text[i - 1])))) i++;
-    } else {
-      const three = text.slice(i, i + 3);
-      const found = LONG.find((l) => three.startsWith(l));
-      i += found && found !== ">>" && found !== ">>=" ? found.length : 1;
-    }
+      while (i < n) { const d = text.charCodeAt(i); if (kindAt(text, i) === 0 && d !== 46 && !((d === 43 || d === 45) && isPower(text.charCodeAt(i - 1), hex))) break; i++; }
+    } else i += markAt(text, i);
     out.push(text.slice(from, i)); lines.push(line);
   }
   return { words: out, lines };
@@ -40,7 +44,8 @@ const TIGHT_AFTER = new Set(["(", "[", ".", "@", "!", "~"]), TIGHT_BEFORE = new 
 
 export function joined(list) {
   let out = "", was = "";
-  for (const word of list) {
+  for (let i = 0; i < list.length; i++) {
+    const word = list[i];
     if (word === "") continue;
     if (was !== "" && !TIGHT_AFTER.has(was) && !TIGHT_BEFORE.has(word) && !(was === ">" && word[0] === ">")) out += " ";
     out += word;

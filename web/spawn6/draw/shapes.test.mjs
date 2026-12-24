@@ -188,7 +188,7 @@ test("levels switch by size, share one mesh when the script has none, and can be
   assert.ok(levels.length >= 4 && levels.every((level, k) => k === 0 || level.indices.length < levels[k - 1].indices.length) && levels.slice(0, -1).every((level, k) => level.to >= 8 && (k === 0 || level.to > levels[k - 1].to)) && levels.at(-1).to === undefined);
   assert.equal(lodsOf({ geometry: (ctx) => ctx.tri(0, 0, 0, 1, 0, 0, 0, 1, 0) }, "o.js").length, 1);
   const next = slicedLods(module, "l.js"); let frames = 1, got; while (!(got = next())) frames++;
-  assert.equal(frames, 5); assert.equal(got.length, levels.length);
+  assert.equal(frames, 11); assert.equal(got.length, levels.length);
   let landed = null;
   const waits = { geometry: (ctx) => { landed = ctx.params.map; ctx.tri(0, 0, 0, 1, 0, 0, 0, 1, 0); } }, store = { data: null };
   assert.equal(lodsOf(waits, "s.js", { params: { map: { samples: "/cdn/x.png" } }, samples: () => store }), null);

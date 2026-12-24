@@ -42,7 +42,7 @@ jobs:
           node-version: 24
       - run: npm ci
       - name: Tests of the rooms
-        run: node --test 'web/spawn/net/test/*.test.mjs' 'web/spawn6/net/test/*.test.mjs' scripts/lib/picture-content.test.cjs scripts/lib/spawn-speed.test.cjs
+        run: node --test 'web/spawn/net/test/*.test.mjs' 'web/spawn6/net/test/*.test.mjs' scripts/lib/picture-content.test.cjs scripts/lib/spawn-speed.test.cjs scripts/lib/spawn-asked.test.cjs
       - name: The small game becomes a site
         run: node scripts/spawn/convert.mjs ${{ matrix.game }} "$RUNNER_TEMP/site" --offline ${{ matrix.more }} || node scripts/spawn/convert.mjs ${{ matrix.game }} "$RUNNER_TEMP/site" ${{ matrix.more }}
       - name: Two browsers play one room

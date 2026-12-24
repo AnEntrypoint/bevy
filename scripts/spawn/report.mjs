@@ -1,4 +1,5 @@
 import { walk } from "./ast.mjs";
+import { SHOWN, standsIn } from "./pictures.mjs";
 import { staticName } from "./rules.mjs";
 
 const JOBS = { playerState: "saves made before Spawn 7", savi: "a message to Spawn's agent", voice: "a model's voice" };
@@ -42,7 +43,7 @@ const treated = (f) => (f.kind === "set" ? "the list of a surface's pictures, wh
 export function reportText({ game, gaps, hosts, missing, later = [], open, notes, counts }) {
   const own = hosts.filter((h) => h.origin === "game"), kinds = new Map();
   for (const h of hosts) if (h.origin !== "game") { const all = kinds.get(h.what) ?? new Set(); kinds.set(h.what, all.add(h.path)); }
-  const stood = later.filter((f) => f.here !== "itself" && f.here !== "nothing").length;
+  const stood = later.filter(standsIn).length;
   return `# Conversion of ${game.name}
 
 ${gaps.length ? `${gaps.length} thing${gaps.length === 1 ? "" : "s"} the game uses could not be carried over.` : "Everything the game uses was carried over, but for what needs Spawn's own servers."}
@@ -50,7 +51,7 @@ ${gaps.length ? `${gaps.length} thing${gaps.length === 1 ? "" : "s"} the game us
 `
     + section("This folder holds stand-ins", stood ? `${stood} pictures, models and sounds are plain stand-ins until the pages workflow has fetched the real ones. Judge how the game looks and sounds on the published site, not from this folder.` : "")
     + section("Not carried over", list(gaps))
-    + section("Fetched when published", later.length ? `${later.length} files, ${sizeOf(later.reduce((sum, f) => sum + (f.bytes ?? 0), 0))}${later.some((f) => f.bytes === null) ? " and those of unknown size" : ""}, are not part of this repository. The pages workflow fetches them once, checks them, stores them smaller, keeps them in the release "media" and lays them into the site. Until then this folder holds a stand-in, named on each line.\n\n${list(later.map((f) => ({ ...f, what: `${f.names.join(", ")} (${sizeOf(f.bytes)}, ${treated(f)}${f.optional ? ", if its source has it" : ""}). Here: ${f.here === "itself" ? "the file itself, which git leaves out" : f.here}` })))}` : "")
+    + section("Fetched when published", later.length ? `${later.length} files, ${sizeOf(later.reduce((sum, f) => sum + (f.bytes ?? 0), 0))}${later.some((f) => f.bytes === null) ? " and those of unknown size" : ""}, are not part of this repository. The pages workflow fetches them once, checks them, stores them smaller, keeps them in the release "media" and lays them into the site. Until then this folder holds a stand-in, named on each line.\n\n${list(later.map((f) => ({ ...f, what: `${f.names.join(", ")} (${sizeOf(f.bytes)}, ${treated(f)}${f.optional ? ", if its source has it" : ""}). Here: ${f.here === "itself" ? "the file itself, which git leaves out" : f.here === SHOWN ? `${SHOWN}, which git leaves out` : f.here}` })))}` : "")
     + section("Needs a server of Spawn's", (own.length || kinds.size ? "These calls answer as they do on Spawn when its service is away.\n\n" : "") + [list(own), [...kinds].map(([what, all]) => `- ${what}: library files ${[...all].map((p) => `\`${p}\``).join(", ")}`).join("\n")].filter(Boolean).join("\n"))
     + section("Assets the store does not have", list(missing))
     + section("Asset names made as the game runs", list(open))

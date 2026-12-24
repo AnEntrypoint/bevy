@@ -31,13 +31,14 @@ const speedInPage = () => {
     rec.picture = { colours: seen.size };
   };
   const ask = globalThis.requestAnimationFrame.bind(globalThis);
+  let drawings = 0, isDue = false;
   globalThis.requestAnimationFrame = (work) => ask((ms) => {
     const shownBefore = rec.shown;
     const from = now(), clock = rec.isDeep ? globalThis.__roomView.clock() : 0;
     try { work(ms); } finally {
       if (rec.isOn) rec.turns.push([from, now() - from, rec.isDeep ? globalThis.__roomView.clock() - clock : 0, performance.memory?.usedJSHeapSize ?? 0, rec.uploaded]);
       if (rec.want && rec.shown > shownBefore) lookAtPicture();
-      if (rec.isMetered) endFrame();
+      if (rec.isMetered && rec.shown > shownBefore) { endFrame(); drawings += 1; isDue = drawings % EVERY === 0; }
     }
   });
   if (typeof GPUDevice === 'undefined') return;
@@ -107,11 +108,10 @@ const speedInPage = () => {
   });
 
   const pool = [];
-  let made = 0, sample = null, drawnIn = -1, drawings = 0, isDue = false;
+  let made = 0, sample = null;
   const spans = new WeakMap(), passes = new WeakMap();
   const slotNow = () => {
     if (sample) return sample;
-    if (drawnIn !== rec.shown) { drawnIn = rec.shown; drawings += 1; isDue = drawings % EVERY === 0; }
     if (!isDue || !device) return null;
     isDue = false;
     let slot = pool.pop();
@@ -124,7 +124,7 @@ const speedInPage = () => {
       }
     }
     if (!slot) return null;
-    sample = { from: rec.shown, slot, used: 0, passes: [], isBroken: false };
+    sample = { slot, used: 0, passes: [], isBroken: false };
     return sample;
   };
   const targetOf = (given) => {
@@ -155,7 +155,7 @@ const speedInPage = () => {
   };
   const endFrame = () => {
     const its = sample;
-    if (!its || its.from === rec.shown) return;
+    if (!its) return;
     sample = null;
     const ended = now(), { slot } = its;
     let lag = null;

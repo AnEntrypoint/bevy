@@ -9,6 +9,7 @@ import * as world from "../core/world.mjs";
 import { glass } from "../device/device.mjs";
 import { watchLoss } from "./loss.mjs";
 import { hearsShort } from "./short.mjs";
+import { opensShelf, takeLinks, settleShelf } from "./keep.mjs";
 
 const WAIT_MS = 60000;
 let isTold = false;
@@ -16,10 +17,10 @@ let isTold = false;
 export async function boot(element) {
   if (!navigator.gpu) throw new Error("this browser has no WebGPU, which the picture needs");
   if (!(await navigator.gpu.requestAdapter())) throw new Error("this browser gives no WebGPU adapter: its graphics may be blocked or its driver too old");
-  watchLoss(hearsShort); const glue = await import("../engine/spawn.js"), made = await glue.default(); element.id ||= "spawn-canvas"; glue.draw_boot("#" + CSS.escape(element.id));
+  opensShelf(); watchLoss(hearsShort); const glue = await import("../engine/spawn.js"), made = await glue.default(); element.id ||= "spawn-canvas"; glue.draw_boot("#" + CSS.escape(element.id));
   const from = performance.now(); while (!glue.draw_ready()) { if (performance.now() - from > WAIT_MS) throw new Error("the drawing engine did not begin in " + WAIT_MS / 1000 + " s"); await new Promise((done) => setTimeout(done, 10)); }
   desk.engine = glue; learn(glue);
-  desk.registry = new Registry({ accessor: world.wgslOf, isHaving: world.isHaving, filters32: desk.features.has("float32-filterable") }); desk.registry.stored = new Set(); desk.registry.clips = false;
+  desk.registry = new Registry({ accessor: world.wgslOf, isHaving: world.isHaving, filters32: desk.features.has("float32-filterable") }); desk.registry.stored = new Set(); desk.registry.clips = false; await takeLinks(desk.registry.world);
   memory.state.onHide = (row, isHidden) => glue.draw_hide(row, isHidden); glass.capture = capture; desk.part = part; desk.ready = true;
   score().catch((error) => { desk.benchmark = 0; tell(error, "the score of this device"); });
   return { ...glue, memory: made.memory };
@@ -44,5 +45,5 @@ export function part(path, exports, facts = {}) {
 export function frame(seconds, dt) {
   if (!desk.ready) return;
   if (!isTold) { isTold = true; world.emit("gpu"); }
-  draw(seconds, dt); settleGpu();
+  draw(seconds, dt); settleGpu(); if (desk.frame % 16 === 0) settleShelf(desk.registry.world);
 }

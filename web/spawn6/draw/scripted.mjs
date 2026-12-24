@@ -57,10 +57,10 @@ function sampled(params, samples) {
   return isOwed ? null : out;
 }
 
-const recorders = new WeakMap();
+const recorders = new WeakMap(), spareLanes = [], KEPT_CORNERS = 400000;
 class Recorder {
   constructor(module, name, { params = {}, seed = 0, random, lod = 1, quality = "high", device = {}, ground = null, place = null } = {}) {
-    Object.assign(this, { module, name, corners: 0, isLodRead: false, positions: new Lane(3), colours: new Lane(4), surface: new Lane(4), glow: new Lane(3), marks: new Lane(3, Int32Array), extras: new Map(), albedos: [null], set: null, copies: [], bones: null });
+    Object.assign(this, { module, name, corners: 0, isLodRead: false, ...(spareLanes.pop() ?? { positions: new Lane(3), colours: new Lane(4), surface: new Lane(4), glow: new Lane(3), marks: new Lane(3, Int32Array) }), extras: new Map(), albedos: [null], set: null, copies: [], bones: null });
     this.ink = WHITE; this.light = NONE; this.finish = [1, 0]; this.lean = 0; this.group = 0; this.groups = 0; this.albedo = 0; this.bone = -1; this.values = new Map();
     this.has = { colours: false, roughness: false, metalness: false, glow: false, sway: false, bone: false };
     const its = this, given = paramsOf(module, params), roll = random ?? noises.makeSeededRng(seed).next, high = (x, z) => ground?.height?.(x, z) ?? 0, lean = (x, z) => ground?.normal?.(x, z) ?? { x: 0, y: 1, z: 0 };
@@ -84,22 +84,31 @@ class Recorder {
     });
     recorders.set(ctx, this);
   }
+  leave() {
+    const { positions, colours, surface, glow, marks } = this;
+    if (spareLanes.length > 1 || positions.data.length > 3 * KEPT_CORNERS) return;
+    for (const lane of [positions, colours, surface, glow, marks]) lane.used = 0;
+    spareLanes.push({ positions, colours, surface, glow, marks });
+  }
   skeleton() { return (this.bones ??= bonesOf(this.module, this.ctx)); }
   face(n, wants, verb) {
     if (n.length < wants) throw new Error("ctx." + verb + " takes " + wants + " numbers and was given " + n.length);
     for (let i = 0; i < wants; i++) if (!Number.isFinite(n[i])) throw new Error("ctx." + verb + " was given " + n[i] + " as number " + (i + 1));
     const many = wants === 9 ? 3 : 6, { positions, colours, surface, glow, marks, ink, light, finish } = this;
     if (this.corners + many > MOST) throw new Error("this script emits more than " + MOST + " corners");
-    for (const lane of [positions, colours, surface, glow, marks]) lane.room(many * lane.size);
-    for (let k = 0; k < many; k++) {
-      const c = 3 * (k < 3 ? k : k === 3 ? 0 : k - 2), p = positions.used, q = colours.used, g = glow.used, m = marks.used;
-      positions.data[p] = n[c]; positions.data[p + 1] = n[c + 1]; positions.data[p + 2] = n[c + 2]; positions.used += 3;
-      colours.data[q] = ink[0]; colours.data[q + 1] = ink[1]; colours.data[q + 2] = ink[2]; colours.data[q + 3] = ink[3] ?? 1; colours.used += 4;
-      surface.data[q] = finish[0]; surface.data[q + 1] = finish[1]; surface.data[q + 2] = 1; surface.data[q + 3] = this.lean; surface.used += 4;
-      glow.data[g] = light[0]; glow.data[g + 1] = light[1]; glow.data[g + 2] = light[2]; glow.used += 3;
-      marks.data[m] = this.albedo; marks.data[m + 1] = this.group; marks.data[m + 2] = this.bone; marks.used += 3;
+    if (positions.used + 3 * many > positions.data.length) for (const lane of [positions, colours, surface, glow, marks]) lane.room(many * lane.size);
+    const p0 = positions.data, c0 = colours.data, s0 = surface.data, g0 = glow.data, m0 = marks.data, [r, gr, b] = ink, a = ink[3] ?? 1, [rough, metal] = finish, [lr, lg, lb] = light, { albedo, group, bone, lean } = this;
+    let p = positions.used, q = colours.used;
+    for (let k = 0; k < many; k++, p += 3, q += 4) {
+      const c = 3 * (k < 3 ? k : k === 3 ? 0 : k - 2);
+      p0[p] = n[c]; p0[p + 1] = n[c + 1]; p0[p + 2] = n[c + 2];
+      c0[q] = r; c0[q + 1] = gr; c0[q + 2] = b; c0[q + 3] = a;
+      s0[q] = rough; s0[q + 1] = metal; s0[q + 2] = 1; s0[q + 3] = lean;
+      g0[p] = lr; g0[p + 1] = lg; g0[p + 2] = lb;
+      m0[p] = albedo; m0[p + 1] = group; m0[p + 2] = bone;
     }
-    for (const [key, lane] of this.extras) { const list = this.values.get(key); lane.room(many * lane.size); for (let k = 0; k < many; k++) for (let j = 0; j < lane.size; j++) lane.data[lane.used++] = list[j]; }
+    positions.used = glow.used = marks.used = p; colours.used = surface.used = q;
+    if (this.extras.size) for (const [key, lane] of this.extras) { const list = this.values.get(key); lane.room(many * lane.size); for (let k = 0; k < many; k++) for (let j = 0; j < lane.size; j++) lane.data[lane.used++] = list[j]; }
     this.corners += many;
   }
 
@@ -113,12 +122,14 @@ class Recorder {
       for (let k = 0; k < 9; k += 3) { out[a + k] = x; out[a + k + 1] = y; out[a + k + 2] = z; }
     }
     if (isSmooth) {
-      const flat = out.slice(), seat = seats(corners, (i) => (marks[3 * i + 1] ? hash4(marks[3 * i + 1], Math.round(p[3 * i] * 1e4), Math.round(p[3 * i + 1] * 1e4), Math.round(p[3 * i + 2] * 1e4)) : -1), (i, j) => marks[3 * i + 1] === marks[3 * j + 1] && Math.round(p[3 * i] * 1e4) === Math.round(p[3 * j] * 1e4) && Math.round(p[3 * i + 1] * 1e4) === Math.round(p[3 * j + 1] * 1e4) && Math.round(p[3 * i + 2] * 1e4) === Math.round(p[3 * j + 2] * 1e4));
+      const flat = out.slice(), spots = new Float64Array(3 * corners);
+      for (let i = 0; i < spots.length; i++) spots[i] = Math.round(p[i] * 1e4);
+      const seat = seats(corners, (i) => (marks[3 * i + 1] ? hash4(marks[3 * i + 1], spots[3 * i], spots[3 * i + 1], spots[3 * i + 2]) : -1), (i, j) => marks[3 * i + 1] === marks[3 * j + 1] && spots[3 * i] === spots[3 * j] && spots[3 * i + 1] === spots[3 * j + 1] && spots[3 * i + 2] === spots[3 * j + 2]);
       for (let i = 0; i < corners; i++) { const j = seat[i]; if (j !== i && j >= 0) for (let k = 0; k < 3; k++) out[3 * j + k] += out[3 * i + k]; }
       const seen = out.slice();
       for (let i = 0; i < corners; i++) { const j = seat[i]; if (j < 0) continue; const isAgainst = seen[3 * j] * flat[3 * i] + seen[3 * j + 1] * flat[3 * i + 1] + seen[3 * j + 2] * flat[3 * i + 2] <= 0, from = isAgainst ? flat : seen, at = isAgainst ? 3 * i : 3 * j; for (let k = 0; k < 3; k++) out[3 * i + k] = from[at + k]; }
     }
-    for (let i = 0; i < out.length; i += 3) { const long = Math.hypot(out[i], out[i + 1], out[i + 2]); if (long > 0) { out[i] /= long; out[i + 1] /= long; out[i + 2] /= long; } else out[i + 1] = 1; }
+    for (let i = 0; i < out.length; i += 3) { const x = out[i], y = out[i + 1], z = out[i + 2], long = Math.sqrt(x * x + y * y + z * z); if (long > 0) { out[i] /= long; out[i + 1] /= long; out[i + 2] /= long; } else out[i + 1] = 1; }
     return { normals: out, isBroken };
   }
   metres(normals) { const { corners } = this, p = this.positions.data, out = new Float32Array(2 * corners); for (let i = 0; i < corners; i++) { const f = 3 * (i - (i % 3)), a = 3 * i, x = Math.abs(normals[f]), y = Math.abs(normals[f + 1]), z = Math.abs(normals[f + 2]); out[2 * i] = x > y && x > z ? p[a + 2] : p[a]; out[2 * i + 1] = y >= x && y >= z ? p[a + 2] : p[a + 1]; } return out; }
@@ -162,11 +173,11 @@ class Recorder {
     for (let i = 0; i < corners; i++) order[from[marks[3 * i]]++] = i;
 
     let seat = null;
-    if (!made.isBroken) seat = seats(corners, (i) => { let h = 17; for (const [, size, data] of lanes) for (let k = 0; k < size; k++) h = Math.imul(h ^ Math.round(data[size * i + k] * 65536), 16777619) ^ (h >>> 13); return h & 0x7fffffff; }, (i, j) => { for (const [, size, data] of lanes) for (let k = 0; k < size; k++) if (data[size * i + k] !== data[size * j + k]) return false; return true; });
+    if (!made.isBroken) seat = welded(corners, lanes);
     const name = new Int32Array(corners).fill(-1), kept = [], indices = new Uint32Array(corners);
     for (let k = 0; k < corners; k++) { const i = seat ? seat[order[k]] : order[k]; if (name[i] < 0) name[i] = kept.push(i) - 1; indices[k] = name[i]; }
     const out = { indices, parts: parts.length > 1 || parts[0].albedo !== null ? parts : undefined };
-    for (const [key, size, data] of lanes) { const list = new data.constructor(size * kept.length); for (let k = 0; k < kept.length; k++) for (let j = 0; j < size; j++) list[size * k + j] = data[size * kept[k] + j]; if (key.startsWith("extra:")) (out.extra ??= {})[key.slice(6)] = { data: list, size }; else out[key] = list; }
+    for (const [key, size, data] of lanes) { const list = picked(data, size, kept); if (key.startsWith("extra:")) (out.extra ??= {})[key.slice(6)] = { data: list, size }; else out[key] = list; }
     if (out.extra && !out.extra.attribute && names.length === 1) out.extra.attribute = out.extra[names[0]];
     if (skin) out.skeleton = skin.skeleton;
     if (out.surface) { out.sways = has.sway; out.wears = { roughness: has.roughness, metalness: has.metalness }; }
@@ -182,6 +193,27 @@ class Recorder {
   }
 }
 const hash4 = (a, b, c, d) => { let h = Math.imul(a ^ 0x9e3779b9, 16777619); h = Math.imul(h ^ b, 16777619) ^ (h >>> 13); h = Math.imul(h ^ c, 16777619) ^ (h >>> 13); h = Math.imul(h ^ d, 16777619) ^ (h >>> 13); return h & 0x7fffffff; };
+function picked(data, size, kept) { const list = new data.constructor(size * kept.length); for (let k = 0, to = 0; k < kept.length; k++) for (let from = size * kept[k], end = from + size; from < end; from++) list[to++] = data[from]; return list; }
+const bitsOf = (data) => new Int32Array(data.buffer, data.byteOffset, data.length), plainBits = (b) => ((b & 0x7fffffff) === 0 ? 0 : b);
+const alike = (data, size, i, j) => { for (let a = size * i, b = size * j, end = a + size; a < end; a++, b++) if (data[a] !== data[b]) return false; return true; };
+function welded(corners, lanes) {
+  const [[, , positions], [, , normals], [, , uvs]] = lanes, p = bitsOf(positions), n = bitsOf(normals), u = bitsOf(uvs), more = lanes.slice(3).filter(([, size, data]) => !isEven(data, size)), first = more.find(([, , data]) => data instanceof Float32Array), size = first?.[1] ?? 0, tint = first ? bitsOf(first[2]) : null;
+  return seats(corners, (i) => {
+    const a = 3 * i;
+    let h = Math.imul(17 ^ plainBits(p[a]), 16777619); h ^= h >>> 13;
+    h = Math.imul(h ^ plainBits(p[a + 1]), 16777619); h ^= h >>> 15; h = Math.imul(h ^ plainBits(p[a + 2]), 16777619); h ^= h >>> 13;
+    h = Math.imul(h ^ plainBits(n[a]), 16777619); h ^= h >>> 15; h = Math.imul(h ^ plainBits(n[a + 1]), 16777619); h ^= h >>> 13; h = Math.imul(h ^ plainBits(n[a + 2]), 16777619); h ^= h >>> 15;
+    h = Math.imul(h ^ plainBits(u[2 * i]), 16777619); h ^= h >>> 13; h = Math.imul(h ^ plainBits(u[2 * i + 1]), 16777619); h ^= h >>> 15;
+    for (let k = size * i, end = k + size; k < end; k++) { h = Math.imul(h ^ plainBits(tint[k]), 16777619); h ^= h >>> 13; }
+    return h & 0x7fffffff;
+  }, (i, j) => {
+    const a = 3 * i, b = 3 * j;
+    if (positions[a] !== positions[b] || positions[a + 1] !== positions[b + 1] || positions[a + 2] !== positions[b + 2] || normals[a] !== normals[b] || normals[a + 1] !== normals[b + 1] || normals[a + 2] !== normals[b + 2] || uvs[2 * i] !== uvs[2 * j] || uvs[2 * i + 1] !== uvs[2 * j + 1]) return false;
+    for (let k = 0; k < more.length; k++) if (!alike(more[k][2], more[k][1], i, j)) return false;
+    return true;
+  });
+}
+const isEven = (data, size) => { for (let i = size; i < data.length; i++) if (data[i] !== data[i - size]) return false; return true; };
 function seats(count, hash, same) {
   let room = 16;
   while (room < 2 * count) room *= 2;
@@ -209,35 +241,48 @@ function named(error, name) {
 export function contextOf(module, name, options = {}) { try { return new Recorder(module, name, options).ctx; } catch (error) { throw named(error, name); } }
 export function emittedBy(ctx) { const its = recorders.get(ctx); return its?.corners ? { positions: its.positions.list.slice(), indices: Uint32Array.from({ length: its.corners }, (_, i) => i) } : null; }
 
-function build(module, name, options) {
+function emitted(module, name, options) {
   const make = module.geometry ?? module.default, params = sampled(options.params ?? {}, options.samples ?? pixelsOf);
   if (params === null) return null;
   try {
     if (typeof make !== "function") throw new Error("exports no geometry(ctx)");
     const its = new Recorder(module, name, { ...options, params }), said = make(its.ctx);
-    if (!its.corners && options.lod > 1) { its.face([0, 0, 0, 0, 0, 0, 0, 0, 0], 9, "tri"); return { shape: its.shape(null), isLodRead: true }; }
-    const shape = its.shape(said);
-    const { instances } = shape, done = turned(instances && options.instances !== "apart" ? copied(shape) : shape, options.forward);
+    if (!its.corners && options.lod > 1) { its.face([0, 0, 0, 0, 0, 0, 0, 0, 0], 9, "tri"); its.isLodRead = true; return { its, said: null, isEmpty: true }; }
+    return { its, said, isEmpty: false };
+  } catch (error) { throw named(error, name); }
+}
+function shaped({ its, said, isEmpty }, name, options) {
+  try {
+    const shape = its.shape(said), done = isEmpty ? shape : turned(shape.instances && options.instances !== "apart" ? copied(shape) : shape, options.forward);
+    its.leave();
     return { shape: done, isLodRead: its.isLodRead };
   } catch (error) { throw named(error, name); }
 }
+function build(module, name, options) { const own = emitted(module, name, options); return own && shaped(own, name, options); }
 export function buildGeometry(module, name, options = {}) { const made = build(module, name, options); if (made === null) return null; made.shape.isLodRead = made.isLodRead; return made.shape; }
 
+export const MORE = 0;
 export function slicedLods(module, name, options = {}) {
   const levels = [], roll = options.random ? null : options.seed ?? 0;
-  let lod = 1;
+  let lod = 1, own = null, isLast = false;
   return () => {
-    const made = build(module, name, { ...options, seed: roll ?? options.seed, lod });
-    if (made === null) return null;
-    const { shape } = made, last = levels.at(-1), radius = Math.hypot(...[0, 1, 2].map((k) => ((levels[0] ?? shape).box.max[k] - (levels[0] ?? shape).box.min[k]) / 2));
+    if (isLast) return levels;
+    if (!own) { own = emitted(module, name, { ...options, seed: roll ?? options.seed, lod }); return own ? MORE : null; }
+    const { shape, isLodRead } = shaped(own, name, options), last = levels.at(-1), radius = Math.hypot(...[0, 1, 2].map((k) => ((levels[0] ?? shape).box.max[k] - (levels[0] ?? shape).box.min[k]) / 2));
+    own = null;
     if (!last || shape.indices.length < 0.85 * last.indices.length) { if (last) last.to = Math.max(8, radius * STEPS[lod - 2]); levels.push(shape); }
-    if (!made.isLodRead || lod === 5) return levels;
+    isLast = !isLodRead || lod === 5;
     lod++;
-    return null;
+    return MORE;
   };
 }
+const kept = new WeakMap(), MOST_KEPT = 24;
+function keyOf({ params, seed, quality, device, forward, instances }) { return JSON.stringify([params ?? {}, seed ?? 0, quality, device, forward, instances], (_, value) => { if (typeof value === "function" || typeof value === "symbol") throw new TypeError("not a plain value"); return value; }); }
 export function lodsOf(module, name, options = {}) {
   if (sampled(options.params ?? {}, options.samples ?? pixelsOf) === null) return null;
+  let key = null, own = null;
+  if (!options.random && !options.ground && !options.place && !options.samples) { try { key = name + keyOf(options); } catch { key = null; } }
+  if (key !== null) { own = kept.get(module); if (!own) kept.set(module, (own = new Map())); const had = own.get(key); if (had) return had; }
   const next = slicedLods(module, name, options);
-  for (;;) { const levels = next(); if (levels) return levels; }
+  for (;;) { const levels = next(); if (!levels) continue; if (key !== null) { if (own.size >= MOST_KEPT) own.delete(own.keys().next().value); own.set(key, levels); } return levels; }
 }
