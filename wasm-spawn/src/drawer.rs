@@ -12,10 +12,10 @@ use js_sys::{Array, Function, Uint8Array};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{JsCast, JsValue};
 use wgpu::{
-    BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindingResource, Buffer, BufferBinding, BufferDescriptor, BufferUsages, Color, CommandEncoder, CommandEncoderDescriptor, ComputePassDescriptor,
-    ComputePipeline, ComputePipelineDescriptor, CopyExternalImageDestInfo, CopyExternalImageSourceInfo, Device, Extent3d, ExternalImageSource, FragmentState, IndexFormat, LoadOp, MapMode, MultisampleState, Operations, Origin2d, Origin3d,
+    Adapter, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor, BindingResource, Buffer, BufferBinding, BufferDescriptor, BufferUsages, Color, CommandEncoder, CommandEncoderDescriptor, ComputePassDescriptor,
+    ComputePipeline, ComputePipelineDescriptor, CopyExternalImageDestInfo, CopyExternalImageSourceInfo, CurrentSurfaceTexture, Device, Extent3d, ExternalImageSource, FragmentState, IndexFormat, LoadOp, MapMode, MultisampleState, Operations, Origin2d, Origin3d,
     PipelineCompilationOptions, PipelineLayoutDescriptor, PredefinedColorSpace, Queue, RenderPass, RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler,
-    ShaderModuleDescriptor, ShaderSource, StoreOp, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
+    ShaderModuleDescriptor, ShaderSource, StoreOp, Surface, SurfaceConfiguration, TexelCopyBufferInfo, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
     TextureViewDimension, VertexBufferLayout, VertexState,
 };
 
@@ -48,8 +48,7 @@ const SHOWN: &str = "@group(0) @binding(0) var from_: texture_2d<f32>;
 @group(0) @binding(1) var smooth_: sampler;
 struct Spot { @builtin(position) at: vec4f, @location(0) uv: vec2f }
 @vertex fn corner(@builtin(vertex_index) i: u32) -> Spot { let p = vec2f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0); return Spot(vec4f(p, 0.0, 1.0), vec2f(0.5, -0.5) * p + 0.5); }
-@fragment fn plain(s: Spot) -> @location(0) vec4f { return vec4f(textureSampleLevel(from_, smooth_, s.uv, 0.0).rgb, 1.0); }
-@fragment fn linear(s: Spot) -> @location(0) vec4f { let c = textureSampleLevel(from_, smooth_, s.uv, 0.0).rgb; return vec4f(select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)), 1.0); }";
+@fragment fn plain(s: Spot) -> @location(0) vec4f { return vec4f(textureSampleLevel(from_, smooth_, s.uv, 0.0).rgb, 1.0); }";
 
 enum Pipe {
     Draws(RenderPipeline),
@@ -96,6 +95,11 @@ struct Entry {
     copied: bool,
 }
 
+struct Glass {
+    surface: Surface<'static>,
+    config: SurfaceConfiguration,
+}
+
 struct Asked {
     from: Buffer,
     bytes: u64,
@@ -125,11 +129,10 @@ pub struct Drawer {
     lag: Arc<AtomicU32>,
     open: Arc<AtomicU32>,
     is_fenced: bool,
-    is_fresh: bool,
     dirty: Vec<Range<u32>>,
-    shown: u32,
+    glass: Glass,
     show_layout: BindGroupLayout,
-    show_pipes: Vec<(TextureFormat, RenderPipeline)>,
+    show_pipe: Option<RenderPipeline>,
     show_group: Option<(u32, BindGroup)>,
     draws: u32,
 }
@@ -158,7 +161,9 @@ fn at<T>(slots: &[Option<T>], id: u32) -> Option<&T> {
     slots.get(id as usize)?.as_ref()
 }
 
-pub fn begin(device: Device, queue: Queue) {
+pub fn begin(device: Device, queue: Queue, surface: Surface<'static>, adapter: &Adapter) {
+    let mut config = surface.get_default_config(adapter, 0, 0).expect("the canvas takes a picture");
+    config.usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_DST;
     let sampler = |smooth: bool, repeat: bool, compare: bool| {
         let filter = if smooth { wgpu::FilterMode::Linear } else { wgpu::FilterMode::Nearest };
         let address = if repeat { wgpu::AddressMode::Repeat } else { wgpu::AddressMode::ClampToEdge };
@@ -210,11 +215,10 @@ pub fn begin(device: Device, queue: Queue) {
         lag: Arc::default(),
         open: Arc::default(),
         is_fenced: true,
-        is_fresh: false,
         dirty: Vec::new(),
-        shown: 0,
+        glass: Glass { surface, config },
         show_layout,
-        show_pipes: Vec::new(),
+        show_pipe: None,
         show_group: None,
         draws: 0,
     };
@@ -228,14 +232,6 @@ pub fn begin(device: Device, queue: Queue) {
         drawer.queue.write_buffer(buffer, 0, bytes_of(&lone));
     }
     DRAWER.set(Some(drawer));
-}
-
-pub fn has_picture() -> bool {
-    with(|drawer| drawer.is_fresh && at(&drawer.pictures, drawer.shown).is_some())
-}
-
-pub fn show(surface: &Texture) {
-    with(|drawer| drawer.show(surface));
 }
 
 impl Drawer {
@@ -355,49 +351,57 @@ impl Drawer {
         at(&self.programs, id)?.pipe.borrow().as_ref().map(run)
     }
 
-    fn show(&mut self, surface: &Texture) {
-        let format = surface.format();
-        if !self.show_pipes.iter().any(|(known, _)| *known == format) {
+    fn show(&mut self, id: u32) {
+        let Some(texture) = at(&self.pictures, id).map(|picture| picture.texture.clone()) else { return };
+        let Glass { surface, config } = &mut self.glass;
+        if (config.width, config.height) != (texture.width(), texture.height()) {
+            (config.width, config.height) = (texture.width(), texture.height());
+            surface.configure(&self.device, config);
+        }
+        let (CurrentSurfaceTexture::Success(glass) | CurrentSurfaceTexture::Suboptimal(glass)) = surface.get_current_texture() else { return };
+        let format = config.format;
+        self.encoder();
+        let Some(mut encoder) = self.encoder.take() else { return };
+        if texture.format() == format && texture.usage().contains(TextureUsages::COPY_SRC) {
+            encoder.copy_texture_to_texture(spot(&texture, 0, 0, 0, 0), spot(&glass.texture, 0, 0, 0, 0), Extent3d { width: texture.width(), height: texture.height(), depth_or_array_layers: 1 });
+        } else {
+            self.paint(&mut encoder, id, &glass.texture);
+        }
+        self.encoder = Some(encoder);
+        self.queue.present(glass);
+    }
+
+    fn paint(&mut self, encoder: &mut CommandEncoder, id: u32, glass: &Texture) {
+        if self.show_pipe.is_none() {
             let module = self.device.create_shader_module(ShaderModuleDescriptor { label: None, source: ShaderSource::Wgsl(SHOWN.into()) });
             let layout = self.device.create_pipeline_layout(&PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&self.show_layout)], immediate_size: 0 });
-            let pipe = self.device.create_render_pipeline(&RenderPipelineDescriptor {
+            self.show_pipe = Some(self.device.create_render_pipeline(&RenderPipelineDescriptor {
                 label: None,
                 layout: Some(&layout),
                 vertex: VertexState { module: &module, entry_point: Some("corner"), compilation_options: PipelineCompilationOptions::default(), buffers: &[] },
                 primitive: Default::default(),
                 depth_stencil: None,
                 multisample: MultisampleState::default(),
-                fragment: Some(FragmentState {
-                    module: &module,
-                    entry_point: Some(if format.is_srgb() { "linear" } else { "plain" }),
-                    compilation_options: PipelineCompilationOptions::default(),
-                    targets: &[Some(format.into())],
-                }),
+                fragment: Some(FragmentState { module: &module, entry_point: Some("plain"), compilation_options: PipelineCompilationOptions::default(), targets: &[Some(glass.format().into())] }),
                 multiview_mask: None,
                 cache: None,
-            });
-            self.show_pipes.push((format, pipe));
+            }));
         }
-        if self.show_group.as_ref().is_none_or(|(id, _)| *id != self.shown) {
-            let Some(view) = self.view(self.shown, TextureViewDimension::D2, 0, 1, 0, 1) else { return };
+        if self.show_group.as_ref().is_none_or(|(shown, _)| *shown != id) {
+            let Some(view) = self.view(id, TextureViewDimension::D2, 0, 1, 0, 1) else { return };
             let entries = [BindGroupEntry { binding: 0, resource: BindingResource::TextureView(&view) }, BindGroupEntry { binding: 1, resource: BindingResource::Sampler(&self.samplers[0]) }];
-            self.show_group = Some((self.shown, self.device.create_bind_group(&BindGroupDescriptor { label: None, layout: &self.show_layout, entries: &entries })));
+            self.show_group = Some((id, self.device.create_bind_group(&BindGroupDescriptor { label: None, layout: &self.show_layout, entries: &entries })));
         }
-        self.is_fresh = false;
-        let view = surface.create_view(&TextureViewDescriptor::default());
-        let mut encoder = self.device.create_command_encoder(&CommandEncoderDescriptor { label: None });
-        {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                color_attachments: &[Some(RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store } })],
-                ..Default::default()
-            });
-            if let (Some((_, pipe)), Some((_, group))) = (self.show_pipes.iter().find(|(known, _)| *known == format), &self.show_group) {
-                pass.set_pipeline(pipe);
-                pass.set_bind_group(0, group, &[]);
-                pass.draw(0..3, 0..1);
-            }
+        let view = glass.create_view(&TextureViewDescriptor::default());
+        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
+            color_attachments: &[Some(RenderPassColorAttachment { view: &view, depth_slice: None, resolve_target: None, ops: Operations { load: LoadOp::Clear(Color::BLACK), store: StoreOp::Store } })],
+            ..Default::default()
+        });
+        if let (Some(pipe), Some((_, group))) = (&self.show_pipe, &self.show_group) {
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
         }
-        self.queue.submit([encoder.finish()]);
     }
 
     fn draw_list(&mut self, pass: &mut RenderPass<'_>, table: u32, begin: u32, count: u32) {
@@ -923,6 +927,7 @@ pub fn draw_form(id: u32, reach: &[f32], levels: &[u32], placed: &[u32]) {
         reach: [x, y, z],
         levels: levels.chunks_exact(3).map(|n| Level { buffer: n[0], offset: n[1], count: n[2] }).collect(),
         placed: placed.chunks_exact(7).map(|n| Placed { level: n[0], part: n[1], form: n[2], copies: n[3], offset: n[4], stride: n[5], count: n[6] }).collect(),
+        ..Form::default()
     };
     with(|drawer| drawer.lists.form(id, Some(form)));
 }
@@ -966,14 +971,16 @@ pub fn draw_begin(whole: bool) -> bool {
 #[wasm_bindgen]
 pub fn draw_see(view: &[f64], parts: &[u32], sorted: bool, phase: i32) -> u32 {
     let &[space, x, y, z, fx, fy, fz, scale, flat, moving, ref planes @ ..] = view else { return 0 };
+    let kind = flat as u32;
     let view = View {
         space: space as u32,
         at: [x, y, z],
         forward: [fx as f32, fy as f32, fz as f32],
         planes: planes.chunks_exact(4).map(|p| [p[0] as f32, p[1] as f32, p[2] as f32, p[3] as f32]).collect(),
         scale: scale as f32,
-        flat: flat != 0.0,
-        glass: flat == 2.0,
+        flat: kind & 3 != 0,
+        glass: kind & 3 == 2,
+        deep: kind & 4 != 0,
         moving: (moving >= 0.0).then_some(moving != 0.0),
     };
     with(|drawer| drawer.lists.see(&view, parts, sorted, (phase >= 0).then_some(phase == 1)).1)
@@ -1141,6 +1148,20 @@ pub fn draw_copy(is_buffer: bool, from: u32, to: u32) {
 }
 
 #[wasm_bindgen]
+pub fn draw_copy_layer(from: u32, to: u32, layer: u32) {
+    with(|drawer| {
+        drawer.encoder();
+        let Some(mut encoder) = drawer.encoder.take() else { return };
+        if let (Some(from), Some(to)) = (at(&drawer.pictures, from), at(&drawer.pictures, to)) {
+            let (a, b) = (from.texture.size(), to.texture.size());
+            let shared = Extent3d { width: a.width.min(b.width), height: a.height.min(b.height), depth_or_array_layers: 1 };
+            encoder.copy_texture_to_texture(spot(&from.texture, 0, 0, 0, layer), spot(&to.texture, 0, 0, 0, layer), shared);
+        }
+        drawer.encoder = Some(encoder);
+    });
+}
+
+#[wasm_bindgen]
 pub fn draw_copy_words(from: u32, from_offset: f64, to: u32, to_offset: f64, size: f64) {
     with(|drawer| {
         drawer.encoder();
@@ -1220,10 +1241,7 @@ pub fn draw_open() -> u32 {
 
 #[wasm_bindgen]
 pub fn draw_show(texture: u32) {
-    with(|drawer| {
-        drawer.shown = texture;
-        drawer.is_fresh = true;
-    });
+    with(|drawer| drawer.show(texture));
 }
 
 #[wasm_bindgen]

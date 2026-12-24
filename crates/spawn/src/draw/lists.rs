@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-
 use crate::memory::{DRAW, Memory, PropId};
 
 pub const NOWHERE: u32 = u32::MAX;
@@ -32,6 +30,7 @@ pub struct Form {
     pub reach: [f32; 3],
     pub levels: Vec<Level>,
     pub placed: Vec<Placed>,
+    pub stamps: Vec<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -87,6 +86,7 @@ pub struct View {
     pub scale: f32,
     pub flat: bool,
     pub glass: bool,
+    pub deep: bool,
     pub moving: Option<bool>,
 }
 
@@ -109,7 +109,7 @@ struct Seen {
     form: u32,
     level: u32,
     row: u32,
-    far: f64,
+    key: u64,
 }
 
 #[derive(Default)]
@@ -124,6 +124,7 @@ pub struct Lists {
     moved: Vec<u32>,
     pub wanted: Vec<[u32; 3]>,
     turn: u32,
+    stamp: u64,
     pub said: u64,
     pub rows: Vec<[u32; 2]>,
     pub draws: Vec<Draw>,
@@ -135,6 +136,22 @@ fn put<T>(slots: &mut Vec<Option<T>>, id: u32, value: Option<T>) {
         slots.resize_with(id + 1, || None);
     }
     slots[id] = value;
+}
+
+const SAID: u64 = 0xcbf2_9ce4_8422_2325;
+
+fn say(said: u64, word: u64) -> u64 {
+    (said ^ word).wrapping_mul(0x0000_0100_0000_01b3)
+}
+
+fn from_near(far: f64) -> u64 {
+    let bits = (far as f32).to_bits();
+    u64::from(if bits >> 31 == 0 { bits | 1 << 31 } else { !bits })
+}
+
+fn from_far(far: f64) -> u64 {
+    let bits = (far + 0.0).to_bits();
+    if bits >> 63 == 0 { !(bits | 1 << 63) } else { bits }
 }
 
 fn long(v: [f32; 3]) -> f32 {
@@ -183,7 +200,19 @@ impl Lists {
         self.parts.get_mut(id as usize)?.as_mut()
     }
 
-    pub fn form(&mut self, id: u32, form: Option<Form>) {
+    pub fn form(&mut self, id: u32, mut form: Option<Form>) {
+        self.stamp += 1;
+        if let Some(form) = &mut form {
+            let was = self.form_of(id);
+            let placed = |nth: usize| form.placed.iter().any(|placed| placed.level as usize == nth);
+            let many = form.placed.iter().map(|placed| placed.level as usize + 1).max().unwrap_or(0).max(form.levels.len());
+            form.stamps = (0..many)
+                .map(|nth| {
+                    let stays = was.filter(|was| was.levels.get(nth) == form.levels.get(nth) && !placed(nth) && !was.placed.iter().any(|placed| placed.level as usize == nth));
+                    stays.and_then(|was| was.stamps.get(nth)).copied().unwrap_or(self.stamp)
+                })
+                .collect();
+        }
         let reach = |form: Option<&Form>| form.map(|form| form.reach);
         let changed = reach(self.form_of(id)) != reach(form.as_ref());
         put(&mut self.forms, id, form);
@@ -338,7 +367,7 @@ impl Lists {
 
     pub fn see(&mut self, view: &View, parts: &[u32], sorted: bool, phase: Option<bool>) -> (u32, u32) {
         let begin = self.draws.len() as u32;
-        self.said = 0xcbf2_9ce4_8422_2325;
+        self.said = SAID;
         let mut seen = std::mem::take(&mut self.seen);
         seen.clear();
         for id in parts {
@@ -346,6 +375,7 @@ impl Lists {
             if part.hidden {
                 continue;
             }
+            let from = seen.len();
             for item in &part.items {
                 if (item.space == NOWHERE && view.glass && !part.over) || (item.space != NOWHERE && item.space != view.space) || self.unseen.get(item.row as usize).copied().unwrap_or(false) {
                     continue;
@@ -362,16 +392,22 @@ impl Lists {
                 let wide = if view.flat { 2.0 * item.reach * view.scale } else { 2.0 * item.reach * view.scale / (long(away) - item.reach).max(1e-3) };
                 let level = part.lods.iter().take_while(|least| wide < **least).count() as u32;
                 let far = if item.space == NOWHERE && view.space != 0 { f64::MAX } else if view.space == 0 { -item.at[2] } else { ahead };
-                for word in [*id, item.form, level, item.row, item.stirred] {
-                    self.said = (self.said ^ u64::from(word)).wrapping_mul(0x0000_0100_0000_01b3);
-                }
-                seen.push(Seen { part: *id, form: item.form, level, row: item.row, far });
+                self.said = say(say(self.said, u64::from(*id) << 32 | u64::from(item.form)), u64::from(level) << 32 | u64::from(item.row));
+                self.said = say(self.said, u64::from(item.stirred));
+                let key = if sorted {
+                    from_far(far)
+                } else {
+                    let near = if view.deep { 0 } else { from_near(far) };
+                    u64::from(item.form) << 36 | u64::from(level.min(15)) << 32 | near
+                };
+                seen.push(Seen { part: *id, form: item.form, level, row: item.row, key });
+            }
+            if !sorted {
+                seen[from..].sort_unstable_by_key(|seen| seen.key);
             }
         }
         if sorted {
-            seen.sort_by(|a, b| b.far.partial_cmp(&a.far).unwrap_or(Ordering::Equal).then(a.row.cmp(&b.row)));
-        } else {
-            seen.sort_unstable_by(|a, b| (a.part, a.form, a.level).cmp(&(b.part, b.form, b.level)).then(a.far.partial_cmp(&b.far).unwrap_or(Ordering::Equal)));
+            seen.sort_by_key(|seen| (seen.key, seen.row));
         }
         let mut at = 0;
         while at < seen.len() {
@@ -383,7 +419,8 @@ impl Lists {
             }
             let count = self.rows.len() as u32 - first;
             let (level, whole) = self.resolve(one.form, one.level);
-            self.said = (self.said ^ u64::from(level)).wrapping_mul(0x0000_0100_0000_01b3);
+            let stamp = self.form_of(one.form).and_then(|form| form.stamps.get(level as usize)).copied().unwrap_or(0);
+            self.said = say(say(self.said, u64::from(level)), stamp);
             if !whole {
                 self.wanted.push([one.part, one.form, one.level]);
             }
@@ -424,12 +461,12 @@ mod tests {
     use crate::memory::testing;
 
     fn ahead(space: u32) -> View {
-        View { space, at: [0.0, 0.0, 0.0], forward: [0.0, 0.0, -1.0], planes: vec![[0.0, 0.0, -1.0, 0.0], [0.7, 0.0, -0.7, 0.0], [-0.7, 0.0, -0.7, 0.0]], scale: 500.0, flat: false, glass: false, moving: None }
+        View { space, at: [0.0, 0.0, 0.0], forward: [0.0, 0.0, -1.0], planes: vec![[0.0, 0.0, -1.0, 0.0], [0.7, 0.0, -0.7, 0.0], [-0.7, 0.0, -0.7, 0.0]], scale: 500.0, flat: false, glass: false, deep: false, moving: None }
     }
 
     fn lists() -> Lists {
         let mut lists = Lists::default();
-        lists.form(1, Some(Form { reach: [0.5; 3], levels: vec![Level { buffer: 1, offset: 0, count: 36 }, Level { buffer: 1, offset: 432, count: 12 }], placed: Vec::new() }));
+        lists.form(1, Some(Form { reach: [0.5; 3], levels: vec![Level { buffer: 1, offset: 0, count: 36 }, Level { buffer: 1, offset: 432, count: 12 }], placed: Vec::new(), ..Form::default() }));
         lists
     }
 
@@ -462,9 +499,54 @@ mod tests {
     }
 
     #[test]
+    fn solid_things_are_drawn_from_near_to_far_and_a_depth_only_view_keeps_its_groups_without_an_order() {
+        let mut lists = lists();
+        put(&mut lists, 0, &[(1, [0.0, 0.0, -90.0]), (2, [0.0, 0.0, -9.0]), (3, [0.0, 0.0, -80.0]), (4, [0.0, 0.0, -5.0])]);
+        lists.see(&ahead(1), &[0], false, None);
+        assert_eq!(lists.rows.iter().map(|row| row[0]).collect::<Vec<_>>(), [4, 2, 3, 1]);
+        let (begin, count) = lists.see(&View { deep: true, ..ahead(1) }, &[0], false, None);
+        let drawn = &lists.draws[begin as usize..(begin + count) as usize];
+        let rows = |draw: &Draw| {
+            let mut rows: Vec<_> = lists.rows[draw.first as usize..(draw.first + draw.count) as usize].iter().map(|row| row[0]).collect();
+            rows.sort_unstable();
+            (draw.level, rows)
+        };
+        assert_eq!(drawn.iter().map(rows).collect::<Vec<_>>(), [(0, vec![2, 4]), (1, vec![1, 3])]);
+    }
+
+    #[test]
+    fn the_packed_orders_are_those_of_the_numbers() {
+        let far = [-1e9, -2.5, -1e-7, 0.0, 1e-7, 0.5, 3.25, 1e9, f64::MAX];
+        for (a, b) in far.iter().zip(&far[1..]) {
+            assert!(from_near(*a) < from_near(*b) && from_far(*a) > from_far(*b), "{a} {b}");
+        }
+        assert_eq!(from_far(-0.0), from_far(0.0));
+    }
+
+    #[test]
+    fn a_view_says_something_else_only_when_a_level_it_draws_is_made_anew() {
+        let mut lists = lists();
+        put(&mut lists, 0, &[(1, [0.0, 0.0, -100.0])]);
+        let levels = |fine: u32, coarse: u32| vec![Level { buffer: fine, offset: 0, count: 36 }, Level { buffer: coarse, offset: 432, count: 12 }];
+        let mut said = |fine: u32, coarse: u32, placed: Vec<Placed>| {
+            lists.form(1, Some(Form { reach: [0.5; 3], levels: levels(fine, coarse), placed, ..Form::default() }));
+            lists.see(&ahead(1), &[0], false, None);
+            lists.said
+        };
+        let first = said(1, 1, Vec::new());
+        assert_eq!(said(9, 1, Vec::new()), first);
+        let other = said(9, 2, Vec::new());
+        assert_ne!(other, first);
+        let copies = || vec![Placed { level: 1, part: 7, form: 2, copies: 5, offset: 0, stride: 40, count: 60 }];
+        let placed = said(9, 2, copies());
+        assert_ne!(placed, other);
+        assert_ne!(said(9, 2, copies()), placed);
+    }
+
+    #[test]
     fn a_form_brings_the_copies_placed_in_it() {
         let mut lists = lists();
-        lists.form(1, Some(Form { reach: [0.5; 3], levels: Vec::new(), placed: vec![Placed { level: 0, part: 7, form: 2, copies: 5, offset: 0, stride: 40, count: 60 }] }));
+        lists.form(1, Some(Form { reach: [0.5; 3], levels: Vec::new(), placed: vec![Placed { level: 0, part: 7, form: 2, copies: 5, offset: 0, stride: 40, count: 60 }], ..Form::default() }));
         put(&mut lists, 0, &[(1, [0.0, 0.0, -5.0]), (2, [0.0, 0.0, -6.0])]);
         lists.see(&ahead(1), &[0], false, None);
         let copied = lists.draws[1];
@@ -491,7 +573,7 @@ mod tests {
     #[test]
     fn a_level_that_is_not_built_is_asked_for_and_the_nearest_built_one_stands_in() {
         let mut lists = lists();
-        lists.form(1, Some(Form { reach: [0.5; 3], levels: vec![Level::default(), Level { buffer: 1, offset: 0, count: 12 }], placed: Vec::new() }));
+        lists.form(1, Some(Form { reach: [0.5; 3], levels: vec![Level::default(), Level { buffer: 1, offset: 0, count: 12 }], placed: Vec::new(), ..Form::default() }));
         put(&mut lists, 0, &[(1, [0.0, 0.0, -5.0])]);
         lists.see(&ahead(1), &[0], false, None);
         assert_eq!((lists.draws[0].level, lists.wanted.as_slice()), (1, [[0, 1, 0]].as_slice()));
