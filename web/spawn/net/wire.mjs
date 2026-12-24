@@ -1,5 +1,4 @@
 const BUNDLE = new URL('../../vendor/nostr-tools/nostr.bundle.js', import.meta.url).href;
-export const HOME_RELAY = 'wss://relay.primal.net';
 
 const loadScript = (src) => new Promise((resolve, reject) => {
   const script = globalThis.document.createElement('script');
@@ -9,7 +8,7 @@ const loadScript = (src) => new Promise((resolve, reject) => {
   globalThis.document.head.append(script);
 });
 
-export async function openWire({ relay, room, namespace, displayName }) {
+export async function openWire({ relay = null, room, namespace, displayName }) {
   if (typeof window.NostrTools?.generateSecretKey !== 'function') await loadScript(BUNDLE);
   const { WireweaveTransport } = await import('../../shell/net.mjs');
   const transport = new WireweaveTransport({ relay, room, namespace, displayName });

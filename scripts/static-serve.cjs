@@ -5,7 +5,7 @@ const path = require('path');
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wgsl': 'text/plain; charset=utf-8', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm' };
 
-function serve(root, { asked = () => {}, swapped = new Map() } = {}) {
+function serve(root, { asked = () => {}, swapped = new Map(), keepsSeconds = 0 } = {}) {
   const server = http.createServer((req, res) => {
     const rel = decodeURIComponent(req.url.split('?')[0]);
     const file = path.join(root, rel);
@@ -22,7 +22,7 @@ function serve(root, { asked = () => {}, swapped = new Map() } = {}) {
         res.end();
         return;
       }
-      res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' });
+      res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream', ...(keepsSeconds > 0 && { 'cache-control': 'max-age=' + keepsSeconds }) });
       res.end(data);
     });
   });

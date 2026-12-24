@@ -10,21 +10,56 @@ const BACKLOG_MAX_BYTES = 32768;
 const SIGNALS = 'data-signals-';
 
 class RoomPool extends RelayPool {
+  constructor(options) {
+    super(options);
+    this.speaking = null;
+    this.storedOnly = new Map();
+    this.addEventListener('relay-status', ({ detail }) => {
+      if (detail.status === 'connected') for (const each of this.storedOnly.values()) each.caughtUp.delete(detail.url);
+    });
+  }
+
+  _handle(url, raw) {
+    this.speaking = url;
+    try { super._handle(url, raw); } finally { this.speaking = null; }
+  }
+
   subscribe(subId, filters, listener, onEose) {
     const onEvent = this.links.guard(subId, listener);
     if (!this.returning || !subId.startsWith(SIGNALS)) return super.subscribe(subId, filters, onEvent, onEose);
-    let caughtUp = false;
-    return super.subscribe(subId, filters, (event) => {
-      if (caughtUp) onEvent(event);
+    const caughtUp = new Set();
+    const met = new Set();
+    const stale = new Set();
+    this.storedOnly.set(subId, { caughtUp });
+    const id = super.subscribe(subId, filters, (event) => {
+      const isStored = !caughtUp.has(this.speaking);
+      if (isStored && (!met.has(this.speaking) || stale.has(event.id))) {
+        stale.add(event.id);
+        this.subs.get(id)?.seen.delete(event.id);
+        return;
+      }
+      onEvent(event);
     }, (url) => {
-      caughtUp = true;
+      caughtUp.add(url);
+      met.add(url);
       onEose?.(url);
     });
+    return id;
+  }
+
+  unsubscribe(subId) {
+    this.storedOnly.delete(subId);
+    super.unsubscribe(subId);
   }
 }
 
+export async function hiddenRoom(namespace, room) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([namespace, room])));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export class WireweaveTransport {
-  constructor({ relay, room, namespace = 'bevy-shell', displayName = 'player' }) {
+  constructor({ relay = null, room, namespace = 'bevy-shell', displayName = 'player' }) {
     if (typeof window.NostrTools?.generateSecretKey !== 'function') throw new Error('nostr-tools v2 bundle missing');
     this.room = room;
     this.namespace = namespace;
@@ -37,7 +72,7 @@ export class WireweaveTransport {
     this.seat = null;
     this.auth = new NostrAuth({ nostrTools: window.NostrTools });
     this.auth.generateKey();
-    this.pool = new RoomPool({ relays: [relay], verifyEvent: window.NostrTools.verifyEvent });
+    this.pool = new RoomPool({ ...(relay && { relays: [relay].flat() }), verifyEvent: window.NostrTools.verifyEvent });
     this.session = createDataSession({ fsm: createFSM(xstate), xstate, relayPool: this.pool, auth: this.auth, namespace, iceServers: [] });
     this.pool.links = new PeerLinks(this.session);
     this.session.addEventListener('data', ({ detail }) => {
@@ -89,7 +124,7 @@ export class WireweaveTransport {
     this.seat = await claimKey(this.auth, `wireweave-seat:${this.namespace}:${this.room}:${this.displayName}`);
     this.pool.returning = this.seat.returning;
     this.pool.connect();
-    return this.session.connect(this.room, { displayName: this.displayName });
+    return this.session.connect(await hiddenRoom(this.namespace, this.room), { displayName: this.displayName });
   }
 
   leave() {

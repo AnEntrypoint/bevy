@@ -3,6 +3,8 @@ const PRESENCE = 'data-presence-';
 const OFFER_WAIT_MS = 50000;
 const OFFER_WAIT_DOUBLINGS = 1;
 const ANSWER_WAIT_MS = 100000;
+const MOST_HEARD = 2000;
+const REPLACED = ['offer', 'answer'];
 
 const markOf = (sdp) => /a=fingerprint:(\S+ \S+)/i.exec(sdp ?? '')?.[1] ?? null;
 
@@ -20,6 +22,8 @@ export class PeerLinks {
     this.offers = new WeakMap();
     this.answers = new WeakMap();
     this.tries = new Map();
+    this.heard = new Set();
+    this.latest = new Map();
     const make = session.createPeerConnection;
     session.createPeerConnection = (config) => {
       const pc = make(config);
@@ -33,9 +37,20 @@ export class PeerLinks {
   }
 
   guard(subId, pass) {
-    if (subId.startsWith(SIGNALS)) return (event) => this.signal(event, pass);
-    if (subId.startsWith(PRESENCE)) return (event) => this.presence(event, pass);
+    if (subId.startsWith(SIGNALS)) return (event) => { if (this.isNews(event, contentOf(event).type)) this.signal(event, pass); };
+    if (subId.startsWith(PRESENCE)) return (event) => { if (this.isNews(event, PRESENCE)) this.presence(event, pass); };
     return pass;
+  }
+
+  isNews(event, kind) {
+    if (this.heard.has(event.id)) return false;
+    this.heard.add(event.id);
+    if (this.heard.size > MOST_HEARD) this.heard.delete(this.heard.values().next().value);
+    if (kind !== PRESENCE && !REPLACED.includes(kind)) return true;
+    const from = event.pubkey + ' ' + kind;
+    if (event.created_at < (this.latest.get(from) ?? 0)) return false;
+    this.latest.set(from, event.created_at);
+    return true;
   }
 
   presence(event, pass) {

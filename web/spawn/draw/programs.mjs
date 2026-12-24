@@ -63,6 +63,7 @@ function again(one) {
 }
 const waiting = new Set();
 export const pendingPrograms = () => waiting.size;
+export const allPrograms = () => known;
 export function settlePrograms() {
   for (const one of waiting) {
     const is = desk.engine.draw_program_state(one.id); if (is === PENDING) continue;

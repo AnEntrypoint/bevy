@@ -206,31 +206,45 @@ const matches = (event, filter) => Object.entries(filter).every(([name, wanted])
 });
 
 const socketOf = (table, page) => class {
-  constructor() {
-    Object.assign(this, { readyState: 0, subs: new Map(), page });
+  constructor(url) {
+    Object.assign(this, { readyState: 0, subs: new Map(), page, relay: table.relay(url) });
     table.sockets.add(this);
     page.sockets.push(this);
-    page.soon(() => { this.readyState = 1; this.onopen?.(); }, WIRE_MS);
+    page.soon(() => {
+      if (this.readyState !== 0) return;
+      if (this.relay.isDead) { this.lose(); return; }
+      this.readyState = 1;
+      this.onopen?.();
+    }, this.relay.afterMs);
+  }
+
+  lose() {
+    if (this.readyState === 3) return;
+    this.close();
+    this.onerror?.();
+    this.onclose?.();
   }
 
   tell(message) {
-    page.soon(() => this.onmessage?.({ data: JSON.stringify(message) }), WIRE_MS);
+    page.soon(() => { if (this.readyState === 1) this.onmessage?.({ data: JSON.stringify(message) }); }, this.relay.afterMs);
   }
 
   send(raw) {
-    if (page.dead) return;
+    if (page.dead || this.relay.isDead) return;
+    table.frames.push(raw);
     const [type, first, ...filters] = JSON.parse(raw);
     if (type === 'CLOSE') this.subs.delete(first);
     if (type === 'REQ') {
       this.subs.set(first, filters);
-      for (const event of table.events.values()) if (filters.some((filter) => matches(event, filter))) this.tell(['EVENT', first, event]);
+      for (const event of this.relay.events.values()) if (filters.some((filter) => matches(event, filter))) this.tell(['EVENT', first, event]);
       this.tell(['EOSE', first]);
     }
     if (type !== 'EVENT' || table.dropped(first)) return;
     const slot = first.pubkey + first.tags.find(([name]) => name === 'd')[1];
-    if (first.created_at < (table.events.get(slot)?.created_at ?? 0)) return;
-    table.events.set(slot, first);
+    if (first.created_at < (this.relay.events.get(slot)?.created_at ?? 0)) return;
+    this.relay.events.set(slot, first);
     for (const socket of table.sockets) {
+      if (socket.relay !== this.relay) continue;
       for (const [id, wanted] of socket.subs) if (wanted.some((filter) => matches(first, filter))) socket.tell(['EVENT', id, first]);
     }
   }
@@ -242,15 +256,15 @@ const socketOf = (table, page) => class {
 };
 
 export class SlowTable {
-  constructor(Transport, { hostOffers = false } = {}) {
-    Object.assign(this, { Transport, marks: 0, links: [], sockets: new Set(), events: new Map(), dropped: () => false });
+  constructor(Transport, { hostOffers = false, relay = 'ws://relay', room = 'room' } = {}) {
+    Object.assign(this, { Transport, named: relay, room, marks: 0, links: [], sockets: new Set(), relays: new Map(), frames: [], dropped: () => false });
     this.tools = nostrTools();
     const [low, high] = [this.tools.generateSecretKey(), this.tools.generateSecretKey()].sort((a, b) => (this.tools.getPublicKey(a) < this.tools.getPublicKey(b) ? -1 : 1));
     this.keys = hostOffers ? { host: high, joiner: low } : { host: low, joiner: high };
     const page = { NostrTools: this.tools, sessionStorage: storage(), localStorage: storage() };
     for (const [role, key] of Object.entries(this.keys)) {
-      page.sessionStorage.setItem('wireweave-seat:test:room:' + role + ':tab:zn_sk', Buffer.from(key).toString('hex'));
-      page.sessionStorage.setItem('wireweave-seat:test:room:' + role + ':tab:zn_pk', this.tools.getPublicKey(key));
+      page.sessionStorage.setItem('wireweave-seat:test:' + room + ':' + role + ':tab:zn_sk', Buffer.from(key).toString('hex'));
+      page.sessionStorage.setItem('wireweave-seat:test:' + room + ':' + role + ':tab:zn_pk', this.tools.getPublicKey(key));
     }
     globalThis.window = page;
     Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true });
@@ -259,12 +273,22 @@ export class SlowTable {
     mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: (day += DAY_MS) });
   }
 
+  relay(url) {
+    if (!this.relays.has(url)) this.relays.set(url, { events: new Map(), afterMs: WIRE_MS, isDead: false });
+    return this.relays.get(url);
+  }
+
+  kill(url) {
+    this.relay(url).isDead = true;
+    for (const socket of [...this.sockets].filter(({ relay }) => relay === this.relay(url))) socket.page.soon(() => socket.lose());
+  }
+
   open(role, frameMs = 0) {
     const page = new Page(this, frameMs);
     globalThis.WebSocket = socketOf(this, page);
     globalThis.RTCPeerConnection = class { constructor() { return new Link(page); } };
     const Peer = globalThis.RTCPeerConnection;
-    const transport = new this.Transport({ relay: 'ws://relay', room: 'room', namespace: 'test', displayName: role });
+    const transport = new this.Transport({ relay: this.named, room: this.room, namespace: 'test', displayName: role });
     const make = transport.session.createPeerConnection;
     transport.session.createPeerConnection = (config) => {
       globalThis.RTCPeerConnection = Peer;

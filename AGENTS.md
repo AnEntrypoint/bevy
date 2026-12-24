@@ -339,6 +339,8 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - A picture that cannot be had is asked for again after 5, 15, 45, 120, 300 and 600 s and when the page comes back online; nothing waits for it. A shortage of graphics memory first packs large pictures to a quarter and draws with less detail; after more than four the page shows one sentence until the player presses "Try again".
 - `game/load.mjs` holds the compressed size of every file needed before the first frame. The converter writes the sizes of the stand-ins in the folder, publishing those of the real files.
 - `web/spawn/device/lasting.mjs` reads `media/<hash>` files with `force-cache`, only where `game/site.mjs` says `lasting: true` (set when every file is there, or by the publisher). So a file under such a name must never change: whatever rewrites one renames it to the hash of its new bytes.
+- `spawn-room-witness.cjs` measures each converted game on one page after the room part (`--speed=after|only|off`, `--speed-gpu`, default AMD), and `spawn-room-runs.cjs --base=<dir>` writes `docs/SPAWN_SPEED.md`. Runs on different GPUs or with a host load over 8 are never compared.
+- Without `?relay=` or a site relay, converted games use wireweave's default relays. A returning seat treats a relay's events as old until that relay has told its stored ones. Every page of `web/shell/net.mjs` gives wireweave a hash of namespace and room name, so a build from before 2026-12-24 cannot meet a later one.
 - An offline conversion holds stand-ins: judge looks on the published site or on a conversion with a filled `target/spawn-assets`.
 - Two pages of one game need up to 2.8 GB of graphics memory (game-70), so one pair of pages runs at a time on the 6 GB card.
 

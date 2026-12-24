@@ -2,6 +2,7 @@
 'use strict';
 const fs = require('fs');
 const { readNames, labeler } = require('./lib/wasm-names.cjs');
+const { summarizeAllocations } = require('./lib/allocations.cjs');
 
 const args = Object.fromEntries(process.argv.slice(2).map((a) => { const [k, ...v] = a.replace(/^--/, '').split('='); return [k, v.join('=')]; }));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -181,22 +182,6 @@ function analyze(profile, page, label, marks) {
     compiles, gcPauses10: gc.filter((ms) => ms >= 10).length, gcMaxMs: gc.length ? +Math.max(...gc).toFixed(1) : 0, gcMs: +gc.reduce((a, b) => a + b, 0).toFixed(1),
     hitches: hitches.sort((x, y) => y.dt - x.dt),
   };
-}
-
-function summarizeAllocations(heap, label, seconds) {
-  const bySite = new Map();
-  let total = 0;
-  const walk = (node, parents) => {
-    const name = label(node.callFrame);
-    const chain = [name, ...parents].filter((n) => n !== '(root)').slice(0, 2).join(' < ');
-    if (node.selfSize) {
-      bySite.set(chain, (bySite.get(chain) || 0) + node.selfSize);
-      total += node.selfSize;
-    }
-    for (const child of node.children || []) walk(child, [name, ...parents].slice(0, 3));
-  };
-  walk(heap.head, []);
-  return { kbPerSecond: +(total / 1024 / seconds).toFixed(1), bySite: [...bySite.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30).map(([site, bytes]) => [site.slice(0, 220), +(bytes / 1024 / seconds).toFixed(1)]) };
 }
 
 async function main() {

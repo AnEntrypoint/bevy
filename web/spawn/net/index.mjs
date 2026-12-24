@@ -5,7 +5,7 @@ import { beMe, beRoom, idText, Player, Players, spectate } from './players.mjs';
 import { Replica } from './replica.mjs';
 import { makeChat, makeRoom } from './room.mjs';
 import { Session } from './session.mjs';
-import { HOME_RELAY, LateWire, openWire } from './wire.mjs';
+import { LateWire, openWire } from './wire.mjs';
 
 const SWEEP_TICKS = 600;
 export const ROOM = /^[\w.-]{1,64}$/;
@@ -65,7 +65,7 @@ export async function createNet(source, config) {
   const asked = address.searchParams.get('room');
   const invited = asked !== null && ROOM.test(asked);
   const roomId = invited ? asked : homeRoom(shelf, slot);
-  const relay = address.searchParams.get('relay') || config.relay || HOME_RELAY;
+  const relay = address.searchParams.get('relay') || config.relay || null;
   const saved = await shelf.readRoom(roomId);
   const replica = new Replica(memory, { number, author: randomId() });
   const players = new Players(playerChanged, looks);

@@ -3,7 +3,7 @@ import { claimSeat, homeRoom, identity, pageBrowser, ROOM } from '../../spawn/ne
 import { Shelf } from '../../spawn/net/keep.mjs';
 import { idText, Player, Players } from '../../spawn/net/players.mjs';
 import { Session } from '../../spawn/net/session.mjs';
-import { HOME_RELAY, LateWire } from '../../spawn/net/wire.mjs';
+import { LateWire } from '../../spawn/net/wire.mjs';
 import { clientOf, Rows } from './rows.mjs';
 import { TablesForHeir } from './tables.mjs';
 
@@ -137,7 +137,7 @@ export function createRooms(kit, { browser = pageBrowser(), sleep = (ms) => new 
       rows = rooms.rows = new Rows(world, { number, memory, clock: browser.clock });
       tables = new TablesForHeir(world, (error) => page?.toast?.('The tables of the room were not handed on: ' + error.message));
       rows.onTables = (at, length, piece) => tables.hear(at, length, piece);
-      wire = new LateWire(() => browser.wire({ relay: address.searchParams.get('relay') || site.relay || HOME_RELAY, room: roomId, namespace: `spawn-${game.id}`, displayName: `seat${slot ?? 'more'}` }));
+      wire = new LateWire(() => browser.wire({ relay: address.searchParams.get('relay') || site.relay || null, room: roomId, namespace: `spawn-${game.id}`, displayName: `seat${slot ?? 'more'}` }));
       session = new Session({
         replica: rows, players, transport: wire, build,
         term: saved?.term ?? (invited ? 0 : 1), since: saved?.since ?? Date.now(), world: saved?.world ?? randomId(),
