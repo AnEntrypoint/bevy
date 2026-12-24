@@ -610,7 +610,7 @@ impl Bots {
         }
     }
 
-    fn wanted(w: &dyn BotWorld, hero: usize, at: usize) -> Option<&'static str> {
+    pub fn wanted(w: &dyn BotWorld, hero: usize, at: usize) -> Option<&'static str> {
         SHOPPING.iter().chain(w.late_items(hero)).nth(at).copied()
     }
 

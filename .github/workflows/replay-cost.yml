@@ -1,0 +1,57 @@
+name: replay-cost
+
+on:
+  push:
+    branches: ['compile/replay-**']
+  workflow_dispatch:
+
+concurrency:
+  group: replay-cost-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  replay-cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-C force-frame-pointers=yes"
+      REPLAY_MINUTES: "45"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: replay-cost
+          cache-on-failure: true
+      - name: System libraries for Bevy
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
+      - name: Build
+        run: |
+          set -o pipefail
+          cargo test -p bevy-jayzee --lib --no-run --message-format=json \
+            --config 'profile.dev.opt-level=3' --config 'profile.dev.debug=0' \
+            --config 'profile.dev.debug-assertions=false' --config 'profile.dev.overflow-checks=false' \
+            --config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package."*".debug=0' \
+            --config 'profile.dev.package.jayzee-engine.opt-level=3' \
+            | jq -r 'select(.executable != null and .profile.test) | .executable' | tail -1 > "$RUNNER_TEMP/test-binary"
+      - name: Record a match of ten bots and replay it
+        run: |
+          export REPLAY_FILE="$RUNNER_TEMP/match.replay"
+          tests=$(cat "$RUNNER_TEMP/test-binary")
+          "$tests" replay_cost::record --ignored --nocapture
+          "$tests" replay_cost::replay --ignored --nocapture
+      - name: Where the replay spends its time
+        run: |
+          sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)"
+          sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          export REPLAY_FILE="$RUNNER_TEMP/match.replay"
+          tests=$(cat "$RUNNER_TEMP/test-binary")
+          perf record -q -e cpu-clock -F 499 --call-graph fp -o "$RUNNER_TEMP/perf.data" "$tests" replay_cost::replay --ignored --nocapture
+          echo SELF
+          perf report -i "$RUNNER_TEMP/perf.data" --no-children -g none --percent-limit 0.4 --stdio 2>/dev/null | grep -v '^#' | head -60
+          echo INCLUSIVE
+          perf report -i "$RUNNER_TEMP/perf.data" --children -g none --percent-limit 0.8 --stdio 2>/dev/null | grep -v '^#' | head -90
