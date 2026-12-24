@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
 import { walk } from "./ast.mjs";
 import { ORIGIN, Shelf, each, keep, measure, sha } from "./net.mjs";
-import { mapUse, plainPicture, standIn } from "./pictures.mjs";
+import { mapUse, standIn } from "./pictures.mjs";
 import { staticName } from "./rules.mjs";
 
 export const REMOTE_FROM = 256 * 1024;
@@ -78,7 +78,8 @@ export async function fetchAssets(names, { cache, offline = false, remote = fals
       if (remote && offline && !held(name)) {
         const at = `media/${sha(url).slice(0, 24)}.json`;
         if (sidecars.has(name)) { later.set(at, { names: [name], at, from: url, bytes: null, kind: "set", halve: false, normal: false, optional: true, here: "nothing" }); done++; return; }
-        files.set(at, Buffer.from(JSON.stringify({ maps: { basecolor: lay(plainPicture([128, 128, 128, 0]), ".png") } })));
+        files.set(at, Buffer.from(JSON.stringify({ maps: { basecolor: lay(standIn("set.png", useOf(name.replace(/\.pbr\.json$/, ""))).bytes, ".png") } })));
+        sets.add(at);
         later.set(at, { names: [name], at, from: url, bytes: null, kind: "set", halve: false, normal: false, here: "a plain grey surface" });
         media[name] = at; done++;
         return;

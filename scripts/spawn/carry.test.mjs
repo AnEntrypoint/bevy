@@ -55,19 +55,20 @@ test("a surface whose list is not here is fetched by the published site, with a 
   const got = await fetchAssets(names, { cache, offline: true, remote: true, sidecars: new Set(["cdn/floor.png.pbr.json"]), maybe: new Set(["cdn/wave.glb"]), known: new Map([["cdn/wave.glb", 77]]) }), later = Object.fromEntries(got.later.map((f) => [f.names[0], f]));
   assert.deepEqual([got.missing, got.failed], [[], []]);
   assert.deepEqual(["cdn/wall.png.pbr.json", "cdn/floor.png.pbr.json", "cdn/wave.glb"].map((n) => [later[n].kind, later[n].optional ?? false, got.media[n] !== undefined]), [["set", false, true], ["set", true, false], ["file", true, false]]);
-  assert.ok(JSON.parse(got.files.get(got.media["cdn/wall.png.pbr.json"])).maps);
+  const { basecolor } = JSON.parse(got.files.get(got.media["cdn/wall.png.pbr.json"])).maps;
+  assert.deepEqual([got.sets, got.files.has(basecolor)], [[got.media["cdn/wall.png.pbr.json"]], true]);
   rmSync(cache, { recursive: true });
 });
 
 const tools = (() => { try { execFileSync(process.env.CWEBP ?? "cwebp", ["-version"], { stdio: "ignore" }); return true; } catch { return false; } })();
 test("publishing fetches the list of a surface and then its pictures", { skip: !tools && "cwebp is not here" }, async (t) => {
   const at = `media/${"a".repeat(24)}.json`, none = `media/${"b".repeat(24)}.json`, from = "https://source.invalid/core/cdn/wall.png.pbr.json", asked = [];
-  const root = lay({ "index.html": "", "game/media.mjs": `export default ${JSON.stringify({ "cdn/wall.png.pbr.json": at })};\n`, "media.json": JSON.stringify({ sets: [], first: { code: ["index.html"], media: [at] }, files: [{ names: ["cdn/wall.png.pbr.json"], at, from, bytes: null, kind: "set" }, { names: ["cdn/no.png.pbr.json"], at: none, from: "https://source.invalid/core/cdn/no.png.pbr.json", bytes: null, kind: "set", optional: true }] }) });
+  const grey = `media/${"c".repeat(24)}.png`, root = lay({ "index.html": "", [at]: JSON.stringify({ maps: { basecolor: grey } }), [grey]: "", "game/media.mjs": `export default ${JSON.stringify({ "cdn/wall.png.pbr.json": at, [grey]: grey })};\n`, "media.json": JSON.stringify({ sets: [at], first: { code: ["index.html"], media: [at] }, files: [{ names: ["cdn/wall.png.pbr.json"], at, from, bytes: null, kind: "set" }, { names: ["cdn/no.png.pbr.json"], at: none, from: "https://source.invalid/core/cdn/no.png.pbr.json", bytes: null, kind: "set", optional: true }] }) });
   t.mock.method(globalThis, "fetch", async (url) => { asked.push(String(url)); return String(url).endsWith("no.png.pbr.json") ? new Response(null, { status: 404 }) : String(url).endsWith(".json") ? Response.json({ maps: { basecolor: "https://pictures.invalid/b.png", normal: "cdn/n.png" } }) : new Response(plainPicture([9, 9, 9, 255], 4)); });
   await publish(root, {});
   assert.deepEqual(asked.sort(), ["https://pictures.invalid/b.png", "https://source.invalid/core/cdn/n.png", "https://source.invalid/core/cdn/no.png.pbr.json", from].sort());
   const media = JSON.parse(readFileSync(join(root, "game/media.mjs"), "utf8").replace(/^export default |;\s*$/g, "")), set = JSON.parse(readFileSync(join(root, media["cdn/wall.png.pbr.json"]), "utf8"));
-  for (const picture of [set.maps.basecolor, set.maps.normal]) assert.ok(existsSync(join(root, picture)), picture);
+  for (const picture of [set.maps.basecolor, set.maps.normal]) assert.ok(picture !== grey && existsSync(join(root, picture)) && media[picture] === picture, picture);
   assert.equal(media["cdn/no.png.pbr.json"], undefined);
   rmSync(root, { recursive: true });
 });
