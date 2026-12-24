@@ -1,18 +1,9 @@
-use avian3d::{
-    collision::contact_types::ContactId,
-    dynamics::solver::{
-        contact::{ContactConstraint, ContactConstraintPoint, ContactNormalPart, ContactTangentPart},
-        softness_parameters::{SoftnessCoefficients, SoftnessParameters},
-        solver_body::{SolverBody, SolverBodyIndex, SolverBodyInertia},
-    },
-    math::SymmetricTensor,
-    prelude::LockedAxes,
-};
-use bevy::math::{DMat3, DQuat, DVec3, Quat, Vec2, Vec3};
+use avian3d::dynamics::solver::softness_parameters::{SoftnessCoefficients, SoftnessParameters};
+use bevy::math::{DMat3, DQuat, DVec3, Mat3, Vec2, Vec3};
 
 use super::{
     joints::{Held, Joints},
-    layout::{self, BODY, DYNAMIC, FLAT, HEAD, JOINT, KINEMATIC, MANIFOLD, POINT, STATIC, TOLD, UPRIGHT},
+    layout::{self, BODY, DYNAMIC, FLAT, HEAD, JOINT, KINEMATIC, MANIFOLD, MOVES_NOT, POINT, STATIC, TOLD, TURNS_NOT, UPRIGHT},
 };
 
 const PASSES_PER_PART: usize = 2;
@@ -51,7 +42,9 @@ struct Facts {
     friction: f64,
     restitution: f64,
     kind: u8,
-    lock: u8,
+    lock: u16,
+    slides: DVec3,
+    spins: DVec3,
     round: bool,
     even: bool,
     lean: Option<(DVec3, f64)>,
@@ -59,32 +52,70 @@ struct Facts {
 }
 
 #[derive(Clone, Copy, Default)]
-struct Extra {
+struct Moving {
+    v: Vec3,
+    w: Vec3,
+    went: Vec3,
+    turned: Vec3,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Mass {
+    line: Vec3,
+    turn: Mat3,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Way {
+    along: Vec3,
+    gives: [Vec3; 2],
+    belt: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Spot {
+    turns: [[Vec3; 2]; 3],
+    gives: [[Vec3; 2]; 3],
+    mass: f32,
+    rubs: [f32; 3],
+    gap: f32,
+    push: f32,
+    rub: Vec2,
+    closes: f32,
+    all: f32,
+    most: f32,
+    before: f32,
+    last: f32,
+    arm: Vec3,
+}
+
+#[derive(Clone, Copy)]
+struct Contact {
     a: usize,
     b: usize,
     slot: usize,
+    count: usize,
+    friction: f32,
+    restitution: f32,
+    soft: SoftnessCoefficients,
     cap: f32,
     roll: f32,
     roll_mass: f32,
-    belted: bool,
     deep: bool,
-    height: f64,
-    gaps: [f32; 4],
-    most: [f32; 4],
-    before: [f32; 4],
-    last: [f32; 4],
+    ways: [Way; 3],
+    spots: [Spot; 4],
 }
 
 #[derive(Default)]
 pub struct Solver {
     facts: Vec<Facts>,
     turned: Vec<DVec3>,
-    bodies: Vec<SolverBody>,
-    inertias: Vec<SolverBodyInertia>,
-    contacts: Vec<ContactConstraint>,
-    extras: Vec<Extra>,
-    order: Vec<usize>,
+    bodies: Vec<Moving>,
+    masses: Vec<Mass>,
+    contacts: Vec<Contact>,
+    order: Vec<(i64, u32)>,
     trees: Vec<usize>,
+    rubs: Vec<[f64; 2]>,
     joints: Joints,
     island: Vec<usize>,
 }
@@ -97,17 +128,6 @@ fn lay(room: &mut [f64], at: usize, v: DVec3) {
     room[at] = v.x;
     room[at + 1] = v.y;
     room[at + 2] = v.z;
-}
-
-fn tensor(m: DMat3) -> SymmetricTensor {
-    SymmetricTensor {
-        m00: m.x_axis.x as f32,
-        m01: m.x_axis.y as f32,
-        m02: m.x_axis.z as f32,
-        m11: m.y_axis.y as f32,
-        m12: m.y_axis.z as f32,
-        m22: m.z_axis.z as f32,
-    }
 }
 
 fn root(island: &mut [usize], mut i: usize) -> usize {
@@ -129,15 +149,15 @@ fn pair<T>(all: &mut [T], a: usize, b: usize) -> (&mut T, &mut T) {
 }
 
 impl Facts {
-    fn locked(&self) -> LockedAxes {
-        let mut axes = LockedAxes::new();
-        if self.lock & FLAT != 0 {
-            axes = axes.lock_translation_z().lock_rotation_x().lock_rotation_y();
-        }
-        if self.lock & UPRIGHT != 0 {
-            axes = axes.lock_rotation_x().lock_rotation_y().lock_rotation_z();
-        }
-        axes
+    fn tie(&mut self) {
+        let free = |bits: [u16; 3]| DVec3::from_array(bits.map(|bit| if self.lock & bit == 0 { 1.0 } else { 0.0 }));
+        let flat = if self.lock & FLAT != 0 { 0.0 } else { 1.0 };
+        self.slides = free(MOVES_NOT) * DVec3::new(1.0, 1.0, flat);
+        self.spins = free(TURNS_NOT) * DVec3::new(flat, flat, 1.0);
+    }
+
+    fn tied(&self) -> bool {
+        self.slides != DVec3::ONE || self.spins != DVec3::ONE
     }
 
     fn turn_inertia(&mut self) {
@@ -145,14 +165,16 @@ impl Facts {
         self.world = r * self.inertia * r.transpose();
     }
 
-    fn touched_as(&self) -> SolverBodyInertia {
+    fn touched_as(&self) -> Mass {
         let mut inverse = self.world;
         if let Some((along, share)) = self.lean {
             let keeps = DMat3::IDENTITY
                 - DMat3::from_cols(along * along.x, along * along.y, along * along.z) * (1.0 - share);
             inverse = keeps * inverse * keeps;
         }
-        SolverBodyInertia::new(self.inverse_mass as f32, tensor(inverse), self.locked(), 0, self.moves())
+        let spins = if self.lock & UPRIGHT != 0 { DVec3::ZERO } else { self.spins };
+        let free = DMat3::from_diagonal(spins);
+        Mass { line: (self.slides * self.inverse_mass).as_vec3(), turn: (free * inverse * free).as_mat3() }
     }
 
     fn moves(&self) -> bool {
@@ -161,6 +183,10 @@ impl Facts {
 }
 
 impl Solver {
+    pub fn rubs(&mut self) -> &mut Vec<[f64; 2]> {
+        &mut self.rubs
+    }
+
     pub fn solve(&mut self, room: &mut [f64]) -> Result<(), Refused> {
         use layout::head;
         if room.len() < HEAD || room[head::VERSION] != layout::VERSION {
@@ -197,11 +223,11 @@ impl Solver {
         for (wheel, along, share) in self.joints.wheels(|i| (self.facts[i].now, self.facts[i].inverse_mass)) {
             self.facts[wheel].lean = Some((along, share));
         }
-        self.inertias.clear();
-        self.inertias.extend(self.facts.iter().map(Facts::touched_as));
+        self.masses.clear();
+        self.masses.extend(self.facts.iter().map(Facts::touched_as));
         self.read_manifolds(&room[manifolds_at..joints_at], gravity, h, dt);
 
-        let ends = if self.extras.iter().any(|e| e.deep) { DEEP_PASSES } else { 1 };
+        let ends = if self.contacts.iter().any(|c| c.deep) { DEEP_PASSES } else { 1 };
         for pass in 0..passes {
             self.speeds(gravity, h);
             self.warm();
@@ -242,7 +268,7 @@ impl Solver {
             let i = at::INVERSE_INERTIA;
             let q = DQuat::from_xyzw(r[at::Q], r[at::Q + 1], r[at::Q + 2], r[at::Q + 3]).normalize();
             let kind = r[at::KIND] as u8;
-            let lock = r[at::LOCK] as u8;
+            let lock = r[at::LOCK] as u16;
             let inertia = DMat3::from_cols(
                 DVec3::new(r[i], r[i + 1], r[i + 2]),
                 DVec3::new(r[i + 1], r[i + 3], r[i + 4]),
@@ -269,17 +295,12 @@ impl Solver {
                 even: r[i] == r[i + 3] && r[i] == r[i + 5] && r[i + 1] == 0.0 && r[i + 2] == 0.0 && r[i + 4] == 0.0,
                 ..Facts::default()
             };
+            facts.tie();
             facts.turn_inertia();
             let v = three(r, at::V);
             let comes = (v + facts.push * dt).length_squared() * TRICE;
             facts.swift = if comes > FAST { comes } else { 0.0 };
-            self.bodies.push(SolverBody {
-                linear_velocity: v.as_vec3(),
-                angular_velocity: three(r, at::W).as_vec3(),
-                delta_position: Vec3::ZERO,
-                delta_rotation: Quat::IDENTITY,
-                ..SolverBody::default()
-            });
+            self.bodies.push(Moving { v: v.as_vec3(), w: three(r, at::W).as_vec3(), ..Moving::default() });
             self.facts.push(facts);
         }
         self.turned.clear();
@@ -292,29 +313,32 @@ impl Solver {
         let hertz = CONTACT_HERTZ.min(0.25 / h) as f32;
         let soft = SoftnessParameters::new(CONTACT_DAMPING, hertz).compute_coefficients(h as f32);
         let hard = SoftnessParameters::new(CONTACT_DAMPING, 2.0 * hertz).compute_coefficients(h as f32);
-        let mut used = 0;
-        self.extras.clear();
+        self.order.clear();
+        self.contacts.clear();
         self.trees.clear();
         for (slot, r) in room.chunks_exact(MANIFOLD).enumerate() {
             let (a, b) = (r[at::A] as usize, r[at::B] as usize);
             let count = (r[at::COUNT] as usize).min(4);
-            let (fa, fb) = (self.facts[a], self.facts[b]);
-            if count == 0 || !(fa.moves() || fb.moves()) {
+            if count == 0 || !(self.facts[a].moves() || self.facts[b].moves()) {
                 continue;
             }
+            let height = (0..count).map(|k| three(r, at::POINTS + k * POINT + point::AT).dot(up)).sum::<f64>() / count as f64;
+            self.order.push((ranked(height), slot as u32));
+        }
+        self.order.sort_unstable();
+        for at_order in 0..self.order.len() {
+            let slot = self.order[at_order].1 as usize;
+            let r = &room[slot * MANIFOLD..(slot + 1) * MANIFOLD];
+            let (a, b) = (r[at::A] as usize, r[at::B] as usize);
+            let count = (r[at::COUNT] as usize).min(4);
+            let (fa, fb) = (&self.facts[a], &self.facts[b]);
             let mut normal = three(r, at::NORMAL);
             let both = fa.moves() && fb.moves();
-            let still = if fa.moves() { b } else { a };
+            let still = if fa.moves() { fb } else { fa };
             let rises = normal.dot(up);
-            if !both && self.facts[still].kind == KINEMATIC && self.facts[still].lock & UPRIGHT != 0 && rises.abs() > FOOT {
+            if !both && still.kind == KINEMATIC && still.lock & UPRIGHT != 0 && rises.abs() > FOOT {
                 normal = up * rises.signum();
             }
-            if used == self.contacts.len() {
-                self.contacts.push(empty_contact());
-            }
-            let contact = &mut self.contacts[used];
-            let softness = if both { soft } else { hard };
-            fill_contact(contact, r, a, b, count, normal, [&fa, &fb], [&self.bodies[a], &self.bodies[b]], [&self.inertias[a], &self.inertias[b]], softness, dt);
             let mut middle = DVec3::ZERO;
             let mut gap = f64::INFINITY;
             for k in 0..count {
@@ -323,52 +347,42 @@ impl Solver {
                 gap = gap.min(r[p + point::GAP]);
             }
             middle /= count as f64;
-            let cap = if both { 0.0 } else { self.facts[still].bear * h / count as f64 };
-            if cap > 0.0 {
-                for p in &mut contact.points {
-                    p.normal_part.impulse = p.normal_part.impulse.min(cap as f32);
-                }
-            }
+            let rubs = self.rubs.get(slot).copied().unwrap_or([(fa.friction * fb.friction).sqrt(), fa.restitution.max(fb.restitution)]);
             let (la, lb) = ((middle - fa.x).length(), (middle - fb.x).length());
             let reach = if both { la.min(lb) } else if fa.moves() { la } else { lb };
             let roll = if fa.round && (!fb.round || fa.roll > fb.roll) { fa.roll } else if fb.round { fb.roll } else { 0.0 };
             let trace = |m: DMat3| m.x_axis.x + m.y_axis.y + m.z_axis.z;
             let turns = trace(fa.world) + trace(fb.world);
-            let tree = fa.moves() && self.joints.holds(a) || fb.moves() && self.joints.holds(b);
-            if tree {
-                self.trees.push(used);
-            }
-            self.extras.push(Extra {
+            let mut contact = Contact {
                 a,
                 b,
                 slot,
-                cap: cap as f32,
-                roll: (roll * f64::from(contact.friction) * reach) as f32,
+                count,
+                friction: rubs[0] as f32,
+                restitution: rubs[1] as f32,
+                soft: if both { soft } else { hard },
+                cap: if both { 0.0 } else { still.bear * h / count as f64 } as f32,
+                roll: (roll * rubs[0] * reach) as f32,
                 roll_mass: if turns > 0.0 { (1.0 / turns) as f32 } else { 0.0 },
-                belted: fa.belt != Vec3::ZERO || fb.belt != Vec3::ZERO,
-                deep: !both && self.facts[still].kind == KINEMATIC && gap < -4.0 * dt,
-                height: middle.dot(up),
-                gaps: std::array::from_fn(|k| contact.points.get(k).map_or(0.0, |p| p.initial_separation)),
-                most: [0.0; 4],
-                before: [0.0; 4],
-                last: [0.0; 4],
-            });
-            used += 1;
+                deep: !both && still.kind == KINEMATIC && gap < -4.0 * dt,
+                ways: [Way::default(); 3],
+                spots: [Spot::default(); 4],
+            };
+            contact.lay(r, normal, middle, [fa, fb], [&self.bodies[a], &self.bodies[b]], [&self.masses[a], &self.masses[b]], dt);
+            if fa.moves() && self.joints.holds(a) || fb.moves() && self.joints.holds(b) {
+                self.trees.push(self.contacts.len());
+            }
+            self.contacts.push(contact);
         }
-        self.order.clear();
-        self.order.extend(0..used);
-        let extras = &self.extras;
-        self.order.sort_by(|&m, &n| extras[m].height.total_cmp(&extras[n].height));
-        self.trees.sort_by(|&m, &n| extras[m].height.total_cmp(&extras[n].height));
     }
 
     fn speeds(&mut self, gravity: DVec3, h: f64) {
         let back = 1.0 / (1.0 + h * 2.0 * std::f64::consts::TAU * CONTACT_HERTZ.min(0.25 / h));
         for (body, facts) in self.bodies.iter_mut().zip(&self.facts) {
-            let (v, w) = (body.linear_velocity.as_dvec3(), body.angular_velocity.as_dvec3());
+            let (v, w) = (body.v.as_dvec3(), body.w.as_dvec3());
             if facts.lock & TOLD != 0 {
-                body.linear_velocity = (facts.told + (v - facts.told) * back).as_vec3();
-                body.angular_velocity = (facts.told_turn + (w - facts.told_turn) * back).as_vec3();
+                body.v = (facts.told + (v - facts.told) * back).as_vec3();
+                body.w = (facts.told_turn + (w - facts.told_turn) * back).as_vec3();
                 continue;
             }
             if facts.kind != DYNAMIC {
@@ -376,23 +390,32 @@ impl Solver {
             }
             let v = (v + gravity * h) / (1.0 + h * facts.damp[0]) + facts.push * h;
             let w = w / (1.0 + h * facts.damp[1]) + facts.spin * h;
-            body.linear_velocity = v.as_vec3();
-            body.angular_velocity = w.as_vec3();
+            body.v = v.as_vec3();
+            body.w = w.as_vec3();
             flatten(body, facts);
         }
     }
 
     fn warm(&mut self) {
-        for (contact, extra) in self.contacts.iter().zip(&self.extras) {
-            let (a, b) = pair(&mut self.bodies, extra.a, extra.b);
-            contact.warm_start(a, b, &self.inertias[extra.a], &self.inertias[extra.b], 1.0);
+        for contact in &self.contacts {
+            let (a, b) = pair(&mut self.bodies, contact.a, contact.b);
+            for spot in &contact.spots[..contact.count] {
+                for (k, by) in [spot.push, spot.rub.x, spot.rub.y].into_iter().enumerate() {
+                    contact.ways[k].pushes(spot, k, by, a, b);
+                }
+            }
         }
     }
 
     fn touch<const PARTS: bool>(&mut self, h: f64) {
-        for at in 0..self.order.len() {
-            let at = if PARTS { at } else { self.order.len() - 1 - at };
-            self.touch_one::<PARTS>(self.order[at], h);
+        if PARTS {
+            for at in 0..self.contacts.len() {
+                self.touch_one::<PARTS>(at, h);
+            }
+        } else {
+            for at in (0..self.contacts.len()).rev() {
+                self.touch_one::<PARTS>(at, h);
+            }
         }
     }
 
@@ -404,57 +427,41 @@ impl Solver {
     }
 
     fn touch_one<const PARTS: bool>(&mut self, m: usize, h: f64) {
-        let extra = &mut self.extras[m];
         let contact = &mut self.contacts[m];
-        let (ia, ib) = (&self.inertias[extra.a], &self.inertias[extra.b]);
-        let (belt_a, belt_b) = if extra.belted { (self.facts[extra.a].belt, self.facts[extra.b].belt) } else { (Vec3::ZERO, Vec3::ZERO) };
-        let (a, b) = pair(&mut self.bodies, extra.a, extra.b);
-        if extra.belted {
-            a.linear_velocity += belt_a;
-            b.linear_velocity += belt_b;
+        let (a, b) = pair(&mut self.bodies, contact.a, contact.b);
+        contact.solve::<PARTS>(a, b, h as f32);
+        if contact.cap > 0.0 {
+            contact.hold(a, b);
         }
-        contact.solve::<PARTS>(a, b, ia, ib, h as f32, PARTING_SPEED);
-        if extra.cap > 0.0 {
-            hold(contact, extra.cap, a, b, ia, ib);
-        }
-        let total: f32 = contact.points.iter().map(|p| p.normal_part.impulse).sum();
-        if PARTS && extra.roll > 0.0 && total > 0.0 {
-            let slows = ((a.angular_velocity - b.angular_velocity) * extra.roll_mass).clamp_length_max(extra.roll * total);
-            a.angular_velocity -= ia.effective_inv_angular_inertia() * slows;
-            b.angular_velocity += ib.effective_inv_angular_inertia() * slows;
-        }
-        if extra.belted {
-            a.linear_velocity -= belt_a;
-            b.linear_velocity -= belt_b;
+        if PARTS && contact.roll > 0.0 {
+            let total: f32 = contact.spots[..contact.count].iter().map(|p| p.push).sum();
+            if total > 0.0 {
+                let slows = ((a.w - b.w) * contact.roll_mass).clamp_length_max(contact.roll * total);
+                a.w -= self.masses[contact.a].turn * slows;
+                b.w += self.masses[contact.b].turn * slows;
+            }
         }
     }
 
     fn tell(&mut self) {
-        for (extra, contact) in self.extras.iter_mut().zip(&self.contacts) {
-            for (k, point) in contact.points.iter().enumerate() {
-                let push = point.normal_part.impulse;
-                extra.most[k] = extra.most[k].max(extra.last[k] + push);
-                extra.before[k] = extra.last[k];
-                extra.last[k] = push;
+        for contact in &mut self.contacts {
+            for spot in &mut contact.spots[..contact.count] {
+                spot.most = spot.most.max(spot.last + spot.push);
+                spot.before = spot.last;
+                spot.last = spot.push;
             }
         }
     }
 
     fn bounce(&mut self, faster: f32, h: f64) {
-        for m in 0..self.extras.len() {
-            if self.contacts[m].restitution == 0.0 {
-                continue;
+        for contact in self.contacts.iter_mut().filter(|c| c.restitution != 0.0) {
+            let (a, b) = pair(&mut self.bodies, contact.a, contact.b);
+            contact.bounce(a, b, faster);
+            if contact.cap > 0.0 {
+                contact.hold(a, b);
             }
-            let extra = &mut self.extras[m];
-            let contact = &mut self.contacts[m];
-            let (ia, ib) = (&self.inertias[extra.a], &self.inertias[extra.b]);
-            let (a, b) = pair(&mut self.bodies, extra.a, extra.b);
-            contact.apply_restitution(a, b, ia, ib, faster);
-            if extra.cap > 0.0 {
-                hold(contact, extra.cap, a, b, ia, ib);
-            }
-            for (k, point) in contact.points.iter().enumerate() {
-                extra.most[k] = extra.most[k].max(extra.before[k] + point.normal_part.impulse);
+            for spot in &mut contact.spots[..contact.count] {
+                spot.most = spot.most.max(spot.before + spot.push);
             }
         }
         if !self.trees.is_empty() {
@@ -462,7 +469,7 @@ impl Solver {
         }
     }
 
-    fn places(&mut self, h: f64) {
+        fn places(&mut self, h: f64) {
         for i in 0..self.bodies.len() {
             if self.facts[i].kind == STATIC {
                 continue;
@@ -470,26 +477,16 @@ impl Solver {
             self.tame(i, h);
             let facts = &mut self.facts[i];
             let body = &mut self.bodies[i];
-            let turn = body.angular_velocity.as_dvec3() * h;
-            body.delta_position += body.linear_velocity * h as f32;
+            let turn = body.w.as_dvec3() * h;
+            body.went += body.v * h as f32;
             self.turned[i] += turn;
+            body.turned = self.turned[i].as_vec3();
             if turn != DVec3::ZERO {
                 facts.now = turned_by(facts.now, turn);
                 if facts.moves() && !facts.even {
                     facts.turn_inertia();
-                    self.inertias[i] = facts.touched_as();
+                    self.masses[i] = facts.touched_as();
                 }
-            }
-        }
-        self.open_gaps();
-    }
-
-    fn open_gaps(&mut self) {
-        for (contact, extra) in self.contacts.iter_mut().zip(&self.extras) {
-            let (a, b) = (self.turned[extra.a].as_vec3(), self.turned[extra.b].as_vec3());
-            let n = contact.normal;
-            for (point, gap) in contact.points.iter_mut().zip(&extra.gaps) {
-                point.initial_separation = gap + n.dot(b.cross(point.anchor2) - a.cross(point.anchor1));
             }
         }
     }
@@ -499,16 +496,16 @@ impl Solver {
         if self.facts[i].kind == STATIC {
             return;
         }
-        let v = self.bodies[i].linear_velocity.as_dvec3().length_squared();
+        let v = self.bodies[i].v.as_dvec3().length_squared();
         if !(v < FAST) && !(v <= self.facts[i].swift) && self.is_lost(i, v) {
-            self.bodies[i].linear_velocity = Vec3::ZERO;
-            self.bodies[i].angular_velocity = Vec3::ZERO;
+            self.bodies[i].v = Vec3::ZERO;
+            self.bodies[i].w = Vec3::ZERO;
         }
-        let w = self.bodies[i].angular_velocity.as_dvec3();
+        let w = self.bodies[i].w.as_dvec3();
         let turn = w.length() * h;
         if !(turn <= QUARTER_TURN) {
             let kept = if turn.is_finite() { w * (QUARTER_TURN / turn) } else { DVec3::ZERO };
-            self.bodies[i].angular_velocity = kept.as_vec3();
+            self.bodies[i].w = kept.as_vec3();
         }
     }
 
@@ -519,9 +516,9 @@ impl Solver {
         }
         self.island.clear();
         self.island.extend(0..self.facts.len());
-        for extra in &self.extras {
-            if self.facts[extra.a].moves() && self.facts[extra.b].moves() {
-                let (a, b) = (root(&mut self.island, extra.a), root(&mut self.island, extra.b));
+        for contact in &self.contacts {
+            if self.facts[contact.a].moves() && self.facts[contact.b].moves() {
+                let (a, b) = (root(&mut self.island, contact.a), root(&mut self.island, contact.b));
                 self.island[a] = b;
             }
         }
@@ -541,10 +538,10 @@ impl Solver {
     fn lend(&mut self) {
         for held in self.joints.bodies() {
             let (facts, body) = (&self.facts[held.body], &self.bodies[held.body]);
-            held.x = facts.x + body.delta_position.as_dvec3();
+            held.x = facts.x + body.went.as_dvec3();
             held.q = facts.now;
-            held.v = body.linear_velocity.as_dvec3();
-            held.w = body.angular_velocity.as_dvec3();
+            held.v = body.v.as_dvec3();
+            held.w = body.w.as_dvec3();
         }
     }
 
@@ -552,8 +549,8 @@ impl Solver {
         for held in self.joints.bodies() {
             if held.moves() {
                 let body = &mut self.bodies[held.body];
-                body.linear_velocity = held.v.as_vec3();
-                body.angular_velocity = held.w.as_vec3();
+                body.v = held.v.as_vec3();
+                body.w = held.w.as_vec3();
             }
         }
     }
@@ -565,11 +562,13 @@ impl Solver {
         self.lend();
         for held in self.joints.bodies() {
             let facts = &self.facts[held.body];
-            let flat = facts.lock & FLAT != 0;
-            let m = facts.inverse_mass;
-            held.inverse_mass = DVec3::new(m, m, if flat { 0.0 } else { m });
+            held.inverse_mass = facts.slides * facts.inverse_mass;
             held.inverse_inertia = facts.world;
             held.own_inertia = facts.inertia;
+            if TURNS_NOT.iter().any(|bit| facts.lock & bit != 0) {
+                let free = DMat3::from_diagonal(facts.spins);
+                held.inverse_inertia = free * facts.world * free;
+            }
         }
         self.joints.start(h);
         for held in self.joints.bodies() {
@@ -579,12 +578,12 @@ impl Solver {
             }
             let facts = &mut self.facts[body];
             let solved = &mut self.bodies[body];
-            solved.delta_position += drawn.as_vec3();
+            solved.went += drawn.as_vec3();
             facts.now = turned_by(facts.now, drawn_turn);
             self.turned[body] += drawn_turn;
+            solved.turned = self.turned[body].as_vec3();
         }
         self.take();
-        self.open_gaps();
     }
 
     fn solve_joints(&mut self, h: f64, draws: bool) {
@@ -600,10 +599,10 @@ impl Solver {
         use layout::{body, manifold as at, point};
         for (i, (facts, solved)) in self.facts.iter().zip(&self.bodies).enumerate() {
             let r = &mut room[HEAD + i * BODY..HEAD + (i + 1) * BODY];
-            let went = solved.delta_position.as_dvec3();
+            let went = solved.went.as_dvec3();
             lay(r, body::X, facts.x + went);
-            lay(r, body::V, solved.linear_velocity.as_dvec3());
-            lay(r, body::W, solved.angular_velocity.as_dvec3());
+            lay(r, body::V, solved.v.as_dvec3());
+            lay(r, body::W, solved.w.as_dvec3());
             r[body::Q..body::Q + 4].copy_from_slice(&facts.now.to_array());
             lay(r, body::WENT, went);
             lay(r, body::TURNED, self.turned[i]);
@@ -616,22 +615,20 @@ impl Solver {
             }
             r[at::RUB..at::TWIST + 1].fill(0.0);
         }
-        for (contact, extra) in self.contacts.iter().zip(&self.extras) {
-            let r = &mut room[manifolds_at + extra.slot * MANIFOLD..manifolds_at + (extra.slot + 1) * MANIFOLD];
-            let sides = contact.tangent_directions();
-            let middle = contact.points.iter().map(|p| p.anchor1).sum::<Vec3>() / contact.points.len() as f32;
+        for contact in &self.contacts {
+            let r = &mut room[manifolds_at + contact.slot * MANIFOLD..manifolds_at + (contact.slot + 1) * MANIFOLD];
+            let spots = &contact.spots[..contact.count];
+            let middle = spots.iter().map(|p| p.arm).sum::<Vec3>() / contact.count as f32;
             let mut rub = Vec3::ZERO;
             let mut twist = 0.0;
-            for (k, held) in contact.points.iter().enumerate() {
+            for (k, spot) in spots.iter().enumerate() {
                 let p = at::POINTS + k * POINT;
-                r[p + point::CLOSED] = held.normal_speed.into();
-                r[p + point::PUSH] = held.normal_part.impulse.into();
-                r[p + point::MOST] = extra.most[k].into();
-                if let Some(tangent) = &held.tangent_part {
-                    let push = tangent.impulse.x * sides[0] + tangent.impulse.y * sides[1];
-                    rub += push;
-                    twist += (held.anchor1 - middle).cross(push).dot(contact.normal);
-                }
+                r[p + point::CLOSED] = spot.closes.into();
+                r[p + point::PUSH] = spot.push.into();
+                r[p + point::MOST] = spot.most.into();
+                let push = spot.rub.x * contact.ways[1].along + spot.rub.y * contact.ways[2].along;
+                rub += push;
+                twist += (spot.arm - middle).cross(push).dot(contact.ways[0].along);
             }
             lay(r, at::RUB, rub.as_dvec3());
             r[at::TWIST] = twist.into();
@@ -646,104 +643,151 @@ fn turned_by(q: DQuat, turn: DVec3) -> DQuat {
     (q + DQuat::from_xyzw(half.x, half.y, half.z, 0.0) * q).normalize()
 }
 
-fn flatten(body: &mut SolverBody, facts: &Facts) {
-    if facts.lock & FLAT != 0 {
-        body.linear_velocity.z = 0.0;
-        body.angular_velocity.x = 0.0;
-        body.angular_velocity.y = 0.0;
+fn ranked(height: f64) -> i64 {
+    let bits = height.to_bits() as i64;
+    bits ^ (((bits >> 63) as u64) >> 1) as i64
+}
+
+fn flatten(body: &mut Moving, facts: &Facts) {
+    if facts.tied() {
+        body.v *= facts.slides.as_vec3();
+        body.w *= facts.spins.as_vec3();
     }
 }
 
-fn hold(contact: &mut ContactConstraint, cap: f32, a: &mut SolverBody, b: &mut SolverBody, ia: &SolverBodyInertia, ib: &SolverBodyInertia) {
-    for point in &mut contact.points {
-        let over = point.normal_part.impulse - cap;
-        if over <= 0.0 {
-            continue;
-        }
-        point.normal_part.impulse = cap;
-        let back = contact.normal * over;
-        a.linear_velocity += back * ia.effective_inv_mass();
-        a.angular_velocity += ia.effective_inv_angular_inertia() * point.anchor1.cross(back);
-        b.linear_velocity -= back * ib.effective_inv_mass();
-        b.angular_velocity -= ib.effective_inv_angular_inertia() * point.anchor2.cross(back);
+impl Way {
+    #[inline(always)]
+    fn parts(&self, spot: &Spot, k: usize, a: &Moving, b: &Moving) -> f32 {
+        self.along.dot(b.v - a.v) + spot.turns[k][1].dot(b.w) - spot.turns[k][0].dot(a.w)
+    }
+
+    #[inline(always)]
+    fn pushes(&self, spot: &Spot, k: usize, by: f32, a: &mut Moving, b: &mut Moving) {
+        a.v -= self.gives[0] * by;
+        a.w -= spot.gives[k][0] * by;
+        b.v += self.gives[1] * by;
+        b.w += spot.gives[k][1] * by;
     }
 }
 
-fn empty_contact() -> ContactConstraint {
-    ContactConstraint {
-        body_index1: SolverBodyIndex::INVALID,
-        body_index2: SolverBodyIndex::INVALID,
-        relative_dominance: 0,
-        friction: 0.0,
-        restitution: 0.0,
-        tangent_velocity: Vec3::ZERO,
-        normal: Vec3::Y,
-        tangent1: Vec3::X,
-        points: Vec::with_capacity(4),
-        contact_id: ContactId::PLACEHOLDER,
-        manifold_index: 0,
-    }
-}
-
-#[expect(clippy::too_many_arguments)]
-fn fill_contact(
-    contact: &mut ContactConstraint,
-    r: &[f64],
-    a: usize,
-    b: usize,
-    count: usize,
-    normal: DVec3,
-    facts: [&Facts; 2],
-    bodies: [&SolverBody; 2],
-    inertias: [&SolverBodyInertia; 2],
-    softness: SoftnessCoefficients,
-    dt: f64,
-) {
-    use layout::{manifold as at, point};
-    let n = normal.as_vec3();
-    let slides = bodies[1].linear_velocity - bodies[0].linear_velocity;
-    let slides = slides - n * n.dot(slides);
-    let side = if slides.length_squared() > 1e-6 { slides.normalize() } else { n.any_orthonormal_vector() };
-    contact.body_index1 = SolverBodyIndex(a as u32);
-    contact.body_index2 = SolverBodyIndex(b as u32);
-    contact.relative_dominance = inertias[0].dominance() - inertias[1].dominance();
-    contact.friction = (facts[0].friction * facts[1].friction).sqrt() as f32;
-    contact.restitution = facts[0].restitution.max(facts[1].restitution) as f32;
-    contact.normal = n;
-    contact.tangent1 = side;
-    contact.points.clear();
-    let sides = contact.tangent_directions();
-    let points = |k: usize| at::POINTS + k * POINT;
-    let deep = (0..count).any(|k| r[points(k) + point::GAP] < -dt);
-    let total: f64 = (0..count).map(|k| r[points(k) + point::PUSH]).sum();
-    let share = |k: usize| if total > 0.0 { r[points(k) + point::PUSH] / total } else { 1.0 / count as f64 };
-    let middle = (0..count).map(|k| three(r, points(k) + point::AT)).sum::<DVec3>() / count as f64;
-    let spread: f64 = (0..count).map(|k| share(k) * (three(r, points(k) + point::AT) - middle).length_squared()).sum();
-    let rub = three(r, at::RUB);
-    let twist = if spread > 1e-9 { r[at::TWIST] / spread } else { 0.0 };
-    let mass = inertias[0].effective_inv_mass() + inertias[1].effective_inv_mass();
-    let (ia, ib) = (inertias[0].effective_inv_angular_inertia(), inertias[1].effective_inv_angular_inertia());
-    for k in 0..count {
-        let p = points(k);
-        let place = three(r, p + point::AT);
-        let mut anchors = [(place - facts[0].x).as_vec3(), (place - facts[1].x).as_vec3()];
-        for i in 0..2 {
-            if facts[i].kind == STATIC {
-                anchors[i] = anchors[1 - i];
+impl Contact {
+    #[expect(clippy::too_many_arguments)]
+    fn lay(&mut self, r: &[f64], normal: DVec3, middle: DVec3, facts: [&Facts; 2], bodies: [&Moving; 2], masses: [&Mass; 2], dt: f64) {
+        use layout::{manifold as at, point};
+        let n = normal.as_vec3();
+        let slides = bodies[1].v - bodies[0].v;
+        let slides = slides - n * n.dot(slides);
+        let side = if slides.length_squared() > 1e-6 { slides.normalize() } else { n.any_orthonormal_vector() };
+        let belt = facts[1].belt - facts[0].belt;
+        self.ways = [n, side, side.cross(n)].map(|along| Way { along, gives: masses.map(|m| m.line * along), belt: along.dot(belt) });
+        let points = |k: usize| at::POINTS + k * POINT;
+        let count = self.count;
+        let deep = (0..count).any(|k| r[points(k) + point::GAP] < -dt);
+        let total: f64 = (0..count).map(|k| r[points(k) + point::PUSH]).sum();
+        let share = |k: usize| if total > 0.0 { r[points(k) + point::PUSH] / total } else { 1.0 / count as f64 };
+        let spread: f64 = (0..count).map(|k| share(k) * (three(r, points(k) + point::AT) - middle).length_squared()).sum();
+        let rub = three(r, at::RUB);
+        let twist = if spread > 1e-9 { r[at::TWIST] / spread } else { 0.0 };
+        for k in 0..count {
+            let p = points(k);
+            let place = three(r, p + point::AT);
+            let mut arms = [(place - facts[0].x).as_vec3(), (place - facts[1].x).as_vec3()];
+            for i in 0..2 {
+                if facts[i].kind == STATIC {
+                    arms[i] = arms[1 - i];
+                }
+            }
+            let ways = &self.ways;
+            let spot = &mut self.spots[k];
+            let mut eases = [0.0f32; 3];
+            for (way, ease) in eases.iter_mut().enumerate() {
+                spot.turns[way] = arms.map(|arm| arm.cross(ways[way].along));
+                spot.gives[way] = [masses[0].turn * spot.turns[way][0], masses[1].turn * spot.turns[way][1]];
+                *ease = ways[way].along.dot(ways[way].gives[0] + ways[way].gives[1])
+                    + spot.turns[way][0].dot(spot.gives[way][0])
+                    + spot.turns[way][1].dot(spot.gives[way][1]);
+            }
+            spot.mass = if eases[0] > 0.0 { 1.0 / eases[0] } else { 0.0 };
+            spot.rubs = [eases[1], eases[2], 2.0 * (spot.turns[1][0].dot(spot.gives[2][0]) + spot.turns[1][1].dot(spot.gives[2][1]))];
+            spot.arm = arms[0];
+            spot.gap = r[p + point::GAP] as f32;
+            spot.closes = ways[0].parts(spot, 0, bodies[0], bodies[1]) + ways[0].belt;
+            if deep {
+                continue;
+            }
+            spot.push = r[p + point::PUSH] as f32;
+            if self.cap > 0.0 {
+                spot.push = spot.push.min(self.cap);
+            }
+            if self.friction > 0.0 {
+                let held = ((rub + normal.cross(place - middle) * twist) * share(k)).as_vec3();
+                spot.rub = Vec2::new(held.dot(ways[1].along), held.dot(ways[2].along));
             }
         }
-        let held = (rub + normal.cross(place - middle) * twist) * share(k);
-        let held = held.as_vec3();
-        let warm = if deep { Vec2::ZERO } else { Vec2::new(held.dot(sides[0]), held.dot(sides[1])) };
-        let push = if deep { 0.0 } else { r[p + point::PUSH] as f32 };
-        let closing = bodies[1].velocity_at_point(anchors[1]) + facts[1].belt - bodies[0].velocity_at_point(anchors[0]) - facts[0].belt;
-        contact.points.push(ContactConstraintPoint {
-            normal_part: ContactNormalPart::generate(mass, &ia, &ib, anchors[0], anchors[1], n, Some(push), softness),
-            tangent_part: (contact.friction > 0.0).then(|| ContactTangentPart::generate(mass, &ia, &ib, anchors[0], anchors[1], sides, Some(warm))),
-            anchor1: anchors[0],
-            anchor2: anchors[1],
-            normal_speed: closing.dot(n),
-            initial_separation: r[p + point::GAP] as f32 - (anchors[1] - anchors[0]).dot(n),
-        });
+    }
+
+    #[inline(always)]
+    fn solve<const PARTS: bool>(&mut self, a: &mut Moving, b: &mut Moving, h: f32) {
+        let [n, u, w] = &self.ways;
+        let apart = n.along.dot(b.went - a.went);
+        let soft = &self.soft;
+        for spot in &mut self.spots[..self.count] {
+            let gap = spot.gap + apart + spot.turns[0][1].dot(b.turned) - spot.turns[0][0].dot(a.turned);
+            let speed = n.parts(spot, 0, a, b) + n.belt;
+            let by = if gap > 0.0 {
+                -spot.mass * (speed + gap / h)
+            } else if PARTS {
+                let bias = (soft.bias * gap).max(-PARTING_SPEED);
+                -soft.mass_scale * spot.mass * (speed + bias) - soft.impulse_scale * spot.push
+            } else {
+                -spot.mass * speed
+            };
+            let now = (spot.push + by).max(0.0);
+            let by = now - spot.push;
+            spot.push = now;
+            spot.all += now;
+            n.pushes(spot, 0, by, a, b);
+        }
+        if PARTS || self.friction <= 0.0 {
+            return;
+        }
+        for spot in &mut self.spots[..self.count] {
+            let slides = Vec2::new(u.parts(spot, 1, a, b) + u.belt, w.parts(spot, 2, a, b) + w.belt);
+            let (uu, ww) = (slides.x * slides.x, slides.y * slides.y);
+            let ease = uu * spot.rubs[0] + ww * spot.rubs[1] + slides.x * slides.y * spot.rubs[2];
+            let mass = (uu + ww) / ease;
+            if !mass.is_finite() {
+                continue;
+            }
+            let now = (spot.rub - slides * mass).clamp_length_max(self.friction * spot.push);
+            let by = now - spot.rub;
+            spot.rub = now;
+            u.pushes(spot, 1, by.x, a, b);
+            w.pushes(spot, 2, by.y, a, b);
+        }
+    }
+
+    fn hold(&mut self, a: &mut Moving, b: &mut Moving) {
+        for spot in &mut self.spots[..self.count] {
+            let over = spot.push - self.cap;
+            if over > 0.0 {
+                spot.push = self.cap;
+                self.ways[0].pushes(spot, 0, -over, a, b);
+            }
+        }
+    }
+
+    fn bounce(&mut self, a: &mut Moving, b: &mut Moving, faster: f32) {
+        for spot in &mut self.spots[..self.count] {
+            if spot.closes > -faster || spot.all == 0.0 {
+                continue;
+            }
+            let speed = self.ways[0].parts(spot, 0, a, b);
+            let now = (spot.push - spot.mass * (speed + self.restitution * spot.closes)).max(0.0);
+            let by = now - spot.push;
+            spot.push = now;
+            spot.all += by;
+            self.ways[0].pushes(spot, 0, by, a, b);
+        }
     }
 }

@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "spawn-physics"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+avian3d = { version = "0.8.0", default-features = false, features = ["3d", "parry-f32", "enhanced-determinism"] }
+bevy = { version = "0.20", default-features = false, features = ["bevy_log", "std"] }
+wasm-bindgen = "=0.2.129"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.3", features = ["wasm_js"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

@@ -68,9 +68,11 @@ pub const STATIC: u8 = 1;
 pub const KINEMATIC: u8 = 2;
 pub const DYNAMIC: u8 = 3;
 
-pub const FLAT: u8 = 1;
-pub const UPRIGHT: u8 = 2;
-pub const TOLD: u8 = 4;
+pub const FLAT: u16 = 1;
+pub const UPRIGHT: u16 = 2;
+pub const TOLD: u16 = 4;
+pub const MOVES_NOT: [u16; 3] = [8, 16, 32];
+pub const TURNS_NOT: [u16; 3] = [64, 128, 256];
 
 pub fn room(bodies: usize, manifolds: usize, joints: usize) -> usize {
     HEAD + bodies * BODY + manifolds * MANIFOLD + joints * JOINT
