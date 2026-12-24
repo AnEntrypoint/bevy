@@ -36,6 +36,9 @@ const alike = (a, b) => {
   return true;
 };
 
+const byRoom = () => state.net.isHost;
+const isRooms = (item) => typeof item === 'string' && byName.get(item.split('.')[0])?.server === true;
+
 function askedOf(site, given, make) {
   let { asked } = site;
   if (asked === null || !alike(asked.given, given)) {
@@ -45,6 +48,7 @@ function askedOf(site, given, make) {
     if (asked === undefined) {
       asked = make(site, given);
       asked.given = given.slice();
+      if (state.net?.withAuthority && given.some(isRooms)) state.net.withAuthority(asked, byRoom);
       site.others.set(key, asked);
     }
     site.asked = asked;
@@ -1027,7 +1031,27 @@ function readyValues(values, named) {
   return out;
 }
 
+const KEEPS = new Map([['player', 'player'], ['player,room', 'room'], ['player,slot', 'slot']]);
+const filled = new Map();
+
+function perFacts(block) {
+  const where = `${block.file}:${block.line}: ${block.name}`;
+  const isPrivate = block.private === true;
+  if (block.per === undefined || block.per === null) {
+    if (isPrivate) throw new Error(`${where}: private: true goes with per: [player, room] or per: [player, slot]`);
+    return null;
+  }
+  const keep = KEEPS.get(String(block.per));
+  if (keep === undefined) throw new Error(`${where}: per: ${JSON.stringify(block.per)}: it is player, [player, room] or [player, slot]`);
+  if (isPrivate && keep === 'player') throw new Error(`${where}: private: true goes with per: [player, room] or per: [player, slot]`);
+  return { key: `${block.file}/${block.name}`, keep, private: isPrivate };
+}
+
 export function layBlocks(blocks) {
+  blocks.forEach((block, at) => {
+    const facts = perFacts(block);
+    if (facts !== null) memory.perBlocks.set(at, facts);
+  });
   const shared = blocks.map((block, n) => ({ ...block, n: n + 1 })).filter((block) => block.per === undefined || block.per === null);
   const names = new Map();
   const its = shared.map((block) => {
@@ -1062,17 +1086,31 @@ export function layBlocks(blocks) {
 export function layMine(blocks, names, player) {
   const mine = [];
   blocks.forEach((block, at) => {
-    if (block.per !== 'player') return;
+    if (memory.perOf(at) === null) return;
     const thing = memory.make(false, { per: at, player: state.net?.me ?? 1 }, true);
-    memory.perPlayerRow[rowOf(thing)] = 1;
-    memory.setKey(rowOf(thing), `${block.file}/${block.name}`);
+    memory.asPer(rowOf(thing), at);
     const named = (name) => names.get(`${block.file}/${name}`) ?? names.get(name) ?? null;
-    memory.fillThing(thing, { ...(byName.has('player') ? { player } : {}), ...readyValues(block.props, named) }, EVERY);
+    try {
+      const values = readyValues(block.props, named);
+      memory.fillThing(thing, { ...(byName.has('player') ? { player } : {}), ...values }, EVERY);
+      filled.set(rowOf(thing), values);
+    } catch (error) {
+      throw new Error(`${block.file}:${block.line}: ${block.name}: ${error.message}`, { cause: error });
+    }
     homed(thing);
     mine.push(thing);
   });
   return mine;
 }
+
+state.onRefill = (row) => {
+  const values = filled.get(row);
+  if (values === undefined) throw new Error('only what a block lays for this player is laid anew');
+  const thing = things[row];
+  memory.emptyThing(thing);
+  memory.fillThing(thing, values, EVERY);
+  homed(thing);
+};
 
 state.onRestart = (keeps) => {
   for (let row = 1; row < state.high; row += 1) if (things[row] && memory.own[row] === 0 && !keeps(row)) memory.finish(things[row], false);
@@ -1104,6 +1142,7 @@ export function forget() {
   watched.clear();
   stood.clear();
   tops.clear();
+  filled.clear();
   counts.clear();
   laid = [];
   orders.length = 0;

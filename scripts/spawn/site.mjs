@@ -8,19 +8,22 @@ import { listFiles } from "./world.mjs";
 const LIST = "spawn-files.json";
 const escaped = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-export function pageFiles(root, lacks = []) {
+const isShipped = (name) => !/(^|\/)(test|fixtures)\//.test(name) && !/\.(test|check)\.mjs$/.test(name) && !/(^|\/)contract\.mjs$/.test(name) && !/\.(md|map)$/.test(name);
+const SEVEN = (web) => [...listFiles(join(web, "spawn")).filter((name) => !/(^|\/)(engine|lib)\//.test(name) && isShipped(name) && name !== "device/index.html").map((name) => `spawn/${name}`), ...["net", "peer-links", "seat-key", "steady-clock"].map((name) => `shell/${name}.mjs`)];
+export const SIX = (web) => [...listFiles(join(web, "spawn6")).filter((name) => isShipped(name) && name !== "page/index.html").map((name) => `spawn6/${name}`), ...["shell.mjs", "me.mjs", "site.mjs", "sound.mjs", "store.mjs", "natives.mjs", "page.css"].map((name) => `spawn/device/${name}`)];
+
+export function pageFiles(root, lacks = [], { seeds = SEVEN, without = [] } = {}) {
   const web = join(root, "web"), out = new Map(), queue = [];
-  const take = (path) => { if (!out.has(path) && existsSync(join(web, path))) { out.set(path, readFileSync(join(web, path))); if (/\.m?js$/.test(path) && !path.startsWith("vendor/")) queue.push(path); return true; } return out.has(path); };
+  const take = (path) => { if (without.some((folder) => path.startsWith(folder))) return true; if (!out.has(path) && existsSync(join(web, path))) { out.set(path, readFileSync(join(web, path))); if (/\.m?js$/.test(path) && !path.startsWith("vendor/")) queue.push(path); return true; } return out.has(path); };
   const folder = (dir) => { for (const name of listFiles(join(web, dir))) if (!name.endsWith(".map")) take(`${dir}/${name}`); };
-  for (const name of listFiles(join(web, "spawn"))) if (!/(^|\/)(test|engine|lib)\//.test(name) && !/\.test\.mjs$/.test(name) && name !== "core/contract.mjs" && name !== "device/index.html" && !/\.md$/.test(name)) take(`spawn/${name}`);
-  for (const name of ["net", "peer-links", "seat-key", "steady-clock"]) take(`shell/${name}.mjs`);
+  for (const path of seeds(web)) if (!take(path)) lacks.push({ path: `web/${path}`, line: 0, what: "is not there" });
   while (queue.length) {
     const path = queue.pop(), text = out.get(path).toString("utf8");
     walk(parse(text, `web/${path}`), (n) => {
       if (n.type === "Literal" && typeof n.value === "string" && /^\.\.?\/[\w./-]+\.\w+$/.test(n.value)) {
         const to = posix.normalize(posix.join(posix.dirname(path), n.value));
         if (to.startsWith("game/") || to.startsWith("..") || to.startsWith("spawn/engine/")) return;
-        if (!take(to) && n.up === undefined && /\.m?js$/.test(to) && to.startsWith("spawn/")) lacks.push({ path: `web/${path}`, line: n.loc.start.line, what: `${n.value} is not there` });
+        if (!take(to) && n.up === undefined && /\.m?js$/.test(to) && /^spawn6?\//.test(to)) lacks.push({ path: `web/${path}`, line: n.loc.start.line, what: `${n.value} is not there` });
         const kit = to.match(/^vendor\/[\w-]+\//)?.[0];
         if (kit) folder(kit.slice(0, -1));
       }
@@ -29,8 +32,8 @@ export function pageFiles(root, lacks = []) {
   return out;
 }
 
-export function provided(root) {
-  const web = join(root, "web/spawn"), known = new Map();
+export function provided(root, folder = "web/spawn") {
+  const web = join(root, folder), known = new Map();
   const names = (file, seen = new Set()) => {
     if (known.has(file)) return known.get(file);
     if (seen.has(file) || !existsSync(join(web, file))) return null;
@@ -60,6 +63,8 @@ blocks: [
 ${game.blocks.map((b) => literal(b)).join(",\n")}
 ],
 places: ${literal(game.places)},
+database: ${literal(game.database)},
+config: ${literal(game.config)},
 absent: ${literal(absent)},
 media: site.media,
 all: () => import("./all.mjs"),
@@ -71,8 +76,8 @@ ${order.concat([...reach.lazies.keys()]).map((path) => `${JSON.stringify(path)}:
 `;
 }
 
-export function indexPage(root, { name, description, cover }) {
-  const page = readFileSync(join(root, "web/spawn/device/index.html"), "utf8"), said = { title: name, description, lang: "en", cover: cover || "data:," };
+export function indexPage(root, { name, description, cover }, file = "web/spawn/device/index.html") {
+  const page = readFileSync(join(root, file), "utf8"), said = { title: name, description, lang: "en", cover: cover || "data:," };
   return page.replace(/\{\{(\w+)\}\}/g, (all, key) => (key in said ? escaped(said[key]) : all));
 }
 
@@ -123,7 +128,7 @@ Open index.html from any web server, or turn on GitHub Pages for this repository
 What was carried over, and what was not, is in CONVERSION.md.
 `;
 
-export function buildOf(files) { const all = [...files].filter(([path]) => path.startsWith("game/") || path.startsWith("spawn/")).sort(([a], [b]) => (a < b ? -1 : 1)); return sha(all.map(([path, bytes]) => path + "\0" + sha(bytes)).join("\n")).slice(0, 16); }
+export function buildOf(files) { const all = [...files].filter(([path]) => /^(game|spawn6?)\//.test(path)).sort(([a], [b]) => (a < b ? -1 : 1)); return sha(all.map(([path, bytes]) => path + "\0" + sha(bytes)).join("\n")).slice(0, 16); }
 
 export function writeSite(out, files) {
   const list = join(out, LIST), before = existsSync(list) ? JSON.parse(readFileSync(list, "utf8")) : [], names = [...files.keys()].sort();

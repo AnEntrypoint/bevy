@@ -130,7 +130,14 @@ export class Link {
     this.queue.push(row);
   }
 
+  sees(row, prop = null) {
+    const { replica } = this;
+    if (replica.secret[row] && !(replica.tellsHost && (!this.host || this.number === replica.ida[row]))) return false;
+    return prop === null || prop.source.secret !== true || replica.ownerOf(row) === (this.host ? this.number : replica.number);
+  }
+
   mark(prop, row, mask, asSet) {
+    if (!this.sees(row, prop)) return;
     const state = this.state(prop);
     const at = row * prop.words;
     for (let w = 0; w < prop.words; w += 1) {
@@ -142,6 +149,7 @@ export class Link {
   }
 
   markTop(row, bits) {
+    if (!this.sees(row)) return;
     this.tops[row] |= bits;
     this.wake(row);
   }
@@ -240,6 +248,7 @@ export class Link {
   }
 
   offer(row) {
+    if (!this.sees(row)) return;
     if (this.known[row] === 2) this.known[row] = 0;
     this.offered.add(row);
     this.markTop(row, HOLD | SHAPE);

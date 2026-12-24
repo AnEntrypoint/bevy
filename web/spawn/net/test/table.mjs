@@ -21,7 +21,7 @@ export class MemoryDouble {
         offset += sizeOf(field);
         return field;
       });
-      return { id: at + 10, name: prop.name, local: prop.local ?? false, fields, words: offset };
+      return { id: at + 10, name: prop.name, local: prop.local ?? false, server: prop.server === true, secret: prop.secret === true, fields, words: offset };
     });
     const buffer = new ArrayBuffer(16 * 1024 * 1024);
     this.views = { f: new Float32Array(buffer), i: new Int32Array(buffer), u: new Uint32Array(buffer) };
@@ -105,6 +105,11 @@ export class MemoryDouble {
       this.events.push([1, prop.id, row]);
       for (const [field, value] of Object.entries(values)) this.set(row, name, field, value);
     }
+  }
+
+  refill(row) {
+    const block = this.blocks.find(({ key }) => key === this.keys[row]);
+    for (const [name, values] of Object.entries(block.has)) for (const [field, value] of Object.entries(values)) this.set(row, name, field, value);
   }
 
   restart(keeps) {
@@ -263,7 +268,7 @@ export class Table {
     memory.net = page.net;
     page.net.grow(memory.rows());
     memory.lay(blocks);
-    page.net.restore();
+    await page.net.restore();
     this.pages.push(page);
     return page;
   }

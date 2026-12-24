@@ -10,7 +10,7 @@ export function addBuffers(path, table) {
     const given = table[name], had = buffers.get(name);
     if (had && had.given === given) { had.table = table; continue; }
     if (had) forget(had);
-    buffers.set(name, { name, path, table, given, live: typeof given === "function", array: null, id: 0, size: 0, gen: 0, least: had?.least ?? 16, detail: NaN, previous: null });
+    buffers.set(name, { name, path, table, given, live: typeof given === "function", array: null, long: 0, isWritten: had?.isWritten === true, id: 0, size: 0, gen: 0, least: had?.least ?? 16, detail: NaN, previous: null });
   }
 }
 
@@ -20,19 +20,19 @@ function forget(b) { loosen(b); if (b.id) dropId("buffer", b.id); if (b.previous
 export function dropBuffers(path) { for (const [name, b] of buffers) if (b.path === path) { forget(b); buffers.delete(name); } }
 
 function renew(b) {
-  const now = b.table[b.name], kept = isView(now) && now.begins > 0 && b.id !== 0 && b.array !== null ? { id: b.id, size: b.size } : null; b.given = now; b.live = typeof now === "function"; if (b.id === 0) return;
+  const now = b.table[b.name], kept = isView(now) && now.begins > 0 && b.isWritten && b.id !== 0 && b.array !== null ? { id: b.id, size: b.size, long: b.long } : null; b.given = now; b.live = typeof now === "function"; if (b.id === 0) return;
   if (kept) { b.id = 0; b.least = 16; }
-  settle(b); if (!kept) return;
-  desk.engine.draw_submit(); desk.engine.draw_copy(true, kept.id, b.id); desk.engine.draw_submit(); dropId("buffer", kept.id); const from = now.begins * now.BYTES_PER_ELEMENT; if (from < now.byteLength) send(b, from, now.byteLength - from);
+  settle(b, kept !== null); if (!kept) return;
+  desk.engine.draw_submit(); desk.engine.draw_copy(true, kept.id, b.id); desk.engine.draw_submit(); dropId("buffer", kept.id); const from = Math.min(now.begins * now.BYTES_PER_ELEMENT, kept.long); if (from < now.byteLength) send(b, from, now.byteLength - from);
 }
 export function renewBuffers() { for (const b of buffers.values()) { const now = b.table[b.name]; if (now !== b.given && now !== undefined && now !== null) renew(b); } }
 
-function settle(b) {
+function settle(b, isKept = false) {
   let is = b.given;
   if (b.live) { try { is = b.given(desk.detail); } catch (error) { tell(error, b.path + ": buffers." + b.name); is = b.array ?? b.size; } }
   if (isView(is)) {
     if (b.array !== is) {
-      loosen(b); b.array = is;
+      loosen(b); b.array = is; b.long = is.byteLength;
       let set = byArray.get(is); if (!set) byArray.set(is, (set = new Set())); set.add(b); b.fresh = true;
     }
     is = is.buffer.detached ? b.size : is.byteLength;
@@ -43,7 +43,7 @@ function settle(b) {
     b.id ||= newId("buffer"); b.size = size; desk.engine.draw_buffer(b.id, size, USAGE); b.gen = ++desk.gen; b.fresh = b.array !== null;
     if (b.previous) { desk.engine.draw_buffer(b.previous.id, size, USAGE); b.previous.gen = b.gen; }
   }
-  if (b.fresh) { b.fresh = false; send(b, 0, b.array.byteLength); }
+  if (b.fresh) { b.fresh = false; if (!isKept) send(b, 0, b.array.byteLength); }
 }
 
 function send(b, from, size) {

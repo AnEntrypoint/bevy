@@ -1,0 +1,7 @@
+mode: 3d
+gravity: {x: 0, y: -24, z: 0}
+defaultSpawnPoint: {x: 0, y: 1, z: 6}
+atmosphere:
+  sky: {kind: gradient, horizon: oklch(0.85 0.05 230), zenith: oklch(0.55 0.12 250)}
+  timeOfDay: 14
+terrain: {kind: "off"}

@@ -1,0 +1,16 @@
+# spawn-scene v2 yaml x0z0
+floor:
+  feetPosition: {x: 0, y: -0.5, z: 0}
+  primitive: {kind: box, width: 30, height: 0.5, depth: 30}
+  material: {color: oklch(0.6 0.05 140), roughness: 0.9}
+  physics: static
+crate:
+  template: templates/crate.js#crate
+  feetPosition: {x: 2, y: 0, z: 0}
+  overrides: {material: {color: oklch(0.5 0.1 40)}}
+lamp:
+  feetPosition: {x: -2, y: 0, z: 0}
+  behavior: scripts/lamp.js
+  state: {colour: warm}
+  children:
+    - {id: head, feetPosition: {x: 0, y: 2, z: 0}, primitive: {kind: sphere, radius: 0.2}, light: {kind: point, intensity: 8, distance: 10}}

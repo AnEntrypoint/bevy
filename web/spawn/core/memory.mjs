@@ -27,7 +27,7 @@ export const things = new Int32Array(ROWS);
 export const worn = new Map();
 export const lens = { on: null };
 const extras = new Map();
-export const state = { net: null, hand: null, high: 1, alive: 0, tick: 0, now: 0, scale: 1, epoch: 0, age: 0, players: null, group: null, onEnd: null, onRestart: null, changes: 0 };
+export const state = { net: null, hand: null, high: 1, alive: 0, tick: 0, now: 0, scale: 1, epoch: 0, age: 0, players: null, group: null, onEnd: null, onRestart: null, onRefill: null, changes: 0 };
 export const own = new Uint8Array(ROWS);
 export const perPlayerRow = new Uint8Array(ROWS);
 export const groupRow = new Float64Array(ROWS);
@@ -233,11 +233,12 @@ export class Reader {
 
 export const MASK = Object.freeze({ crossed: CROSSED, whole: WHOLE });
 
-function enter(row, shared) {
+function enter(row, shared, byRoom = false) {
   const { add, rule } = run;
   run.add = 0;
   if (add === 2) return QUIET | LAW;
   if (!shared || own[row] === 1) return EVERY;
+  if (byRoom && state.net !== null && rule < 2) return state.net.isHost ? (add === 1 ? EVERY | ADDED : EVERY) : 0;
   if (rule === 0) return 0;
   if (add === 1) return EVERY | ADDED;
   if (rule === 2) {
@@ -262,8 +263,8 @@ function after(leaf, row, how, part, mask, delta) {
 
 export function putFloat(leaf, row, at, mark, part, value) {
   let how = EVERY;
-  if (run.rule !== 1 || run.add !== 0) {
-    how = enter(row, leaf.shared);
+  if (run.rule !== 1 || run.add !== 0 || leaf.prop.server) {
+    how = enter(row, leaf.shared, leaf.prop.server);
     if (how === 0) return;
   }
   if (views.u.length === 0) look();
@@ -278,8 +279,8 @@ export function putFloat(leaf, row, at, mark, part, value) {
 
 export function putWord(leaf, row, at, mark, part, value) {
   let how = EVERY;
-  if (run.rule !== 1 || run.add !== 0) {
-    how = enter(row, leaf.shared);
+  if (run.rule !== 1 || run.add !== 0 || leaf.prop.server) {
+    how = enter(row, leaf.shared, leaf.prop.server);
     if (how === 0) return;
   }
   if (views.u.length === 0) look();
@@ -299,8 +300,8 @@ const whole32 = (leaf, value) => {
 
 export function putSlow(leaf, row, at, mark, part, value) {
   let how = EVERY;
-  if (run.rule !== 1 || run.add !== 0) {
-    how = enter(row, leaf.shared);
+  if (run.rule !== 1 || run.add !== 0 || leaf.prop.server) {
+    how = enter(row, leaf.shared, leaf.prop.server);
     if (how === 0) return;
   }
   fresh();
@@ -609,8 +610,8 @@ class Rotation extends View {
     const p = this.__p;
     const leaf = this.__l;
     let how = EVERY;
-    if (run.rule !== 1 || run.add !== 0) {
-      how = enter(p.__r, leaf.shared);
+    if (run.rule !== 1 || run.add !== 0 || leaf.prop.server) {
+      how = enter(p.__r, leaf.shared, leaf.prop.server);
       if (how === 0) return;
     }
     if (views.u.length === 0) look();
@@ -628,7 +629,7 @@ class Rotation extends View {
   setTurn(k, value) {
     const p = this.__p;
     const leaf = this.__l;
-    const how = enter(p.__r, leaf.shared);
+    const how = enter(p.__r, leaf.shared, leaf.prop.server);
     if (how === 0) return;
     fresh();
     const { f } = views;
@@ -675,8 +676,8 @@ class Position extends View {
     const p = this.__p;
     const leaf = this.__l;
     let how = EVERY;
-    if (run.rule !== 1 || run.add !== 0) {
-      how = enter(p.__r, leaf.shared);
+    if (run.rule !== 1 || run.add !== 0 || leaf.prop.server) {
+      how = enter(p.__r, leaf.shared, leaf.prop.server);
       if (how === 0) return;
     }
     if (views.u.length === 0) look();
@@ -716,7 +717,7 @@ class Position extends View {
   set space(value) {
     const p = this.__p;
     const leaf = this.__l;
-    const how = enter(p.__r, leaf.shared);
+    const how = enter(p.__r, leaf.shared, leaf.prop.server);
     if (how === 0) return;
     fresh();
     const at = p.__a + this.__o;
@@ -782,7 +783,7 @@ class Items {
   }
 
   allowed() {
-    return enter(this.p.__r, this.leaf.shared);
+    return enter(this.p.__r, this.leaf.shared, this.leaf.prop.server);
   }
 
   touch(how, part, delta) {
@@ -940,7 +941,7 @@ export function setList(at, field, values) {
 }
 
 function assignLeaf(root, leaf, value) {
-  const how = enter(root.__r, leaf.shared);
+  const how = enter(root.__r, leaf.shared, leaf.prop.server);
   if (how === 0) return;
   fresh();
   const at = root.__a + leaf.offset;
@@ -1348,6 +1349,7 @@ export function begin(properties, types, wasm) {
   passed = state.age;
   riders.clear();
   keyRow.clear();
+  perBlocks.clear();
   texts.length = 1;
   spareTexts.length = 0;
   lists.length = 1;
@@ -1521,7 +1523,7 @@ export function give(thing, prop, value) {
     if (held !== null) pass(held, prop.name, value);
     return;
   }
-  const how = enter(row, !prop.local);
+  const how = enter(row, !prop.local, prop.server);
   if (how === 0) return;
   fresh();
   add(row, prop, value, how & (EVERY | LAID));
@@ -1672,7 +1674,7 @@ function drop(thing, row, prop, told) {
 export function remove(thing, prop) {
   const row = rowOf(thing);
   if (row === 0 || address(prop.id, row) === 0) return;
-  const how = enter(row, !prop.local);
+  const how = enter(row, !prop.local, prop.server);
   if (how === 0) return;
   drop(thing, row, prop, (how & (MARK.sync | LAID)) !== 0);
 }
@@ -1881,7 +1883,26 @@ export function wrote(id, row) {
   heard(prop, row, WHOLE & ~CROSSED);
 }
 
-export const makeThing = () => make(false, null, false) & ROW_MASK;
+export const perBlocks = new Map();
+export const perOf = (block) => perBlocks.get(block) ?? null;
+
+export function asPer(row, block) {
+  const its = perOf(block);
+  if (its === null) throw new RangeError(`no block ${block} has one for each player`);
+  perPlayerRow[row] = 1;
+  keyRow.set(row, its.key);
+}
+
+export function makeThing(block) {
+  const row = make(false, null, false) & ROW_MASK;
+  if (block !== undefined) asPer(row, block);
+  return row;
+}
+
+export function emptyThing(thing) {
+  const row = rowOf(thing);
+  for (const prop of props) if (!prop.local && !prop.isPlayer && address(prop.id, row) !== 0) drop(thing, row, prop, true);
+}
 export const attach = (id, row) => {
   if (address(id, row) === 0) {
     add(row, props[id], undefined, QUIET);

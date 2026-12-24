@@ -111,7 +111,7 @@ export function isOneValue(schema, types) {
 }
 
 export function propOf(name, facts, types, id) {
-  const prop = { id, name, path: facts.path ?? name, local: facts.local === true, requires: facts.requires ?? [], server: facts.server === true, moment: facts.moment, facts };
+  const prop = { id, name, path: facts.path ?? name, local: facts.local === true && facts.server !== true, requires: facts.requires ?? [], server: facts.server === true, secret: facts.local === true && facts.server === true, moment: facts.moment, facts };
   const { schema } = facts;
   if (schema === undefined || schema === null) throw fault(prop, '', 'is missing');
   const locals = new Set(Array.isArray(facts.local) ? facts.local : []);

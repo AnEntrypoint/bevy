@@ -1,7 +1,7 @@
 import { walk } from "./ast.mjs";
 import { staticName } from "./rules.mjs";
 
-const JOBS = { sql: "a database on Spawn's server", playerState: "saves made before Spawn 7", check: "Spawn's check of a player's words", notify: "notifications on a player's phone", savi: "a message to Spawn's agent", request: "a web request made by Spawn's server", odds: "a model's answer", prompt: "a model's answer", voice: "a model's voice", milestone: "achievements", stat: "Spawn's statistics", score: "Spawn's leaderboards", rooms: "Spawn's list of rooms", say: "words said by the world in Spawn's chat" };
+const JOBS = { playerState: "saves made before Spawn 7", savi: "a message to Spawn's agent", voice: "a model's voice" };
 const FILES = { upload: "uploads to Spawn's store", save: "saving a file of the game", list: "the list of a folder on Spawn's server", source: "the lines that made a thing" };
 const PAGE = { cross: "travel to another game", back: "travel back to another game", moment: "clips kept by Spawn" };
 
@@ -10,7 +10,7 @@ export function hostUses(world, paths, evaluator) {
   for (const path of paths) {
     if (world.origin(path) === "ours") continue;
     const m = world.module(path), job = m.exports.names.get("job");
-    if (job) { const v = evaluator.try(() => evaluator.exported(path, "job")).value, line = (job.node ?? job.declarator)?.loc?.start.line ?? 1, kinds = v && typeof v === "object" ? Object.keys(v).filter((k) => k in JOBS) : []; for (const k of kinds.length ? kinds : ["job"]) add(path, line, JOBS[k] ?? "a job of Spawn's server"); }
+    if (job) { const v = evaluator.try(() => evaluator.exported(path, "job")).value, line = (job.node ?? job.declarator)?.loc?.start.line ?? 1, kinds = v && typeof v === "object" ? Object.keys(v).filter((k) => k in JOBS) : []; for (const k of kinds) add(path, line, JOBS[k]); if (!v || typeof v !== "object") add(path, line, "a job that is made as it runs"); }
     walk(m.ast, (n) => {
       if (n.type !== "CallExpression") return;
       const line = n.loc.start.line, c = n.callee, a = n.arguments[0];
@@ -37,7 +37,7 @@ ${body}
 ` : "");
 
 const sizeOf = (bytes) => (bytes === null ? "size unknown" : `${(bytes / 1e6).toFixed(2)} MB`);
-const treated = (f) => (f.kind === "file" ? "kept as it is" : `${f.kind === "data" ? "a picture that holds data: lossless" : "a colour picture: lossless or high-quality WebP"}, ${f.halve ? "halved above 2048 pixels a side" : "full size because the code reads its pixels by number"}`);
+const treated = (f) => (f.kind === "set" ? "the list of a surface's pictures, which are fetched with it" : f.kind === "file" ? "kept as it is" : `${f.kind === "data" ? "a picture that holds data: lossless" : "a colour picture: lossless or high-quality WebP"}, ${f.halve ? "halved above 2048 pixels a side" : "full size because the code reads its pixels by number"}`);
 
 export function reportText({ game, gaps, hosts, missing, later = [], open, notes, counts }) {
   const own = hosts.filter((h) => h.origin === "game"), kinds = new Map();
@@ -55,3 +55,5 @@ ${gaps.length ? `${gaps.length} thing${gaps.length === 1 ? "" : "s"} the game us
     + section("Notes", notes.map((n) => `- ${n}`).join("\n"))
     + section("Counts", Object.entries(counts).map(([k, v]) => `- ${k}: ${v}`).join("\n"));
 }
+
+export const wantsSql = (world, paths, evaluator) => world.files.has("database.sql") || paths.some((path) => { if (world.origin(path) === "ours" || !world.module(path).exports.names.has("job")) return false; const { value } = evaluator.try(() => evaluator.exported(path, "job")); return !value || typeof value !== "object" || "sql" in value; });

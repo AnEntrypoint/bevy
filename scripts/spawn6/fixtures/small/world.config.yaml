@@ -1,0 +1,16 @@
+name: Small Six
+description: A lit yard, a walker, a crate and a lamp.
+camera: templates/camera.js#camera
+defaultPlace: yard
+engine:
+  behaviors: [scripts/arrival.js]
+  networking: {mode: multiplayer}
+inputs:
+  actions:
+    jump: {keys: [space]}
+    push: {keys: [e]}
+  axes:
+    moveX: {keys: a/d}
+    moveZ: {keys: s/w}
+player: templates/player.js#player
+ui: {render: scripts/ui.js}

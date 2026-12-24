@@ -3,7 +3,7 @@ name: spawn
 on:
   push:
     branches: ['main', 'ci/spawn*', 'compile/spawn-draw*']
-    paths: ['crates/spawn/**', 'wasm-spawn/**', 'vendor/**', 'tools/wgsl-check/**', 'scripts/build-spawn.sh', '.github/workflows/spawn.yml']
+    paths: ['crates/spawn/**', 'wasm-spawn/**', 'vendor/**', 'tools/wgsl-check/**', 'scripts/build-spawn.sh', 'scripts/spawn/**', 'scripts/spawn6/**', 'web/spawn/**', 'web/spawn6/**', '.github/workflows/spawn.yml']
   workflow_dispatch:
 
 concurrency:
@@ -33,6 +33,29 @@ jobs:
           name: wgsl-check
           path: tools/wgsl-check/target/x86_64-unknown-linux-musl/release/wgsl-check
           retention-days: 30
+
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Picture tools
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y webp
+      - name: A small game of each generation becomes a site
+        run: |
+          node scripts/spawn/convert.mjs scripts/spawn/fixtures/small "$RUNNER_TEMP/seven" --offline --without-engine --library scripts/spawn/fixtures/small
+          node scripts/spawn/convert.mjs scripts/spawn6/fixtures/small "$RUNNER_TEMP/six" --offline --without-engine
+      - name: What is no game is refused in one sentence
+        run: |
+          mkdir "$RUNNER_TEMP/none"
+          if node scripts/spawn/convert.mjs "$RUNNER_TEMP/none" "$RUNNER_TEMP/out" --offline 2> "$RUNNER_TEMP/said"; then exit 1; fi
+          test "$(wc -l < "$RUNNER_TEMP/said")" = 1 && grep 'is not a Spawn game' "$RUNNER_TEMP/said"
+      - name: Node tests
+        if: ${{ !cancelled() }}
+        run: node --test 'scripts/spawn/**/*.test.mjs' 'scripts/spawn6/**/*.test.mjs' 'web/spawn/**/*.test.mjs' 'web/spawn6/**/*.test.mjs'
 
   engine:
     runs-on: ubuntu-latest

@@ -48,7 +48,8 @@ function order() {
     reads.set(p, taken);
   }
   const out = [], done = new Set(), open = new Set();
-  const visit = (p) => { if (done.has(p) || open.has(p)) return; open.add(p); for (const q of registry.files.get(p.file)?.own ?? all.filter((q) => q.file === p.file)) if (q.at < p.at && rank(q) <= rank(p)) visit(q); for (const name of reads.get(p)) for (const w of writers.get(name) ?? []) if (w !== p && w.file !== p.file && rank(w) <= rank(p)) visit(w); open.delete(p); if (!done.has(p)) { done.add(p); out.push(p); } };
+  const isHeld = (w) => { for (const o of open) if (o.file === w.file && o.at < w.at && rank(o) <= rank(w)) return true; return false; };
+  const visit = (p) => { if (done.has(p) || open.has(p)) return; open.add(p); for (const q of registry.files.get(p.file)?.own ?? all.filter((q) => q.file === p.file)) if (q.at < p.at && rank(q) <= rank(p)) visit(q); for (const name of reads.get(p)) for (const w of writers.get(name) ?? []) if (w !== p && w.file !== p.file && rank(w) <= rank(p) && !isHeld(w)) visit(w); open.delete(p); if (!done.has(p)) { done.add(p); out.push(p); } };
   for (const p of all) visit(p); passOrder = out;
 }
 const lay = (map, name, p) => { let set = map.get(name); if (!set) map.set(name, (set = new Set())); set.add(p); };

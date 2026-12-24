@@ -1,5 +1,5 @@
 import { randomId } from './bytes.mjs';
-import { Link, PACKET } from './link.mjs';
+import { PACKET } from './link.mjs';
 import { NOTE_TALK } from './replica.mjs';
 
 const VERSION = 1;
@@ -62,7 +62,7 @@ export class Session {
 
   hello() {
     const me = this.players.byNumber.get(this.number);
-    return { t: 'hello', v: VERSION, build: this.build, shape: this.replica.fingerprint, number: this.number, id: me.id, hosting: this.hosting, term: this.term, since: this.since, hidden: this.hidden, ...this.card() };
+    return { t: 'hello', v: VERSION, build: this.build, shape: this.replica.fingerprint, number: this.number, id: me.id, maker: this.replica.maker, hosting: this.hosting, term: this.term, since: this.since, hidden: this.hidden, ...this.card() };
   }
 
   card() {
@@ -173,6 +173,7 @@ export class Session {
       return;
     }
     its.hello = message;
+    if (message.maker) this.replica.makers?.set(message.maker, message.number);
     if (its.link) this.whoDue = true;
     if (this.host === its.peer && !message.hosting) {
       this.lose(now, null);
@@ -229,8 +230,8 @@ export class Session {
   }
 
   makeLink(peer, now, epoch, number, asHost) {
-    const link = new Link(this.replica, {
-      to: (bytes) => this.transport.sendUnreliable(peer, bytes), epoch, now, host: asHost,
+    const link = this.replica.makeLink({
+      to: (bytes) => this.transport.sendUnreliable(peer, bytes), sure: (bytes) => this.transport.sendTo(peer, bytes), epoch, now, host: asHost,
       limit: asHost ? Math.min(UP_LIMIT, UP_TOTAL / Math.max(1, this.replica.links.size + 1)) : UP_LIMIT,
     });
     link.number = number;
@@ -251,7 +252,7 @@ export class Session {
     this.players.learn({ number, id, ...its.hello, person: its.person });
     replica.links.add(link);
     replica.judgeAll();
-    if (resume) link.known.set(replica.alive.map((alive) => (alive ? 2 : 0)));
+    if (resume) replica.resume(link);
     else replica.tellAll(link);
     link.ready = !resume;
     its.telling = resume ? null : { seq: link.seq + 1, tick: replica.tick };
@@ -396,8 +397,7 @@ export class Session {
     replica.up = null;
     replica.isHost = true;
     for (const number of replica.here) if (number !== this.number) this.leaving.set(number, now + ADOPT_AFTER_MS);
-    for (let row = 0; row < replica.size; row += 1) if (replica.holder[row] === this.number || !replica.here.has(replica.holder[row])) replica.holder[row] = 0;
-    replica.judgeAll();
+    replica.rule();
     this.joins = null;
     this.arriving = false;
     this.everyone(this.hello());
@@ -511,7 +511,7 @@ export class Session {
   hearTalk(link, message) {
     let told = message;
     if (this.hosting) {
-      if (message.k === 'chat') told = { ...message, by: link ? link.number : this.number, id: randomId(), time: Date.now() };
+      if (message.k === 'chat') told = { ...message, by: message.world ? 0 : link ? link.number : this.number, id: randomId(), time: Date.now() };
       const bytes = encoder.encode(JSON.stringify(told));
       for (const other of this.replica.links) if (told.k === 'chat' || other !== link) other.note(NOTE_TALK, bytes);
     }

@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
 import { walk } from "./ast.mjs";
 import { ORIGIN, Shelf, each, keep, measure, sha } from "./net.mjs";
-import { mapUse, standIn } from "./pictures.mjs";
+import { mapUse, plainPicture, standIn } from "./pictures.mjs";
 import { staticName } from "./rules.mjs";
 
 export const REMOTE_FROM = 256 * 1024;
@@ -30,7 +30,7 @@ export function worldFiles(world, paths, blocks) {
   return wanted;
 }
 
-export async function fetchAssets(names, { cache, offline = false, remote = false, useOf = () => ({ kind: "file", halve: false, normal: false }), say = () => {} }) {
+export async function fetchAssets(names, { cache, offline = false, remote = false, useOf = () => ({ kind: "file", halve: false, normal: false }), known = new Map(), sidecars = new Set(), maybe = new Set(), say = () => {} }) {
   const media = {}, files = new Map(), missing = [], failed = [], later = new Map(), sets = new Set(), previews = {}, shelf = new Shelf(cache);
   const lay = (bytes, extension) => { const at = `media/${sha(bytes).slice(0, 24)}${extension}`; files.set(at, bytes); return at; };
   const heavy = (name) => (HEAVY.test(name) ? 1 : 0);
@@ -45,13 +45,13 @@ export async function fetchAssets(names, { cache, offline = false, remote = fals
   const aboutOf = async (key, url) => {
     const path = `${shelf.at(key)}.head`;
     if (existsSync(path)) return JSON.parse(readFileSync(path, "utf8"));
-    if (offline) return { bytes: null, etag: "" };
+    if (offline) return { bytes: known.get(key) ?? null, etag: "" };
     const about = await measure(url);
     keep(about ? path : shelf.at(key), about ? JSON.stringify(about) : Buffer.alloc(0));
     return about;
   };
   const place = async (name, key, url, extension, use) => {
-    const here = remote ? held(key) : null, optional = name.endsWith(".glb.rig");
+    const here = remote ? held(key) : null, optional = name.endsWith(".glb.rig") || maybe.has(name);
     if (!remote || (here && here.length <= REMOTE_FROM) || (!here && !offline && !heavy(key) && !optional)) { const bytes = await door(key, url); return bytes && lay(bytes, extension); }
     const about = here ? { bytes: here.length, sha256: sha(here) } : await aboutOf(key, url);
     if (!about) return null;
@@ -61,7 +61,7 @@ export async function fetchAssets(names, { cache, offline = false, remote = fals
     if (was) { was.names.push(name); if (use.kind === "data") was.kind = "data"; was.halve &&= use.halve; was.normal ||= use.normal ?? false; } else later.set(at, { names: [name], at, from: url, bytes: about.bytes, ...(about.sha256 ? { sha256: about.sha256 } : {}), kind: use.kind, halve: use.halve, normal: use.normal ?? false, ...(optional ? { optional } : {}), here: here ? "itself" : stand?.what ?? "nothing" });
     return optional && !here ? null : at;
   };
-  const all = [...names.keys()];
+  const all = [...names.keys(), ...[...sidecars].filter((name) => !names.has(name))];
   for (const name of [...all]) if (/\.glb$/.test(name)) all.push(`${name}.rig`);
   all.sort((a, b) => heavy(a) - heavy(b));
   let done = 0;
@@ -71,13 +71,21 @@ export async function fetchAssets(names, { cache, offline = false, remote = fals
       const url = `${ORIGIN}/core/_/${name}`;
       if (!/\.pbr\.json$/.test(name)) {
         const at = await place(name, name, url, extensionOf(name), useOf(name));
-        if (at) media[name] = at; else if (!name.endsWith(".glb.rig")) missing.push(name);
+        if (at) media[name] = at; else if (!name.endsWith(".glb.rig") && !maybe.has(name)) missing.push(name);
         done++;
+        return;
+      }
+      if (remote && offline && !held(name)) {
+        const at = `media/${sha(url).slice(0, 24)}.json`;
+        if (sidecars.has(name)) { later.set(at, { names: [name], at, from: url, bytes: null, kind: "set", halve: false, normal: false, optional: true, here: "nothing" }); done++; return; }
+        files.set(at, Buffer.from(JSON.stringify({ maps: { basecolor: lay(plainPicture([128, 128, 128, 255]), ".png") } })));
+        later.set(at, { names: [name], at, from: url, bytes: null, kind: "set", halve: false, normal: false, here: "a plain grey surface" });
+        media[name] = at; done++;
         return;
       }
       const bytes = await door(name, url);
       done++;
-      if (!bytes) { missing.push(name); return; }
+      if (!bytes) { if (!sidecars.has(name)) missing.push(name); return; }
       const set = JSON.parse(bytes.toString("utf8"));
       for (const [k, said] of Object.entries(set.maps ?? {})) {
         if (typeof said !== "string") continue;
@@ -88,7 +96,7 @@ export async function fetchAssets(names, { cache, offline = false, remote = fals
         set.maps[k] = at;
       }
       sets.add((media[name] = lay(Buffer.from(JSON.stringify(set)), ".json")));
-    } catch (error) { failed.push({ name, why: error.message }); }
+    } catch (error) { if (!sidecars.has(name) && !maybe.has(name)) failed.push({ name, why: error.message }); }
   }); } finally { clearInterval(clock); }
   return { media: Object.fromEntries(Object.entries(media).sort(([a], [b]) => (a < b ? -1 : 1))), files, missing, failed, previews, later: [...later.values()].sort((a, b) => (a.at < b.at ? -1 : 1)), sets: [...sets].sort() };
 }

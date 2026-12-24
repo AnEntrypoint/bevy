@@ -1,0 +1,6 @@
+const words = (text) => new Set(text.trim().split(/\s+/));
+
+export const WORLD = words("name description cover camera lighting sky defaultPlace engine inputs player ui nametag nameplates audio buyables authoring visitorsCarry borrowing routing chat earshot voice voiceMood passThrough foreign policy achievements leaderboards godMode creatorTabs settings");
+export const PLACE = words("mode gravity tickBase damping terrain atmosphere camera material lighting sky inputs ui listenerEntity acoustics fields fieldConfig objects defaultSpawnPoint defaultSpawnRotation arrival returnDoor pregenerate mintedFrom instance persistence policy worldBounds passThrough state");
+export const THING = words("id tags state behavior parent children place audience visibility lifetime tick template overrides name feetPosition position rotation yaw scale visible visibleInFirstPerson castShadow receiveShadow primitive sprite room path layout material physics light audio interpolation pivot render visibleRange layers visibleTo vector jiggle morph bones wisp boxart collider2d ui air press fx voice model mixer anim attachment spline scatter velocity angularVelocity joints controller seats weight");
+export const SCRIPTED = words("player camera behavior template render script sim generator onPurchase onArrive onLeave admits nametag chat lighting sky texture geometry active");

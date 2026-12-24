@@ -39,7 +39,7 @@ export function adapt(source) {
       }
       return { name: field.name, list: told.list === true, cols: told.cols };
     });
-    return { id: prop.id, name: prop.name, fields, spots, lists };
+    return { id: prop.id, name: prop.name, server: prop.server === true, secret: prop.secret === true, fields, spots, lists };
   });
 
   const take = (word, read) => {
@@ -67,7 +67,12 @@ export function adapt(source) {
     props: () => adapted,
     rows: () => source.rows(),
     drain: (visit) => source.drain(visit),
-    makeThing: () => source.makeThing(null),
+    makeThing: (block) => source.makeThing(source.blocks[block]?.key ?? null),
+    perOf: (block) => {
+      const its = source.blocks?.[block];
+      return its?.per ? { key: its.key, keep: its.keep ?? 'player', private: its.private === true } : null;
+    },
+    refill: (row) => source.refill(row),
     attach: (id, row) => source.attach(id, row),
     detach: (id, row) => source.detach(id, row),
     wrote: (id, row) => source.wrote(id, row),

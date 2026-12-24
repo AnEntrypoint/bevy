@@ -1,0 +1,23 @@
+[
+{"generation":7,"feature":"per: player","finds":"per:\\s*player","files":"\\.yml$","state":"works","witness":"web/spawn/core/core.test.mjs, together.test.mjs"},
+{"generation":7,"feature":"per: [player, room], per: [player, slot] with room.slot","finds":"per:\\s*\\[\\s*player","files":"\\.yml$","state":"works","witness":"web/spawn/core/core.test.mjs, web/spawn/net/test/private.test.mjs"},
+{"generation":7,"feature":"private: true","finds":"private:\\s*true","files":"\\.yml$","state":"works: told to nobody; to the host only when the game has a server property","witness":"web/spawn/core/together.test.mjs, web/spawn/net/test/private.test.mjs"},
+{"generation":7,"feature":"export const server = true","finds":"export const server\\s*=","files":"\\.js$","state":"works between honest players; a changed page could still write it","witness":"web/spawn/core/core.test.mjs, together.test.mjs"},
+{"generation":7,"feature":"server with local = true","finds":"export const local\\s*=\\s*true[\\s\\S]*export const server\\s*=|export const server\\s*=[\\s\\S]*export const local\\s*=\\s*true","files":"\\.js$","state":"works","witness":"web/spawn/core/together.test.mjs"},
+{"generation":7,"feature":"type[] of positions, shared","finds":"position\\[\\]","files":"\\.js$","state":"works","witness":"web/spawn/core/core.test.mjs, together.test.mjs"},
+{"generation":7,"feature":"job sql, database.sql","finds":"export const job\\s*=\\s*\\{[^;]{0,300}?\\b(sql)\\s*:","files":"\\.js$","state":"SQLite in the host's browser; another host has its own tables; sql of another game is refused","witness":"web/spawn/core/jobs.test.mjs, headless Chromium"},
+{"generation":7,"feature":"job request","finds":"export const job\\s*=\\s*\\{[^;]{0,300}?\\b(request)\\s*:","files":"\\.js$","state":"https to addresses that allow other sites, else the error \"blocked\"; a player's token is refused","witness":"web/spawn/core/jobs.test.mjs"},
+{"generation":7,"feature":"job milestone, stat, score","finds":"export const job\\s*=\\s*\\{[^;]{0,300}?\\b(milestone|stat|score)\\s*:","files":"\\.js$","state":"kept in the player's browser with a notice; no boards between players","witness":"web/spawn/core/jobs.test.mjs"},
+{"generation":7,"feature":"job check","finds":"export const job\\s*=\\s*\\{[^;]{0,300}?\\b(check)\\s*:","files":"\\.js$","state":"passes every word unread","witness":"web/spawn/core/jobs.test.mjs"},
+{"generation":7,"feature":"job prompt, forget, odds","finds":"export const job\\s*=\\s*\\{[^;]{0,300}?\\b(prompt|forget|odds)\\s*:","files":"\\.js$","state":"only with a model built into the browser, else the error \"lost\"; no pictures or sound","witness":"web/spawn/core/jobs.test.mjs, with a stand-in model"},
+{"generation":7,"feature":"job notify","finds":"export const job\\s*=\\s*\\{[^;]{0,300}?\\b(notify)\\s*:","files":"\\.js$","state":"while the page is open","witness":"web/spawn/core/jobs.test.mjs, with a stand-in"},
+{"generation":7,"feature":"job rooms","finds":"export const job\\s*=\\s*\\{[^;]{0,300}?\\b(rooms)\\s*:","files":"\\.js$","state":"this room only; the form of its text is a guess","witness":"web/spawn/core/jobs.test.mjs"},
+{"generation":7,"feature":"job say","finds":"export const job\\s*=\\s*\\{[^;]{0,300}?\\b(say)\\s*:","files":"\\.js$","state":"works","witness":"none of its own"},
+{"generation":7,"feature":"job savi, voice, playerState","finds":"export const job\\s*=\\s*\\{[^;]{0,300}?\\b(savi|voice|playerState)\\s*:","files":"\\.js$","state":"away: the error \"lost\"","witness":"web/spawn/core/jobs.test.mjs (voice)"},
+{"generation":7,"feature":"sell","finds":"^sell:","files":"world\\.config\\.yaml$","state":"away: a shop needs Spawn's server","witness":"CONVERSION.md names it"},
+{"generation":6,"feature":"Rows of .scene cells","finds":"^[\\w./-]+:\\s*$","files":"\\.scene$","state":"read, known by file and line","witness":"scripts/spawn6/convert.test.mjs"},
+{"generation":6,"feature":"Templates with overrides","finds":"template:","files":"\\.scene$","state":"works","witness":"scripts/spawn6/convert.test.mjs"},
+{"generation":6,"feature":"Mods","finds":"\"?name\"?\\s*:","files":"mod\\.json$","state":"folded in; a mod's program files stay text","witness":"scripts/spawn6/convert.test.mjs"},
+{"generation":6,"feature":"Data imported from yml and json","finds":"from\\s+[\"'][^\"']+\\.(ya?ml|json)[\"']","files":"\\.js$","state":"works","witness":"scripts/spawn6/convert.test.mjs"},
+{"generation":6,"feature":"import() of a name made as it runs","finds":"import\\(\\s*[`\\w]","files":"\\.js$","state":"works within the folder its text starts with; a name with no fixed start is refused by file and line","witness":"scripts/spawn6/convert.test.mjs"}
+]

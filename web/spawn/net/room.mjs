@@ -21,7 +21,10 @@ export function makeRoom({ session, go, memory, isBuild }) {
       if (solo) go.alone();
     },
     get slot() { return slot; },
-    set slot(next) { slot = next; },
+    set slot(next) {
+      slot = next;
+      go.slot(next);
+    },
     get spectating() { return session().spectating; },
     set spectating(watches) { go.spectate(Boolean(watches)); },
     get spectators() { return go.spectators(); },
@@ -51,9 +54,15 @@ export function makeChat({ session, players }) {
       session().say({ k: 'chat', text: words.slice(0, 500), channel });
       return null;
     },
+    tell(text, channel = NO_CHANNEL) {
+      const words = String(text).trim();
+      if (words === '') return 'there is nothing to say';
+      session().say({ k: 'chat', world: true, text: words.slice(0, 500), channel });
+      return null;
+    },
     line(told) {
       const by = players.at(told.by);
-      return { id: told.id, by, name: by.name, text: told.text, time: told.time, channel: told.channel, now: true };
+      return { id: told.id, by, name: by?.name ?? '', text: told.text, time: told.time, channel: told.channel, now: true };
     },
   };
 }

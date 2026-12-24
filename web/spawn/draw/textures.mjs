@@ -186,12 +186,13 @@ export function copyOf(t) {
   return t.copy;
 }
 
+const isPainted = (name) => desk.registry.stored.has(name) || desk.registry.passes.some((p) => p.targets.includes(name));
 function renew(t) {
-  const source = t.said.source, isFresh = source !== t.asked, [w, h, d] = sizeNow(t), isMoved = w !== t.w || h !== t.h || d !== t.d || t.format !== formatOf(t); if (!isFresh && !isMoved) return;
-  const begins = isFresh ? source.begins ?? 0 : 0, isCarried = isMoved && t.id !== 0 && t.format === formatOf(t) && d === t.d && !t.solid && (source.length === 0 || (begins > 0 && w === t.w)); t.asked = source;
+  const source = t.said.source, isFresh = source !== t.asked, [w, h, d] = sizeNow(t), high = t.h, isMoved = w !== t.w || h !== t.h || d !== t.d || t.format !== formatOf(t); if (!isFresh && !isMoved) return;
+  const begins = isFresh ? source.begins ?? 0 : 0, isCarried = isMoved && t.id !== 0 && t.format === formatOf(t) && d === t.d && !t.solid && (source.length === 0 || (begins > 0 && w === t.w && isPainted(t.name))); t.asked = source;
   if (isMoved) make(t, w, h, d, mipped(t, w, h, false), isCarried);
   if (!isCarried) { sendArray(t, source); return; }
-  const row = Math.floor((begins * source.BYTES_PER_ELEMENT) / (w * texelBytes(t.format))); if (source.length > 0 && row < h) sendArray(t, source, [0, row, 0], [w, h - row, 1]);
+  const row = Math.min(high, Math.floor((begins * source.BYTES_PER_ELEMENT) / (w * texelBytes(t.format)))); if (source.length > 0 && row < h) sendArray(t, source, [0, row, 0], [w, h - row, 1]);
 }
 
 export function settleTextures() {

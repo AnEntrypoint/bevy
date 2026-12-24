@@ -91,6 +91,15 @@ export const signatures = {
   onAsked: "core/world.mjs: world.onAsked, null or (region, names): called by near, intersecting and having as they are asked. region: [space, x0, y0, z0, x1, y1, z1] in metres, null for having. names: with those under not; none: any thing",
   isHaving: "core/world.mjs: isHaving(value) -> bool: what having() answered",
   rowOf: "core/world.mjs: rowOf(thing) -> number, 0 when it has ended",
+  perBlock: "core/world.mjs reads block.per: player | [player, room] | [player, slot] and block.private: true (only with a list) as scripts/spawn/read.mjs writes them into game.blocks; anything else throws by file and line",
+  perOf: "core/raw.mjs: raw.perOf(n) -> null or { key, keep: player | room | slot, private: bool } of block n, the same n as made(row, { per: n, player }) on every device. A thing of a private one goes only between its player and the host",
+  makeThing: "core/raw.mjs: raw.makeThing(n) -> row; n: the per block it is of, when it came from another device, so that perPlayer() and keyOf() know it; none for any other",
+  privateThings: "net/link.mjs: a thing of a private block is told to nobody; when any property says export const server = true it goes to the host as well, never to another player, a digest or the room save. Its owner tells the next host again, a host that steps down forgets it",
+  ownThings: "net/keep.mjs: things kept per room or slot stand in IndexedDB, one entry per thing, written when it changed; net.restore() answers a promise when there are any",
+  refill: "core/raw.mjs: raw.refill(row): what this player's per thing holds goes, but player, and its block's lines are laid again as writes of this player. For room.slot = n: save, refill, put what slot n kept",
+  secret: "core/raw.mjs: raw.props() says secret: true for export const server = true with local = true: a thing's own goes only between the host and thing.player. server: true alone: under rules 0 and 1 only the host's writes count, and a loop that asks for such a property is judged by the host (net.withAuthority)",
+  places: "core/raw.mjs: a growing list of positions is three lists: space (i32), in (thing) and xyz (f64, three an item)",
+  jobs: "core/jobs.mjs does export const job for its things whose done is false, on the device that writes the thing, sql on the host, notify on the target's. It asks of net: busy(row) each tick while one is under way, so that the row does not rest; makerOf(row) -> Player or null; tell(text, channel) -> null or why not: the world's line in the chat. Of game/world.mjs: database: the text of database.sql or null, config: { achievements, leaderboards }. marks() -> { milestones, stats, scores } of this browser",
   thingOf: "core/world.mjs: thingAt(row) -> thing or null",
   deviceFrame: "device/device.mjs: wire({ having, worldPosition, camera, now, filed, ray }) once, begin(canvasElement) by the page, beat(seconds) just before the last tick of a frame, still(seconds) in a frame without a tick and ahead of catch-up ticks (motion, press and wheel show nought, what is queued stays), settle() at its end, hidden(fn) each 40 ms while the tab is hidden, fault(error, where) says an error on the page",
   deviceDraw: "device/device.mjs: Drawing writes glass.{ drawn, making, laid, holding, share, capture } and answers picks.answer(serial, thing, instanceIndex, space, x, y, z) for picks.{ wanted, serial, x, y }",
@@ -126,6 +135,6 @@ export const events = {
 };
 
 export const exportsRead = {
-  schema: "core/start.mjs", starts: "core/start.mjs", local: "core/start.mjs", requires: "core/start.mjs", moment: "core/start.mjs", value: "core/start.mjs", step: "core/start.mjs", kept: "core/start.mjs", server: "net/authority.mjs", private: "net/authority.mjs", open: "net/authority.mjs", job: "net/players.mjs",
+  schema: "core/start.mjs", starts: "core/start.mjs", local: "core/start.mjs", requires: "core/start.mjs", moment: "core/start.mjs", value: "core/start.mjs", step: "core/start.mjs", kept: "core/start.mjs", server: "net/authority.mjs", private: "net/authority.mjs", open: "net/authority.mjs", job: "core/jobs.mjs",
   mesh: "draw", model: "draw", shader: "draw", listed: "draw", buffers: "draw", vertexCount: "draw", pointerEvents: "draw", pipeline: "draw", passes: "draw", instances: "draw", bounds: "draw", textures: "draw", surfaces: "draw", detailRange: "draw", attributes: "draw", instanceAttributes: "draw", indexBuffer: "draw", chunkSize: "draw", lodBias: "draw", lods: "draw", tables: "draw", ahead: "draw", stands: "draw",
 };

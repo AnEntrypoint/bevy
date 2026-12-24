@@ -89,7 +89,7 @@ function settleGroup(unit) {
       else {
         const least = (row.least ??= leastOf(row, file)), b = bufferOf(row.buffer, least);
         if (b && row.previous) { const old = previousOf(row.buffer, least); made.olds.push([b.id, old.id]); ({ id, gen } = old); } else if (b) ({ id, gen } = b);
-        if (row.access === "read_write") made.writes.push(row.buffer);
+        if (row.access === "read_write") { made.writes.push(row.buffer); if (b) b.isWritten = true; }
       }
       if (!id) { missing.push("the buffer " + (row.buffer ?? row.list)); continue; }
       rows.push(bufferRow(row.binding, id)); gens.push(gen);

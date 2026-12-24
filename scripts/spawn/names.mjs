@@ -1,14 +1,14 @@
 import { isFunction, walk } from "./ast.mjs";
 import { Unknown } from "./evaluate.mjs";
 
-const NAME = /(?<=^|["'(,=[]|(?:url\(|src=)\s*)cdn\/[\w.%/@+-]+(?:\?[^\s"'`()<>\\]*)?/g;
+const NAME = /(?<=^|["'(,=[]|(?:url\(|src=)\s*)\/?cdn\/[\w.%/@+-]+(?:\?[^\s"'`()<>\\]*)?/g;
 const isStart = (n) => (n.type === "TemplateLiteral" ? n.quasis[0].value.cooked : n.type === "Literal" && typeof n.value === "string" ? n.value : "") ?? "";
 const EXTENSION = /\.\w{2,5}(?:\.pbr\.json|\.rig)?(?:\?.*)?$/;
 
 export class AssetNames {
   constructor(world, evaluator) { this.world = world; this.evaluator = evaluator; this.found = new Map(); this.open = []; }
   add(name, path, line) {
-    name = name.replace(/[.,;:]+$/, "");
+    name = name.replace(/^\//, "").replace(/[.,;:]+$/, "");
     if (!EXTENSION.test(name)) return false;
     if (!this.found.has(name)) this.found.set(name, { path, line });
     return true;
@@ -21,9 +21,9 @@ export class AssetNames {
       const line = n.loc.start.line;
       if (n.type === "Literal" && typeof n.value === "string") this.text(n.value, path, line);
       if (n.type === "TemplateLiteral") {
-        n.quasis.forEach((q, i) => { const s = q.value.cooked ?? "", last = i === n.quasis.length - 1; for (const f of s.matchAll(NAME)) if (last || f.index + f[0].length < s.length) this.add(f[0], path, line); if (!last && /(?<![\w./-])cdn\/[\w.%/-]*$/.test(s)) begins.push(n); });
+        n.quasis.forEach((q, i) => { const s = q.value.cooked ?? "", last = i === n.quasis.length - 1; for (const f of s.matchAll(NAME)) if (last || f.index + f[0].length < s.length) this.add(f[0], path, line); if (!last && /(?<![\w./-])\/?cdn\/[\w.%/-]*$/.test(s)) begins.push(n); });
       }
-      if (n.type === "BinaryExpression" && n.operator === "+" && !(n.up?.type === "BinaryExpression" && n.up.operator === "+" && n.up.left === n)) { let l = n; while (l.type === "BinaryExpression" && l.operator === "+") l = l.left; if (/^cdn\/[\w.%/-]*$/.test(isStart(l)) && isStart(l) !== "" ) begins.push(n); }
+      if (n.type === "BinaryExpression" && n.operator === "+" && !(n.up?.type === "BinaryExpression" && n.up.operator === "+" && n.up.left === n)) { let l = n; while (l.type === "BinaryExpression" && l.operator === "+") l = l.left; if (/^\/?cdn\/[\w.%/-]*$/.test(isStart(l)) && isStart(l) !== "" ) begins.push(n); }
     });
     if (!m.text.includes("cdn/") && !/\bsum|\bbin\b/.test(m.text)) return;
     const held = this.evaluator.module(path);
@@ -48,7 +48,7 @@ export class AssetNames {
     this.tables(n, held);
     const made = this.evaluator.made.get(n);
     if (made) { for (const name of made) this.add(name, path, line); return; }
-    this.open.push({ path, line, text: this.world.module(path).text.slice(n.start, n.end) });
+    this.open.push({ path, line, node: n, text: this.world.module(path).text.slice(n.start, n.end) });
   }
 
   tables(n, held) {

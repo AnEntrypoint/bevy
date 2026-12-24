@@ -8,12 +8,12 @@ import { Session } from './session.mjs';
 import { HOME_RELAY, LateWire, openWire } from './wire.mjs';
 
 const SWEEP_TICKS = 600;
-const ROOM = /^[\w.-]{1,64}$/;
+export const ROOM = /^[\w.-]{1,64}$/;
 const FIRST_ROOM = 'main';
 
 const nothing = () => {};
 
-async function claimSeat(game, browser) {
+export async function claimSeat(game, browser) {
   if (!browser.claim) return 0;
   try {
     return await browser.claim(`spawn-seat:${game}`);
@@ -22,7 +22,7 @@ async function claimSeat(game, browser) {
   }
 }
 
-const identity = (shelf, slot) => {
+export const identity = (shelf, slot) => {
   const kept = shelf.read(`${slot}:id`);
   if (kept?.number > 0 && Number.isInteger(kept.rest)) return kept;
   const made = { number: randomId(), rest: randomId() };
@@ -30,7 +30,7 @@ const identity = (shelf, slot) => {
   return made;
 };
 
-const homeRoom = (shelf, slot) => {
+export const homeRoom = (shelf, slot) => {
   const kept = shelf.read(`${slot}:home`);
   if (typeof kept === 'string' && ROOM.test(kept)) return kept;
   const made = `${randomId().toString(36)}${randomId().toString(36)}`;
@@ -72,7 +72,7 @@ export async function createNet(source, config) {
   const self = players.add(new Player(idText(number, rest), number));
   own?.begin?.(self.id);
   beMe(self, own);
-  const keeper = new Keeper(replica, shelf, { slot, build });
+  const keeper = new Keeper(replica, shelf, { slot, build, room: roomId });
   const now = () => browser.clock();
   let session = null;
   let solo = false;
@@ -115,6 +115,7 @@ export async function createNet(source, config) {
       if (watches) spectate(true);
       else beMe(self, own);
     },
+    slot: (turn) => keeper.toSlot(turn),
     spectators: () => players.here().filter((player) => player.spectating),
   };
   const chat = makeChat({ session: () => session, players });
@@ -153,6 +154,9 @@ export async function createNet(source, config) {
     get isHost() { return replica.isHost; },
     hasAuthority, runs,
     waits: () => session.arriving && !solo,
+    busy: (row) => replica.busy(row),
+    makerOf: (row) => players.at(replica.makerOf(row)),
+    tell: (text, channel) => chat.tell(text, channel),
     grow: (rows) => replica.grow(rows),
     made: (row, origin) => replica.made(row, origin),
     claim: (row) => replica.claim(row),
@@ -162,7 +166,7 @@ export async function createNet(source, config) {
     restore: () => {
       replica.scan();
       if (saved) keeper.restoreRoom(saved);
-      keeper.restore();
+      return keeper.restore();
     },
     before: () => {
       const time = now();

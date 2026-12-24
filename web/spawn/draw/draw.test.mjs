@@ -112,10 +112,19 @@ test("a scissored view says the same rectangle back through its crop", () => {
 test("a table and a picture said anew while the game runs take the place of the old", () => {
   const old = new Uint32Array(8), sheet = new Uint8Array(16), exports = { buffers: { grown_rows: old }, textures: { grown_sheet: { source: sheet, size: [4, 4], format: "r8unorm" } }, passes: [{ label: "grown", target: "grown_out", shader: "var<storage> grown_rows: array<u32>;\nfn grown(p: Pixel) -> vec4f { return textureLoad(grown_sheet, vec2i(0), 0) * f32(grown_rows[0]); }" }] };
   exports.textures.grown_out = { size: [4, 4], format: "rgba8unorm" }; draw.part("grown.js", exports, { game: true }); step(4); assert.deepEqual(faults, []);
-  const b = buffers.get("grown_rows"), t = textures.get("grown_sheet"); assert.ok(b.id && t.id); const was = [b.id, t.id], copies = () => frames.reduce((n, f) => n + f.copies, now.copies), before = copies();
-  const more = new Uint32Array(32); more.begins = 8; exports.buffers.grown_rows = more; gpu.writeBuffer(more, 20, 4); assert.equal(b.array, more); assert.notEqual(b.id, was[0]); assert.equal(live[0].get(b.id), 128); assert.ok(!live[0].has(was[0]));
-  const to = new Uint8Array(32); to.begins = 16; exports.textures.grown_sheet.source = to; exports.textures.grown_sheet.size[1] = 8; step(2); assert.deepEqual(live[1].get(t.id).size, [4, 8, 1]); assert.notEqual(t.id, was[1]); assert.equal(copies() - before, 2);
+  const b = buffers.get("grown_rows"), t = textures.get("grown_sheet"); assert.ok(b.id && t.id); const copies = () => frames.reduce((n, f) => n + f.copies, now.copies), before = copies();
+  const more = new Uint32Array(32); more.begins = 8; exports.buffers.grown_rows = more; gpu.writeBuffer(more, 20, 4); assert.equal(b.array, more); assert.equal(live[0].get(b.id), 128);
+  const to = new Uint8Array(32); to.begins = 16; exports.textures.grown_sheet.source = to; exports.textures.grown_sheet.size[1] = 8; step(2); assert.deepEqual(live[1].get(t.id).size, [4, 8, 1]); assert.equal(copies() - before, 0);
   exports.buffers.grown_rows = new Uint32Array(4); step(2); assert.equal(live[0].get(b.id), 16);
+});
+test("a table that grows keeps what a shader wrote and brings all the page gained", () => {
+  const exports = { buffers: { told_rows: new Uint32Array(8), made_rows: new Uint32Array(8) }, passes: [{ label: "makes", target: "made_rows", count: 8, shader: "var<storage> told_rows: array<u32>;\nvar<storage, read_write> made_rows: array<u32>;\nfn makes(i: u32) { made_rows[i] = told_rows[i]; }" }] };
+  draw.part("grows.js", exports, { game: true }); for (let i = 0; i < 6; i++) step(1); assert.deepEqual(faults, []);
+  const log = [], { draw_write, draw_copy } = engine, grown = () => { const to = new Uint32Array(32); to.begins = 16; return to; };
+  engine.draw_write = (id, at, bytes) => { for (const name of ["told_rows", "made_rows"]) if (id === buffers.get(name).id) log.push([name, at, bytes.length]); return draw_write(id, at, bytes); };
+  engine.draw_copy = (is, from, to) => { for (const name of ["told_rows", "made_rows"]) if (is && to === buffers.get(name).id) log.push([name, "copy"]); return draw_copy(is, from, to); };
+  exports.buffers.told_rows = grown(); exports.buffers.made_rows = grown(); step(1); Object.assign(engine, { draw_write, draw_copy });
+  assert.deepEqual(log, [["told_rows", 0, 128], ["made_rows", "copy"], ["made_rows", 32, 96]]);
 });
 test("a mesh made for each thing is shared by things alike in what it reads and made again when that changes", () => {
   const made = [], tree = { schema: { tall: "f32", by: "thing" }, mesh(m, lod, t) { made.push(t); m.vertex(0, 0, 0); m.vertex(1, 0, 0); m.vertex(0, t.tree.tall * (t.tree.by?.size?.x ?? 1), t.at.y > 50 ? 1 : 0); }, shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" };
@@ -255,4 +264,11 @@ test("a picture whose size a shader asks for shows no preview and comes with the
     for (let i = 0; i < 20 && textures.get("sizedTwo")?.w !== 512; i++) { step(1); await wait(); } const one = textures.get("sizedOne"), two = textures.get("sizedTwo"); assert.equal(two.w, 512); assert.equal(one.w, 1);
     const full = (name) => arrive[Object.keys(arrive).find((path) => path.endsWith(name))](); full("one.png"); await wait(); step(2); assert.equal(one.w, 1); full("two.png"); await wait(); step(2); assert.equal(one.w, 512); assert.equal(one.h, 256); assert.deepEqual(faults, []);
   } finally { Object.assign(files, was); globalThis.createImageBitmap = before; }
+});
+
+test("the passes of one file keep their order when another file reads one and writes for the other", () => {
+  const seen = [], pass = (shader) => ({ shader, count: () => { seen.push(shader); return 4; } });
+  draw.part("ordered.js", { buffers: { orderA: new Float32Array(16), orderTag: new Float32Array(16) }, passes: [pass("ordersOne"), pass("ordersTwo")], shader: "var<storage, read_write> orderA: array<vec4f>;\nvar<storage, read_write> orderTag: array<vec4f>;\nfn ordersOne(i: u32) { orderA[i] = orderB[i]; }\nfn ordersTwo(i: u32) { orderTag[i].x = 1.0; }" }, { game: true });
+  draw.part("between.js", { buffers: { orderB: new Float32Array(16) }, passes: [pass("betweens")], shader: "var<storage, read_write> orderB: array<vec4f>;\nfn betweens(i: u32) { orderB[i] = orderTag[i]; }" }, { game: true });
+  step(20); assert.deepEqual(faults, []); seen.length = 0; step(1); assert.ok(seen.includes("betweens")); assert.ok(seen.indexOf("ordersOne") < seen.indexOf("ordersTwo"), seen.join(" "));
 });

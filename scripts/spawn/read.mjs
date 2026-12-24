@@ -3,8 +3,8 @@ import { YamlError, readYaml } from "./yaml.mjs";
 
 const WORLD = "world.yml", CONFIG = "world.config.yaml";
 const isMap = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const CONFIG_KEYS = new Set(["name", "description", "cover", "settings", "places", "engine", "borrowing"]);
-const SERVER_KEYS = { achievements: "achievements are given by Spawn's server", leaderboards: "leaderboards are kept by Spawn's server", sell: "a shop needs Spawn's server" };
+const CONFIG_KEYS = new Set(["name", "description", "cover", "settings", "places", "engine", "borrowing", "achievements", "leaderboards"]);
+const SERVER_KEYS = { sell: "a shop needs Spawn's server" };
 
 export function readGame(world) {
   const problems = [], tools = [], parts = {}, blocks = [], given = new Map(), scopes = [];
@@ -55,8 +55,8 @@ export function readGame(world) {
       if (block !== null && !isMap(block)) { say(path, line, `${key}: not a thing with its properties`); continue; }
       for (const [name, value] of Object.entries(block ?? {})) {
         const at = said.line(key, name);
-        if (name === "per") { if (value === "player") per = value; else say(path, at, `per: ${JSON.stringify(value)}: only per: player is kept by a room without a server`); continue; }
-        if (name === "private") { hidden = value === true; if (hidden) say(path, at, "private: true: rooms have no server, so its values reach every player"); continue; }
+        if (name === "per") { if (value === "player" || (Array.isArray(value) && value.length === 2 && value[0] === "player" && ["room", "slot"].includes(value[1]))) per = value; else say(path, at, `per: ${JSON.stringify(value)}: say player, [player, room] or [player, slot]`); continue; }
+        if (name === "private") { hidden = value === true; if (hidden && !Array.isArray(block.per)) say(path, at, "private: true needs per: [player, room] or per: [player, slot]"); continue; }
         props[name] = value;
         const to = world.property(name);
         if (!to && name !== "player") say(path, at, `${name}: no file has this property`);
@@ -66,5 +66,5 @@ export function readGame(world) {
     }
   }
   const name = String(settings.name || top.map.name || "") || "Untitled", description = String(settings.description || top.map.description || "");
-  return { tools, parts, blocks, given, problems, name, description, cover: settings.cover ? String(settings.cover) : "", settings: isMap(settings.settings) ? settings.settings : {}, places: isMap(settings.places) ? settings.places : {} };
+  return { tools, parts, blocks, given, problems, name, description, cover: settings.cover ? String(settings.cover) : "", settings: isMap(settings.settings) ? settings.settings : {}, places: isMap(settings.places) ? settings.places : {}, database: world.files.has("database.sql") ? world.text("database.sql") : null, config: { achievements: settings.achievements ?? null, leaderboards: settings.leaderboards ?? null } };
 }

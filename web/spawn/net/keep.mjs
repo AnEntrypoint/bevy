@@ -62,6 +62,32 @@ export class Shelf {
     }
   }
 
+  async fetch(keys) {
+    const local = () => keys.map((key) => this.read(key));
+    try {
+      const db = await this.open();
+      if (!db) return local();
+      const store = db.transaction('rooms').objectStore('rooms');
+      const kept = await Promise.all(keys.map((key) => promised(store.get(key))));
+      return kept.map((value) => value ?? null);
+    } catch (error) {
+      this.trouble = String(error);
+      return local();
+    }
+  }
+
+  store(key, value) {
+    if (!this.db) {
+      this.write(key, value);
+      return;
+    }
+    try {
+      this.db.transaction('rooms', 'readwrite').objectStore('rooms').put(value, key);
+    } catch (error) {
+      this.trouble = String(error);
+    }
+  }
+
   writeRoom(room, value) {
     if (!this.db) return;
     try {
@@ -78,8 +104,11 @@ export class Shelf {
 }
 
 export class Keeper {
-  constructor(replica, shelf, { slot, build }) {
-    Object.assign(this, { replica, shelf, slot, build });
+  constructor(replica, shelf, { slot, build, room }) {
+    Object.assign(this, { replica, shelf, slot, build, room });
+    this.turn = 0;
+    this.bringing = 0;
+    this.ownAt = -Infinity;
     this.savedAt = -Infinity;
     this.roomAt = 0;
     this.roomChanges = 0;
@@ -93,7 +122,7 @@ export class Keeper {
   mine() {
     const { replica } = this;
     const rows = [];
-    for (let row = 0; row < replica.size; row += 1) if (replica.alive[row] && replica.isKept(row)) rows.push(row);
+    for (let row = 0; row < replica.size; row += 1) if (replica.alive[row] && replica.isKept(row) && replica.keepOf(row) === 'player') rows.push(row);
     const places = new Map(rows.map((row, at) => [row, at]));
     const things = rows.map((row) => {
       const has = {};
@@ -111,6 +140,7 @@ export class Keeper {
         const its = replica.rowOfRef(value);
         if (its < 0) return null;
         if (places.has(its)) return { kept: places.get(its) };
+        if (replica.origin[its] === FROM_BLOCK && replica.ida[its] === replica.number) return { block: this.keyOf(its) };
         return replica.origin[its] === FROM_FILE ? { file: this.keyOf(its) } : null;
       }
       if (kind === PLAYER) return value === replica.number ? 'me' : value;
@@ -128,10 +158,64 @@ export class Keeper {
   }
 
   restore() {
-    const kept = this.shelf.read(`${this.slot}:me`);
-    if (kept?.format !== FORMAT) return 0;
+    this.replica.scan();
+    this.restoreMine();
+    return this.bring(this.ownRows());
+  }
+
+  ownRows() {
     const { replica } = this;
-    replica.scan();
+    const rows = [];
+    for (let row = 0; row < replica.size; row += 1) if (replica.alive[row] && replica.origin[row] === FROM_BLOCK && replica.ida[row] === replica.number && replica.keepOf(row) !== 'player') rows.push(row);
+    return rows;
+  }
+
+  placeOf(row) {
+    const keep = this.replica.keepOf(row);
+    return `own:${this.slot}:${keep}:${keep === 'room' ? this.room : this.turn}:${this.keyOf(row)}`;
+  }
+
+  bring(rows) {
+    if (rows.length === 0) return null;
+    const places = rows.map((row) => this.placeOf(row));
+    this.bringing += 1;
+    return this.shelf.fetch(places).then((kept) => {
+      const { replica } = this;
+      const { blocks, files } = this.named();
+      rows.forEach((row, at) => {
+        const has = kept[at]?.format === FORMAT ? kept[at].has : null;
+        if (has === null || !replica.alive[row]) return;
+        for (const prop of replica.props) if (has[prop.name]) this.put(prop, row, has[prop.name], [], files, blocks);
+      });
+      replica.scan();
+      for (const row of rows) replica.ownMoved.delete(row);
+    }).finally(() => { this.bringing -= 1; });
+  }
+
+  async toSlot(turn) {
+    if (turn === this.turn) return;
+    const rows = this.ownRows().filter((row) => this.replica.keepOf(row) === 'slot');
+    this.saveOwn();
+    this.turn = turn;
+    for (const row of rows) this.replica.memory.refill(row);
+    this.replica.scan();
+    await this.bring(rows);
+  }
+
+  saveOwn() {
+    const { replica } = this;
+    if (this.bringing > 0) return;
+    for (const row of replica.ownMoved) {
+      if (!replica.alive[row]) continue;
+      const has = {};
+      for (const prop of replica.props) if (prop.has?.[row]) has[prop.name] = this.values(prop, row, new Map());
+      this.shelf.store(this.placeOf(row), { format: FORMAT, has });
+    }
+    replica.ownMoved.clear();
+  }
+
+  named() {
+    const { replica } = this;
     const blocks = new Map();
     const files = new Map();
     for (let row = 0; row < replica.size; row += 1) {
@@ -139,6 +223,14 @@ export class Keeper {
       if (replica.origin[row] === FROM_BLOCK && replica.ida[row] === replica.number) blocks.set(this.keyOf(row), row);
       if (replica.origin[row] === FROM_FILE) files.set(this.keyOf(row), row);
     }
+    return { blocks, files };
+  }
+
+  restoreMine() {
+    const kept = this.shelf.read(`${this.slot}:me`);
+    if (kept?.format !== FORMAT) return;
+    const { replica } = this;
+    const { blocks, files } = this.named();
     const rows = kept.things.map(({ block }) => {
       if (block !== null) return blocks.get(block) ?? -1;
       const row = replica.memory.makeThing();
@@ -147,19 +239,18 @@ export class Keeper {
     });
     kept.things.forEach(({ has }, at) => {
       if (rows[at] < 0) return;
-      for (const prop of replica.props) if (has[prop.name]) this.put(prop, rows[at], has[prop.name], rows, files);
+      for (const prop of replica.props) if (has[prop.name]) this.put(prop, rows[at], has[prop.name], rows, files, blocks);
     });
     replica.scan();
-    return rows.filter((row) => row >= 0).length;
   }
 
-  put(prop, row, values, rows, files) {
+  put(prop, row, values, rows, files, blocks) {
     const { replica } = this;
     const { memory } = replica;
     if (!prop.has?.[row]) memory.attach(prop.id, row);
     const take = (kind, value) => {
       if (kind === THING) {
-        const its = value === null ? undefined : value.kept !== undefined ? rows[value.kept] : files.get(value.file);
+        const its = value === null ? undefined : value.kept !== undefined ? rows[value.kept] : value.block !== undefined ? blocks.get(value.block) : files.get(value.file);
         return its === undefined || its < 0 ? 0 : memory.refOf(its);
       }
       if (kind === PLAYER) return value === 'me' ? replica.number : Number(value) || 0;
@@ -178,6 +269,10 @@ export class Keeper {
   }
 
   tick(now, room) {
+    if (this.replica.ownMoved.size > 0 && now - this.ownAt >= ME_EVERY_MS) {
+      this.ownAt = now;
+      this.saveOwn();
+    }
     if (this.replica.keptChanged && now - this.savedAt >= ME_EVERY_MS) this.saveMine(now);
     if (room === null) {
       this.walk = null;
@@ -203,7 +298,7 @@ export class Keeper {
     const until = Math.min(replica.size, walk.row + most);
     for (; walk.row < until; walk.row += 1) {
       const { row } = walk;
-      if (!replica.alive[row] || replica.owned(row) || replica.isKept(row)) continue;
+      if (!replica.alive[row] || replica.secret[row] || replica.owned(row) || replica.isKept(row)) continue;
       const record = replica.touchedRecord(row, walk.names);
       if (record === null) continue;
       walk.body.blob(record);
@@ -220,6 +315,7 @@ export class Keeper {
 
   saveAll(now, room) {
     this.saveMine(now);
+    this.saveOwn();
     if (room === null) return;
     this.begin();
     this.step(now, room, Infinity);

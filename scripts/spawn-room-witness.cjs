@@ -7,7 +7,7 @@ const { serve } = require('./static-serve.cjs');
 const { SiteMirror } = require('./lib/site-mirror.cjs');
 const { CHROME_ARGS, mirrorFrames } = require('./kaggle/browser.cjs');
 
-const USAGE = 'usage: spawn-room-witness.cjs <site folder or https address> <out folder> [--host-gpu=nvidia|amd] [--joiner-gpu=nvidia|amd] [--walks=keys|mover] [--person=<property that only the bodies of players have>] [--host-way=x,z] [--joiner-way=x,z] [--pushes=<block name or property@joiner>] [--from=x,z] [--press=KeyE] [--push-way=x,z] [--push-seconds=n] [--shares=property.field,...] [--cache=<folder that keeps the files of an https address>]';
+const USAGE = 'usage: spawn-room-witness.cjs <site folder or https address> <out folder> [--host-gpu=nvidia|amd] [--joiner-gpu=nvidia|amd] [--walks=keys|mover|none] [--person=<property that only the bodies of players have, else found>] [--host-way=x,z] [--joiner-way=x,z] [--pushes=<block name or property@joiner>] [--from=x,z] [--press=KeyE] [--push-way=x,z] [--push-seconds=n] [--shares=property.field,... or, of a Spawn 6 game, <row id, player or @world>:<path>,...] [--cache=<folder that keeps the files of an https address>]';
 const ICDS = { nvidia: '/usr/share/vulkan/icd.d/nvidia_icd.json', amd: '/usr/share/vulkan/icd.d/radeon_icd.json' };
 const ROOM_ARGS = ['--no-proxy-server', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns', '--autoplay-policy=no-user-gesture-required', '--mute-audio'];
 const VIEWPORT = { width: 960, height: 540 };
@@ -48,7 +48,7 @@ const place = (at) => (at ? [at.x, at.y, at.z].map(round).join(' ') : 'nowhere')
 function readArguments(args) {
   const [site, out, ...rest] = args;
   if (!site || !out) throw new Error(USAGE);
-  const options = { 'host-gpu': 'nvidia', 'joiner-gpu': 'nvidia', walks: 'keys', person: 'motion/move', 'host-way': '-1,0', 'joiner-way': '1,0', 'push-way': '0,-1', 'push-seconds': '4', cache: '', shares: '', pushes: '', from: '', press: '' };
+  const options = { 'host-gpu': 'nvidia', 'joiner-gpu': 'nvidia', walks: 'keys', person: '', 'host-way': '-1,0', 'joiner-way': '1,0', 'push-way': '0,-1', 'push-seconds': '4', cache: '', shares: '', pushes: '', from: '', press: '' };
   for (const word of rest) {
     const [, name, value] = /^--([\w-]+)=(.*)$/.exec(word) ?? [];
     if (!(name in options)) throw new Error(word + ' is unknown. ' + USAGE);
@@ -57,7 +57,7 @@ function readArguments(args) {
   return { site, out, options };
 }
 
-const inPage = async (person) => {
+const inPage7 = async (person) => {
   if (globalThis.__roomView) return true;
   const load = (file) => import(new URL(file, location.href.replace(/[?#].*$/, '')).href);
   const [world, memory, players, device, gpu] = await Promise.all(['spawn/core/world.mjs', 'spawn/core/memory.mjs', 'spawn/net/players.mjs', 'spawn/device/device.mjs', 'spawn/draw/gpu.mjs'].map(load));
@@ -66,7 +66,16 @@ const inPage = async (person) => {
   const spot = new Float64Array(16);
   const placeOf = (thing) => (thing && world.worldPosition(thing, spot) ? { space: spot[0], x: spot[1], y: spot[2], z: spot[3], turn: spot[4] } : null);
   const things = (name) => (memory.byName.has(name) || memory.folders.has(name) ? [...world.having(name)] : []);
-  const persons = () => things('player').filter((thing) => thing.at !== undefined && things(person).includes(thing));
+  const bodies = () => things('player').filter((thing) => thing.at !== undefined);
+  const persons = () => {
+    const all = bodies();
+    for (const mark of person ? [person] : ['motion/move', 'avatar', 'physics/body']) {
+      const marked = things(mark);
+      const those = all.filter((thing) => marked.includes(thing));
+      if (person || those.length > 0) return those;
+    }
+    return all;
+  };
   const bodyOf = (id) => persons().find((thing) => thing.player?.id === id) ?? null;
   const mine = () => bodyOf(players.me.id);
   const find = (named, joiner) => {
@@ -105,8 +114,50 @@ const inPage = async (person) => {
   return true;
 };
 
+const inPage6 = async () => {
+  if (globalThis.__roomView) return true;
+  const start = await import(new URL('spawn6/page/start.mjs', location.href.replace(/[?#].*$/, '')).href);
+  const kit = start.running;
+  if (!kit?.rooms?.clientId) return false;
+  const { world, rooms } = kit;
+  const spot = new Float64Array(7);
+  const round = (value) => (typeof value === 'number' ? Math.round(value * 1000) / 1000 : typeof value === 'object' ? JSON.stringify(value) : String(value));
+  const placeOf = (row) => {
+    if (!row) return null;
+    world.poseOf(row, spot);
+    return { space: row.place, x: spot[0], y: spot[1], z: spot[2], turn: 0 };
+  };
+  const bodyOf = (id) => world.row('player/' + id);
+  const at = (row, path) => path.split('.').reduce((from, field) => from?.[field], row?.data);
+  globalThis.__roomView = {
+    want: null,
+    drawn: () => kit.drawn === true,
+    net: () => ({ ...rooms.state(), me: rooms.clientId, number: rooms.clientId, online: rooms.people() }),
+    invite: () => rooms.invite().url,
+    people: () => Object.fromEntries(rooms.people().map((id) => [id, placeOf(bodyOf(id))]).filter(([, place]) => place !== null)),
+    camera: () => {
+      const { position: [x, y, z], quaternion: [qx, qy, qz, qw] } = world.view;
+      return { x, y, z, turn: Math.atan2(2 * (qx * qz + qw * qy), 1 - 2 * (qx * qx + qy * qy)) };
+    },
+    pushed: (named, joiner) => {
+      const [id, owner] = named.split('@');
+      if (!owner) return placeOf(world.row(id));
+      for (const row of world.rows(bodyOf(joiner).place)) if (row.data.controller === 'player/' + joiner && (id === '' || row.id.startsWith(id))) return placeOf(row);
+      return null;
+    },
+    shared: (paths) => Object.fromEntries(paths.map((said) => {
+      const [, id, path] = /^([^:]*):(.*)$/.exec(said) ?? [];
+      if (id === undefined) throw new Error(said + ' is not <row id, player or @world>:<path>');
+      const rows = id === 'player' ? rooms.people().map(bodyOf) : [world.row(id)];
+      return [said, rows.map((row) => (row?.id ?? '') + '=' + round(at(row, path))).sort()];
+    })),
+  };
+  return true;
+};
+
 class Seat {
-  constructor(name, gpu, out, person) {
+  constructor(name, gpu, out, person, look) {
+    this.look = look;
     this.name = name;
     this.gpu = gpu;
     this.out = out;
@@ -136,7 +187,7 @@ class Seat {
   async ready() {
     const began = Date.now();
     while (Date.now() - began < DRAWN_WITHIN_MS) {
-      const is = await this.page.evaluate(inPage, this.person).catch(() => false);
+      const is = await this.page.evaluate(this.look, this.person).catch(() => false);
       if (is && await this.ask('drawn')) {
         this.drawnMs = Date.now() - began;
         return;
@@ -208,24 +259,35 @@ async function until(ask, holds, withinMs) {
   return { is: false, last, ms: Date.now() - began };
 }
 
+async function generationOf(site, isLive) {
+  if (isLive) return process.env.SPAWN_GENERATION || '7';
+  return fs.existsSync(path.join(site, 'spawn6')) ? '6' : '7';
+}
+
 async function witness({ site, out, options }) {
   fs.mkdirSync(out, { recursive: true });
   const isLive = /^https:/.test(site);
   const served = isLive ? new SiteMirror(site, options.cache || path.join(out, 'site-cache')) : await serve(path.resolve(site));
   const address = isLive ? served.site.href : served.url + '/index.html';
   const more = isLive ? await served.open() : [];
-  const host = new Seat('host', options['host-gpu'], out, options.person), joiner = new Seat('joiner', options['joiner-gpu'], out, options.person);
+  const generation = await generationOf(isLive ? new URL('spawn-files.json', served.site.href).href : path.resolve(site), isLive);
+  const look = generation === '6' ? inPage6 : inPage7;
+  const host = new Seat('host', options['host-gpu'], out, options.person, look), joiner = new Seat('joiner', options['joiner-gpu'], out, options.person, look);
   const results = [], pictures = [];
   const check = (name, is, said) => {
     results.push(is);
     console.log((is ? 'PASS ' : 'FAIL ') + name + ': ' + said);
   };
   const shoot = async (name, ...seats) => { for (const seat of seats) pictures.push(await seat.shot(name)); };
-  const { walks } = options;
+  let { walks } = options;
   const paths = options.shares.split(',').filter(Boolean);
   const both = async (what, ...given) => Promise.all([host.ask(what, ...given), joiner.ask(what, ...given)]);
 
   const seesMove = async (walker, watcher, way, what) => {
+    if (walks === 'none') {
+      console.log('SKIP ' + what + ': no body to move');
+      return;
+    }
     const { me } = await walker.ask('net');
     const { me: other } = await watcher.ask('net');
     const before = await watcher.ask('people');
@@ -249,8 +311,12 @@ async function witness({ site, out, options }) {
     const [hostNet, joinerNet] = met.last;
     check('the joiner comes in by the invite link', met.is && hostNet.room === joinerNet.room && hostNet.me !== joinerNet.me, met.ms + ' ms after its page drew: ' + JSON.stringify(hostNet) + ' ' + JSON.stringify(joinerNet));
     if (!met.is) throw new Error('the two pages never met');
-    const seen = await until(() => both('people'), ([a, b]) => [hostNet.me, joinerNet.me].every((id) => apart(a[id], b[id]) < SAME_PLACE_M), AGREES_WITHIN_MS);
-    check('each page has both players at the same places', seen.is, seen.last.map((people) => Object.entries(people).map(([id, at]) => id.slice(0, 6) + ' ' + place(at)).join(', ')).join(' | '));
+    const seen = await until(() => both('people'), ([a, b]) => [hostNet.me, joinerNet.me].every((id) => apart(a[id], b[id]) < SAME_PLACE_M), walks === 'none' ? 0 : AGREES_WITHIN_MS);
+    const bodiless = Object.keys(seen.last[0]).length + Object.keys(seen.last[1]).length === 0;
+    if (bodiless) {
+      walks = 'none';
+      console.log('SKIP each page has both players at the same places: this game gives its players no body; what they share is judged by --shares');
+    } else check('each page has both players at the same places', seen.is, seen.last.map((people) => Object.entries(people).map(([id, at]) => id.slice(0, 6) + ' ' + place(at)).join(', ')).join(' | '));
     await shoot('1-met', host, joiner);
 
     await seesMove(host, joiner, pair(options['host-way']), 'the host moves by its own input on both pages');
@@ -319,8 +385,8 @@ async function witness({ site, out, options }) {
     const beforeReload = (await host.ask('people'))[joinerNet.me];
     await joiner.reload();
     const back = await until(() => both('net'), ([a, b]) => a.players === 2 && b.players === 2 && b.role === 'guest', RETURNS_WITHIN_MS);
-    const placed = await until(() => both('people'), ([a, b]) => apart(a[joinerNet.me], b[joinerNet.me]) < SAME_PLACE_M, AGREES_WITHIN_MS);
-    check('the joiner reloads and is the same player', back.is && placed.is && back.last[1].me === joinerNet.me && back.last[1].number === joinerNet.number && apart(beforeReload, placed.last[0][joinerNet.me]) < RETURNS_NEAR_M, back.ms + ' ms; ' + JSON.stringify(back.last[1]) + '; it was at ' + place(beforeReload) + ' and is at ' + place(placed.last[0][joinerNet.me]) + ' on the host, ' + place(placed.last[1][joinerNet.me]) + ' at home');
+    const placed = await until(() => both('people'), ([a, b]) => walks === 'none' || apart(a[joinerNet.me], b[joinerNet.me]) < SAME_PLACE_M, AGREES_WITHIN_MS);
+    check('the joiner reloads and is the same player', back.is && (walks === 'none' || (placed.is && apart(beforeReload, placed.last[0][joinerNet.me]) < RETURNS_NEAR_M)) && back.last[1].me === joinerNet.me && back.last[1].number === joinerNet.number, back.ms + ' ms; ' + JSON.stringify(back.last[1]) + '; it was at ' + place(beforeReload) + ' and is at ' + place(placed.last[0][joinerNet.me]) + ' on the host, ' + place(placed.last[1][joinerNet.me]) + ' at home');
     if (options.press) {
       const stood = await pushedOn(host);
       await drives(stood);

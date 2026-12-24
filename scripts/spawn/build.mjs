@@ -8,7 +8,7 @@ import { Refused, Translator } from "./wgsl.mjs";
 import { propertyOf } from "./world.mjs";
 import { NotData, literal } from "./literal.mjs";
 
-const BROWSER = new Set(("window self globalThis location history performance console crypto fetch URL URLSearchParams Blob File FileReader FormData Headers Request Response AbortController AbortSignal Event EventTarget CustomEvent MessageChannel MessagePort BroadcastChannel ImageData ImageBitmap OffscreenCanvas " +
+export const BROWSER = new Set(("window self globalThis location history performance console crypto fetch URL URLSearchParams Blob File FileReader FormData Headers Request Response AbortController AbortSignal Event EventTarget CustomEvent MessageChannel MessagePort BroadcastChannel ImageData ImageBitmap OffscreenCanvas " +
   "Image Path2D DOMMatrix DOMPoint DOMRect CanvasRenderingContext2D OffscreenCanvasRenderingContext2D requestAnimationFrame cancelAnimationFrame setTimeout clearTimeout setInterval clearInterval queueMicrotask structuredClone matchMedia devicePixelRatio innerWidth innerHeight screen postMessage onmessage onerror close " +
   "AudioWorkletNode AudioWorkletProcessor AudioParam AudioBuffer GainNode sampleRate currentFrame currentTime registerProcessor OfflineAudioContext VideoDecoder VideoEncoder EncodedVideoChunk VideoFrame ImageDecoder AudioDecoder AudioData EncodedAudioChunk ImageCapture MediaStream MediaRecorder Notification " +
   "GPUBufferUsage GPUTextureUsage GPUShaderStage GPUMapMode GPUColorWrite GPUDevice GPUTexture GPUBuffer SharedArrayBuffer Atomics WebAssembly CompressionStream DecompressionStream TextDecoderStream ReadableStream WritableStream TransformStream PointerEvent KeyboardEvent MouseEvent WheelEvent Element HTMLElement Node getComputedStyle " +
@@ -50,7 +50,6 @@ export async function build({ world, game, names, rewriteFrom, out, threadOut })
   }
   for (const p of Object.values(properties)) if (p.schema && typeof p.schema === "object" && !Array.isArray(p.schema)) { const inputs = Object.entries(p.schema).filter(([, t]) => typeFields[typeof t === "string" ? t.replace(/\[.*$/, "") : t?.is]?.input).map(([k]) => k); if (inputs.length) p.inputs = inputs; }
 
-  for (const p of Object.values(properties)) if (p.server === true) report.push({ path: p.path, line: lineOf(world, p.path, "server"), what: "export const server: rooms have no server, so every player could write it" });
 
   const wgsl = shaders(world, evaluator, reach.paths, report);
   const rules = new Rules(world, pages, properties, typeFields), turns = rules.settle();

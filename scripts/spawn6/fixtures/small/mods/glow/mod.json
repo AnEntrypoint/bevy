@@ -1,0 +1,1 @@
+{ "name": "glow", "inputs": { "actions": { "pulse": { "keys": ["g"] } } }, "attach": [{ "target": { "kind": "player" }, "behavior": "pulse.js" }] }

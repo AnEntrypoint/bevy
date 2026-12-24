@@ -97,7 +97,7 @@ export class Evaluator {
     return v;
   }
 
-  note(node, text) { if (text.startsWith("cdn/")) { const s = this.made.get(node); if (s) s.add(text); else this.made.set(node, new Set([text])); } return text; }
+  note(node, text) { if (/^\/?cdn\//.test(text)) { const s = this.made.get(node); if (s) s.add(text); else this.made.set(node, new Set([text])); } return text; }
 
   tick() { if (++this.steps > LIMIT) unknown("a loop too long to read"); }
 

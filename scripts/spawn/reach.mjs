@@ -125,6 +125,8 @@ export class Reach {
       if (this.missing.size) await world.library.need([...this.missing].map((p) => world.librarySource(p)));
       else if (!(await this.bring())) break;
     }
+    const reached = new Set(this.paths);
+    this.problems = this.problems.filter((p) => reached.has(p.path));
     return this;
   }
 

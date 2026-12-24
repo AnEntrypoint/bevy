@@ -1,9 +1,9 @@
 import { deflateSync } from "node:zlib";
 import { walk } from "./ast.mjs";
+import { mapUse } from "./publish-media.mjs";
 import { staticName } from "./rules.mjs";
 
 const PICTURE = /\.(png|jpe?g|webp)$/, SOUND = /\.(wav|mp3|ogg|m4a|flac)$/, DATA = /norma?l|depth|height|finish|rough|metal|mask|pack|data|relief|bump|occlu|index|noise|orm$/i;
-const COLOUR_MAPS = /^(basecolor|albedo|diffuse|colou?r|emissive)$/i;
 const keyOf = (p) => (p.type === "Property" && !p.computed ? p.key.name ?? String(p.key.value) : null);
 const plain = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -33,7 +33,7 @@ export function pictureUses(world, paths, blocks) {
     return { kind: colour ? "colour" : "data", halve: known && uses.every((u) => onlySampled(u.key)), normal: uses.some((u) => /norma?l/i.test(u.key)) };
   };
 }
-export const mapUse = (key) => ({ kind: COLOUR_MAPS.test(key) ? "colour" : "data", halve: true, normal: /^norma?l/i.test(key) });
+export { mapUse };
 
 const crcOf = (bytes) => { let c = 0xffffffff; for (const b of bytes) { c ^= b; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xedb88320 : c >>> 1; } return (c ^ 0xffffffff) >>> 0; };
 const chunk = (type, body) => { const out = Buffer.alloc(body.length + 12); out.writeUInt32BE(body.length, 0); out.write(type, 4, "latin1"); body.copy(out, 8); out.writeUInt32BE(crcOf(out.subarray(4, body.length + 8)), body.length + 8); return out; };

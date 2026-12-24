@@ -15,7 +15,14 @@ function fieldOf(leaf, spots, lists) {
   const count = leaf.many || 1;
   const wide = FLOATS.has(leaf.kind) ? leaf.scalars / (leaf.many > 0 ? count : 1) : 1;
   if (leaf.many < 0) {
-    if (leaf.kind === 'position') throw new Error(`${leaf.prop.path}: ${leaf.name || 'it'} is a growing list of positions, and players share none`);
+    if (leaf.kind === 'position') {
+      const at = spots.length;
+      PLACE.forEach((_, part) => {
+        lists.set(at + part, { leaf, wide: 1, part });
+        spots.push([LIST, leaf.offset]);
+      });
+      return { name: leaf.name, list: true, cols: PLACE.map((col) => ({ ...col, n: 1 })) };
+    }
     const size = leaf.kind === 'rotation' ? 3 : leaf.size;
     const its = FLOATS.has(leaf.kind) ? size : 1;
     lists.set(spots.length, { leaf, wide: its });
@@ -44,12 +51,21 @@ function propsOf() {
     const spots = [];
     const lists = new Map();
     const fields = prop.leaves.filter((leaf) => leaf.shared).map((leaf) => fieldOf(leaf, spots, lists));
-    return { id: prop.id, name: prop.name, fields, lists, reads: Uint8Array.from(spots, ([read]) => read), offsets: Uint32Array.from(spots, ([, at]) => at) };
+    return { id: prop.id, name: prop.name, secret: prop.secret, server: prop.server, fields, lists, reads: Uint8Array.from(spots, ([read]) => read), offsets: Uint32Array.from(spots, ([, at]) => at) };
   });
   const named = new Set(ready.map((prop) => prop.name));
-  for (const prop of memory.props) if (!prop.local && !named.has(prop.name)) ready.push({ id: prop.id, name: prop.name, fields: [], lists: new Map(), reads: new Uint8Array(0), offsets: new Uint32Array(0) });
+  for (const prop of memory.props) if (!prop.local && !named.has(prop.name)) ready.push({ id: prop.id, name: prop.name, secret: prop.secret, server: prop.server, fields: [], lists: new Map(), reads: new Uint8Array(0), offsets: new Uint32Array(0) });
   return ready;
 }
+
+const spaceOf = ([from]) => (memory.rowOf(from) === 0 ? from || 0 : 0);
+const carrierOf = ([from]) => (memory.rowOf(from) === 0 ? 0 : from);
+const PLACES = [
+  { give: (items) => items.map(spaceOf), count: (items) => items.length, take: (old, items, k) => [items[k] !== 0 || carrierOf(old) === 0 ? items[k] : old[0], old[1], old[2], old[3]] },
+  { give: (items) => items.map(carrierOf), count: (items) => items.length, take: (old, items, k) => [items[k] !== 0 ? items[k] : spaceOf(old), old[1], old[2], old[3]] },
+  { give: (items) => items.flatMap(([, x = 0, y = 0, z = 0]) => [x, y, z]), count: (items) => items.length / 3, take: (old, items, k) => [old[0], items[k * 3], items[k * 3 + 1], items[k * 3 + 2]] },
+];
+const NOWHERE = [0, 0, 0, 0];
 
 const take = (at, read) => {
   switch (read) {
@@ -83,7 +99,9 @@ export const raw = {
   props: propsOf,
   rows: memory.rows,
   drain: memory.drain,
-  makeThing: () => memory.makeThing(),
+  makeThing: memory.makeThing,
+  perOf: memory.perOf,
+  refill: (row) => memory.state.onRefill(row),
   attach: memory.attach,
   detach: memory.detach,
   wrote: memory.wrote,
@@ -111,12 +129,20 @@ export const raw = {
     for (let k = 0; k < count; k += 1) give(at + prop.offsets[first + k], prop.reads[first + k], values[k]);
   },
   list(prop, row, first) {
-    const { wide } = prop.lists.get(first);
+    const { wide, part } = prop.lists.get(first);
     const items = memory.listOf(address(prop.id, row) + prop.offsets[first]);
+    if (part !== undefined) return PLACES[part].give(items);
     return wide === 1 ? items : items.flat();
   },
   storeList(prop, row, first, items) {
-    const { leaf, wide } = prop.lists.get(first);
+    const { leaf, wide, part } = prop.lists.get(first);
+    if (part !== undefined) {
+      const at = address(prop.id, row) + prop.offsets[first];
+      const old = memory.listOf(at).slice();
+      const its = PLACES[part];
+      memory.setList(at, leaf, Array.from({ length: its.count(items) }, (_, k) => its.take(old[k] ?? NOWHERE, items, k)));
+      return;
+    }
     memory.setList(address(prop.id, row) + prop.offsets[first], leaf, wide === 1 ? items : Array.from({ length: items.length / wide }, (_, k) => items.slice(k * wide, (k + 1) * wide)));
   },
 };

@@ -1,6 +1,6 @@
 import { hashNumber, hashText, mix, Reader, Writer } from './bytes.mjs';
 import { putCell, putSums, quantised, takeCell, takeSums } from './cells.mjs';
-import { ACT, ASK, HOLD, NEW, REST, SHAPE } from './link.mjs';
+import { ACT, ASK, HOLD, Link, NEW, REST, SHAPE } from './link.mjs';
 import { compile, fingerprint, settle, TEXT, THING } from './schema.mjs';
 import { Track } from './track.mjs';
 
@@ -49,6 +49,9 @@ export class Replica {
     this.gliders = this.props.filter((prop) => prop.cells.some(quantised));
     this.placed = this.props.find((prop) => prop.name === 'at') ?? null;
     this.playing = this.props.find((prop) => prop.name === 'player') ?? null;
+    this.hidden = this.props.filter((prop) => prop.source.secret === true);
+    this.makers = new Map();
+    this.tellsHost = this.props.some((prop) => prop.source.server === true);
     for (const prop of this.props) {
       const cellsOnly = prop.every.slice();
       cellsOnly[0] &= ~1;
@@ -77,6 +80,7 @@ export class Replica {
     this.births = 0;
     this.yielding = false;
     this.keptChanged = true;
+    this.ownMoved = new Set();
     this.quiet = false;
     this.onNote = () => {};
     this.grow(Math.max(1024, memory.rows()));
@@ -93,6 +97,7 @@ export class Replica {
     this.alive = grown(Uint8Array, this.alive, size);
     this.origin = grown(Uint8Array, this.origin, size);
     this.mine = grown(Uint8Array, this.mine, size);
+    this.secret = grown(Uint8Array, this.secret, size);
     this.holder = grown(Uint32Array, this.holder, size);
     this.granted = grown(Float64Array, this.granted, size);
     this.stirred = grown(Float64Array, this.stirred, size);
@@ -136,6 +141,27 @@ export class Replica {
     return row >= 0 && this.alive[row] ? row : -1;
   }
 
+  makeLink(options) {
+    return new Link(this, options);
+  }
+
+  resume(link) {
+    link.known.set(this.alive.map((alive, row) => (alive && link.sees(row) ? 2 : 0)));
+  }
+
+  rule() {
+    for (let row = 0; row < this.size; row += 1) if (this.holder[row] === this.number || !this.here.has(this.holder[row])) this.holder[row] = 0;
+    this.judgeAll();
+  }
+
+  blockOf(row) {
+    return this.origin[row] === FROM_BLOCK ? this.memory.perOf?.(this.idn[row] - PER) ?? null : null;
+  }
+
+  keepOf(row) {
+    return this.blockOf(row)?.keep ?? 'player';
+  }
+
   register(row, a, n, origin) {
     this.grow(row + 1);
     if (this.alive[row]) this.unregister(row);
@@ -146,6 +172,7 @@ export class Replica {
     this.ida[row] = a;
     this.idn[row] = n;
     this.origin[row] = origin;
+    this.secret[row] = this.blockOf(row)?.private ? 1 : 0;
     this.holder[row] = 0;
     this.granted[row] = -Infinity;
     this.stirred[row] = this.tick;
@@ -233,8 +260,21 @@ export class Replica {
     this.stirred[row] = this.tick;
   }
 
+  ownerOf(row) {
+    return this.owner[row] || (this.origin[row] === FROM_BLOCK ? this.ida[row] : 0);
+  }
+
+  makerOf(row) {
+    if (!this.alive[row]) return 0;
+    return this.ownerOf(row) || (this.ida[row] === this.maker ? this.number : this.makers.get(this.ida[row]) ?? 0);
+  }
+
+  busy(row) {
+    if (this.alive[row] && this.mine[row]) this.stirred[row] = this.tick;
+  }
+
   judge(row) {
-    const owner = this.owner[row] || (this.origin[row] === FROM_BLOCK ? this.ida[row] : 0);
+    const owner = this.ownerOf(row);
     let mine;
     if (owner !== 0 && this.here.has(owner)) mine = owner === this.number;
     else if (this.holder[row] !== 0) mine = this.holder[row] === this.number;
@@ -247,7 +287,7 @@ export class Replica {
   }
 
   owned(row) {
-    const owner = this.owner[row] || (this.origin[row] === FROM_BLOCK ? this.ida[row] : 0);
+    const owner = this.ownerOf(row);
     return owner !== 0 && this.here.has(owner);
   }
 
@@ -383,8 +423,13 @@ export class Replica {
     for (let w = 0; w < prop.words; w += 1) prop.touched[row * prop.words + w] |= mask[w];
     prop.moved[row] = this.tick;
     if (this.mine[row]) this.stirred[row] = this.tick;
-    if (this.isKept(row)) this.keptChanged = true;
+    if (this.isKept(row)) this.keptMoved(row);
     this.changes += 1;
+  }
+
+  keptMoved(row) {
+    if (this.keepOf(row) === 'player') this.keptChanged = true;
+    else this.ownMoved.add(row);
   }
 
   isKept(row) {
@@ -400,6 +445,7 @@ export class Replica {
     this.owner[row] = owner;
     this.judge(row);
     this.keptChanged = true;
+    for (const prop of this.hidden) if (prop.has?.[row]) for (const link of this.links) link.mark(prop, row, prop.every, true);
   }
 
   load(prop, row) {
@@ -716,7 +762,7 @@ export class Replica {
         if (this.isHost && link && parts.length > 0) link.tellLack(id.a, id.n);
         return;
       }
-      row = this.memory.makeThing();
+      row = this.memory.makeThing(origin === FROM_BLOCK ? id.n - PER : undefined);
       this.register(row, id.a, id.n, origin);
       if (link) link.known[row] = 2;
       if (this.isHost && link && origin === FROM_LINE) this.grant(link, row);
@@ -1185,7 +1231,7 @@ export class Replica {
   tellAll(link, only = null) {
     for (const n of this.fileGone) link.tellGone(0, n);
     for (let row = 0; row < this.size; row += 1) {
-      if (!this.alive[row]) continue;
+      if (!this.alive[row] || !link.sees(row)) continue;
       if (this.origin[row] === FROM_FILE) link.known[row] = 2;
       if (only !== null && !only(row)) continue;
       if (this.origin[row] === FROM_FILE) this.tellTouched(link, row);
@@ -1209,18 +1255,18 @@ export class Replica {
     return mix(this.ida[row], this.idn[row]) % BUCKETS;
   }
 
-  digest() {
+  digest(link) {
     const buckets = new Uint32Array(BUCKETS);
     for (let row = 0; row < this.size; row += 1) {
-      if (this.alive[row] && this.isTold(row)) buckets[this.bucketOf(row)] ^= this.hashRow(row);
+      if (this.alive[row] && link.sees(row) && this.isTold(row)) buckets[this.bucketOf(row)] ^= this.hashRow(row, link);
     }
     return buckets;
   }
 
-  hashRow(row) {
+  hashRow(row, link) {
     let hash = mix(this.ida[row], this.idn[row]);
     for (const prop of this.props) {
-      if (!prop.has?.[row]) continue;
+      if (!prop.has?.[row] || !link.sees(row, prop)) continue;
       hash = mix(hash, prop.index + 1);
       const base = row * prop.scalars;
       if (this.tick - prop.moved[row] < RECENT_TICKS) hash = mix(hash, Math.round(this.tick));
@@ -1257,14 +1303,14 @@ export class Replica {
 
   sendDigest(link) {
     const w = new Writer(BUCKETS * 4);
-    for (const value of this.digest()) w.u32(value);
+    for (const value of this.digest(link)) w.u32(value);
     link.digestAt = this.births;
     link.note(NOTE_DIGEST, w.done());
   }
 
   answerDigest(link, bytes) {
     const r = new Reader(bytes);
-    const own = this.digest();
+    const own = this.digest(link);
     const differs = own.map((value) => (r.u32() === value ? 0 : 1));
     const lists = Array.from({ length: BUCKETS }, () => []);
     this.tellAll(link, (row) => {
@@ -1318,6 +1364,8 @@ export class Replica {
   }
 
   join(link, old, resume) {
+    this.endAll(this.othersSecrets());
+    this.dropHidden();
     for (let row = 0; row < this.size; row += 1) {
       if (!this.alive[row]) continue;
       link.known[row] = 2;
@@ -1338,6 +1386,23 @@ export class Replica {
       for (const n of this.fileGone) link.tellGone(0, n);
     }
     if (old) for (const { a, n, away, lack } of old.gones.values()) if (!lack) link.tellGone(a, n, away);
+  }
+
+  dropHidden() {
+    for (const prop of this.hidden) {
+      if (prop.has === null) continue;
+      for (let row = 0; row < this.size; row += 1) {
+        if (!prop.has[row] || this.ownerOf(row) === this.number) continue;
+        this.clear(prop, row);
+        this.memory.detach(prop.id, row);
+      }
+    }
+  }
+
+  othersSecrets() {
+    const rows = [];
+    for (let row = 0; row < this.size; row += 1) if (this.alive[row] && this.secret[row] && this.ida[row] !== this.number) rows.push(row);
+    return rows;
   }
 
   carryPending(link, old, row) {

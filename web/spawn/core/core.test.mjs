@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { engine } from './engine.mjs';
 import * as memory from './memory.mjs';
 import { plain, SIDE } from './plain.mjs';
+import { raw } from './raw.mjs';
 import { adds, law, run, site } from './run.mjs';
 import { lay, fill, tick, frame } from './start.mjs';
 import * as world from './world.mjs';
@@ -640,6 +641,79 @@ test('standin hides what it stands for until it ends', async () => {
   assert.equal(world.groupOf(copy), 0);
   destroy(copy);
   assert.equal(memory.hiddenRow[memory.rowOf(t)], 0);
+});
+
+test('things of one player: per lists, private, and laying them anew', async () => {
+  const block = (more) => ({ file: 'v.yml', name: 'vault', line: 4, props: { tally: 3, text: 'laid' }, ...more });
+  const netOf = () => ({ replica: {}, me: 7, self: 7, isHost: true, runs: () => 1, before() {}, after() {}, grow() {}, claim() {}, made(row, origin) { this.last = origin ?? this.last; } });
+  const net = netOf();
+  await begin({ blocks: [block({ name: 'all', props: {} }), block({ per: ['player', 'room'], private: true }), block({ name: 'deep', per: ['player', 'slot'] }), block({ name: 'you', per: 'player' })] }, net);
+  assert.deepEqual([0, 1, 2, 3].map(raw.perOf), [null, { key: 'v.yml/vault', keep: 'room', private: true }, { key: 'v.yml/deep', keep: 'slot', private: false }, { key: 'v.yml/you', keep: 'player', private: false }]);
+  assert.deepEqual(net.last, { per: 3, player: 7 });
+  const mine = list(havingAt(here(), 'tally'));
+  assert.equal(mine.length, 3);
+  const [vault] = mine;
+  assert.ok(mine.every(world.perPlayer));
+  run.rule = 2;
+  vault.tally = 9;
+  vault.lit = [1, 1, 1, 1];
+  raw.refill(memory.rowOf(vault));
+  assert.deepEqual([vault.tally, vault.text, vault.lit], [3, 'laid', undefined]);
+  const other = raw.makeThing(1);
+  assert.deepEqual([world.perPlayer(memory.things[other]), raw.keyOf(other)], [true, 'v.yml/vault']);
+  assert.throws(() => raw.makeThing(0), /no block 0/);
+  await assert.rejects(begin({ blocks: [block({ private: true })] }, netOf()), /v.yml:4: vault: private: true goes with/);
+  await assert.rejects(begin({ blocks: [block({ per: 'player', private: true })] }, netOf()), /private: true goes with/);
+  await assert.rejects(begin({ blocks: [block({ per: ['room'] })] }, netOf()), /per: \["room"\]: it is player/);
+});
+
+test('what the room keeps is written by its host alone, and by an act', async () => {
+  const given = { ...properties(), purse: facts({ gold: 'i32' }, { path: 'purse.js', server: true }), hand: facts({ card: 'u8' }, { path: 'hand.js', server: true, local: true }) };
+  const judged = [];
+  const net = { replica: {}, isHost: false, runs: () => 1, before() {}, after() {}, grow() {}, made() {}, added() {}, claim() {}, withAuthority: (its, judge) => judged.push([its, judge]) };
+  await begin({ properties: given }, net);
+  run.rule = 2;
+  const t = spawnAt(here(), { purse: { gold: 5 }, hand: { card: 1 }, tally: 1 });
+  run.rule = 1;
+  t.purse.gold = 9;
+  t.purse.gold += adds(1);
+  t.tally = 2;
+  drop(t, 'purse');
+  assert.deepEqual([t.purse.gold, t.tally], [5, 2]);
+  run.rule = 2;
+  t.purse.gold = 6;
+  assert.equal(t.purse.gold, 6);
+  net.isHost = true;
+  run.rule = 0;
+  t.purse.gold = 8;
+  t.tally = 7;
+  assert.deepEqual([t.purse.gold, t.tally], [8, 2]);
+  const loop = havingAt(here(), 'purse', 'tally');
+  havingAt(here(), 'tally');
+  assert.equal(judged.length, 1);
+  assert.equal(judged[0][0], loop);
+  assert.equal(judged[0][1](), true);
+  const told = Object.fromEntries(raw.props().map((prop) => [prop.name, [prop.server, prop.secret, prop.fields.length]]));
+  assert.deepEqual([told.purse, told.hand, told.tally], [[true, false, 1], [true, true, 1], [false, false, 1]]);
+});
+
+test('a growing list of positions crosses as three lists', async () => {
+  await begin({ properties: { ...properties(), path: facts({ stops: 'position[]' }, { path: 'path.js' }) } });
+  const s = here();
+  const on = spawnAt(s, {});
+  const [from, to] = [spawnAt(s, { path: {} }), spawnAt(s, { path: { stops: [[4, 1, 1, 1], [on, 2, 2, 2], [4, 0, 0, 0]] } })];
+  from.path.stops = [[2, 1, 2, 3], [on, 4, 5, 6]];
+  from.path.stops.push([3, 7, 8, 9.5]);
+  memory.settleLists();
+  const prop = raw.props().find(({ name }) => name === 'path');
+  assert.deepEqual(prop.fields[0].cols.map(({ kind, n }) => [kind, n]), [['i32', 1], ['thing', 1], ['f64', 1]]);
+  const lists = [0, 1, 2].map((k) => raw.list(prop, memory.rowOf(from), k));
+  assert.deepEqual(lists, [[2, 0, 3], [0, on, 0], [1, 2, 3, 4, 5, 6, 7, 8, 9.5]]);
+  lists.forEach((items, k) => raw.storeList(prop, memory.rowOf(to), k, items));
+  memory.settleLists();
+  assert.deepEqual([...to.path.stops], [[2, 1, 2, 3], [on, 4, 5, 6], [3, 7, 8, 9.5]]);
+  [[1], [0], [1, 1, 1]].forEach((items, k) => raw.storeList(prop, memory.rowOf(to), k, items));
+  assert.deepEqual([...to.path.stops], [[1, 1, 1, 1]]);
 });
 
 test('lists in memory hold what the loops hold', async () => {
