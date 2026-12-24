@@ -122,6 +122,17 @@ test("assets are found with and without a leading slash, with their surfaces and
   rmSync(root, { recursive: true }); rmSync(out, { recursive: true });
 });
 
+test("a surface not fetched yet is stood in for by an opaque grey, a cut-out by an empty picture, and the report warns of both", async () => {
+  const root = game({ "places/a/config.yaml": "terrain: {materials: {sand: {albedo: cdn/sand.png, pbr: false}}}\n", "places/a/cells/x0z0.scene": "g: {behavior: scripts/g.js}\nleaf: {material: {texture: cdn/texture-leaf.png, alphaTest: 0.5}}\nflame: {sprite: {texture: cdn/texture-flame.png}}\nbox: {material: {texture: cdn/box.png}}\n", "scripts/g.js": 'export const onSpawn = (ctx) => { ctx.albedo("cdn/bark.png"); ctx.self.material = { texture: "cdn/plank.png" }; ctx.self.sprite = { texture: "cdn/spark.png" }; ctx.x = "cdn/texture-stone.png"; ctx.y = "cdn/badge.png"; };\n' }), out = mkdtempSync(join(tmpdir(), "spawn6-site-"));
+  const got = await convert(root, out, { "without-engine": true, offline: true, media: "remote" }), here = Object.fromEntries(got.later.flatMap((f) => f.names.map((n) => [n, f.here])));
+  const names = (what) => Object.keys(here).filter((n) => here[n] === what).sort();
+  assert.deepEqual(names("a plain grey surface"), ["cdn/bark.png", "cdn/box.png", "cdn/plank.png", "cdn/sand.png", "cdn/texture-stone.png"]);
+  assert.deepEqual(names("a plain grey picture"), ["cdn/badge.png", "cdn/spark.png", "cdn/texture-flame.png", "cdn/texture-leaf.png"]);
+  assert.deepEqual(got.later.find((f) => f.names.includes("cdn/plank.png")).kind, "colour");
+  assert.match(readFileSync(join(out, "CONVERSION.md"), "utf8"), /## This folder holds stand-ins\n\n9 pictures/);
+  rmSync(root, { recursive: true }); rmSync(out, { recursive: true });
+});
+
 test("a template is dressed: maps merge, lists and other kinds replace, children become rows", () => {
   assert.deepEqual(merge({ a: { b: 1, c: [1, 2] }, m: { kind: "x", k: 1 } }, { a: { c: [3] }, m: { kind: "y" } }), { a: { b: 1, c: [3] }, m: { kind: "y" } });
   assert.deepEqual(templateRef("/templates/a.js#b"), { path: "templates/a.js", name: "b" });

@@ -1,7 +1,7 @@
 [
 {"generation":6,"area":"AchievementDef","owner":"World6","owes":"an achievement's trophy is a picture on Spawn's own page of the game","stays":["trophy"]},
-{"generation":6,"area":"ActPayloads","owner":"Draw6","owes":"slash ignores edgeAlpha: the runtime looks for edgeColorAlpha instead (web/spawn6/draw/acts.mjs:101); the acts of parties and guilds need Spawn's friends","stays":["partyAdd","partyCancel","partyLeave","partyJoin","partyPortal","guildAdd","guildKick","guildRank"],"built":["bodyColor1Alpha","bodyColor2Alpha","bodyColor3Alpha"]},
-{"generation":6,"area":"AssetMetadata","owner":"Draw6","owes":"gait: the pace of each walking clip in metres a second. Spawn measures it; no game's files hold it, so the clips play at one rate at any speed and the feet slide (game-25, game-28, bush-doof, game-16). To be measured when a model is loaded, and answered by World6 in ctx.world.assets. The versions and the date are Spawn's bookkeeping","stays":["boundsVersion","gaitVersion","partsVersion","uploadedAt"]},
+{"generation":6,"area":"ActPayloads","owner":"Draw6","owes":"the acts of parties and guilds need Spawn's friends","stays":["partyAdd","partyCancel","partyLeave","partyJoin","partyPortal","guildAdd","guildKick","guildRank"],"built":["bodyColor1Alpha","bodyColor2Alpha","bodyColor3Alpha","edgeAlpha"]},
+{"generation":6,"area":"AssetMetadata","owner":"Draw6","owes":"the versions and the date are Spawn's bookkeeping","stays":["boundsVersion","gaitVersion","partsVersion","uploadedAt"]},
 {"generation":6,"area":"AssetPartEntry","owner":"World6","owes":"a record in the game's files reaches ctx.world.assets as it is; a model without one gets none, because nothing measures its parts","stays":["groundOffsetY","tris"]},
 {"generation":6,"area":"AssetSocketEntry","owner":"World6","owes":"a record in the game's files reaches ctx.world.assets as it is; a model without one gets none","stays":["groundOffsetY"]},
 {"generation":6,"area":"Behavior Hooks","owner":"World6","owes":"the hooks editor and visual run only in Spawn's building tool, which is not on a site","stays":["editor","visual"]},
@@ -11,11 +11,11 @@
 {"generation":6,"area":"GameUIDef","owner":"Page6","witness":"scripts/spawn6-page-check.cjs"},
 {"generation":6,"area":"InputPointer","owner":"Page6","witness":"scripts/spawn6-page-check.cjs"},
 {"generation":6,"area":"NotifyDmOptions","owner":"World6","owes":"no message is sent, so whom it speaks for has no meaning","stays":["cleetus","savi"]},
-{"generation":6,"area":"ObjectProperties","owner":"Draw6","owes":"the wisp's mouth; blueprint and category sort things in Spawn's building tool, which is not on a site","stays":["blueprint","category"],"built":["revision"]},
+{"generation":6,"area":"ObjectProperties","owner":"Draw6","owes":"blueprint and category sort things in Spawn's building tool, which is not on a site","stays":["blueprint","category"],"built":["revision"]},
 {"generation":6,"area":"PlayerDef","owner":"World6","owes":"platformState guards values of a player that only Spawn's server may write; a site has no such server","stays":["platformState"]},
 {"generation":6,"area":"Spec Patches & Scripts","owner":"World6","owes":"the flying camera, brushes and fog switch of the building mode: Spawn's building tool is not on a site; what a script writes to it is kept and read by nobody","stays":["flySpeed","sprintMultiplier","verticalSpeed","disableFog","brushes"]},
 {"generation":6,"area":"SplineSpec","owner":"Draw6","owes":"revision, a script's sign to build again","built":["revision"]},
 {"generation":6,"area":"Sprite2DMetaSpec","owner":"Draw6","owes":"target_size does nothing in Spawn either","stays":["target_size"]},
 {"generation":6,"area":"builtin/room-routing","owner":"Rooms","owes":"a site without a server has no list of open rooms to choose from; the report names routing.script by file and line","stays":["pickRoom"]},
-{"generation":6,"area":"builtin/tsl","owner":"Draw6","owes":"billboarding with horizontal and vertical set","built":["setName"]}
+{"generation":6,"area":"builtin/tsl","owner":"Draw6","owes":"nothing","built":["setName","horizontal"]}
 ]
