@@ -1,19 +1,19 @@
 import * as device from "./device.mjs";
 
-const { setSite, begin, loading } = device;
+const { setSite, begin, loading, fault } = device;
+const NOT_FETCHED = /^(Failed to fetch|Load failed|NetworkError|error loading dynamically|Importing a module script failed)/i;
 
-const NEEDS = "It is drawn with WebGPU. Open it in a current Chrome, Edge or Firefox, or in Safari 26 or later.";
 async function check() {
-  if (!globalThis.isSecureContext) return ["This page is not secure", "The browser only draws this game on an https address."];
-  if (!navigator.gpu) return ["This browser cannot draw the game", NEEDS];
+  if (!globalThis.isSecureContext) return "This browser cannot draw the game at an address without https.";
+  if (!navigator.gpu) return "This browser cannot draw the game: open it in a current Chrome, Edge, Firefox or Safari.";
   let adapter = null;
   try { adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" }) ?? await navigator.gpu.requestAdapter(); } catch { adapter = null; }
-  if (adapter === null) return ["The graphics of this device are not available", "The browser found no graphics card it may use. Turn on hardware acceleration in its settings or update the graphics driver, then try again."];
+  if (adapter === null) return "This browser cannot draw the game: turn on hardware acceleration in its settings.";
   return null;
 }
 async function run() {
   const lacks = await check();
-  if (lacks !== null) return loading.fail(...lacks);
+  if (lacks !== null) return loading.fail(lacks);
   loading.say("Loading the game");
   const site = (await import("../../game/site.mjs")).default;
   setSite(site);
@@ -24,7 +24,6 @@ async function run() {
   return undefined;
 }
 run().catch((error) => {
-  console.error(error);
-  const offline = error instanceof TypeError && /fetch|import|load/i.test(error.message);
-  loading.fail(offline ? "The game did not load" : "The game could not start", offline ? "Part of it could not be fetched. Check the connection and try again." : String(error?.message ?? error).slice(0, 400));
+  fault(error);
+  loading.fail(error instanceof TypeError && NOT_FETCHED.test(error.message) ? "The game did not load: check the connection." : "The game did not start.");
 });

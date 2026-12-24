@@ -22,8 +22,8 @@ test.before(async () => {
 });
 test.after(() => { console.error = quiet; });
 
-async function play(rows, { config = {}, place = {}, scripts = {}, draw, runs } = {}) {
-  const ports = {}, kit = { ports, draw }, begun = await start({ config, places: main(rows, place), scripts }, { ports }), { world } = begun;
+async function play(rows, { config = {}, place = {}, others = {}, scripts = {}, draw, runs } = {}) {
+  const ports = {}, kit = { ports, draw }, begun = await start({ config, places: { ...main(rows, place), ...others }, scripts }, { ports }), { world } = begun;
   kit.world = world;
   if (runs) ports.rooms = { runs, claimed: [], claim(row) { this.claimed.push(row.id); } };
   const physics = (kit.physics = createPhysics(kit));
@@ -297,4 +297,192 @@ test("two thousand bodies at rest cost next to nothing", { skip }, async () => {
   console.log(`2000 bodies at rest: ${each.toFixed(3)} ms a step`);
   assert.equal(physics.sleeping(world.row("c7")), true);
   assert.ok(each < 5, `${each} ms`);
+});
+
+const gate = (id, link, x, z, rotation, more = {}) => ({ id, primitive: { kind: "arch", width: 2.6, height: 3.4, depth: 0.3 }, physics: { body: "static", trigger: true }, state: { link }, feetPosition: { x, y: 0, z }, rotation, ...more });
+
+test("a ray goes through a door into the place behind it, as deep as it may, and says where it stopped", { skip }, async () => {
+  const others = {
+    cellar: { rows: [gate("west", "+main#east", 100, 0, 270), crate("cask", 105, 0, -1, { physics: "static" }), gate("down", "+pit#up", 120, 0, 90), crate("hidden", 99, 0, 0, { physics: "static" })] },
+    pit: { rows: [gate("up", "+cellar#down", 0, 0, 0), crate("bone", 0, 0, -6, { physics: "static" })] },
+  };
+  const { run, ctx, world, faults } = await play([floor, gate("east", "+cellar#west", 10, 0, 90), crate("near", 14, 0, 0, { physics: "static" }), gate("out", "@else/world +main", 0, 10, 180), gate("blind", "+cellar", 0, -10, 0), crate("side", 5, 0, 5, { physics: "static" })], { others });
+  run(1);
+  const eye = { x: 5, y: 0.5, z: -1 }, east = { x: 1, y: 0, z: 0 }, hit = builtin.raycast(ctx, eye, east);
+  assert.ok(hit !== null, "the ray meets the cask in the cellar");
+  assert.equal(world.named(hit.id, "main").name, "cask");
+  assert.deepEqual(hit.doors, [{ id: "east", link: "+cellar#west", world: "test", exit: "west" }]);
+  assert.equal(hit.address, "world:test +cellar#cask");
+  near(hit.distance, 5 + 4.5, 0.01); near(hit.position.x, 14.5, 0.01); near(hit.position.z, -1, 1e-6); near(hit.far.position.x, 104.5, 0.01);
+  near(hit.normal.x, -1, 1e-5); near(hit.far.normal.x, -1, 1e-5);
+  assert.equal(builtin.raycast(ctx, { ...eye, z: 0 }, east, 30).door.verdict, "through-spent");
+  const deep = builtin.raycast(ctx, { ...eye, z: 0 }, east, { through: 2 });
+  assert.equal(world.named(deep.id, "main").name, "bone"); assert.deepEqual(deep.doors.map((one) => one.exit), ["west", "up"]); near(deep.distance, 5 + 20 + 5.5, 0.01);
+  assert.deepEqual([builtin.raycast(ctx, eye, east, { through: 0 }).door.verdict, builtin.raycast(ctx, eye, east, { through: 0 }).id], ["through-spent", "east"]);
+  assert.equal(builtin.raycast(ctx, eye, { x: 0, y: 0, z: 1 }, 5.4), null);
+  assert.equal(builtin.raycast(ctx, { x: 0, y: 1, z: 5 }, { x: 0, y: 0, z: 1 }).door.verdict, "unheld");
+  assert.equal(builtin.raycast(ctx, { x: 0, y: 1, z: -5 }, { x: 0, y: 0, z: -1 }).door.verdict, "no-exit");
+  assert.equal(builtin.raycast(ctx, { x: 0, y: 1, z: 5 }, { x: 0, y: 0, z: 1 }, { tags: ["enemy"] }), null);
+  assert.deepEqual(builtin.raycast(ctx, { ...eye, x: 5 }, east, { multiple: true, ignoreEntities: ["cask"] }).filter((one) => one.far && !one.door).length, 0);
+  assert.equal(ctx.getObject(hit.id).id !== undefined, true);
+  assert.deepEqual(faults, []);
+});
+
+test("a drawn sprite stops a ray where its picture stands, and only a look at colliders passes it", { skip }, async () => {
+  const { run, ctx } = await play([{ id: "ghost", sprite: { size: [1, 2] }, feetPosition: { x: 0, y: 0, z: -4 } }, crate("a", 0, 0, -8, { physics: "static" })]);
+  run(1);
+  const from = { x: 0.4, y: 1.5, z: 0 }, ahead = { x: 0, y: 0, z: -1 }, hit = builtin.raycast(ctx, from, ahead);
+  assert.equal(hit.id, "ghost"); near(hit.distance, 4, 0.1);
+  assert.equal(builtin.raycast(ctx, { ...from, x: 0.7 }, ahead), null);
+  assert.equal(builtin.raycast(ctx, { ...from, y: 0.5 }, ahead, { physicsOnly: true }).id, "a");
+  assert.equal(builtin.raycast(ctx, { ...from, y: 2.2 }, ahead), null);
+});
+
+test("the ray of an input is its pointer's, else its camera's", () => {
+  const ctx = { row: { input: { axes: { pointerDirX: 0, pointerDirY: -1, pointerDirZ: 0, pointerOriginX: 1, pointerOriginY: 2, pointerOriginZ: 3 } } } };
+  assert.deepEqual(builtin.getInputRay(ctx), { origin: { x: 1, y: 2, z: 3 }, direction: { x: 0, y: -1, z: 0 }, source: "pointer" });
+  const held = builtin.getInputRay(ctx, { axes: { camPosX: 0, camPosY: 1, camPosZ: 0, aimPitchN: 0, aimYawSin: 0, aimYawCos: 1 } });
+  assert.equal(held.source, "camera"); near(held.direction.z, -1, 1e-9);
+});
+
+test("people who stand cost nothing until something concerns them", { skip }, async () => {
+  const land = { terrain: { kind: "heightmap", generator: "scripts/land.js" } }, scripts = { "scripts/land.js": { heightAt: ({ x }) => x * 0.1 } };
+  const { run, on, ctx, physics, world, faults } = await play([...Array.from({ length: 12 }, (_, i) => person(`p${i}`, i * 3, i * 0.3 + 0.2, 0))], { place: land, scripts });
+  for (let i = 0; i < 12; i++) on(`p${i}`).velocity = { x: 0, y: -2, z: 0 };
+  run(40);
+  const room = physics.room("main"), entries = [...room.movers].filter((entry) => entry.kind === 3 && entry.row.kind !== "player");
+  assert.equal(entries.length, 12);
+  assert.ok(entries.every((entry) => entry.asleep), "all rest");
+  let told = 0;
+  const { moved, touching } = world;
+  world.moved = (...given) => { if (given[0].name.startsWith("p")) told += 1; return moved.apply(world, given); };
+  world.touching = (...given) => { told += 1; return touching.apply(world, given); };
+  for (let i = 0; i < 20; i++) physics.step(1 / 30, "main");
+  assert.equal(told, 0);
+  on("p3").velocity = { x: 1, y: -2, z: 0 };
+  run(30);
+  near(on("p3").feetPosition.x, 10, 0.1); assert.equal(on("p3").grounded, true);
+  const low = on("p5").feetPosition.y;
+  ctx.place.terrain.stroke("terrain:height", { center: { x: 15, z: 0 }, radius: 4, fn: (p, inset, now) => now - 1 });
+  run(30);
+  near(on("p5").feetPosition.y, low - 1, 0.15);
+  assert.deepEqual(faults, []);
+});
+
+test("a conveyor carries what lies and who stands on it along its line", { skip }, async () => {
+  const spline = { kind: "conveyor", points: [[0, 1, 0], [0, 1, -20]], width: 2, beltSpeed: 1.5, cornerMode: "hard" };
+  const { run, on, faults, physics, world } = await play([floor, { id: "belt", spline }, crate("load", 0, 1.1, -2), person("rider", 0, 1.1, -5), { id: "wrong", spline: { kind: "fence", points: [[30, 0, 0], [30, 0, 5]], beltSpeed: 1 } }]);
+  on("rider").velocity = { x: 0, y: -2, z: 0 };
+  run(90);
+  near(on("load").feetPosition.y, 1, 0.05); near(on("load").feetPosition.z, -2 - 1.5 * 3, 0.5); near(on("rider").feetPosition.z, -5 - 1.5 * 3, 0.5);
+  assert.equal(physics.room("main").entries.get(world.row("belt").num).belts.length, 1);
+  on("belt").spline = { ...spline, beltSpeed: 0 };
+  run(20);
+  const still = on("rider").feetPosition.z;
+  run(20);
+  near(on("rider").feetPosition.z, still, 0.02);
+  assert.equal(faults.length, 1); assert.match(String(faults[0].error ?? faults[0].message ?? faults[0]), /conveyor/);
+});
+
+test("a jump onto a lift says when it works, how often and how near it comes", { skip }, async () => {
+  const lift = (id, x) => ({ id, primitive: { kind: "box", width: 2, height: 0.5, depth: 2 }, physics: "kinematic", feetPosition: { x, y: 0, z: 0 } });
+  const { run, on, ctx } = await play([floor, lift("lift", 4)]);
+  const seconds = 1 / 30, period = 60;
+  for (let k = 0; k <= 200; k++) { on("lift").feetPosition = { x: 4, y: 1.5 - 1.5 * Math.cos((2 * Math.PI * k) / period), z: 0 }; run(1); }
+  const y = on("lift").feetPosition.y + 0.5, got = builtin.jumpCheck(ctx, { x: 0, y: 0, z: 0 }, { x: 4, y, z: 0 }, { speed: 5, jumpSpeed: 6 }), { mover } = got;
+  assert.equal(mover.id, "lift"); assert.equal(mover.side, "to"); near(mover.period, period * seconds, 0.04); assert.ok(mover.periodFit > 0.95 && mover.sampledSeconds > 5);
+  assert.ok(mover.share > 0.4 && mover.share < 0.75, "share " + mover.share);
+  near(mover.windows.reduce((sum, [a, b]) => sum + b - a, 0), mover.share * mover.period, 1e-6);
+  const never = builtin.jumpCheck(ctx, { x: 0, y: 0, z: 0 }, { x: 4, y, z: 0 }, { speed: 1, jumpSpeed: 6 }).mover;
+  assert.equal(never.share, 0); assert.equal(never.closest.reason, "run_exceeds_reach"); near(never.closest.rise, 0.5, 0.05);
+  assert.equal(builtin.jumpCheck(ctx, { x: 0, y: 0, z: 0 }, { x: -3, y: 0, z: 0 }, { speed: 5, jumpSpeed: 6 }).mover, undefined);
+});
+
+test("a ray sees what has no body only when asked, says what is not drawn yet, and passes its own rig", { skip }, async () => {
+  const draw = { bounds: (row) => (row.name === "a" ? { min: [-0.5, 0, -0.5], max: [0.5, 1, 0.5] } : null), triangles: () => null };
+  const { run, ctx, world, physics } = await play([crate("a", 0, 0, -5, { physics: "static" }), crate("decor", 3, 0, -3, { physics: undefined, rotation: 90 }), crate("car", 6, 0, -3, { physics: "kinematic" }), crate("wheel", 6, 0, -2, { physics: "none", parent: "car" })], { draw });
+  run(1);
+  const at = (x, options, z = 0) => builtin.raycast(ctx, { x, y: 0.5, z }, { x: 0, y: 0, z: -1 }, options);
+  assert.equal(at(3), null);
+  const seen = at(3, { visuals: true });
+  assert.equal(seen.id, "decor"); assert.equal(seen.objectId, "decor"); assert.equal(seen.approximate, true); near(seen.distance, 2.5, 1e-6); near(seen.normal.z, 1, 1e-6);
+  assert.equal(at(3, { visuals: true, physicsOnly: true }), null);
+  assert.ok(at(0, { verdict: true, hits: "both" }).verdict.pendingGeometry.includes("decor"));
+  assert.equal(at(0, { verdict: true }).verdict.pendingGeometry, undefined); assert.equal(at(0).durableId, undefined);
+  const wheel = [...world.rows("main")].find((row) => row.name === "wheel");
+  assert.equal(physics.raycast("main", { x: 6, y: 0.5, z: 3 }, { x: 0, y: 0, z: -1 }, {}, wheel), null);
+  near(at(0.7, { shape: { sphere: 0.4 } }).distance, 4.2, 0.2); near(at(0.7, { shape: { box: { halfExtents: { x: 0.4, y: 0.2, z: 0.3 } } } }).distance, 4.2, 0.03);
+  assert.throws(() => at(0, { shape: { prism: 1 } }), /shape/);
+});
+
+test("the damping of the place slows what names none of its own", { skip }, async () => {
+  const { run, on, ctx } = await play([crate("a", 0, 0, 0), crate("b", 5, 0, 0, { physics: { body: "dynamic", linearDamping: 0 } })], { place: { gravity: { x: 0, y: 0, z: 0 }, damping: 2 } });
+  for (const id of ["a", "b"]) on(id).velocity = { x: 0, y: 1, z: 0 };
+  run(30);
+  near(on("a").velocity.y, Math.exp(-2), 0.03); near(on("b").velocity.y, 1, 1e-3);
+  ctx.place.damping = 0;
+  run(2);
+  const v = on("a").velocity.y;
+  run(20);
+  near(on("a").velocity.y, v, 1e-3);
+});
+
+test("a ball with rolling resistance stops, a belt of the surface carries, a step is climbed up to its height", { skip }, async () => {
+  const ball = (id, z, rollingResistance) => ({ id, primitive: { kind: "sphere", radius: 0.3 }, physics: { body: "dynamic", rollingResistance }, feetPosition: { x: 0, y: 0, z } });
+  const stair = (id, z, height) => ({ id, primitive: { kind: "box", width: 2, height, depth: 2 }, physics: "static", feetPosition: { x: 22, y: 0, z } });
+  const { run, on, faults } = await play([floor, ball("free", 0, 0), ball("held", 3, 0.2), { id: "plate", primitive: { kind: "box", width: 10, height: 0.2, depth: 3 }, physics: { body: "static", surfaceVelocity: [2, 0, 0], friction: 1 }, feetPosition: { x: 0, y: 0, z: 10 } }, crate("load", -4, 0.2, 10), person("rider", -3, 0.2, 9),
+    stair("low", 20, 0.45), stair("high", 26, 0.45), person("able", 20, 0, 20, { autostep: { maxHeight: 0.5, minWidth: 0.1 } }), person("unable", 20, 0, 26, { autostep: { maxHeight: 0.3, minWidth: 0.1 } })]);
+  for (const id of ["free", "held"]) on(id).velocity = { x: 2, y: 0, z: 0 };
+  on("rider").velocity = { x: 0, y: -2, z: 0 };
+  for (const id of ["able", "unable"]) on(id).velocity = { x: 1.5, y: -2, z: 0 };
+  run(60);
+  assert.ok(on("held").feetPosition.x < on("free").feetPosition.x - 0.5, on("held").feetPosition.x + " " + on("free").feetPosition.x);
+  near(on("load").feetPosition.x, -4 + 4, 0.6); near(on("rider").feetPosition.x, -3 + 4, 0.4);
+  near(on("able").feetPosition.y, 0.45, 0.05); near(on("unable").feetPosition.y, 0, 0.05); assert.ok(on("unable").feetPosition.x < 21);
+  assert.deepEqual(faults, []);
+});
+
+test("the solid tiles of a flat place carry, wall in and stop rays, and a painted one counts at once", { skip }, async () => {
+  const scripts = { "scripts/m.js": { tileAt: ({ x, y }) => (y >= 6 || (x === 14 && y >= 3) ? 1 : x === 3 ? 2 : 0) } }, terrain = { kind: "tilemap", tileSize: 0.5, width: 20, height: 10, tileset: "t.png", solidTiles: [1], generator: "scripts/m.js" };
+  const { run, on, ctx, physics, faults } = await play([crate("a", 0, 1, 0), person("walks", -3, 0, 0)], { place: { mode: "2d-side", terrain }, scripts });
+  on("walks").velocity = { x: 2, y: -2, z: 0 };
+  run(20);
+  near(on("a").feetPosition.y, -0.5, 0.03); near(on("walks").feetPosition.y, -0.5, 0.05); assert.equal(on("walks").grounded, true);
+  on("a").feetPosition = { x: -4.5, y: 0, z: 0 };
+  run(100);
+  near(on("walks").feetPosition.x, 2 - 0.35, 0.05);
+  const down = { x: 0, y: -1, z: 0 }, hit = builtin.raycast(ctx, { x: 0, y: 2, z: 0 }, down);
+  assert.equal(hit.id, "terrain/ground"); near(hit.distance, 2.5, 1e-6); near(hit.normal.y, 1, 1e-6);
+  near(builtin.raycast(ctx, { x: 0, y: 2, z: 0 }, down, { radius: 0.25 }).distance, 2.25, 0.02);
+  near(builtin.raycast(ctx, { x: 1.8, y: 2, z: 0 }, down, { radius: 0.3, ignoreEntities: ["walks"] }).distance, 2 - 1 - Math.sqrt(0.09 - 0.04), 0.02);
+  near(builtin.raycast(ctx, { x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { ignoreEntities: ["walks"] }).distance, 2, 1e-6);
+  assert.equal(physics.room("main").land.inside(0, -1, 0), true);
+  for (const x of [0, 1, 2]) ctx.place.tiles[x][6] = 0;
+  run(40);
+  near(on("a").feetPosition.y, -1, 0.05);
+  ctx.place.tiles[10][2] = 1;
+  near(builtin.raycast(ctx, { x: 0.2, y: 3, z: 0 }, down).distance, 1.5, 1e-6);
+  assert.deepEqual(faults, []);
+});
+
+test("the solid tiles of a place seen from above are walls", { skip }, async () => {
+  const scripts = { "scripts/m.js": { tileAt: ({ x }) => (x >= 4 ? 1 : 0) } };
+  const { run, on, ctx } = await play([person("walks", 0, 0, 0)], { place: { mode: "2d-top", gravity: { x: 0, y: 0, z: 0 }, terrain: { kind: "tilemap", tileSize: 1, tileset: "t.png", solidTiles: [1], generator: "scripts/m.js" } }, scripts });
+  on("walks").velocity = { x: 3, y: 0, z: 1 };
+  run(90);
+  near(on("walks").feetPosition.x, 4 - 0.35, 0.05); near(on("walks").feetPosition.z, 3, 0.2);
+  near(builtin.raycast(ctx, { x: 0, y: 0.5, z: -3 }, { x: 1, y: 0, z: 0 }).distance, 4, 1e-6);
+});
+
+test("a shape without measures is as large as it is drawn", { skip }, async () => {
+  const flat = { body: "static" };
+  const { ctx } = await play([
+    { id: "ball", feetPosition: { x: 0, y: 0, z: 0 }, primitive: { kind: "sphere" }, physics: flat },
+    { id: "drum", feetPosition: { x: 5, y: 0, z: 0 }, primitive: { kind: "cylinder" }, physics: flat },
+    { id: "hat", feetPosition: { x: 10, y: 0, z: 0 }, primitive: { kind: "cone" }, physics: flat },
+    { id: "pill", feetPosition: { x: 15, y: 0, z: 0 }, primitive: { kind: "capsule" }, physics: flat },
+    { id: "wall", feetPosition: { x: 20, y: 0, z: 0 }, primitive: { kind: "wall" }, physics: flat },
+  ]);
+  const top = (x) => 10 - builtin.raycast(ctx, { x, y: 10, z: 0 }, { x: 0, y: -1, z: 0 }).distance;
+  for (const [x, high] of [[0, 2], [5, 1], [5.9, 1], [15, 3], [20, 3], [21.9, 3]]) near(top(x), high, 0.02);
 });

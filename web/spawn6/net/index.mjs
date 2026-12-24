@@ -34,6 +34,8 @@ export function createRooms(kit, { browser = pageBrowser(), sleep = (ms) => new 
   let spotAt = -Infinity;
   let roomAt = 0;
   let framedAt = -Infinity;
+  let countedAt = -Infinity;
+  const lastSecond = { netInBytes: 0, netOutBytes: 0, netInMessages: 0, netOutMessages: 0 };
   const spot = new Float64Array(7);
 
   const roomNow = () => (session.hosting ? { name: roomId, term: session.term, since: session.since, world: session.world } : null);
@@ -185,6 +187,14 @@ export function createRooms(kit, { browser = pageBrowser(), sleep = (ms) => new 
       rows.rest();
       if (rows.isHost && !alone) tables.send(heirLink(), now);
       if (!alone) session.sendAll(now, null);
+      if (now - countedAt >= 1000) {
+        const seconds = Math.max(1, (now - countedAt) / 1000);
+        for (const name of Object.keys(lastSecond)) {
+          lastSecond[name] = Number.isFinite(seconds) ? Math.round(rows.traffic[name] / seconds) : 0;
+          rows.traffic[name] = 0;
+        }
+        countedAt = now;
+      }
       if (now - spotAt >= SPOT_EVERY_MS) {
         spotAt = now;
         saveSpot();
@@ -210,6 +220,7 @@ export function createRooms(kit, { browser = pageBrowser(), sleep = (ms) => new 
     claim: (row) => rows.claim(row),
     now: () => Math.round(memory.now() * 1000),
     event: (event) => rows.event(event),
+    stats: () => lastSecond,
     people: () => players.here().map((player) => clientOf(player.number)),
     invite: () => (alone ? null : { url: link(roomId) }),
     menu: () => [],

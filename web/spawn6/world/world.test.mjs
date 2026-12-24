@@ -510,6 +510,8 @@ test("the sun stands where the hour, its orbit and its bands put it, and passes 
   assert.equal(at({ sun: null }).body, null);
   near(hourOf({ cycle: { periodMs: 3000, bands: [[0, 1], [12, 2]] } }, 1000), 6, 1e-6);
   near(hourOf({ cycle: { periodMs: 3000, bands: [[0, 1], [12, 2]] } }, 2500), 18, 1e-6);
+  near(hourOf({ cycle: { lengthSeconds: 240, anchorHour: 6, anchorTick: 100 } }, 0, 0, 400), 7, 1e-6);
+  near(hourOf({ cycle: { lengthSeconds: 240, anchorHour: 6, anchorTick: 100 } }, 0, 0, 400, 1 / 60), 6.5, 1e-6);
   const sky = world.placeView("main").atmosphere;
   at({ cycle: { periodMs: 24000, epoch: world.now() - 7000 } });
   near(sky.timeOfDay, 7, 1e-6);
@@ -533,6 +535,33 @@ test("a guest that sees through a portal lays the place and tells the room nothi
   assert.ok(world.row("a"));
   assert.deepEqual([told, ran, faults], [[], [], []]);
   assert.ok(batches.every((b) => b.spawned + b.changed + b.destroyed === 0));
+});
+
+test("a word goes through a door to the right thing, and its answer comes back", async () => {
+  const heard = [], hit = (ctx, payload, meta) => { heard.push([ctx.place.id, ctx.self.id, payload.damage, meta.origin]); if (meta.origin !== undefined) ctx.emit("thanks", {}, { to: meta.origin.address }); };
+  const scripts = { "scripts/box.js": { ears: { hit } }, "scripts/me.js": { ears: { thanks(ctx, payload, meta) { heard.push(["thanks", ctx.self.id, meta.origin.actor]); } } } };
+  const its = { places: { main: { rows: [{ id: "box", behavior: "scripts/box.js" }, { id: "gate", state: { link: "+yard#way" } }, { id: "gun", behavior: "scripts/me.js" }] }, yard: { rows: [{ id: "box", behavior: "scripts/box.js" }, { id: "way", state: { link: "+main#gate" } }, { id: "only", behavior: "scripts/box.js" }] } }, scripts };
+  const { world, player, run, faults } = await start(its), ctx = world.pageContext(player), gun = () => world.row("gun").mounts[0].ctx;
+  run(1);
+  const far = world.named("box", world.layPlace("yard").row.id);
+  assert.deepEqual([world.farId(far), world.addressOf(far)], ["yard::box", "world:test +yard#box"]);
+  for (const id of ["yard::box", "world:test +yard#box"]) assert.equal(ctx.getObject(id).place, "yard");
+  assert.equal(ctx.getObject("box").place, "main");
+  gun().emit("hit", { damage: 3 }, { to: world.addressOf(far), via: "gate" });
+  run(3);
+  assert.deepEqual(heard.splice(0), [["yard", "box", 3, { world: "test", actor: "gun", script: "scripts/me.js", door: "gate", exit: "way", address: "world:test +main#gun" }], ["thanks", "gun", "box"]]);
+  gun().emit("hit", { damage: 1 }, { to: "world:elsewhere +yard#box" });
+  gun().emit("hit", { damage: 1 }, { to: "main::only" });
+  gun().emit("hit", { damage: 2 }, { to: "box" });
+  run(2);
+  assert.deepEqual(heard.splice(0).map((one) => [one[0], one[2], one[3]]), [["main", 2, undefined]]);
+  const host = await start(its);
+  host.run(1);
+  assert.equal(host.world.lot("yard"), null);
+  host.world.hear({ id: "x1", name: "hit", payload: { damage: 5 }, sourceId: "gun", place: "main", to: "only", tick: 1, origin: { address: "world:test +main#gun" } });
+  host.run(3);
+  assert.deepEqual(heard.map((one) => [one[0], one[1]]), [["yard", "only"], ["thanks", "gun"]]);
+  assert.deepEqual([faults, host.faults], [[], []]);
 });
 
 test("a named frame of a sprite reaches its script", async () => {

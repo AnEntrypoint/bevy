@@ -1,4 +1,4 @@
-import { ROW, RAW, isMap, plain, putAt, rootOf, same, twoOf, valueAt } from "./value.mjs";
+import { ROW, RAW, hashOf, isMap, plain, putAt, rootOf, same, twoOf, valueAt } from "./value.mjs";
 import { eulerToQuat, multiplied, quatToEuler, turned, unturned, blended } from "./turn.mjs";
 import { Columns, Due, Grid, Row } from "./rows.mjs";
 import { Book, READ, WRITE, placeHandle, worldHandle } from "./handles.mjs";
@@ -23,6 +23,9 @@ import { boundsOf, sizeOf } from "./size.mjs";
 import * as share from "./share.mjs";
 import { cdnName, dressed, expand, templateIn, templateRef } from "../read/shape.mjs";
 import { hourOf, isTurning, sunWay } from "./sun.mjs";
+import { Replay } from "./replay.mjs";
+import { roomsOf } from "./rooms.mjs";
+const ADDRESS = /^world:([^\s+#]*)(?:\s*\+([^\s#]+))?(?:\s*#(.+))?$/;
 
 const DEG = 180 / Math.PI, RAD = Math.PI / 180, SKIPPED = new Set(["id", "place", "parent", "children", "template", "overrides", "feetPosition", "worldFeetPosition", "rotation", "yaw", "scale", "velocity", "angularVelocity", "lifetime", "dieAt"]);
 const POSES = new Set(["feetPosition", "rotation", "velocity", "angularVelocity", "scale", "yaw", "worldFeetPosition"]);
@@ -55,8 +58,6 @@ class Lot {
     this.due = new Due();
     this.clock = world.now() / 1000;
     this.pace = 1;
-    this.slowTo = 1;
-    this.slowUntil = 0;
     this.gone = new Set();
     this.names = new Map();
     this.ground = new Ground(world, row);
@@ -80,6 +81,7 @@ export class World {
     this.serial = 0;
     this.idCount = 0;
     this.randomCount = 0;
+    this.facts = new Map();
     this.table = [];
     this.free = [];
     this.byId = new Map();
@@ -116,6 +118,7 @@ export class World {
     this.programs = new Programs(this);
     this.travel = new Travel(this);
     this.rig = new Rig(this);
+    this.replay = new Replay(this);
     this.fall = new Fall(this);
     this.services = new Services(this);
     const { player, camera, defaultPlace, ...rest } = this.config;
@@ -136,7 +139,9 @@ export class World {
 
   makeView() {
     const world = this, api = { camera: null };
-    for (const name of ["fps", "drawCalls", "triangles", "gpuMs", "cpuMs", "fxMs", "renderScale", "netInBytes", "netOutBytes"]) Object.defineProperty(api, name, { enumerable: true, get: () => world.ports.draw?.stats?.()?.[name] ?? 0 });
+    for (const name of ["fps", "drawCalls", "triangles", "gpuMs", "cpuMs", "fxMs", "renderScale", "gpuMemoryMB"]) Object.defineProperty(api, name, { enumerable: true, get: () => world.ports.draw?.stats?.()?.[name] ?? 0 });
+    for (const name of ["netInBytes", "netOutBytes", "netInMessages", "netOutMessages"]) Object.defineProperty(api, name, { enumerable: true, get: () => world.ports.rooms?.stats?.()?.[name] ?? 0 });
+    Object.defineProperty(api, "memoryMB", { enumerable: true, get: () => { const used = globalThis.performance?.memory?.usedJSHeapSize; return used === undefined ? null : Math.round(used / 1048576); } });
     Object.defineProperty(api, "scriptMs", { enumerable: true, get: () => world.stats.scriptMs });
     Object.defineProperty(api, "physicsMs", { enumerable: true, get: () => world.stats.physicsMs });
     Object.defineProperty(api, "pixel", { enumerable: true, get: () => world.ports.page?.pixel?.() ?? (world.view.fov * RAD) / 1080 });
@@ -171,6 +176,7 @@ export class World {
     this.clockMs = this.ports.rooms?.now?.() ?? this.clockMs;
     this.programs.begin();
     this.layPlace(this.defaultPlace);
+    for (const [name, { config }] of Object.entries(this.site.places ?? {})) if (config?.pregenerate === true) this.layPlace(name).ground.ready();
     this.life.settle();
     this.life.birth();
     this.flush();
@@ -198,7 +204,21 @@ export class World {
     if (id.startsWith("@place/")) { const name = id.slice(7); return this.lots.get(name)?.row ?? (this.hasPlace(name) && this.began ? this.layPlace(name).row : null); }
     return this.byId.get(id) ?? null;
   }
-  named(id, place) { return typeof id !== "string" ? null : this.lots.get(place)?.names.get(id) ?? this.byId.get(id) ?? null; }
+  named(id, place) { return typeof id !== "string" ? null : this.lots.get(place)?.names.get(id) ?? this.byId.get(id) ?? this.addressed(id, place); }
+  within(name, place) { const row = this.named(name, place); return row !== null && (row.kind === "player" || row.place === place) ? row : null; }
+  addressed(text, place) {
+    const cut = text.indexOf("::");
+    if (cut > 0 && this.lots.has(text.slice(0, cut))) return this.within(text.slice(cut + 2), text.slice(0, cut));
+    const m = ADDRESS.exec(text);
+    if (m === null || m[1] !== (this.site.id ?? "")) return null;
+    if (m[2] === undefined && m[3] === undefined) return this.root;
+    const name = m[2] ?? place;
+    if (!this.hasPlace(name)) return null;
+    const lot = this.layPlace(name);
+    return m[3] === undefined ? lot.row : this.within(m[3], name);
+  }
+  farId(row) { return row.kind === "player" ? row.id : `${row.place}::${row.name}`; }
+  addressOf(row) { const world = `world:${this.site.id ?? ""}`; return row.kind === "world" ? world : row.kind === "place" ? `${world} +${row.id}` : `${world} +${row.place}#${row.name}`; }
   find(thing) { return thing?.[ROW] ?? this.named(idOf(thing), this.running === null ? this.local?.place : this.placeNameOf(this.running)); }
   keyOf(thing) { return this.find(thing)?.id ?? idOf(thing); }
   rowAt(num) { return this.table[num] ?? null; }
@@ -285,6 +305,7 @@ export class World {
     this.running = null;
     for (const spec of this.fileRows(name)) this.guarded(`places/${name}`, "lay", () => this.make(spec, lot, { laid: true }));
     this.running = before;
+    this.layRooms(lot);
     return lot;
   }
 
@@ -312,6 +333,9 @@ export class World {
     const data = {};
     for (const key in spec) if (!SKIPPED.has(key) && spec[key] !== undefined) data[key] = this.plain(spec[key]);
     if (typeof spec.template === "string") data["~template"] = spec.template;
+    const above = spec.parent === undefined || spec.parent === null ? null : this.named(idOf(spec.parent), lot.row.id);
+    if (data.visibleTo === undefined && above?.data.visibleTo === "editors") data.visibleTo = "editors";
+    if (data.visibleTo === "editors") data.physics = "none";
     const parent = spec.parent === undefined || spec.parent === null ? null : this.named(idOf(spec.parent), lot.row.id), mark = `${lot.row.id}::`;
     if (parent === null && spec.parent !== undefined && spec.parent !== null) throw new Error(`there is nothing with the id ${idOf(spec.parent)}`);
     const row = this.enter(id, kind, lot.row.id, data);
@@ -436,7 +460,7 @@ export class World {
   socketOf(row, name) {
     const out = new Float64Array(7);
     if (this.ports.draw?.socket?.(row, name, out)) { turned(out, 3, 0, 0, -1, V); return { position: { x: out[0], y: out[1], z: out[2] }, direction: { x: V[0], y: V[1], z: V[2] }, confidence: 1 }; }
-    const model = row.data.model, at = this.asset(typeof model === "string" ? model : model?.url)?.sockets?.[name];
+    const { model, primitive } = row.data, own = primitive?.sockets?.[name], at = own !== undefined && own !== null ? { position: own.position ?? own, direction: own.direction, confidence: 1 } : this.asset(typeof model === "string" ? model : model?.url)?.sockets?.[name];
     if (!at?.position) return null;
     this.poseOf(row, out);
     const s = this.scaleOf(row), p = Array.isArray(at.position) ? at.position : [at.position.x, at.position.y, at.position.z], d = at.direction ?? [0, 0, -1], w = Array.isArray(d) ? d : [d.x, d.y, d.z];
@@ -463,10 +487,24 @@ export class World {
 
   wrote(row, path, before, next) {
     let step = NaN;
+    if (row.kind === "world" && (path === "godMode" || path.startsWith("godMode.brushes") || path === "creatorTabs")) this.checkTools(path, before);
     if (typeof before === "number" && typeof next === "number") step = next - before;
     this.logged(row, path, step);
     this.landed(row, path);
     if (row.asleep > 0 && !path.startsWith("~")) this.life.wake(row);
+  }
+
+  checkTools(path, before) {
+    const { root } = this, undo = (text) => { putAt(root.data, path, before); throw new Error(text); }, words = (its, keys, name) => { for (const key of keys) if (typeof its?.[key] !== "string" || its[key] === "") undo(`${name}.${key} must be words`); };
+    if (path === "creatorTabs") { for (const [i, tab] of (root.data.creatorTabs ?? []).entries()) { words(tab, ["id", "title", "icon", "script"], `creatorTabs[${i}]`); if (tab.shortcut !== undefined) words(tab, ["shortcut"], `creatorTabs[${i}]`); } return; }
+    const only = path.split(".")[2], { brushes } = root.data.godMode ?? {};
+    for (const [id, brush] of Object.entries(brushes ?? {})) {
+      if (only !== undefined && id !== only) continue;
+      const name = `godMode.brushes.${id}`;
+      words(brush, ["paintScript", "label", "icon"], name);
+      for (const key of ["defaultRadius", "defaultStrength", ...(brush.feather === undefined ? [] : ["feather"])]) if (!Number.isFinite(brush[key])) undo(`${name}.${key} must be a number`);
+      for (const key of ["color", "field"]) if (brush[key] !== undefined) words(brush, [key], name);
+    }
   }
 
   logged(row, path, step = NaN) {
@@ -494,7 +532,9 @@ export class World {
       case "spline": row.line = null; if (row.data.spline?.id !== undefined) this.riders.add(row); else this.riders.delete(row); break;
       case "camera": this.rig.touched(row, path); break;
       case "spectating": this.rig.stale = true; break;
-      case "terrain": case "fields": if (row.kind === "place") { this.lots.get(row.id)?.ground.wrote(path); const lot = this.lots.get(row.id); if (lot) lot.bottom = undefined; } break;
+      case "terrain": case "fields": if (row.kind === "place") { this.lots.get(row.id)?.ground.wrote(path); const lot = this.lots.get(row.id); if (lot) { lot.bottom = undefined; if (root === "terrain") this.layRooms(lot); } } break;
+      case "state": if (row.kind === "world") { for (const lot of this.lots.values()) lot.ground.tiles?.stated(path.split(".")[1]); } else if (path.startsWith("state.__trade") || path === "state") this.services.traded(row); break;
+      case "~tiles": this.lots.get(row.id)?.ground.tiles?.wrote(path); break;
       case "~cells": this.lots.get(row.id)?.ground.cells?.wrote(path); break;
       case "worldBounds": { const lot = this.lots.get(row.id); if (lot) lot.bottom = undefined; break; }
       case "scatter": row.scatter = null; break;
@@ -531,6 +571,7 @@ export class World {
   pointIn(lot, p, parent = null) {
     if (p.attach === "camera") return { x: p.x ?? 0, y: p.y ?? 0, z: -(p.depth ?? 1) };
     if (Array.isArray(p)) p = { x: p[0], y: p[1], z: p[2] };
+    if (p.tile && lot.ground.kind === "tilemap") { const o = p.offset ?? [0, 0, 0], at = lot.ground.ready() && lot.ground.tiles.corner(p.tile[0] + 0.5, p.tile[1] + 0.5); return { x: at.x + o[0], y: at.y + o[1], z: at.z + o[2] }; }
     if (p.tile) { const o = p.offset ?? [0, 0, 0], size = lot.row.data.tileSize ?? 1; return { x: (p.tile[0] + 0.5) * size + o[0], y: o[1], z: (p.tile[1] + 0.5) * size + o[2] }; }
     const x = finite(p.x ?? 0, "feetPosition.x"), z = finite(p.z ?? 0, "feetPosition.z");
     if (typeof p.y === "number") return { x, y: finite(p.y, "feetPosition.y"), z };
@@ -906,13 +947,13 @@ export class World {
       closed = true;
     }
     const beziers = spec.beziers?.map((b) => ({ from: put(b.from ?? b.start ?? b.p0), c1: put(b.c1 ?? b.control1 ?? b.p1), c2: put(b.c2 ?? b.control2 ?? b.p2), to: put(b.to ?? b.end ?? b.p3) }));
-    let line = new Line({ points, beziers, closed, corners: spec.cornerMode ?? (spec.shape ? "hard" : "smooth"), samples: spec.samples, up: spec.up });
+    let line = new Line({ points, beziers, closed, corners: spec.cornerMode ?? (spec.shape ? "hard" : "smooth"), samples: spec.samples, up: spec.up, tangentAxis: spec.tangentAxis });
     const lift = spec.yOffset ?? 0;
     if (line.length > 0 && (spec.snapToTerrain || lift !== 0)) {
       const n = Math.max(2, Math.ceil(line.length)), out = [];
       for (let i = 0; i <= n; i++) { const { position: p } = line.sample(closed && i === n ? 0 : (line.length * i) / n); out.push([p.x, (spec.snapToTerrain ? ground.heightAt(p.x, p.z) ?? p.y : p.y) + lift, p.z]); }
       if (closed) out.pop();
-      line = new Line({ points: out, closed, corners: "hard", bends: line.bends, up: spec.up });
+      line = new Line({ points: out, closed, corners: "hard", bends: line.bends, up: spec.up, tangentAxis: spec.tangentAxis });
     }
     row.line = { line, version: ground.version, away };
     return line;
@@ -987,13 +1028,49 @@ export class World {
     return out;
   }
 
-  runtimeEdits(place) { const out = {}; for (const [name, its] of Object.entries(place.data.fields ?? {})) if (its.runtime && Object.keys(its.runtime).length > 0) out[name] = Object.keys(its.runtime); return out; }
-  clearEdits(place) { for (const name in this.runtimeEdits(place)) this.setPath(place, `fields.${name}.runtime`, undefined); if (place.data["~cells"] !== undefined) this.setPath(place, "~cells", undefined); }
+  columnsOf(place) {
+    const world = this, all = () => place.data["~cells"] ?? {}, inColumn = (key) => Object.keys(all()).filter((one) => { const [x, , z] = one.split(","); return `${x},${z}` === key; });
+    return new Proxy({}, {
+      get: (t, key) => (typeof key === "string" && inColumn(key).length > 0 ? inColumn(key) : undefined),
+      ownKeys: () => [...new Set(Object.keys(all()).map((one) => { const [x, , z] = one.split(","); return `${x},${z}`; }))],
+      getOwnPropertyDescriptor(t, key) { const value = this.get(t, key); return value === undefined ? undefined : { value, enumerable: true, configurable: true }; },
+      deleteProperty(t, key) { for (const one of inColumn(key)) world.setPath(place, `~cells.${one}`, undefined); return true; },
+    });
+  }
+
+  assetFacts(name) {
+    const meta = this.asset(name), draw = this.ports.draw;
+    if (draw?.gaitOf === undefined || !/\.(glb|gltf)$/i.test(name)) return meta;
+    let facts = this.facts.get(name);
+    if (facts === undefined) this.facts.set(name, (facts = Object.create(null, { ...Object.getOwnPropertyDescriptors(meta ?? {}), gait: { enumerable: true, get: () => meta?.gait ?? draw.gaitOf(name, this.clipsNamed()) ?? undefined } })));
+    return facts;
+  }
+
+  clipsNamed() {
+    const anim = this.running?.row.data.anim, refs = [];
+    if (anim !== null && typeof anim === "object") for (const key in anim) { const clip = anim[key]?.clip; if (typeof clip === "string" && clip.endsWith(".glb")) refs.push(clip); }
+    return refs;
+  }
+
+  layRooms(lot) {
+    const { row } = lot, { terrain } = row.data, sign = terrain?.kind === "3d-rooms" ? `rooms-${hashOf(JSON.stringify(terrain)).toString(36)}` : null;
+    if (lot.roomsOf === sign) return;
+    if (lot.roomsOf) for (const old of [...lot.rows]) if (old.name.startsWith(lot.roomsOf)) this.destroy(old.id, { force: true, silent: true });
+    lot.roomsOf = sign;
+    if (sign === null) return;
+    const before = this.running;
+    this.running = null;
+    this.guarded(`places/${row.id}/config.yaml`, "terrain", () => { for (const spec of roomsOf(terrain)) this.make({ ...spec, id: `${row.id === this.defaultPlace ? "" : `${row.id}::`}${sign}${spec.id.slice(5)}` }, lot, { laid: true }); });
+    this.running = before;
+  }
+
+  runtimeEdits(place) { if (place.data.terrain?.kind === "voxel") return this.columnsOf(place); const out = {}; for (const [name, its] of Object.entries(place.data.fields ?? {})) if (its.runtime && Object.keys(its.runtime).length > 0) out[name] = Object.keys(its.runtime); return out; }
+  clearEdits(place) { if (place.data.terrain?.kind !== "voxel") for (const name in this.runtimeEdits(place)) this.setPath(place, `fields.${name}.runtime`, undefined); if (place.data["~cells"] !== undefined) this.setPath(place, "~cells", undefined); }
 
   hourIn(place) {
     const at = place.data.atmosphere ?? {};
     if (isTurning(at)) this.noteRow();
-    return hourOf(at, this.now(), this.timeOf(place.id), this.tick) ?? undefined;
+    return hourOf(at, this.now(), this.timeOf(place.id), this.tick, this.tickSeconds) ?? undefined;
   }
 
   sunState(place) {
@@ -1029,7 +1106,7 @@ export class World {
     if (isLocal) this.local = { place: name, account };
     let row = null;
     for (const one of rows) row = row === null ? this.make(one, lot, { kind: "player", account, extra }) : (this.make(one, lot, {}), row);
-    if (isLocal) { this.local = row; this.rig.stale = true; this.life.settle(); this.life.birth(); this.rig.refresh(); if (spot.turn) this.rig.face(this.eulerOf(row).yaw); } else this.life.birth();
+    if (isLocal) { this.local = row; this.services.social.begin(row); this.rig.stale = true; this.life.settle(); this.life.birth(); this.rig.refresh(); if (spot.turn) this.rig.face(this.eulerOf(row).yaw); } else this.life.birth();
     this.programs.greet("onArrive", row, lot);
     this.life.birth();
     this.life.approach(true);
@@ -1070,12 +1147,6 @@ export class World {
     if (this.ports.physics || event.name !== "impulse") return;
     const target = this.named(idOf(payload.target), event.place), o = target?.num * 3, v = this.columns.velocity;
     if (target && payload.impulse) { const m = target.data.physics?.mass ?? 1; this.askVelocity(target, { x: v[o] + payload.impulse.x / m, y: v[o + 1] + payload.impulse.y / m, z: v[o + 2] + payload.impulse.z / m }); }
-  }
-  slow(event) {
-    const { audience, payload } = event, only = audience?.player ?? (audience?.kind === "player" ? audience.id : null), lot = this.lots.get(event.place);
-    if (!lot || (only && idOf(only) !== this.local?.id)) return;
-    lot.slowTo = event.name === "hitstop" ? 0.02 : payload.scale ?? 0.3;
-    lot.slowUntil = this.tick + Math.max(1, Math.round((payload.duration ?? 0.05) / this.tickSeconds));
   }
 
   moved(row, x, y, z, qx, qy, qz, qw) {
@@ -1153,8 +1224,7 @@ export class World {
     this.clockMs += dt * 1000;
     if (wall !== undefined && Math.abs(wall - this.clockMs) > 250) this.clockMs = Math.max(this.clockMs, wall);
     for (const lot of this.lots.values()) {
-      if (lot.slowUntil <= this.tick) lot.slowTo = 1;
-      lot.pace = (lot.row.data.timeScale ?? 1) * lot.slowTo;
+      lot.pace = lot.row.data.timeScale ?? 1;
       lot.clock += dt * lot.pace;
     }
     const { life } = this;
@@ -1197,7 +1267,11 @@ export class World {
     this.stats.scriptMs += (end - began - (done - pushed) - this.stats.scriptMs) * blend;
   }
 
+  get replaying() { return this.replay.on?.shown ?? null; }
+  get slowed() { return this.replay.on?.slowed ?? null; }
+
   flush(remote = false) {
+    if (this.local instanceof Row) this.replay.keep(this.out.moved);
     const { out, far } = this;
     for (const row of this.dirty) {
       const { log } = row;
@@ -1237,8 +1311,8 @@ export class World {
   frame(dt, alpha = 1) {
     const c = this.columns;
     for (const row of this.gliding) {
-      const o = row.num * 3, q = row.num * 4, t = Math.min(1, (this.tick - row.glideAt + alpha) / row.glideSpan), far = Math.hypot(c.feet[o] - c.fromFeet[o], c.feet[o + 1] - c.fromFeet[o + 1], c.feet[o + 2] - c.fromFeet[o + 2]);
-      if (t >= 1 || far > 2 + 120 * this.tickSeconds * row.glideSpan) {
+      const o = row.num * 3, q = row.num * 4, smooth = row.data.interpolation, most = smooth === undefined ? 2 + 120 * this.tickSeconds * row.glideSpan : smooth === null ? 0 : smooth.teleportThreshold * row.glideSpan, t = Math.min(1, (this.tick - row.glideAt + alpha) / row.glideSpan), far = Math.hypot(c.feet[o] - c.fromFeet[o], c.feet[o + 1] - c.fromFeet[o + 1], c.feet[o + 2] - c.fromFeet[o + 2]);
+      if (t >= 1 || far > most) {
         for (let i = 0; i < 3; i++) c.drawnFeet[o + i] = c.feet[o + i];
         for (let i = 0; i < 4; i++) c.drawnTurn[q + i] = c.turn[q + i];
         if (t >= 1) this.gliding.delete(row);
@@ -1247,7 +1321,10 @@ export class World {
       for (let i = 0; i < 3; i++) c.drawnFeet[o + i] = c.fromFeet[o + i] + (c.feet[o + i] - c.fromFeet[o + i]) * t;
       blended(c.fromTurn, q, c.turn, q, t, c.drawnTurn, q);
     }
+    this.replay.frame(dt);
     this.rig.frame(dt);
+    this.replay.look();
+    this.rig.lead(dt);
     const { row } = this.rig;
     if (row !== null) { this.jump(row); this.gliding.delete(row); }
   }

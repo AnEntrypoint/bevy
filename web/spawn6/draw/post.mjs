@@ -1,5 +1,6 @@
 import * as THREE from "./three.mjs";
 import { desk, tell, dropId } from "./desk.mjs";
+import { graphicsNow } from "./grain.mjs";
 import { Texture, Buffer, drawPass, screenProgram, makeProgram, makeGroup, viewRow, bufferRow, plain, mipsOf } from "./gpu.mjs";
 import { COMMON, SCENE, LIGHTS } from "./words.mjs";
 import { Weaver, wires, layoutOf } from "./weave.mjs";
@@ -14,13 +15,15 @@ import { under } from "./water.mjs";
 import { Things, begin, look as choose, send, sendLines, items as itemsOf, freshen, moved, UNCULLED } from "./things.mjs";
 import { Kind, Look as Wear } from "./materials.mjs";
 import { Painted } from "./painted.mjs";
+import { RAYS, dropRooms } from "./rooms.mjs";
+import { cube, cubeAt, drawCube, dropCube } from "./cube.mjs";
+import { paint } from "./frame.mjs";
+import { allPrograms } from "./gpu.mjs";
+import { batches } from "./fx.mjs";
 
 const { wgslFn, vec2, vec3, vec4, float, uniform, screenUV, texture, texture3D } = TSL;
+export { RAYS };
 
-export const RAYS = `fn view_ray(uv: vec2f) -> vec3f { if (camera.flags.w > 0.0) { return camera.ahead.xyz; } let at = vec2f(uv.x * 2.0 - 1.0 + camera.projection[2].x, 1.0 - uv.y * 2.0 + camera.projection[2].y) / vec2f(camera.projection[0].x, camera.projection[1].y); return normalize((camera.world * vec4f(at, -1.0, 0.0)).xyz); }
-fn view_metres(d: f32) -> f32 { if (camera.flags.w > 0.0) { return camera.range.x + (1.0 - d) * (camera.range.y - camera.range.x); } return camera.projection[3].z / max(d + camera.projection[2].z, 1e-7); }
-fn view_point(uv: vec2f, metres: f32) -> vec3f { if (camera.flags.w > 0.0) { let at = vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) / vec2f(camera.projection[0].x, camera.projection[1].y); return camera.eye.xyz + (camera.world * vec4f(at, 0.0, 0.0)).xyz + camera.ahead.xyz * metres; } let ray = view_ray(uv); return camera.eye.xyz + ray * (metres / max(dot(ray, camera.ahead.xyz), 1e-4)); }
-`;
 const ENCODE = `fn encoded(c: vec3f) -> vec3f { return select(1.055 * pow(max(c, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308)); }
 fn grained(c: vec3f, p: vec2f) -> vec3f { let n = fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); return clamp(encoded(c) + (n - 0.5) / 255.0, vec3f(0.0), vec3f(1.0)); }
 `;
@@ -132,11 +135,20 @@ export function dropScreen(its) { if (its.hears) hearing.users--; for (const gro
 const rawDepth = wgslFn("fn raw_depth(at_uv: vec2<f32>) -> f32 { let size = vec2f(textureDimensions(deep)); return textureLoad(deep, vec2i(clamp(at_uv, vec2f(0.0), vec2f(0.99999)) * size), 0); }");
 const pointAt = wgslFn("fn world_point(at_uv: vec2<f32>) -> vec3<f32> { let size = vec2f(textureDimensions(deep)); return view_point(at_uv, view_metres(textureLoad(deep, vec2i(clamp(at_uv, vec2f(0.0), vec2f(0.99999)) * size), 0))); }");
 const facetAt = wgslFn("fn facet_at(at_uv: vec2<f32>) -> vec3<f32> { let most = vec2i(textureDimensions(deep)) - 1; let size = vec2f(most + 1); let at = clamp(vec2i(at_uv * size), vec2i(0), most); let c = textureLoad(deep, at, 0); if (c <= 0.0) { return -view_ray(at_uv); } let l = textureLoad(deep, max(at - vec2i(1, 0), vec2i(0)), 0); let r = textureLoad(deep, min(at + vec2i(1, 0), most), 0); let u = textureLoad(deep, max(at - vec2i(0, 1), vec2i(0)), 0); let d = textureLoad(deep, min(at + vec2i(0, 1), most), 0); let mid = (vec2f(at) + 0.5) / size; let step_ = 1.0 / size; let p = view_point(mid, view_metres(c)); var x = view_point(mid + vec2f(step_.x, 0.0), view_metres(r)) - p; if (abs(l - c) < abs(r - c)) { x = p - view_point(mid - vec2f(step_.x, 0.0), view_metres(l)); } var y = view_point(mid + vec2f(0.0, step_.y), view_metres(d)) - p; if (abs(u - c) < abs(d - c)) { y = p - view_point(mid - vec2f(0.0, step_.y), view_metres(u)); } let n = cross(y, x); return n / max(length(n), 1e-9); }");
+const LIQUID = "at_uv: vec2<f32>, from_: texture_depth_2d", LIQUID_AT = "textureLoad(from_, vec2i(clamp(at_uv, vec2f(0.0), vec2f(0.99999)) * vec2f(textureDimensions(from_))), 0)";
+const liquidMetres = wgslFn("fn liquid_metres(" + LIQUID + ") -> f32 { return view_metres(" + LIQUID_AT + "); }"), liquidPoint = wgslFn("fn liquid_point(" + LIQUID + ") -> vec3<f32> { return view_point(at_uv, view_metres(" + LIQUID_AT + ")); }");
+const liquidFacet = wgslFn("fn liquid_facet(at_uv: vec2<f32>, from_: texture_depth_2d) -> vec3<f32> { let most = vec2i(textureDimensions(from_)) - 1; let size = vec2f(most + 1); let at = clamp(vec2i(at_uv * size), vec2i(0), most); let c = textureLoad(from_, at, 0); if (c <= 0.0) { return -view_ray(at_uv); } let l = textureLoad(from_, max(at - vec2i(1, 0), vec2i(0)), 0); let r = textureLoad(from_, min(at + vec2i(1, 0), most), 0); let u = textureLoad(from_, max(at - vec2i(0, 1), vec2i(0)), 0); let d = textureLoad(from_, min(at + vec2i(0, 1), most), 0); let mid = (vec2f(at) + 0.5) / size; let step_ = 1.0 / size; let p = view_point(mid, view_metres(c)); var x = view_point(mid + vec2f(step_.x, 0.0), view_metres(r)) - p; if (abs(l - c) < abs(r - c)) { x = p - view_point(mid - vec2f(step_.x, 0.0), view_metres(l)); } var y = view_point(mid + vec2f(0.0, step_.y), view_metres(d)) - p; if (abs(u - c) < abs(d - c)) { y = p - view_point(mid - vec2f(0.0, step_.y), view_metres(u)); } let n = cross(y, x); return n / max(length(n), 1e-9); }");
+const blended = wgslFn("fn seen_in(at_uv: vec2<f32>, from_: texture_2d<f32>) -> vec4<f32> { return textureSampleLevel(from_, smooth_clamp, at_uv, 0.0); }"), exact = wgslFn("fn texel_in(at_uv: vec2<f32>, from_: texture_2d<f32>) -> vec4<f32> { return textureLoad(from_, vec2i(clamp(at_uv, vec2f(0.0), vec2f(0.99999)) * vec2f(textureDimensions(from_))), 0); }"), shareIn = wgslFn("fn share_in(at_uv: vec2<f32>, from_: texture_2d<f32>) -> vec4<f32> { return vec4f(textureSampleLevel(from_, smooth_clamp, at_uv, 0.0).a); }");
+const rayAt = wgslFn("fn ray_at(at_uv: vec2<f32>) -> vec3<f32> { return view_ray(at_uv); }"), frameSize = wired("vec2", "vec2f(textureDimensions(behind))");
+const HELD = Object.fromEntries(Object.entries({ cover: THREE.Texture, data: THREE.Texture, normal: THREE.Texture, additive: THREE.Texture, liquid: THREE.DepthTexture, cube: THREE.DataArrayTexture }).map(([name, Type]) => { const its = Type === THREE.DataArrayTexture ? new Type(null, 1, 1, 6) : Type === THREE.DepthTexture ? new Type(1, 1) : new Type(); Object.assign(its, { colorSpace: THREE.NoColorSpace, wrapS: THREE.ClampToEdgeWrapping, wrapT: THREE.ClampToEdgeWrapping, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, compareFunction: null }); const node = texture(its, screenUV); node.slot = name; return [name, node]; }));
+const LAYERS = { cover: null, data: { variant: "data", only: (kind) => Boolean(kind.material.dataNode) }, normal: { variant: "normal", only: (kind) => kind.phase === "solid" }, additive: { only: (kind) => kind.blend === "additive" && !kind.write } };
+const asks = { cover: 0, data: 0, normal: 0, additive: 0, cube: 0 }, given = { cover: null, data: null, normal: null, additive: null, liquid: null, cube: null };
+function ask(name, by) { asks[name] += by; if (!LAYERS[name]) return; if (asks[name] > 0) paint.extras.set(name, LAYERS[name]); else paint.extras.delete(name); paint.turn++; }
+export const layersAsked = asks;
 const beforeAt = wgslFn("fn uv_before(p: vec3<f32>, clip: mat4x4<f32>) -> vec2<f32> { let q = clip * vec4f(p, 1.0); if (q.w <= 0.0) { return vec2f(-1.0); } return vec2f(q.x, -q.y) / q.w * 0.5 + 0.5; }");
 const sceneSeen = wgslFn("fn scene_seen(at_uv: vec2<f32>) -> vec3<f32> { return textureSampleLevel(behind, smooth_clamp, at_uv, 0.0).rgb; }");
 const finished = wgslFn("fn look_out(c: vec4<f32>, share: f32, at: vec2<f32>) -> vec4<f32> { return vec4f(grained(clamp(c.rgb, vec3f(0.0), vec3f(1.0)), at), share); }");
 const layerAt = wired("float", "pass_.a.z");
-const roundWay = wgslFn("fn round_way(way: vec3<f32>) -> vec4<f32> { return vec4f(around(normalize(way), 0.0), 1.0); }");
 const skyMap = wgslFn("fn sky_open(p: vec3<f32>, n: vec3<f32>, tops: texture_2d<f32>, middle: vec3<f32>) -> f32 { let size = vec2f(textureDimensions(tops)); let from_ = p + n * 0.3; var open = 0.0; for (var i = 0u; i < 9u; i++) { let turn = f32(i) * 2.399963; let r = sqrt(f32(i) / 9.0) * 2.5; let at = (from_.xz + vec2f(cos(turn), sin(turn)) * r - middle.xy) + size * 0.5; if (any(at < vec2f(0.0)) || any(at >= size)) { open += 1.0; continue; } open += smoothstep(-0.6, 0.1, from_.y + r * 0.8 - textureLoad(tops, vec2i(at), 0).r); } return open / 9.0; }");
 
 const SCREENS = { rgba16float: 1, rgba8unorm: 1 };
@@ -181,7 +193,7 @@ export function writeSeats(seats, given) { for (const [name, { node, fallback, c
 const clipBefore = uniform(new THREE.Matrix4());
 let clipSeen = false;
 class Look {
-  constructor(module, path, spec) { Object.assign(this, { module, path, spec, seats: new Map(), reads: new Map(), targets: new Map(), order: [], held: [], share: uniform(1), final: null, error: null, version: 1, quality: desk.quality }); this.make(); }
+  constructor(module, path, spec) { Object.assign(this, { module, path, spec, seats: new Map(), reads: new Map(), targets: new Map(), order: [], held: [], share: uniform(1), final: null, error: null, wants: new Set(), version: 1, quality: desk.quality }); this.make(); }
   get given() { return this.spec.params ?? {}; }
   make() {
     const look = this.module.look ?? this.module.default;
@@ -195,6 +207,8 @@ class Look {
       this.final = weaveScreen(finished(four, this.share, TSL.screenCoordinate.xy), { format: "rgba8unorm", blend: "add src-alpha one-minus-src-alpha add one one-minus-src-alpha", where: this.path });
     } catch (error) { this.drop(); throw error; } finally { passes.sampled = old; }
   }
+  want(name) { if (!this.wants.has(name)) { this.wants.add(name); ask(name, 1); } }
+  layer(name, read) { this.want(name); const from = HELD[name], its = read(screenUV, from); its.sample = (uv) => read(vec2(uv), from); its.size = () => frameSize; return its; }
   read(name) { const value = this.given[name]; this.reads.set(name, JSON.stringify(value)); return value; }
   fits(spec) { const given = spec.params ?? {}; if (this.quality !== desk.quality) return false; for (const [name, had] of this.reads) if (JSON.stringify(given[name]) !== had) return false; return true; }
   write(spec) { this.spec = spec; this.version++; writeSeats(this.seats, this.given); }
@@ -215,13 +229,13 @@ class Look {
     return into.read;
   }
   ctx() {
-    const look = this, scene = (this.scene = sceneSeen(screenUV)), depth = rawDepth(screenUV), none = (name) => { tell(new Error("ctx." + name + " is not drawn here: it reads as empty"), this.path); const its = vec4(0, 0, 0, 0); its.sample = () => vec4(0, 0, 0, 0); return its; };
+    const look = this, scene = (this.scene = sceneSeen(screenUV)), depth = rawDepth(screenUV), { liquid } = HELD;
     scene.sample = (uv) => sceneSeen(uv); depth.sample = (uv) => rawDepth(uv);
-    const behindFirst = (uv, options) => { if (options?.liquid) tell(new Error("{ liquid: true } reads what is behind the water"), this.path); return uv ?? screenUV; };
+    const facing = (uv, options) => (options?.liquid ? liquidFacet(uv, liquid) : facetAt(uv));
     const ctx = {
-      scene, depth, viewZ: sceneDepthAt(screenUV).negate(), viewZAt: (uv, options) => sceneDepthAt(behindFirst(uv, options)).negate(), worldPosition: (uv, options) => pointAt(behindFirst(uv, options)),
-      normal: (uv, options) => { if (options?.shading) tell(new Error("ctx.normal(uv, { shading: true }) gives the facet's normal"), this.path); return facetAt(behindFirst(uv, options)); },
-      previousUv: (p) => beforeAt(vec3(p), clipBefore), skyVisibility: (p, n = vec3(0)) => { heights.users = true; return skyMap(vec3(p), vec3(n), heights.node, heights.middle); },
+      scene, depth, viewZ: sceneDepthAt(screenUV).negate(), viewZAt: (uv = screenUV, options) => (options?.liquid ? liquidMetres(uv, liquid) : sceneDepthAt(uv)).negate(), worldPosition: (uv = screenUV, options) => (options?.liquid ? liquidPoint(uv, liquid) : pointAt(uv)),
+      normal: (uv = screenUV, options) => { if (!options?.shading) return facing(uv, options); look.want("normal"); const its = exact(uv, HELD.normal).toVar(); return its.w.greaterThan(0.5).select(its.xyz.normalize(), facing(uv, options)); },
+      previousUv: (p) => beforeAt(vec3(p), clipBefore), skyVisibility: skyOpen,
       param: (name, fallback) => { const value = look.given[name] ?? fallback; if (value?.isNode) return value; if (typeof value === "string" && !isColour(value)) return look.read(name) ?? fallback; return seatOf(look.seats, () => look.given, name, fallback); },
       params: new Proxy({}, { get: (_, name) => (typeof name === "string" ? look.read(name) : undefined), has: (_, name) => look.read(name) !== undefined, ownKeys: () => { for (const name in look.given) look.read(name); return Reflect.ownKeys(look.given); }, getOwnPropertyDescriptor: (_, name) => (name in look.given ? { value: look.read(name), enumerable: true, configurable: true } : undefined) }),
       texture: (name, { wrap = "clamp" } = {}) => {
@@ -237,8 +251,8 @@ class Look {
     };
     Object.defineProperties(ctx, {
       velocity: { get: () => screenUV.sub(beforeAt(pointAt(screenUV), clipBefore)) },
-      cube: { get: () => { const its = roundWay(vec3(0, 1, 0)); its.sample = (way) => roundWay(vec3(way)); if (look.spec.cube) tell(new Error("look.cube shows the sky around, not the things at '" + look.spec.cube.parent + "'"), look.path); return its; } },
-      cover: { get: () => none("cover") }, data: { get: () => none("data") }, additive: { get: () => none("additive") },
+      cube: { get: () => { look.want("cube"); const its = cubeAt(HELD.cube, rayAt(screenUV)); its.sample = (way) => cubeAt(HELD.cube, vec3(way)); return its; } },
+      cover: { get: () => look.layer("cover", shareIn) }, data: { get: () => look.layer("data", exact) }, additive: { get: () => look.layer("additive", blended) },
     });
     return ctx;
   }
@@ -249,20 +263,21 @@ class Look {
       const { its, depth } = target, picture = target.fit(), sign = this.version;
       if (depth && target.isFilled === sign && !its.readsView && !its.updates.length) continue;
       refresh(its, its.kind);
-      const group = screenGroup(its, behind, targetDeep());
+      const group = screenGroup(its, behind, targetDeep(), given);
       for (let layer = 0; layer < (depth || 1); layer++) drawPass({ camera: main.slot, own: slotOf([picture.wide, picture.high, depth ? (layer + 0.5) / depth : 0, 0]), colours: [{ id: picture.id, layer }], items: [plain(its.program, group)] });
       target.isFilled = sign;
     }
     refresh(this.final, this.final.kind);
-    drawPass({ camera: main.slot, own: slotOf([desk.wide, desk.high, 0, 0]), colours: [{ id: into.id, load: share < 1 }], items: [plain(this.final.program, screenGroup(this.final, behind, targetDeep()))] });
+    drawPass({ camera: main.slot, own: slotOf([desk.wide, desk.high, 0, 0]), colours: [{ id: into.id, load: share < 1 }], items: [plain(this.final.program, screenGroup(this.final, behind, targetDeep(), given))] });
   }
-  drop() { for (const target of this.targets.values()) target.drop(); if (this.final) dropScreen(this.final); for (const one of this.held) (typeof one === "function" ? one : one.drop)?.call?.(one); this.targets.clear(); this.order.length = 0; }
+  drop() { for (const name of this.wants) ask(name, -1); this.wants.clear(); for (const target of this.targets.values()) target.drop(); if (this.final) dropScreen(this.final); for (const one of this.held) (typeof one === "function" ? one : one.drop)?.call?.(one); this.targets.clear(); this.order.length = 0; }
 }
-const targetDeep = () => target.depth;
+const targetDeep = () => target.bed ?? target.depth;
 
 const SPAN = 128;
 const heights = { users: false, node: null, middle: uniform(new THREE.Vector3()), data: null, texture: null, at: 0, x: NaN, z: NaN, next: [0, 0], version: -1, place: null };
 heights.hold = new THREE.Texture(); heights.hold.type = THREE.FloatType; heights.hold.minFilter = heights.hold.magFilter = THREE.NearestFilter; heights.hold.userData = { gpu: null }; heights.node = texture(heights.hold);
+export const skyOpen = (p, n = vec3(0)) => { heights.users = true; return skyMap(vec3(p), vec3(n), heights.node, heights.middle); };
 function stepHeights(budget) {
   const ground = desk.world.lots?.get(desk.place)?.ground, x = Math.round(main.eye[0] / 16) * 16, z = Math.round(main.eye[2] / 16) * 16, version = ground?.version ?? 0;
   if (!heights.texture) { heights.data = new Float32Array(4 * SPAN * SPAN).fill(-1e9); heights.texture = new Texture({ wide: SPAN, high: SPAN, format: "rgba32float" }); heights.texture.write(heights.data, { row: 16 * SPAN }); heights.hold.userData.gpu = heights.texture; heights.at = SPAN * SPAN; }
@@ -398,7 +413,41 @@ function drawMarks(into, depth, encodes) {
   if (program.ready) drawPass({ camera: main.slot, own: slotOf([marked.styles.length, encodes ? 1 : 0]), colours: [{ id: into.id, load: true }], items: [plain(program, groupFor("rings" + into.format, program, [viewRow(0, mask), viewRow(1, depth), bufferRow(2, marked.buffer)], mask.gen + "," + depth.gen + "," + marked.buffer.gen))] });
 }
 
-export const wantsSmooth = () => spec?.filter !== "pixel" && desk.quality !== "low" && desk.page?.settings?.jaggies !== true;
+const adders = new Map(), added = [];
+export const onlyAdding = (words) => { const its = words.replace("if (blend == 1u) {", "if (blend != 1u) { discard; } if (blend == 1u) {"); if (its === words) throw new Error("the particles' shader says nowhere which of them add light"); return its; };
+function adderOf(program) {
+  let its = adders.get(program);
+  if (!its) for (const [key, known] of allPrograms()) if (known === program) { adders.set(program, (its = makeProgram(key.slice(0, -program.words.length - 2), onlyAdding(program.words), "the light that particles add"))); break; }
+  return its;
+}
+function addedParticles(items) {
+  for (const batch of batches.values()) { if (batch.way !== "over") continue; const item = batch.item(), program = item ? adderOf(batch.program) : null; if (program?.ready) { item[1] = program.id; items.push(item); } }
+}
+function drawLayers(lists, glass, view) {
+  const depth = { id: target.depth.id, load: true };
+  for (const name in LAYERS) {
+    if (!asks[name]) continue;
+    const into = (given[name] = fitted(name, MAIN_FORMAT));
+    added.length = 0;
+    const list = lists?.get(name);
+    if (list) added.push(...itemsOf(list.solid), ...itemsOf(list.glass));
+    if (name === "cover") added.push(...(glass ?? []));
+    if (name === "additive") { if (view.isFlat) added.length = 0; else addedParticles(added); }
+    drawPass({ camera: view.slot, colours: [{ id: into.id }], depth, items: added });
+  }
+  given.liquid = target.depth; given.cube = cube.texture ?? shared.blankRound;
+}
+const fault = { cube: "" };
+function stepCube() {
+  if (!asks.cube) { if (cube.texture) dropCube(); return; }
+  const program = programOf("final 16", STATES.final(MAIN_FORMAT), FINAL), tone = TONES[spec?.toneMapping ?? "aces"] ?? 0;
+  if (!program.ready || !shared.scene) return;
+  try {
+    drawCube((ofPlace.look?.wants.has("cube") ? ofPlace : ofPlayer).look?.spec.cube ?? null, (eye, { hdr, depth }, into, layer) => drawPass({ camera: eye.slot, own: slotOf([0, 1, tone]), colours: [{ id: into.id, layer }], items: [plain(program, groupFor("cube", program, [viewRow(0, hdr), viewRow(1, shared.blank, "2d", 0, 1), viewRow(2, depth)], hdr.id + "," + hdr.gen + "," + depth.gen))] }));
+    fault.cube = "";
+  } catch (error) { if (fault.cube !== error.message) { fault.cube = error.message; tell(error, "atmosphere.look.cube"); } }
+}
+export const wantsSmooth = () => spec?.filter !== "pixel" && desk.quality !== "low" && desk.page?.settings?.jaggies !== true && graphicsNow().antialias !== false && !desk.isGrid;
 export const post = {
   before(dt, alpha, budget) {
     if (isStale || own?.duration > 0) resolve();
@@ -406,9 +455,10 @@ export const post = {
     if (ofPlace.look && ofPlace.look.quality !== desk.quality) isStale = true;
     if (heights.users) stepHeights(budget);
     stepMarks(dt);
+    stepCube();
   },
   enter() { isStale = true; clipSeen = false; ofPlace.clear(); },
-  after(frame, view) {
+  after(frame, view, lists, glass) {
     const { hdr, depth, shown: screen } = frame, params = spec?.params ?? {}, strength = +(params.bloomStrength ?? (desk.quality === "low" ? 0 : 0.15)), first = programOf("final 8", STATES.final("rgba8unorm"), FINAL), wide = programOf("final 16", STATES.final(MAIN_FORMAT), FINAL);
     if (!first.ready || !wide.ready) return;
     const glows = strength > 0 && drawBloom(hdr, Math.min(0.95, +(params.bloomRadius ?? 0.6)), Math.max(0.01, +(params.bloomThreshold ?? 1)));
@@ -419,6 +469,7 @@ export const post = {
     drawPass({ camera: view.slot, own: slotOf([glows ? strength : 0, 1, tone ?? 0, looks ? 0 : 1, under.colour[0], under.colour[1], under.colour[2], under.on ? under.visibility : 0, under.level, under.scatter, under.distortion, under.light]), colours: [{ id: toned.id }], items: [plain(program, group)] });
     drawMarks(toned, depth, !looks);
     if (looks) {
+      drawLayers(lists, glass, view);
       if (!clipSeen) clipBefore.value.copy(view.clip);
       if (place && !(player && ofPlayer.share >= 1)) place.draw(toned, into, 1); else if (player && ofPlayer.share < 1) copyInto(toned, into);
       if (player) player.draw(toned, into, ofPlayer.share);
@@ -426,7 +477,7 @@ export const post = {
     if (isSmooth) drawPass({ own: slotOf([1 / desk.wide, 1 / desk.high]), colours: [{ id: screen.id }], items: [plain(smooth, groupFor("smooth", smooth, [viewRow(0, into)], into.gen))] });
     clipBefore.value.copy(view.clip); clipSeen = true;
   },
-  end() { ofPlace.clear(); ofPlayer.clear(); },
+  end() { ofPlace.clear(); ofPlayer.clear(); dropCube(); dropRooms(); },
 };
 export const COPY = COMMON + ENCODE + FROM + "@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { return vec4f(grained(textureLoad(from_, vec2i(p.xy), 0).rgb, p.xy), 1.0); }";
 function copyInto(from, into) { const program = programOf("copy", STATES.smooth, COPY); if (program.ready) drawPass({ own: slotOf([0]), colours: [{ id: into.id }], items: [plain(program, groupFor("copy", program, [viewRow(0, from)], from.gen))] }); }

@@ -6,6 +6,7 @@ import { Things, SHADES } from "./things.mjs";
 import { Mesh } from "./meshes.mjs";
 import { Painted } from "./painted.mjs";
 import { lamps } from "./light.mjs";
+import { noteGrain } from "./grain.mjs";
 import { main, Matrix4 } from "./view.mjs";
 import { maker, where } from "./rows.mjs";
 import { moduleOf, pictureOf, deviceNow, rolls } from "./pictures.mjs";
@@ -119,6 +120,7 @@ export class Sprite {
     if (!blend) { tell(new Error("a sprite's blend is alpha, add, multiply, subtract or screen, not '" + spec.blend + "'"), where(row, "sprite.blend")); return; }
     const rect = spec.uvRect, { x = 0, y = 0, width = 1, height = 1 } = rect ?? {}, tall = meta?.world_height ? [(meta.world_height * wide) / high, meta.world_height] : [wide / (spec.pixelsPerUnit ?? 64), high / (spec.pixelsPerUnit ?? 64)];
     this.size = spec.size ? [spec.size[0], spec.size[1]] : rect ? [tall[0] * Math.min(1, Math.abs(width)), tall[1] * Math.min(1, Math.abs(height))] : tall;
+    noteGrain(row.place, this, isPixel ? (high * Math.abs(height)) / this.size[1] : 0);
     this.anchor = spec.anchor ?? (meta?.anchor_uv ? [meta.anchor_uv[0], 1 - meta.anchor_uv[1]] : [0.5, 0]);
     this.uv = [spec.flipX ? x + width : x, spec.flipY ? y + height : y, spec.flipX ? -width : width, spec.flipY ? -height : height];
     const repeats = spec.repeatX === true || Math.min(x, x + width, y, y + height) < -1e-6 || Math.max(x, x + width, y, y + height) > 1 + 1e-6, isLit = spec.lit ?? (isFlat && !spec.parallax && !PLATES.test(name) && lamps.size > 0);
@@ -263,7 +265,7 @@ export class Sprite {
     if (this.trail) this.haunt(dt);
   }
   box() { const [w, h] = this.size, [x, y] = this.anchor; return this.isTop ? { min: [-w * x, 0, -h * (1 - y)], max: [w * (1 - x), 0.05, h * y] } : { min: [-w * x, -h * y, -0.02], max: [w * (1 - x), h * (1 - y), 0.02] }; }
-  drop() { this.isOver = true; sprites.delete(this); moving.delete(this); this.off?.(); if (this.settled) this.picture?.fns.delete(this.settled); this.picture?.drop(); this.untrail(); if (this.dress_) this.undress(); else this.look?.drop(); this.things.drop(); }
+  drop() { this.isOver = true; noteGrain(this.shown.row.place, this, 0); sprites.delete(this); moving.delete(this); this.off?.(); if (this.settled) this.picture?.fns.delete(this.settled); this.picture?.drop(); this.untrail(); if (this.dress_) this.undress(); else this.look?.drop(); this.things.drop(); }
 }
 
 export async function install() {

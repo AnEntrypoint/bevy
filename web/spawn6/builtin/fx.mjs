@@ -121,7 +121,7 @@ export function pop(name, def) {
     burst: spawn.burst ? { count: pair(spawn.burst.count ?? 1), every: pair(spawn.burst.every) } : null,
     when: spawn.when ? { ...(spawn.when.event ? { on: spawn.when.event, name: spawn.when.name } : spawn.when), count: pair(spawn.count ?? 1), probability: spawn.probability ?? 1, rate: spawn.rate === undefined ? null : node(spawn.rate) } : null,
     count: def.count === undefined ? null : node(def.count),
-    wrap: def.wrap ?? null, delay: def.delay ?? 0, window: def.window ?? null, space: def.space ?? "world",
+    wrap: def.wrap ?? null, delay: def.delay ?? 0, window: def.window ?? null, space: def.space ?? null,
     floor: def.floor ?? null, bounce: def.bounce === undefined ? null : node(def.bounce), collide: def.collide ?? null,
     lifetime: pair(def.lifetime ?? def.life), init: nodes(def.init), inherit: nodes(def.inherit), attrs: nodes(def.attrs),
     inheritVelocity: def.inheritVelocity ?? 0, max: def.maxParticles ?? null, render: sinks,
@@ -154,6 +154,9 @@ const TOKEN = /oklch\([^)]*\)|\.\.|\d+(?:\.\d+)?|\.\d+|[A-Za-z_][\w-]*|[-+*/()<>
 class Reader {
   constructor(text) {
     this.text = text;
+    this.jsons = [];
+    text = text.replace(/\bjs\s*(?=[{[])/g, "js ").replace(/\bjs ([{[])/g, "js$1");
+    for (let from = text.search(/\bjs[{[]/); from >= 0; from = text.search(/\bjs[{[]/)) { const end = closing(text, from + 2); this.jsons.push(literal(text.slice(from + 2, end))); text = text.slice(0, from) + "js_" + (this.jsons.length - 1) + text.slice(end); }
     this.tokens = [];
     this.at = 0;
     TOKEN.lastIndex = 0;
@@ -176,17 +179,17 @@ class Reader {
     return v;
   }
   value(inVec = false) {
-    if (this.take("?")) {
-      const cases = [];
-      while (/^[A-Za-z]/.test(this.next ?? "") && this.tokens[this.at + 1] === ":") {
-        const name = this.tokens[this.at++];
-        this.at++;
-        cases.push([name, this.chain(inVec)]);
-        this.need("|");
-      }
-      return new Expr("tier", { cases, or: this.chain(inVec) });
+    return this.take("?") ? this.choice(() => this.chain(inVec)) : this.chain(inVec);
+  }
+  choice(one) {
+    const cases = [];
+    while (/^[A-Za-z]/.test(this.next ?? "") && this.tokens[this.at + 1] === ":") {
+      const name = this.tokens[this.at++];
+      this.at++;
+      cases.push([name, one()]);
+      this.need("|");
     }
-    return this.chain(inVec);
+    return new Expr("tier", { cases, or: one() });
   }
   chain(inVec) {
     if (inVec) return this.sum();
@@ -266,6 +269,8 @@ class Reader {
       const c = this.list(">");
       return c.length === 1 ? c[0] : new Expr("vec", { c });
     }
+    if (t === "?") return this.choice(() => this.sum());
+    if (JSONS.test(t)) return this.given(+t.slice(3));
     if (t === "$") return attr(this.tokens[this.at++]);
     if (t === "#") return count(this.tokens[this.at++]);
     if (t === "%") {
@@ -279,14 +284,30 @@ class Reader {
       }
       return new Expr("param", { n, or });
     }
+    if (t === "along" || t === "field") {
+      this.need("(");
+      const given = this.atom();
+      if (t === "field") { this.need(")"); return field(given.of); }
+      const { pts, points, ...rest } = Array.isArray(given.of) ? { pts: given.of } : given.of, at = this.take(",") ? this.value() : time();
+      const around = this.take(",") ? this.value() : rest.around ?? [0, 0, 0];
+      this.need(")");
+      return along({ points: pts ?? points, t: at, around });
+    }
     if (t === "env") { this.need("("); const v = this.value(); this.need(")"); return new Expr("envelope", { keys: v.k === "curve" ? v.keys : [[0, v]] }); }
     if (t === "entity" || t === "parent") { this.need("("); const n = this.tokens[this.at++]; this.need(")"); return t === "entity" ? entity(n) : parent(n); }
     if (CALLS[t]) return CALLS[t](...(this.take("(") ? this.list(")") : []));
     throw new Error(`${t} is no effect word in ${this.text}`);
   }
+  given(at) { return { of: this.jsons[at] }; }
   vecDefault() { return this.tokens[this.at - 4] === "<" || this.tokens[this.at - 5] === "<"; }
 }
 
+const JSONS = /^js_\d+$/;
+function closing(text, from) {
+  let depth = 0;
+  for (let i = from; i < text.length; i++) { if ("{[".includes(text[i])) depth++; else if ("}]".includes(text[i]) && --depth === 0) return i + 1; }
+  throw new Error(`${text.slice(from, from + 12)} has no end`);
+}
 const read = (text) => new Reader(text).whole();
 
 function split(text, mark) {
@@ -306,7 +327,7 @@ function split(text, mark) {
 
 const constant = (text) => { const v = read(text); return v.k === "num" ? v.v : v; };
 const inside = (text) => { const i = text.indexOf("("); return [text.slice(0, i < 0 ? text.length : i), i < 0 ? "" : text.slice(i + 1, text.lastIndexOf(")"))]; };
-const literal = (text) => JSON.parse(text.slice(text.indexOf("{")).replace(/([{,]\s*)([A-Za-z_]\w*)\s*:/g, '$1"$2":').replace(/(^|[^\d])\.(\d)/g, "$10.$2"));
+const literal = (text) => JSON.parse(text.slice(text.search(/[{[]/)).replace(/([{,]\s*)([A-Za-z_]\w*)\s*:/g, '$1"$2":').replace(/(^|[^\d])\.(\d)/g, "$10.$2"));
 
 function shapeIn(text) {
   const m = /^(.*\))\.c\((.*)\)$/.exec(text), lift = m ? read(m[2]) : 0;

@@ -10,7 +10,7 @@ export function easingOf(name) {
   return fn;
 }
 
-function step(from, value) {
+function moved(from, value) {
   if (typeof value !== "string") return value;
   const m = /^([+-])=\s*(-?[\d.]+)$/.exec(value);
   if (m) return (typeof from === "number" ? from : 0) + (m[1] === "-" ? -m[2] : +m[2]);
@@ -19,8 +19,10 @@ function step(from, value) {
   throw new Error(`animate cannot move to ${value}`);
 }
 
-export function trackOf(path, value, now, duration, easing) {
-  const stops = [], ease = easingOf(easing);
+const picture = (from, value) => { if (typeof value !== "string") throw new Error("animate vector moves to the text of a picture"); return value; };
+
+export function trackOf(path, value, was, duration, easing) {
+  const isPicture = path === "vector", step = isPicture ? picture : moved, now = isPicture ? was?.svg ?? (typeof was === "string" ? was : undefined) : was, stops = [], ease = easingOf(easing);
   if (Array.isArray(value)) {
     if (value.length === 0) throw new Error(`animate ${path}: an empty list`);
     if (value[0] !== null && typeof value[0] === "object") {
@@ -48,6 +50,7 @@ export function valueOf(track, t) {
   let i = stops.length - 1;
   while (i > 0 && stops[i].at > t) i--;
   const s = stops[i], u = s.span > 0 ? Math.min(1, Math.max(0, (t - s.at) / s.span)) : 1;
+  if (track.path === "vector") return u >= 1 || s.from === s.to ? s.to : { svg: s.to, from: s.from, mix: s.ease(u) };
   return u >= 1 ? s.to : lerp(s.from, s.to, s.ease(u));
 }
 
@@ -79,7 +82,11 @@ export class Tween {
     const run = (now - this.start) / this.length, over = run >= this.times;
     const round = over ? this.times - 1 : Math.floor(run), t = over ? 1 : run - round;
     const back = this.direction === "reverse" || (this.direction === "alternate" && round % 2 === 1);
-    for (const track of this.tracks) if (this.paths.has(track.path)) write(this.row, track.path, valueOf(track, (back ? 1 - t : t) * this.length));
+    for (const track of this.tracks) {
+      if (!this.paths.has(track.path)) continue;
+      const value = valueOf(track, (back ? 1 - t : t) * this.length), shown = track.path === "vector" ? this.row.data.vector : null;
+      if (shown?.svg !== undefined && shown.svg === value.svg && shown.from === value.from) write(this.row, "vector.mix", value.mix); else write(this.row, track.path, value);
+    }
     return over;
   }
 }

@@ -140,7 +140,7 @@ function begin(t) {
   const isValues = !/srgb/.test(t.format), early = new Map(), isMine = () => textures.get(t.name) === t && t.asked === source, fails = (error) => { if (isMine()) t.isFull = true; tell(error, t.path + ": textures." + t.name); };
   if (isFile(source) && desk.registry.readBeside(t.name)) {
     const path = joinPath(t.path, source), small = files.preview(path);    const lays = (full) => { if (isMine()) arrive(t, (to) => lay(to, [full])); full.close(); };
-    if (isPreviewed(path)) { const sized = { resizeWidth: small.wide, resizeHeight: small.high, resizeQuality: isValues ? "pixelated" : "high" }; fly(wholeOf(path, small, sized, t.name).catch(async (error) => { tell(error, path); return decoded(await files.bytes(small.path), small.path, sized); }).then(lays).catch(fails)); } else fly(bitmapOf(path, small ? () => {} : null, isValues, t.name).then(lays).catch(fails)); return;
+    if (isPreviewed(path)) { const sized = { resizeWidth: small.wide, resizeHeight: small.high, resizeQuality: isValues ? "pixelated" : "high" }; fly(wholeOf(path, small, sized, t.name).then(lays).catch(fails)); } else fly(bitmapOf(path, small ? () => {} : null, isValues, t.name).then(lays).catch(fails)); return;
   }
   let due = list.filter((one) => typeof one === "string" && isPreviewed(joinPath(t.path, one))).length; const settles = (k, full) => { if (full) swapPicture(t, k, full); if (--due === 0) t.isFull = true; };
   const swaps = (k) => (full) => { if (!isMine()) { full?.close(); return; } if (!t.isLaid) { early.set(k, full); return; } settles(k, full); };

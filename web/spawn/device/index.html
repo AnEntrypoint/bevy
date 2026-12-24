@@ -26,6 +26,6 @@
 </div>
 <div id="spawn-shell"></div>
 <noscript>This game needs JavaScript. Turn it on for this page and load it again.</noscript>
-<script type="module" src="spawn/device/page.mjs"></script>
+<script type="module" src="spawn/device/page.mjs" onerror="document.getElementById('spawn-saying').innerHTML='The game did not load: check the connection. <button onclick=location.reload()>Try again</button>'"></script>
 </body>
 </html>

@@ -180,8 +180,11 @@ export class RowLink {
   }
 
   count(bytes) {
+    const { traffic } = this.rows;
     this.stats.bytes += bytes.length;
     this.stats.packets += 1;
+    traffic.netOutBytes += bytes.length;
+    traffic.netOutMessages += 1;
   }
 
   send(now) {
@@ -295,6 +298,8 @@ export class RowLink {
     r.u32();
     this.heardAt = now;
     this.stats.bytesIn += bytes.length;
+    this.rows.traffic.netInBytes += bytes.length;
+    this.rows.traffic.netInMessages += 1;
     const kind = r.u8();
     if (kind === WORDS) this.hearWords(r);
     else if (kind === BEAT) this.hearBeat(r, now);

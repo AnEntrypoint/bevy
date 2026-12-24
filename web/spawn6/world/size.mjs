@@ -1,21 +1,22 @@
+import { shapeOf } from "../draw/shapes.mjs";
 import { turned } from "./turn.mjs";
 
-const POSE = new Float64Array(7), AT = new Float64Array(3);
+const BOXES = new Map(), HELD = 512, POSE = new Float64Array(7), AT = new Float64Array(3);
 const box = (w, h, d) => ({ min: [-w / 2, 0, -d / 2], max: [w / 2, h, d / 2] });
 
 export function shapeBox(p) {
   if (!p) return null;
-  const s = p.size, r = p.radius ?? p.majorRadius ?? 0.5;
+  const s = p.size;
   if (Array.isArray(s)) return box(s[0], s[1], s[2] ?? s[0]);
   if (s && typeof s === "object") return box(s.x ?? s.width ?? 1, s.y ?? s.height ?? 1, s.z ?? s.depth ?? 1);
-  switch (p.kind) {
-    case "sphere": case "ellipsoid": case "icosahedron": case "dodecahedron": case "octahedron": case "tetrahedron": return box(2 * r, 2 * r, 2 * r);
-    case "capsule": { const h = p.height ?? (p.length ?? 1) + 2 * r; return box(2 * r, h, 2 * r); }
-    case "cylinder": case "cone": { const w = Math.max(r, p.radiusTop ?? 0, p.radiusBottom ?? 0); return box(2 * w, p.height ?? 1, 2 * w); }
-    case "torus": { const t = p.tube ?? p.minorRadius ?? 0.2; return box(2 * (r + t), 2 * t, 2 * (r + t)); }
-    case "plane": case "circle": case "ring": return box(p.width ?? 2 * (p.outerRadius ?? r), p.height ?? 0.01, p.depth ?? 2 * (p.outerRadius ?? r));
-    default: return box(p.width ?? 1, p.height ?? 1, p.depth ?? p.width ?? 1);
+  if (p.kind === undefined || p.kind === "scripted" || p.kind === "custom") return box(p.width ?? 1, p.height ?? 1, p.depth ?? p.width ?? 1);
+  const key = JSON.stringify(p);
+  let known = BOXES.get(key);
+  if (known === undefined) {
+    if (BOXES.size >= HELD) BOXES.delete(BOXES.keys().next().value);
+    BOXES.set(key, (known = shapeOf(p)?.box ?? box(1, 1, 1)));
   }
+  return known;
 }
 
 export function sizeOf(world, row) {

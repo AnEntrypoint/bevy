@@ -10,6 +10,7 @@ import { readColour } from "./colour.mjs";
 import { watchers } from "./rows.mjs";
 import { moduleOf, pictureOf } from "./pictures.mjs";
 import { TSL } from "./nodes.mjs";
+import { hourOf, sunWay, isTurning } from "../world/sun.mjs";
 import { RAYS, weaveScreen, screenGroup, dropScreen, seatOf, writeSeats } from "./post.mjs";
 
 const { wgslFn, vec3, vec4, float, uniform, uniformArray, texture, screenCoordinate } = TSL;
@@ -17,32 +18,7 @@ const RAD = Math.PI / 180, BASE_R = [5.802e-3, 13.558e-3, 33.1e-3], BASE_M = 3.9
 export const weather = { wet: 0, rain: 0 };
 const mix = (a, b, t) => a + (b - a) * t, clamp = (v, a, b) => Math.min(b, Math.max(a, v)), smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
-export function hourOf(at, now, seconds = 0, tick = 0) {
-  const { cycle } = at;
-  if (!cycle) return at.timeOfDay ?? null;
-  if (cycle.frozen !== undefined) return cycle.frozen;
-  if (cycle.lengthSeconds) { const past = cycle.anchorTick !== undefined ? (tick - cycle.anchorTick) / 60 : seconds; return wrap24((cycle.anchorHour ?? cycle.startTime ?? at.timeOfDay ?? 12) + (past / cycle.lengthSeconds) * 24); }
-  if (!cycle.periodMs) return at.timeOfDay ?? null;
-  let share = ((now - (cycle.epoch ?? 0)) / cycle.periodMs) % 1;
-  if (share < 0) share++;
-  const bands = cycle.bands?.length ? [...cycle.bands].sort((a, b) => a[0] - b[0]) : null;
-  if (!bands) return share * 24;
-  const cuts = [[0, bands.at(-1)[1]], ...bands.filter(([hour]) => hour > 0)];
-  if (bands[0][0] === 0) cuts[0] = bands[0];
-  let whole = 0;
-  cuts.forEach(([hour, speed], i) => { whole += ((cuts[i + 1]?.[0] ?? 24) - hour) / Math.max(speed, 1e-3); });
-  let left = share * whole;
-  for (let i = 0; i < cuts.length; i++) { const [hour, speed] = cuts[i], long = ((cuts[i + 1]?.[0] ?? 24) - hour) / Math.max(speed, 1e-3); if (left <= long || i === cuts.length - 1) return Math.min(23.99999, hour + left * speed); left -= long; }
-}
-const wrap24 = (hour) => ((hour % 24) + 24) % 24;
-export const isTurning = (at) => Boolean(at.cycle && at.cycle.frozen === undefined && (at.cycle.periodMs || at.cycle.lengthSeconds));
-const wayOf = (yaw, pitch) => { const a = yaw * RAD, b = pitch * RAD; return [-Math.sin(a) * Math.cos(b), Math.sin(b), -Math.cos(a) * Math.cos(b)]; };
-export function sunWay(at, hour) {
-  const its = at.sun ?? {};
-  if (its.rotation && !isTurning(at)) return wayOf(its.rotation.yaw ?? 180, its.rotation.pitch ?? 45);
-  const yaw = its.orbit?.noonYaw ?? 190, top = its.orbit?.maxElevation ?? 65, turn = ((hour ?? 12) - 12) * 15 * RAD, noon = wayOf(yaw, top), side = wayOf(yaw - 90, 0), c = Math.cos(turn), s = Math.sin(turn);
-  return [0, 1, 2].map((k) => noon[k] * c + side[k] * s);
-}
+export { hourOf, sunWay, isTurning };
 export const sunShare = (up) => Math.pow(clamp(up / 10.2, 0, 1), 2.7);
 export const moonShare = (up) => smooth(6.1, 12.2, -up);
 
@@ -219,7 +195,7 @@ class Air {
   }
   step(dt) {
     if (this.isStale) { this.read(); this.want = true; }
-    const { world } = desk, hour = hourOf(this.at, world.now?.() ?? performance.now(), world.timeOf?.(this.place) ?? desk.time, desk.tick);
+    const { world } = desk, hour = hourOf(this.at, world.now?.() ?? performance.now(), world.timeOf?.(this.place) ?? desk.time, world.tick ?? 0, world.tickSeconds);
     if (this.want || this.quality !== desk.quality || (this.turns && Math.abs(hour - (this.hour ?? 99)) > 0.004)) {
       const terrain = world.placeRow?.(this.place)?.data.terrain;
       this.want = false; this.hour = hour; this.quality = desk.quality;

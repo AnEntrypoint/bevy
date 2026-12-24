@@ -318,6 +318,49 @@ export function sample(track, t, cursor, out, wide = WIDE[track.kind]) {
   return i;
 }
 
+function treadsOf(skeleton) {
+  if (skeleton.treads) return skeleton.treads;
+  const { byMeaning, world, count, first } = skeleton, sides = ["Left", "Right"].map((side) => ["Foot", "ToeBase"].map((name) => byMeaning.get(side + name)).filter((at) => at !== undefined));
+  let low = Infinity, top = -Infinity;
+  for (let i = 0; i < count; i++) { low = Math.min(low, world[12 * i + 7]); top = Math.max(top, world[12 * i + 7]); }
+  const isPair = sides.every((side) => side.length > 0), feet = isPair ? sides : Array.from({ length: count }, (_, i) => [i]).filter(([i]) => first[i] < 0 && skeleton.parent[i] >= 0 && world[12 * i + 7] <= low + 0.15 * (top - low));
+  return (skeleton.treads = { feet, isPair, high: isPair ? skeleton.high : top - low });
+}
+const middleOf = (list) => list.sort((a, b) => a - b)[list.length >> 1];
+const LEAST_PACE = 0.12, PLANTED = 0.15, LEAST_LIFT = 0.02;
+export function paceOf(skeleton, clip) {
+  const { feet: sides, isPair, high } = treadsOf(skeleton), { tracks } = clip.bind(skeleton);
+  if (!sides.length || !tracks.length || clip.duration < 0.1) return 0;
+  const many = Math.max(24, Math.min(240, Math.ceil(clip.duration * 60))), dt = clip.duration / many, n = skeleton.count, feet = Float32Array.from(skeleton.feet), turn = Float32Array.from(skeleton.turn), size = Float32Array.from(skeleton.size), world = new Float32Array(12 * n), whole = new Float32Array(4 * n), value = new Float32Array(4), cursors = new Uint16Array(tracks.length);
+  const joints = sides.flat(), lead = skeleton.hips >= 0 ? skeleton.hips : Math.max(0, skeleton.parent.findIndex((up) => up < 0)), paths = joints.map(() => new Float32Array(3 * (many + 1))), way = [0, 0], from = [0, 0];
+  for (let k = 0; k <= many; k++) {
+    for (let i = 0; i < tracks.length; i++) { const { at, kind } = tracks[i], wide = WIDE[kind], out = kind === "turn" ? turn : kind === "feet" ? feet : size; cursors[i] = sample(tracks[i], k * dt, cursors[i], value); for (let e = 0; e < wide; e++) out[wide * at + e] = value[e]; }
+    layWorld(skeleton, feet, turn, size, world, whole);
+    joints.forEach((at, j) => { for (let e = 0; e < 3; e++) paths[j][3 * k + e] = world[12 * at + 4 * e + 3]; });
+    if (k === 0) { from[0] = world[12 * lead + 3]; from[1] = world[12 * lead + 11]; }
+  }
+  const drift = [(world[12 * lead + 3] - from[0]) / clip.duration, (world[12 * lead + 11] - from[1]) / clip.duration], steps = [];
+  for (const path of paths) {
+    let low = Infinity, top = -Infinity;
+    for (let i = 1; i < path.length; i += 3) { low = Math.min(low, path[i]); top = Math.max(top, path[i]); }
+    if (top - low < LEAST_LIFT * high) continue;
+    const least = low + PLANTED * (top - low);
+    for (let k = 0; k < many; k++) { const a = 3 * k, b = a + 3; if (path[a + 1] <= least && path[b + 1] <= least) steps.push([(path[b] - path[a]) / dt - drift[0], (path[b + 2] - path[a + 2]) / dt - drift[1]]); }
+  }
+  if (!steps.length) return 0;
+  for (const [x, z] of steps) { way[0] += x; way[1] += z; }
+  const long = Math.hypot(way[0], way[1]);
+  if (long < 1e-6) return 0;
+  way[0] /= long; way[1] /= long;
+  const pace = middleOf(steps.map(([x, z]) => x * way[0] + z * way[1]));
+  if (pace < LEAST_PACE || long / steps.length < 0.5 * middleOf(steps.map(([x, z]) => Math.hypot(x, z)))) return 0;
+  if (isPair) {
+    const along = (path) => { const list = Array.from({ length: many + 1 }, (_, k) => path[3 * k] * way[0] + path[3 * k + 2] * way[1] - k * dt * (drift[0] * way[0] + drift[1] * way[1])), mean = list.reduce((sum, v) => sum + v, 0) / list.length; return list.map((v) => v - mean); }, left = along(paths[0]), right = along(paths[sides[0].length]);
+    if (left.reduce((sum, v, k) => sum + v * right[k], 0) >= 0) return 0;
+  }
+  return pace;
+}
+
 export class Mixer {
   constructor(skeleton, clips, { morphs = [], where = "a clip", onEnd = null } = {}) { Object.assign(this, { skeleton, clips, morphs, where, onEnd, plays: [], hasPosed: false }); }
   play(channel) { for (const play of this.plays) if (play.channel === channel && !play.leaves) return play; return null; }

@@ -1,9 +1,10 @@
 import { hashOf } from "./value.mjs";
 import { Context } from "./context.mjs";
 import { idOf } from "./away.mjs";
+import { SOCIAL } from "./social.mjs";
 
 const NEAR = 500, CHECK = 15, NAMING = ["id", "attachTo", "target", "follow"], LINES = 200, CROWD = 10, EARSHOT = 40;
-const ACTED = new Set(["impulse", "settle", "wake"]), SLOWED = new Set(["hitstop", "slowMo"]);
+const ACTED = new Set(["impulse", "settle", "wake"]), SHOWN = new Set(["hitstop", "slowMo", "replay", "zoomTo", "milestone", "stat"]), OWN = new Set(["partyAdd", "partyCancel", "partyJoin", "partyLeave", "partyPortal", "guildAdd", "guildKick", "guildRank"]);
 const byTurn = (a, b) => a.order - b.order || a.row.serial - b.row.serial || a.index - b.index;
 
 export class Mount {
@@ -361,12 +362,15 @@ export class Life {
   emit(ctx, name, payload = {}, options = {}) {
     if (typeof name !== "string") throw new Error("ctx.emit needs the name of an event");
     const { world } = this, row = ctx.row, place = options.place ?? world.placeNameOf(ctx), body = world.plain(payload), id = world.newId();
-    if (body !== null && typeof body === "object" && world.lot(place)?.names.size > 0) for (const key of NAMING) if (typeof body[key] === "string") body[key] = world.keyOf(body[key]);
+    if (body !== null && typeof body === "object") for (const key of NAMING) if (typeof body[key] === "string") body[key] = world.keyOf(body[key]);
     if (body !== null && typeof body === "object" && !Array.isArray(body) && name === "playSound") body.soundId = id;
     if (world.quiet) return id;
-    const event = { id, name, payload: body, sourceId: row.id, place, placeId: place, to: options.to === undefined ? undefined : world.keyOf(options.to), audience: world.plain(options.audience), tick: world.tick, local: row.local };
+    const target = options.to === undefined ? null : world.find(options.to), door = options.via === undefined ? null : world.find(options.via);
+    if (target === null && typeof options.to === "string" && options.to.startsWith("world:")) world.services.once(`to ${options.to}`, `ctx.emit: nothing here has the address ${options.to}`);
+    const event = { id, name, payload: body, sourceId: row.id, place, placeId: place, to: options.to === undefined ? undefined : target?.id ?? idOf(options.to), audience: world.plain(options.audience), tick: world.tick, local: row.local };
     if (name === "say" && ctx.mount === null && row.kind === "player") event.spoken = true;
-    if (options.via !== undefined) event.via = world.keyOf(options.via);
+    if (options.via !== undefined) event.via = door?.id ?? idOf(options.via);
+    if (door !== null || (target !== null && target.kind === "object" && target.place !== place)) event.origin = { world: world.site.id ?? null, actor: row.name, script: ctx.mount?.path ?? null, door: door?.name ?? null, exit: door === null || target === null ? null : world.travel.exitOf(door, target.kind === "place" ? target.id : target.place), address: world.addressOf(row) };
     this.send(event, row);
     return id;
   }
@@ -374,13 +378,15 @@ export class Life {
   send(event, row) {
     const { world } = this;
     if (ACTED.has(event.name)) world.acted(event, row);
-    if (SLOWED.has(event.name)) world.slow(event);
+    if (SHOWN.has(event.name)) world.services.acted(event);
+    if (OWN.has(event.name)) { world.services.social.act(event.name, event.payload, row); return; }
     world.out.events.push(event);
     (this.delivering ? this.next : this.queue).push(event);
     if (!event.local) world.ports.rooms?.event?.(event);
   }
 
   hear(event) {
+    if (SOCIAL.has(event.name)) { this.world.services.social.hear(event); return; }
     if (event.name.startsWith("~")) { this.world.services.desk.hear(event); return; }
     if (event.id === undefined) {
       const source = this.world.row(event.sourceId), own = { id: this.world.newId(), payload: {}, tick: this.world.tick, local: source?.local ?? false, place: source?.place ?? this.world.localPlayer()?.place ?? null, ...event };
@@ -391,7 +397,7 @@ export class Life {
       return;
     }
     if (ACTED.has(event.name)) this.world.acted(event, this.world.row(event.sourceId));
-    if (SLOWED.has(event.name)) this.world.slow(event);
+    if (SHOWN.has(event.name)) this.world.guarded(null, event.name, () => this.world.services.acted(event));
     this.world.far.events.push(event);
     this.next.push(event);
   }
@@ -412,12 +418,13 @@ export class Life {
     const { world } = this;
     const line = event.name === "say" ? this.said(event) : undefined;
     if (line === null) return;
-    const set = this.ears.get(event.name);
+    const target = event.to === undefined ? null : this.reached(event.to), set = this.ears.get(event.name);
     if (set === undefined || set.size === 0) return;
-    const target = event.to === undefined ? null : world.row(event.to), audience = event.audience, only = audience?.player ?? (audience?.kind === "player" ? audience.id : null), spot = audience?.nearby ?? (audience?.kind === "nearby" ? audience.position : null) ?? (event.name === "noise" ? event.payload?.position : null) ?? (line !== undefined && world.countPlayers(event.place) > CROWD ? world.feetOf(world.row(event.sourceId)) : null);
+    const audience = event.audience, only = audience?.player ?? (audience?.kind === "player" ? audience.id : null), spot = audience?.nearby ?? (audience?.kind === "nearby" ? audience.position : null) ?? (event.name === "noise" ? event.payload?.position : null) ?? (line !== undefined && world.countPlayers(event.place) > CROWD ? world.feetOf(world.row(event.sourceId)) : null);
     const reach = audience?.radius ?? (event.name === "noise" ? event.payload?.radius : undefined) ?? (line !== undefined ? world.root.data.earshot ?? EARSHOT : 50);
     if (event.to !== undefined && target === null) return;
     const meta = { name: event.name, sourceId: world.row(event.sourceId)?.name ?? event.sourceId, placeId: event.place, to: target?.name ?? event.to };
+    if (event.origin !== undefined) meta.origin = event.origin;
     for (const one of [...set]) {
       const { mount } = one, { row } = mount;
       if (mount.gone || !row.alive || !row.runs) continue;
@@ -431,6 +438,14 @@ export class Life {
       if (row.asleep > 0) this.wake(row);
       this.call(mount, one.handler, line ?? event.payload, meta);
     }
+  }
+
+  reached(key) {
+    const { world } = this, row = world.row(key), home = row === null ? world.placeOfFileRow(key) : null;
+    if (home === null || world.lot(home) !== null) return row;
+    world.layPlace(home);
+    this.birth();
+    return world.row(key);
   }
 
   said(event) {

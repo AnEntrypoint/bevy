@@ -64,10 +64,12 @@ export function snapshot(world, keeps = null) {
   return out;
 }
 
+const isPassing = (world, { id, path }) => { const name = /^fields\.([^.]+)/.exec(path ?? "")?.[1]; return name !== undefined && world.row(id)?.data.fieldConfig?.[name]?.retention === "session"; };
+
 export function save(world) {
   const lives = (lot) => (lot.row.data.persistence ?? "persistent") === "persistent", players = {};
   for (const row of world.playerRows(null)) if (row.account?.userId) players[row.account.userId] = plain(row.data.state ?? {});
-  return { records: snapshot(world, lives).map((r) => (r.spec === undefined ? r : { ...r, spec: { ...r.spec, "~timers": undefined, "~born": undefined } })).filter((r) => !r.path?.startsWith("~timers") && r.path !== "~born"), players: { ...world.savedPlayers, ...players } };
+  return { records: snapshot(world, lives).map((r) => (r.spec === undefined ? r : { ...r, spec: { ...r.spec, "~timers": undefined, "~born": undefined } })).filter((r) => !r.path?.startsWith("~timers") && r.path !== "~born" && !isPassing(world, r)), players: { ...world.savedPlayers, ...players } };
 }
 
 export function restore(world, kept) {

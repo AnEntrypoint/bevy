@@ -6,9 +6,10 @@ import { makeTyping } from "./typing.mjs";
 import { storage, files, setFiled } from "./store.mjs";
 import { AudioContext, Audio, wakeSound, soundSeen, makeHaptic } from "./sound.mjs";
 import { own, touches } from "./me.mjs";
-import { open, opens, menu, fault, inShell, covers, mountShell, loading, toast, fullscreen, share } from "./shell.mjs";
+import { faultOf } from "./faults.mjs";
+import { open, opens, menu, fault, faults, inShell, covers, mountShell, loading, toast, fullscreen, share } from "./shell.mjs";
 
-export { FontFace, canvas, glass, pendings, storage, files, AudioContext, Audio, open, opens, menu, fault, own, toast, fullscreen, share, loading };
+export { FontFace, canvas, glass, pendings, storage, files, AudioContext, Audio, open, opens, menu, fault, faults, own, toast, fullscreen, share, loading };
 export { setSite } from "./site.mjs";
 export { KEYS, keyWord } from "./keys.mjs";
 
@@ -131,21 +132,31 @@ export function begin(element) {
   w.addEventListener("pageshow", (event) => { if (event.persisted) soundSeen(true); });
   w.addEventListener("gamepadconnected", () => { padCount++; });
   try { padCount = Array.prototype.filter.call(w.navigator.getGamepads?.() ?? [], Boolean).length; } catch { padCount = 0; }
-  w.addEventListener("error", (event) => { if (event.error || event.message) fault(event.error ?? event.message); });
-  w.addEventListener("unhandledrejection", (event) => fault(event.reason));
+  w.addEventListener("error", (event) => { if (event.error || event.message) { faultOf(event); event.preventDefault(); } });
+  w.addEventListener("unhandledrejection", (event) => { fault(event.reason); event.preventDefault(); });
   mountShell(() => hand.release(true));
   mount(element, covers);
 }
 
-let shown = false;
+const MOST_BROKEN = 90;
+let shown = false, isOpen = false, broken = 0;
+function broke() {
+  if ((broken += 1) === MOST_BROKEN) loading.fail("The game has stopped.");
+}
 function measured(now) {
+  if (isOpen && now !== seconds) broke();
+  isOpen = true;
   seconds = now;
   if (inPage && (canvas.width === 0 || canvas.height === 0)) measure();
 }
 export function beat(now) { measured(now); hand.beat(now); }
 export function still(now) { measured(now); hand.still(now); }
-export function settle() {
+export function settle(isWhole = true) {
+  isOpen = false;
+  if (broken >= MOST_BROKEN) return false;
+  if (isWhole) broken = 0; else broke();
   try { typing.settle(globalThis.performance.now()); } catch (error) { fault(error); }
   const whole = looksWhole(seconds, wired.now(), fault);
   if (!shown && whole) { shown = true; loading.done(); requestAnimationFrame(measure); }
+  return broken < MOST_BROKEN;
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ruleOf, makeUtilities } from './utilities.mjs';
-import { busOf, choose, cutOf, headOf, loudAt, musicPlan, placeIn } from './audio-plan.mjs';
+import { busOf, choose, cutOf, headOf, loudAt, musicPlan, nearOf, placeIn } from './audio-plan.mjs';
 import { fillPanel, readPanel } from './panels.mjs';
 import { mediaIn } from './hud.mjs';
 import { factsOf } from './tags.mjs';
@@ -29,6 +29,7 @@ test('a sound is full near by and silent at its reach', () => {
   assert.equal(loudAt(1, 2, 10), 1);
   assert.equal(loudAt(6, 2, 10), 0.5);
   assert.equal(loudAt(11, 2, 10), 0);
+  assert.deepEqual([nearOf(undefined, 6), nearOf(undefined, 12), nearOf(undefined, 60), nearOf(2, 60)], [3, 4, 10, 2]);
 });
 test('buses by name, music by layer and by player', () => {
   assert.equal(busOf('cdn/music-night-1a2b.mp3'), 'Music');

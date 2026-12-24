@@ -150,7 +150,11 @@ export const READ = Object.assign(Object.create(null), {
   arrival: (world, row) => row.account?.arrival,
   displayName: account("displayName", null), userId: account("userId", null), portraitUrl: account("portraitUrl", null),
   isLocal: account("isLocal", false), isEditor: account("isEditor", false), isGodMode: account("isGodMode", false), isGuest: account("isGuest", false), isTestAccount: account("isTestAccount", false),
-  party: account("party", null), partyMembership: account("partyMembership", null), guild: account("guild", null), preferredFov: account("preferredFov", null), mail: account("mail", NONE), friends: account("friends", NONE), saved: account("saved", NONE), wisps: account("wisps", NONE), den: account("den", null), invitedBy: account("invitedBy", null), region: account("region", null), pocket: account("pocket", NONE),
+  party: (world, row) => (row.kind === "player" ? world.services.social.partyOf(row) : world.book.any(row, "party")), partyMembership: (world, row) => (row.kind === "player" ? world.services.social.partyOf(row) : null),
+  guild: (world, row) => (row.kind === "player" ? world.services.social.guildOf(row) : world.book.any(row, "guild")), mail: (world, row) => (row.kind === "player" ? world.services.social.mailOf(row) : world.book.any(row, "mail")),
+  vector: (world, row) => { const its = world.book.any(row, "vector"); return typeof its === "object" && its !== null ? its.svg : its; },
+  outfit: (world, row) => row.account?.outfit ?? world.book.any(row, "outfit"),
+  preferredFov: account("preferredFov", null), friends: account("friends", NONE), saved: account("saved", NONE), wisps: account("wisps", NONE), den: account("den", null), invitedBy: account("invitedBy", null), region: account("region", null), pocket: account("pocket", NONE),
   latencyMs: (world, row) => (row.account?.isLocal ? world.ports.rooms?.latencyMs ?? null : null),
   inputHeld(world, row) { world.noteRow(); return row.account?.isLocal ? world.ports.page?.busy?.() ?? false : false; },
   talking: (world, row) => row.account?.talking ?? false,
@@ -288,7 +292,8 @@ export function objectsOf(world, place) {
 }
 
 function tilesOf(world, place) {
-  return new Proxy({}, own((t, x) => new Proxy({}, own((u, y) => place.data["~tiles"]?.[`${x},${y}`] ?? null, {
+  const tileAt = (x, y) => { const ground = world.ground(place.id); ground.ready(); return ground.tiles?.at(+x, +y) ?? place.data["~tiles"]?.[`${x},${y}`] ?? null; };
+  return new Proxy({}, own((t, x) => new Proxy({}, own((u, y) => tileAt(x, y), {
     set(u, y, id) { world.setPath(place, `~tiles.${x},${y}`, id === 0 || id === null ? 0 : id); return true; },
     deleteProperty(u, y) { world.setPath(place, `~tiles.${x},${y}`, undefined); return true; },
   }))));
@@ -303,11 +308,10 @@ function voxelsOf(world, place) {
     query: (options) => cells()?.query({ center: world.running ? world.feetOf(world.running.row) : { x: 0, y: 0, z: 0 }, ...options }) ?? [],
     interact(x, y, z) { const c = cells(), id = c?.get(x, y, z) ?? null; if (id === null) return false; c.behave(id, "onInteract", x, y, z, world.running ? world.handle(world.running.row) : null); return true; },
     read: (min, max) => cells().read(min, max),
-    stamp(source, cell) {
-      const c = cells(), made = typeof source === "string" ? world.moduleOf(source)?.build?.() : source, data = made?.serialize?.() ?? made;
-      if (!c || !data) return false;
-      for (const [x, y, z, i] of data.voxels) c.fill({ x: x + cell.x, y: y + cell.y, z: z + cell.z }, { x: x + cell.x, y: y + cell.y, z: z + cell.z }, i < 0 ? null : data.palette[i]);
-      return true;
+    stamp(source, cell, more) {
+      const c = cells(), known = typeof source === "string" ? place.data.terrain?.structures?.find((one) => one.id === source) : undefined;
+      if (!c) return false;
+      return c.stamp(c.dataOf(known?.template ?? (typeof source === "string" ? { kind: "builder", source } : { kind: "serialized", data: source })), cell, more);
     },
   };
   return new Proxy(calls, own((t, x) => calls[x] ?? new Proxy({}, own((u, y) => new Proxy({}, own((v, z) => cells()?.get(+x, +y, +z) ?? null, {
@@ -443,7 +447,7 @@ export function worldHandle(world) {
     getOwnPropertyDescriptor(t, key) { return row.data.camera?.[key] === undefined ? undefined : { value: this.get(t, key), enumerable: true, configurable: true, writable: true }; },
   });
   const assets = new Proxy({}, {
-    get: (t, key) => (typeof key === "string" ? world.asset(key) : undefined),
+    get: (t, key) => (typeof key === "string" ? world.assetFacts(key) : undefined),
     has: (t, key) => typeof key === "string" && world.asset(key) !== undefined,
     ownKeys: () => Object.keys(world.site.assets ?? {}),
     getOwnPropertyDescriptor: (t, key) => (world.asset(key) === undefined ? undefined : { value: world.asset(key), enumerable: true, configurable: true }),

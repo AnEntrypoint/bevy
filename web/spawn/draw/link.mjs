@@ -229,7 +229,7 @@ class Program {
     this.world = world; this.want = want; this.part = want.part ? world.files.get(want.part) : null;
     if (want.part && !this.part) throw new Error(want.part + " is no file that draws");
     this.kernel = world.kernel; this.extra = new Map(); this.bindings = new Map(); this.done = new Map(); this.names = new Map(); this.taken = new Map();
-    this.flags = { eye: want.main === true, main: want.main === true, depth: want.depth === true };
+    this.flags = { eye: (want.eye ?? want.main) === true, main: want.main === true, depth: want.depth === true };
     this.enables = new Set(); this.added = new Set(); this.wide = new Set(); this.stage = 0; this.stages = new Map();
     this.out = "VertexOutput"; this.consts = new Map();
     world.table(); world.asks();
@@ -538,7 +538,7 @@ class Program {
     for (const n in basic) if (!whole.some((x) => x[0] === n)) whole.push([n, basic[n]]);
     this.say(inputs(whole)); const input = this.extra.get("VertexInput");
     const starts = own ? [own] : [this.need("toWorld")], early = this.reach(starts, 1), wrote = this.typed(early, this.out), read = this.typed(early, "VertexInput");
-    const said = new Set(fields.map((f) => f.name));
+    const said = new Set(fields.map((f) => f.name)), spot = own ? fields.find((f) => f.attributes.builtin === "position")?.name : undefined;
     this.added = new Set([...used, ...wrote].map((x) => x.replace("=", "")).filter((n) => n in ADDED && !said.has(n)));
     if (this.added.has("normal")) this.added.add("flat");
     if (this.added.has("local") || this.added.has("axes") || this.added.has("thing")) this.added.add("thing");
@@ -599,8 +599,8 @@ class Program {
     if (quads || has("uv")) fills("uv", "v_.uv.xy");
     if (has("slot")) fills("slot", "f32(v_.slot)");
     fills("instanceIndex", "n_"); fills("local", "select(c_.at, v_.at * sized_(k_)" + (w.model && !w.loose ? ".y" : "") + ", has(k_))");
-    lines.push(...(said.has("at") ? ["if (any(c_.at != wld_)) { rel_ = c_.at - vec3f(camera.origin); }"] : []), "var o_: Passed_; o_.place_ = camera.near_ * vec4f(rel_, 1.0);");
-    if (w.backdrop) lines.push("o_.place_.z = min(o_.place_.z, o_.place_.w);");
+    lines.push(...(said.has("at") ? ["if (any(c_.at != wld_)) { rel_ = c_.at - vec3f(camera.origin); }"] : []), "var o_: Passed_; " + (spot === undefined ? "o_.place_ = camera.near_ * vec4f(rel_, 1.0);" : (said.has("at") ? "" : "{ let w_ = camera.inverse * c_." + spot + "; rel_ = w_.xyz / w_.w - vec3f(camera.origin); } ") + "o_.place_ = vec4f(c_." + spot + ".xy * camera.crop_.xy + camera.crop_.zw * c_." + spot + ".w, c_." + spot + ".zw);"));
+    if (w.backdrop) lines.push("o_.place_.z = o_.place_.w;");
     const blocks = (n, letter) => Array.from({ length: Math.ceil(n / 4) }, (_, i) => letter + i);
     for (const [spot, value] of put) lines.push("o_." + spot + " = " + value + ";");
     if (this.usesIt) lines.unshift("it_ = Thing(i_.row_.x);");
@@ -615,7 +615,7 @@ class Program {
     this.say("fn vertex_(i_: Corner_, @builtin(vertex_index) " + (w.packs ? "at_" : "vi_") + ": u32" + (w.packs ? "" : ", @builtin(instance_index) ii_: u32") + ") -> Passed_ { " + lines.join("\n") + " }");
     this.entries = [["vertex_", "@vertex"]]; this.reach([this.extra.get("vertex_")], 1);
     if (frag || keep || w.clip || w.pick) {
-      const f = ["rel_ = vec3f(0.0); var c_: " + this.out + ";", ...got, "wld_ = vec3f(camera.origin) + rel_;" + (said.has("at") || this.added.has("at") ? " c_.at = wld_;" : "")];
+      const f = ["rel_ = vec3f(0.0); var c_: " + this.out + ";", ...got, "wld_ = vec3f(camera.origin) + rel_;" + (said.has("at") || this.added.has("at") ? " c_.at = wld_;" : "") + (spot === undefined ? "" : " c_." + spot + " = i_.place_;")];
       if (this.added.has("pixel")) f.push("c_.pixel = i_.place_.xy;");
       if (this.added.has("frontFacing")) f.push("c_.frontFacing = front_;");
       if (this.added.has("axes")) f.push("if (has(c_.thing)) { c_.axes = mat3x3f(rotate(vec3f(1.0, 0.0, 0.0), c_.thing), rotate(vec3f(0.0, 1.0, 0.0), c_.thing), rotate(vec3f(0.0, 0.0, 1.0), c_.thing)); } else { c_.axes = mat3x3f(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0); }");

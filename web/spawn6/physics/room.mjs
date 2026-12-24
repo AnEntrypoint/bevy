@@ -3,6 +3,9 @@ import { bodySpec, piecesOf } from "./shapes.mjs";
 import { Land } from "./land.mjs";
 import { Ties, arc } from "./ties.mjs";
 import { Ragdoll } from "./ragdoll.mjs";
+import { linkOf, isDoorPath } from "./doors.mjs";
+import { layBelts, dropBelts } from "./belts.mjs";
+import { Path } from "./paths.mjs";
 import { turned, multiplied, eulerToQuat, quatToEuler } from "../world/turn.mjs";
 
 const KIND = { static: 0, kinematic: 1, dynamic: 2, character: 3 }, BLEND = { average: 0, min: 1, multiply: 2, max: 3 };
@@ -17,7 +20,7 @@ const samePose = (a, b) => { for (let k = 0; k < 7; k++) if (a[k] !== b[k]) retu
 class Entry {
   constructor(row, spec) {
     this.row = row; this.spec = spec; this.body = -1; this.host = null; this.guests = null; this.parts = []; this.pose = new Float64Array(7); this.rel = null; this.scale = [1, 1, 1];
-    this.pending = false; this.asleep = false; this.flags = 0; this.on = 0; this.normal = [0, 0, 0]; this.inside = null; this.ties = null; this.ragdoll = null; this.forced = false; this.wet = null; this.kind = 0; this.layer = 0; this.up = null; this.mass = null; this.runs = true; this.far = false; this.high = 1;
+    this.pending = false; this.asleep = false; this.flags = 0; this.on = 0; this.normal = [0, 0, 0]; this.inside = null; this.ties = null; this.ragdoll = null; this.forced = false; this.wet = null; this.kind = 0; this.layer = 0; this.up = null; this.mass = null; this.runs = true; this.far = false; this.high = 1; this.stand = { epoch: -1, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 };
   }
   get walks() { return this.kind === 3; }
 }
@@ -29,6 +32,7 @@ export class Room {
     this.name = name;
     this.layers = layers;
     this.gravity = [0, -9.81, 0];
+    this.damping = this.world.placeRow?.(name)?.data.damping ?? 0;
     this.readGravity();
     this.yard = desk.engine.yard_new(...this.gravity);
     this.layered = -1;
@@ -44,10 +48,12 @@ export class Room {
     this.ties = new Ties(this);
     this.told = new Map();
     this.ticks = 0;
+    this.landAt = 0;
     this.mode = this.world.modeOf?.(name) ?? "3d";
     for (const row of this.world.rows(name)) if (row.alive && row.parent === null) this.layTree(row);
     this.sprites = new Set();
-    for (const row of this.world.rows(name)) if (row.alive && row.data.sprite) this.sprites.add(row);
+    this.doors = new Set();
+    for (const row of this.world.rows(name)) if (row.alive) this.shown(row);
     this.settle();
     this.ties.retry();
   }
@@ -84,6 +90,7 @@ export class Room {
     if (entry !== undefined && entry.host !== host) { this.remove(entry); entry = undefined; }
     if (entry === undefined) this.entries.set(row.num, (entry = new Entry(row, spec)));
     entry.spec = spec;
+    entry.asleep = false;
     entry.runs = row.runs !== false;
     entry.layer = this.layers.of(spec.layer ?? (spec.body === "character" ? "player" : null), (error) => this.fault(error, row, "physics.layer"));
     const s = this.world.scaleOf(row);
@@ -145,6 +152,7 @@ export class Room {
       entry.parts.push(part);
       this.partOwner[part - 1] = entry;
     }
+    if (entry.belts || row.data.spline?.beltSpeed) try { layBelts(this, entry); } catch (error) { this.fault(error, row, "spline.beltSpeed"); }
   }
 
   weigh(entry) {
@@ -159,7 +167,7 @@ export class Room {
     const { spec, row } = entry, { engine } = desk;
     this.weigh(entry);
     const n = numbers();
-    n[0] = spec.linearDamping ?? 0; n[1] = spec.angularDamping ?? 0; n[2] = spec.gravityScale ?? 1; n[3] = spec.rollingResistance ?? 0;
+    n[0] = spec.linearDamping ?? this.damping; n[1] = spec.angularDamping ?? this.damping; n[2] = spec.gravityScale ?? 1; n[3] = spec.rollingResistance ?? 0;
     n.set(vec(spec.surfaceVelocity, [0, 0, 0]), 4);
     let lock = this.mode === "2d-side" ? SIDE : 0;
     for (const axis of spec.lockedAxes ?? []) { if (LOCK[axis] === undefined) this.fault(new Error(`no axis ${JSON.stringify(axis)} to lock`), row, "physics.lockedAxes"); lock |= LOCK[axis] ?? 0; }
@@ -216,6 +224,7 @@ export class Room {
     const w = (entry.wished ??= [NaN, 0, 0]);
     if (w[0] === x && w[1] === y && w[2] === z) return;
     w[0] = x; w[1] = y; w[2] = z;
+    entry.asleep = false;
     const n = numbers();
     n[0] = x; n[1] = y; n[2] = z; n[3] = n[4] = n[5] = 0;
     desk.engine.yard_speed(this.yard, entry.body);
@@ -226,6 +235,7 @@ export class Room {
     this.entries.delete(entry.row.num);
     this.pending.delete(entry); this.movers.delete(entry); this.led.delete(entry);
     this.ties.loosen(entry);
+    dropBelts(this, entry);
     entry.ragdoll?.drop();
     if (entry.ragdoll) { this.ragdolls.delete(entry.ragdoll); entry.ragdoll = null; }
     for (const part of entry.parts) { if (entry.host !== null) engine.yard_part_drop(this.yard, part); }
@@ -248,18 +258,24 @@ export class Room {
     return of.body < 0 ? null : { body: of.body, turn: [...of.pose.subarray(3)], scale: of.scale };
   }
 
+  shown(row) {
+    if (row.data.sprite) this.sprites.add(row); else this.sprites.delete(row);
+    if (linkOf(row) !== null) this.doors.add(row); else this.doors.delete(row);
+  }
+
   touch(row, path) {
+    if (isDoorPath(path)) this.shown(row);
     const root = path.split(".", 1)[0];
     if (root === "joints") { const entry = this.entries.get(row.num); if (entry?.row === row) this.ties.update(entry); return; }
     if (root === "ragdoll") { const entry = this.entries.get(row.num); if (entry?.row === row) this.limp(entry); return; }
     if (root === "forces") { const entry = this.entries.get(row.num); if (entry?.row === row) this.force(entry); return; }
     if (path.startsWith("physics.up")) { const entry = this.entries.get(row.num); if (entry?.row === row && entry.kind === 3) { entry.spec = bodySpec(row) ?? entry.spec; this.stride(entry); return; } }
-    if (root === "sprite") { if (row.data.sprite) this.sprites.add(row); else this.sprites.delete(row); }
+    if (root === "sprite") this.shown(row);
     if (root === "scale" || root === "parent") { this.dirtyTree(row); return; }
     if (root === "physics" || root === "primitive" || root === "model" || root === "layout" || root === "collider2d" || root === "sprite" || root === "pivot" || root === "spline" || root === "attachment") this.dirty.add(row);
   }
 
-  dirtyTree(row) { this.dirty.add(row); for (const child of row.children) this.dirtyTree(child); }
+  dirtyTree(row) { this.dirty.add(row); if (row.place === this.name) this.shown(row); else { this.sprites.delete(row); this.doors.delete(row); } for (const child of row.children) this.dirtyTree(child); }
 
   settle() {
     for (let round = 0; this.dirty.size > 0 && round < 4; round++) {
@@ -328,14 +344,19 @@ export class Room {
       return;
     }
     const { engine } = desk, { pose } = entry, far = Math.hypot(POSE[0] - pose[0], POSE[1] - pose[1], POSE[2] - pose[2]);
-    if (entry.kind === 3 && far === 0) { numbers().set(POSE.subarray(3), 0); engine.yard_face(this.yard, entry.body); }
+    if (entry.kind === 1 && far > 0 && entry.path === undefined) (entry.path = new Path()).add(this.ticks - 1, pose[0], pose[1], pose[2]);
+    if (entry.belts) this.dirty.add(row);
+    if (entry.kind === 3 && far === 0) { numbers().set(POSE.subarray(3), 0); engine.yard_face(this.yard, entry.body); pose.set(POSE); if (entry.leans) this.wish(entry); return; }
     else { numbers().set(POSE, 0); if (entry.kind === 1 && far < JUMP * this.world.tickSeconds) engine.yard_send(this.yard, entry.body); else engine.yard_place(this.yard, entry.body); }
     pose.set(POSE);
+    if (entry.kind === 1 && far > 0) this.tread(entry);
   }
 
+  tread(entry) { (entry.path ??= new Path()).add(this.ticks, POSE[0], POSE[1], POSE[2]); }
+
   onBatch(batch) {
-    for (const row of batch.destroyed) { this.sprites.delete(row); const entry = this.entries.get(row.num); if (entry?.row === row) this.remove(entry); this.dirty.delete(row); }
-    for (const row of batch.spawned) if (row.place === this.name) { this.dirty.add(row); if (row.data.sprite) this.sprites.add(row); }
+    for (const row of batch.destroyed) { this.sprites.delete(row); this.doors.delete(row); const entry = this.entries.get(row.num); if (entry?.row === row) this.remove(entry); this.dirty.delete(row); }
+    for (const row of batch.spawned) if (row.place === this.name) { this.dirty.add(row); this.shown(row); }
     for (const row of batch.moved) if (row.place === this.name && (row.children.length > 0 || this.entries.has(row.num))) this.sync(row);
     for (const { row, path } of batch.changed) if (row.place === this.name && typeof path === "string") { if (path === "place") this.dirtyTree(row); else this.touch(row, path); } else if (path === "place") this.dirtyTree(row);
   }
@@ -384,6 +405,8 @@ export class Room {
     this.ticks += 1;
     if (this.layered !== this.layers.version) { this.layered = this.layers.version; this.layers.write(numbers()); engine.yard_layers(this.yard); }
     if (this.readGravity()) { engine.yard_gravity(this.yard, ...this.gravity); for (const entry of this.movers) if (entry.kind === 3) this.stride(entry); }
+    const damping = world.placeRow?.(this.name)?.data.damping ?? 0;
+    if (damping !== this.damping) { this.damping = damping; for (const entry of this.movers) if (entry.kind === 2) this.facts(entry); }
     if (this.ticks % 32 === 1) this.nearPlayers();
     if (this.pending.size > 0 && this.ticks % RETRY === 0) for (const entry of this.pending) if (this.ticks >= (entry.again ?? 0)) { entry.wait = Math.min(600, (entry.wait ?? RETRY) * 2); entry.again = this.ticks + entry.wait; this.dirty.add(entry.row); }
     this.settle();
@@ -392,23 +415,26 @@ export class Room {
     this.takeAsked();
     for (const entry of this.led) this.sync(entry.row);
     let central = null;
+    const isStirred = this.landAt !== land.epoch;
+    this.landAt = land.epoch;
     for (const entry of this.movers) {
       if (entry.runs !== (entry.row.runs !== false)) { this.dirty.add(entry.row); continue; }
       if (entry.kind < 2) continue;
       if (entry.row.kind === "player" && (central === null || entry.row.local)) central = entry;
-      if (entry.asleep) continue;
+      if (entry.asleep && !isStirred) continue;
       if (land.kind !== "off") {
-        const p = entry.pose, c = world.columns.velocity, o = entry.row.num * 3;
-        land.need(p[0], p[1], p[2], 1 + entry.high + Math.min(8, Math.hypot(c[o], c[o + 1], c[o + 2]) * dt * 2));
+        const p = entry.pose, c = world.columns.velocity, o = entry.row.num * 3, fast = Math.sqrt(c[o] * c[o] + c[o + 1] * c[o + 1] + c[o + 2] * c[o + 2]);
+        land.under(entry.stand, p[0], p[1], p[2], 1 + entry.high + Math.min(8, fast * dt * 2));
         if (land.wet || entry.wet !== null) this.waters(entry);
       }
+      if (entry.asleep) continue;
       if (entry.leans) this.wish(entry);
       if (entry.forced) this.force(entry);
     }
     if (this.dirty.size > 0) this.settle();
     for (const doll of this.ragdolls) for (const bone of doll.bones) if (bone.body >= 0 && land.kind !== "off") land.need(bone.pose[0], bone.pose[1], bone.pose[2], 1);
     if (central !== null && land.kind !== "off") land.ahead(central.pose[0], central.pose[1], central.pose[2], AROUND);
-    land.sweep(() => { for (const entry of this.movers) if (entry.asleep) land.need(entry.pose[0], entry.pose[1], entry.pose[2], 1 + entry.high); });
+    land.sweep(() => { for (const entry of this.movers) if (entry.kind >= 2) land.need(entry.pose[0], entry.pose[1], entry.pose[2], 1 + entry.high); });
     const count = engine.yard_step(this.yard, dt, Math.max(1, Math.round(dt * 120)));
     this.read(numbers(count));
     for (const doll of this.ragdolls) if (!doll.after(dt)) { this.ragdolls.delete(doll); if (doll.entry.ragdoll === doll) { doll.entry.ragdoll = null; if (doll.entry.row.alive) this.dirty.add(doll.entry.row); } }
@@ -423,9 +449,9 @@ export class Room {
       const { row, pose } = entry;
       let same = true;
       for (let k = 0; k < 7; k++) if (pose[k] !== n[at + 1 + k]) { pose[k] = n[at + 1 + k]; same = false; }
-      if (!same) world.moved(row, pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6]);
+      if (!same) { world.moved(row, pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6]); if (entry.kind === 1) { POSE.set(pose); this.tread(entry); } }
       if (entry.kind === 2) { entry.asleep = n[at + 14] === 1; world.spun(row, n[at + 8], n[at + 9], n[at + 10], n[at + 11], n[at + 12], n[at + 13]); }
-      else if (entry.kind === 3) this.feel(entry, n[at + 15], n[at + 16], n[at + 17], n[at + 18], n[at + 19]);
+      else if (entry.kind === 3) { entry.asleep = n[at + 14] === 1; this.feel(entry, n[at + 15], n[at + 16], n[at + 17], n[at + 18], n[at + 19]); }
     }
     if (list === null) return;
     for (let at = 0; at < list.length; at += EVENT) this.event(list, at);

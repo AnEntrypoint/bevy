@@ -587,6 +587,17 @@ test('an edge covered in a frame without a tick is there again after it, and wha
   assert.equal(memory.rowOf(t), 0);
 });
 
+test('a frame says whether its picture was whole and whether to go on', async () => {
+  const said = [];
+  const device = { fault() {}, beat() {}, still() {}, settle: (isWhole = true) => { said.push(isWhole); return said.length < 3; } };
+  let breaks = false;
+  await begin({}, solo(), { frame() { if (breaks) throw new Error('no picture'); } }, device);
+  const on = [frame(1000)];
+  breaks = true;
+  on.push(frame(1016), frame(1033));
+  assert.deepEqual([said, on], [[true, false, false], [true, true, false]]);
+});
+
 test('hearers rest until a loop of theirs is owed a thing', async () => {
   await begin();
   const s = here();

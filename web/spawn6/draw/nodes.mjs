@@ -48,7 +48,7 @@ const roundSky = wgslFn("fn lamp_round_(albedo: vec3<f32>, n: vec3<f32>, v: vec3
 export function lightingBy(script, ctx) {
   return (facts, builder) => Fn(() => {
     const normal = normalWorld.toVar(), view = cameraPosition.sub(positionWorld).normalize().toVar(), receives = facts.receives;
-    const kind = builder.geometry.hasAttribute("attribute") ? attribute("attribute", "float").round() : float(0);
+    const kind = facts.attribute ? float(facts.attribute).round() : builder.geometry.hasAttribute("attribute") ? attribute("attribute", "float").round() : float(0);
     const surface = { albedo: diffuseColor.rgb, normal, geometryNormal: normalWorldGeometry, view, position: positionWorld, roughness: facts.roughness.clamp(0.04, 1), metalness: facts.metalness.clamp(0, 1), occlusion: facts.occlusion, attribute: kind };
     const lights = {
       ambient: meanSky(normal), environment: roundSky(surface.albedo, normal, view, surface.roughness, surface.metalness),

@@ -2,10 +2,12 @@ import * as noise from "../builtin/noise.mjs";
 import { createPath } from "../builtin/path.mjs";
 import { hashOf } from "./value.mjs";
 import { Cells } from "./cells.mjs";
+import { Tiles } from "./tiles.mjs";
 
 export const GRID = Object.freeze({ cellSize: 0.5, chunkCells: 32, quant: 0.001 });
 const smooth = (t) => { const c = t <= 0 ? 0 : t >= 1 ? 1 : t; return c * c * (3 - 2 * c); };
 const flat = (points) => points.map((p) => (Array.isArray(p) ? [p[0], p[1]] : [p.x, p.z]));
+const KINDS = new Set(["off", "heightmap", "voxel", "tilemap", "3d-rooms"]);
 const NEED = { sea: ["level"], lake: ["at", "radius"], river: ["points", "width"], path: ["points", "width"], road: ["width"], flatten: ["center", "height", "shape"], "clear-scatter": ["center", "shape"], hole: ["points"] };
 
 function inPolygon(points, x, z) {
@@ -40,6 +42,7 @@ export class Ground {
     this.spacing = 0.5;
     this.built = null;
     this.cells = null;
+    this.tiles = null;
     this.ctx = { x: 0, z: 0, y: 0, worldHeight: 0, slope: 0, height01: 0, normal: { x: 0, y: 1, z: 0 }, noise, seed: 0, seedOffset: (n) => (this.seed + Math.imul(n + 1, 0x9e3779b1)) | 0, params: {}, place: place.id, room: "" };
     this.strokes = new Map();
   }
@@ -61,6 +64,8 @@ export class Ground {
         try { this.built.marks.push(this.mark(key, mark)); } catch (error) { this.world.fault(error, { script: `places/${this.place.id}/config.yaml`, hook: `terrain.marks.${key}` }); }
       }
     } else if (kind === "voxel" && this.cells === null) this.cells = new Cells(this);
+    else if (kind === "tilemap" && this.tiles === null) this.tiles = new Tiles(this);
+    else if (!KINDS.has(kind)) this.world.fault(new Error(`no ground of kind ${kind}`), { script: `places/${this.place.id}/config.yaml`, hook: "terrain.kind" });
     return this.built;
   }
 
@@ -170,6 +175,7 @@ export class Ground {
     const kind = this.kind;
     if (kind === "off") return null;
     if (kind === "voxel") { this.ready(); return this.cells.heightAt(x, z); }
+    if (kind !== "heightmap") return null;
     for (const m of this.ready().marks) if (m.hole !== null && m.hole(x, z)) return null;
     return this.shaped(x, z);
   }
@@ -276,8 +282,15 @@ export class Ground {
     return { changed: touched.size };
   }
 
+  isBuilt(x, z) { if (this.kind !== "voxel") return false; this.ready(); return this.cells.isBuilt(x, z); }
+
   wrote(path) {
-    if (path === "terrain" || path.startsWith("terrain.")) { this.moved(); return; }
+    if (path === "terrain" || path.startsWith("terrain.")) {
+      this.moved();
+      if (this.cells !== null) if (path.startsWith("terrain.materials")) this.cells.tickers = null; else this.cells.reset();
+      this.tiles?.drop(null);
+      return;
+    }
     const m = /^fields\.([^.]+)\.\w+\.(-?\d+),(-?\d+)/.exec(path);
     if (!m) { if (path.startsWith("fields")) this.moved(); return; }
     const wide = GRID.cellSize * GRID.chunkCells;

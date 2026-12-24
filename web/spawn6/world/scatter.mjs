@@ -59,8 +59,9 @@ export function scatterOf(spec, ground, pose) {
     if (h === null && ground.kind !== "off") continue;
     if (level === null && ground.kind !== "off") {
       if (ground.kind === "heightmap" && ground.clearsScatter(wx, wz)) continue;
+      if (filter?.avoidStructures !== false && ground.isBuilt?.(wx, wz)) continue;
       if (filter) {
-        const slope = (Math.acos(Math.min(1, ground.normalAt(wx, wz, normal)?.y ?? 1)) * 180) / Math.PI;
+        const up = Math.min(1, ground.normalAt(wx, wz, normal)?.y ?? 1), slope = Math.max(filter.maxSlope ?? 0, filter.minSlope ?? 0) <= 1 ? 1 - up : (Math.acos(up) * 180) / Math.PI;
         if (slope > (filter.maxSlope ?? 90) || slope < (filter.minSlope ?? 0)) continue;
         if (filter.materials && !filter.materials.includes(ground.dominantAt(wx, wz))) continue;
       }

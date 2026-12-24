@@ -1,10 +1,11 @@
 import { mediaUrl, codeUrl, workerName } from "./site.mjs";
+import { asker, missing, placeIn } from "./faults.mjs";
 
 export const makeWorker = (fault) => globalThis.Worker && class Worker extends globalThis.Worker {
   constructor(path, options = {}) {
     const url = codeUrl(path), ours = !/^(blob|data):/.test(url);
     super(url, { type: options.type ?? (ours ? "module" : "classic"), name: ours ? workerName() : options.name });
-    this.addEventListener("error", (event) => fault(event.error ?? event.message ?? "a worker stopped", String(path) + (event.lineno ? ":" + event.lineno : "")));
+    this.addEventListener("error", (event) => fault(event.error ?? event.message ?? "a worker stopped", placeIn(event.filename + ":" + event.lineno) || String(path)));
   }
 };
 
@@ -16,6 +17,8 @@ export const FontFace = NativeFace && class FontFace extends NativeFace {
     const of = typeof source === "string" ? placed(source) : ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength).slice() : source.slice(0);
     super(family, of, how);
     saidOf.set(this, [family, of, how]);
+    const asked = asker();
+    this.loaded?.then(undefined, () => missing("the font " + family, asked, "it did not load"));
   }
 };
 export function facesHere() {

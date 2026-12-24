@@ -280,9 +280,10 @@ test('a big world reaches a joiner while the game goes on, and costs little a fr
   };
   const { step } = host;
   host.step = () => {
-    const began = performance.now();
+    const began = process.cpuUsage();
     step();
-    spent += performance.now() - began;
+    const { user, system } = process.cpuUsage(began);
+    spent += (user + system) / 1000;
   };
   await table.run(5000);
   console.log(`300 movers: ${(spent / turn).toFixed(2)} ms a frame, ${Math.round(host.rooms.state().links[0].bytes / (table.time / 1000))} bytes a second`);
@@ -396,6 +397,11 @@ test('an event from another page says who sent it, whatever the sender wrote', a
   await table.run(500);
   const heardBy = (page, id) => page.world.heard.filter((event) => event.id === id).map((event) => event.from);
   assert.deepEqual([heardBy(host, 'e1'), heardBy(two, 'e2'), heardBy(host, 'e2')], [[one.id()], [one.id()], []]);
+  await table.run(2000);
+  for (const page of [host, one, two]) for (const [name, value] of Object.entries(page.rooms.stats())) assert.ok(value > 0, `${page.name} ${name}`);
+  one.world.write(one.id(), 'party', { id: 'p', leader: one.id(), size: 2 });
+  await table.run(500);
+  for (const page of [host, two]) assert.equal(page.world.get(one.id(), 'party.size'), 2);
 });
 
 test('the same id in two places is two things on every page', async () => {

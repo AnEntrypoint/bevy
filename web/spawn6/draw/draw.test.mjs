@@ -82,4 +82,86 @@ test("a view tells points and rays apart", () => {
   view.ray(0.55, 0.4, out); near([out[0] + out[3] * 5 / -out[5], out[1] + out[4] * 5 / -out[5]], [1, 1]);
 });
 
+test("a clipped body drops what lies beyond any plane, or beyond all of them", async () => {
+  const { dressOf } = await import("./dress.mjs"), mesh = new Mesh(quad()), planes = [{ normal: [0, 1, 0], constant: 1 }, { normal: [1, 0, 0], constant: 0 }];
+  const woven = (facts) => { const kind = dressOf({ color: "#fff", clippingPlanes: planes, ...facts }, { where: "a test", colours: false }).look.kind; assert.equal(kind.material.cuts, facts.clipShadows === true); return [kind, weave(kind.material, mesh.layout, { targets: ["target rgba16float 15"], depth: "depth depth32float 1 greater-equal 0 0 0" })]; };
+  const [any, first] = woven({}), [every, second] = woven({ clipIntersection: true });
+  assert.notEqual(any, every);
+  const [whole, third] = woven({ clipShadows: true });
+  assert.notEqual(any, whole);
+  for (const made of [first, second, third]) assert.match(JSON.stringify(made), /discard/);
+  const shade = (kind) => /@fragment/.test(weave(kind.material, mesh.layout, { variant: "shade", depth: "depth depth32float 1 less-equal 0 0 0" }).words);
+  assert.equal(shade(any), false); assert.equal(shade(whole), true);
+});
+
+test("a compute pass is woven with its buffers, pictures, counters and own look", async () => {
+  const { weaveCount } = await import("./weave.mjs"), { groupsOf, storeOf, noting, storesNamed, fillStore, note } = await import("./compute.mjs"), { TSL } = THREE;
+  const { Fn, instancedArray, instanceIndex, textureStore, ivec2, vec4, vec3, workgroupArray, invocationLocalIndex, workgroupBarrier, atomicAdd, uint, float } = TSL;
+  const spots = instancedArray(new Float32Array([1, 2, 3, 4, 5, 6]), "vec3").setName("spots"), tally_ = instancedArray(4, "uint").toAtomic(), picture = new THREE.StorageTexture(8, 4), near_ = workgroupArray("float", 64);
+  const pass = Fn(() => { near_.element(invocationLocalIndex).assign(float(instanceIndex)); workgroupBarrier(); spots.element(instanceIndex).assign(vec3(near_.element(uint(0)))); atomicAdd(tally_.element(0), uint(1)); textureStore(picture, ivec2(instanceIndex.mod(8), 0), vec4(1)); })().compute(100);
+  const made = weaveCount(pass);
+  assert.match(made.words, /@compute @workgroup_size\(64, 1, 1\)/); assert.match(made.words, /var<storage, read_write>/); assert.match(made.words, /atomic<u32>/); assert.match(made.words, /texture_storage_2d<rgba8unorm, write>/); assert.match(made.words, /var<workgroup>/); assert.match(made.words, /workgroupBarrier/);
+  assert.match(made.state, /4 write/); assert.match(made.state, /4 storage rgba8unorm 2d/); assert.match(made.state, /compute count_/);
+  desk.limits.maxComputeWorkgroupsPerDimension = 65535;
+  assert.deepEqual(groupsOf(pass), [2, 1, 1]); assert.deepEqual(groupsOf(pass, [1, 1, 1]), [100, 1, 1]);
+  const its = storeOf(spots.value); assert.equal(its.buffer.size, 32); assert.equal(storeOf(spots.value), its);
+  const named = storesNamed(noting(() => note(spots))[1]); assert.equal(named.get("spots"), spots.value);
+  fillStore(named.get("spots"), [9, 9, 9]); assert.equal(spots.value.array[0], 9);
+  assert.throws(() => fillStore(named.get("spots"), new Array(7).fill(0)), /was given 7/);
+});
+
+test("an instance knows its own number, not its place in the list", () => {
+  const { TSL } = THREE, m = new Painted(); m.positionNode = TSL.positionLocal.add(TSL.instancedArray(8, "vec3").element(TSL.instanceIndex));
+  assert.match(weave(m, new Mesh(quad()).layout, { targets: ["target rgba16float 15"], depth: "depth depth32float 1 greater-equal 0 0 0" }).words, /thing_at - u32\(looks\[look_at \+ 4u\]\.w\)/);
+});
+
+test("what the first person hides is still drawn for shadows and other cameras", async () => {
+  const { UNSEEN } = await import("./things.mjs"), kind = new Kind("seen"), one = new Look(kind), mesh = new Mesh(quad()), view = new View(), its = new Things(1);
+  view.look(new Vector3(0, 1, 5), new Quaternion(), { fov: 60, near: 0.1, far: 100, wide: 100, high: 100 }); view.place = "c";
+  its.block(0, 0, 1); its.wear(mesh, one, { place: "c" }); its.matrix(0, new Matrix4().elements); its.ball(0, 0, 1, 0, 1.5); its.flag(UNSEEN, true);
+  desk.frame++; begin(); look(view); look(view, { variant: "shade" }); ready(kind); for (const { program } of [...(await import("./materials.mjs")).kinds].flatMap((one_) => [...one_.programs.values()])) if (program) program.ready = true;
+  view.isMain = true; begin(); assert.deepEqual(look(view).solid, [0, 0]); assert.notDeepEqual(look(view, { variant: "shade" }).shade, [0, 0]);
+  view.isMain = false; begin(); assert.deepEqual(look(view).solid, [0, 1]); its.drop();
+});
+
+test("an outline swells a smooth hull and takes its colour from the surface or as given", async () => {
+  const { inkOf, hullOf, inkBend, flatInk } = await import("./ink.mjs"), { dressOf } = await import("./dress.mjs");
+  assert.equal(inkOf(false), null); assert.deepEqual(inkOf(true).words.slice(0, 1), [2]); assert.equal(inkOf({ width: 90 }).words[0], 63); assert.equal(inkOf({ color: "#ffffff" }).colour[0], 0.9);
+  const corner = hullOf({ positions: new Float32Array([0, 0, 0, 0, 0, 0, 0, 0, 0]), normals: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]), indices: new Uint32Array([0, 1, 2]) });
+  near([...corner.normals.slice(0, 3)], [0.577, 0.577, 0.577]); near([...corner.normals.slice(6)], [0.577, 0.577, 0.577]);
+  const mesh = new Mesh(quad()), facts = { targets: ["target rgba16float 15"], depth: "depth depth32float 1 greater-equal 0 0 0" }, dress = dressOf({ color: "#884422" }, { where: "a test", bend: inkBend, ink: inkOf(true) });
+  assert.equal(dress.look.kind.shades, false);
+  for (const kind of [dress.look.kind, flatInk()]) { const made = weave(kind.material, mesh.layout, facts); assert.match(made.words, /ink_pushed/); assert.match(made.state, /ccw front/); }
+});
+
+test("a fan of light is cut into bins that hold every edge", async () => {
+  const { fanOf } = await import("./light.mjs"), fan = fanOf([[1, 0], [0, 1], [-1, 0], [0, -1]]), bins = fan.subarray(0, 64);
+  assert.ok([...bins].every((bin) => (bin & 4095) >= 1));
+});
+
+test("the memory of buffers and pictures is counted and given back", async () => {
+  const { held, bitsOf, Buffer, Texture } = await import("./gpu.mjs"), before = held.bytes, buffer = new Buffer(100), picture = new Texture({ wide: 4, high: 4, mips: 3, format: "rgba16float" });
+  assert.equal(held.bytes - before, 112 + 8 * 21); assert.deepEqual(["bc1-rgba-unorm", "bc7-rgba-unorm", "r8unorm", "depth32float", "rg32float"].map(bitsOf), [4, 8, 8, 32, 64]);
+  buffer.drop(); picture.drop(); assert.equal(held.bytes, before);
+});
+
+test("pixel art is drawn on the grid of its own texels, each a whole block", async () => {
+  const { gridOf, noteGrain, grainOf, snap } = await import("./grain.mjs"), a = {}, b = {}, c = {};
+  assert.deepEqual(gridOf(1920, 1080, 11.25, 16), { block: 6, wide: 320, high: 180, size: 11.25, step: 1 / 16 });
+  assert.equal(gridOf(1920, 1080, 100, 16), null); assert.equal(gridOf(1920, 1080, 10, 0), null);
+  noteGrain("p", a, 16); noteGrain("p", b, 16); noteGrain("p", c, 32); assert.equal(grainOf("p"), 16); noteGrain("p", a, 0); noteGrain("p", b, 0); assert.equal(grainOf("p"), 32); assert.equal(grainOf("q"), 0);
+  near(snap(new Vector3(0.26, 1.01, 5.3), new Quaternion(), 0.25).toArray(), [0.25, 1, 5.3]);
+});
+
+test("a lamp reads its cone in degrees, its aim by word or point, its reach from its strength", async () => {
+  const { LampOf } = await import("./bodies.mjs"), row = { num: 990, place: "p", data: {} }, shownAs = (light) => ({ row, place: "p", isUp: true, data: { light }, matrix: new Matrix4().makeTranslation(1, 4, 0) });
+  desk.world ??= {};
+  const of = (light) => { const its = new LampOf(shownAs(light), light); its.place(its.shown); its.drop(); return its.lamp; };
+  const spot = of({ kind: "spot", angle: 30, aim: "down" }); near([spot.a, ...spot.direction], [Math.cos(Math.PI / 6), 0, -1, 0]);
+  near([of({ kind: "spot" }).a], [0.5]); near(of({ kind: "spot", aim: { x: 1, y: 0, z: 0 } }).direction, [0, -1, 0]); near(of({ kind: "spot", aim: "forward" }).direction, [0, 0, -1]);
+  assert.ok(of({ kind: "point", intensity: 1 }).range > 5 && of({ kind: "point", intensity: 1 }).range < 100); assert.equal(of({ kind: "point", decay: 0 }).range, 0); assert.equal(of({ kind: "point", distance: 7 }).range, 7);
+  assert.deepEqual([of({ kind: "point" }).passes, of({ kind: "point", passes: ["camera"] }).passes, of({ kind: "point", passes: ["screen"] }).passes], [3, 2, 1]);
+  const fanned = of({ kind: "point", fan: [[1, 0], [0, 1], [-1, 0]] }); assert.ok(fanned.fan.length > 64 && fanned.fanId > 0);
+});
+
 export { counts, looks, rows, Budget, faults, layoutOf };

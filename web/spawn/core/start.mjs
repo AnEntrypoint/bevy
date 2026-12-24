@@ -126,10 +126,7 @@ export function frame(ms) {
       debt = 0;
     }
   }
-  if (isHeld || net.waits?.()) {
-    device?.settle();
-    return;
-  }
+  if (isHeld || net.waits?.()) return device?.settle() !== false;
   const dt = since * state.scale;
   if (!isFirst) {
     if (isBetween) memory.coverEdges();
@@ -142,13 +139,15 @@ export function frame(ms) {
   }
   rest();
   memory.settleLists();
+  let isWhole = true;
   try {
     draw?.frame(seconds, dt);
   } catch (error) {
+    isWhole = false;
     say(error, 'the picture');
   }
   memory.hearEngine();
-  device?.settle();
+  return device?.settle(isWhole) !== false;
 }
 
 function playerChanged(number) {
@@ -223,15 +222,21 @@ export async function start(given, { device: page, site }) {
   await fill();
   desk.offer(net, { own: looks.own, heard: looks.heard, menu: page.menu, opens: page.opens, toast: page.toast, page: page.page, title: site.name, on: world.on });
   lastMs = performance.now();
-  page.hidden(() => frame(performance.now()));
+  let isStopped = false;
+  page.hidden(() => {
+    if (!isStopped) isStopped = !frame(performance.now());
+  });
   document.addEventListener('visibilitychange', () => net.hidden(document.visibilityState === 'hidden'));
   addEventListener('pagehide', () => {
     jobs.leave();
     net.leave();
   });
   const beat = (ms) => {
-    requestAnimationFrame(beat);
-    frame(ms);
+    if (isStopped) return;
+    const asked = requestAnimationFrame(beat);
+    if (frame(ms)) return;
+    isStopped = true;
+    cancelAnimationFrame(asked);
   };
   requestAnimationFrame(beat);
 }

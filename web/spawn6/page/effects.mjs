@@ -1,4 +1,23 @@
 const EASE = 'cubic-bezier(.2,.7,.3,1)';
+const share = (value, other) => Math.max(0, Math.min(1, Number(value ?? other) || 0));
+export function rumbleOf({ kind, duration = 200, startDelay = 0, strongMagnitude, weakMagnitude, leftTrigger, rightTrigger }) {
+  const asks = [startDelay, strongMagnitude, weakMagnitude, leftTrigger, rightTrigger].some((value) => value !== undefined && value !== 0);
+  if (kind !== 'dual-rumble' && kind !== 'trigger-rumble' && !asks) return null;
+  const isTriggers = kind === 'trigger-rumble' || leftTrigger !== undefined || rightTrigger !== undefined, force = isTriggers ? 0 : 1;
+  const effect = { startDelay: Math.max(0, Math.min(5000, Number(startDelay) || 0)), duration: Math.max(0, Math.min(5000, Number(duration) || 0)), strongMagnitude: share(strongMagnitude, force), weakMagnitude: share(weakMagnitude, force) };
+  if (isTriggers) { effect.leftTrigger = share(leftTrigger, 0); effect.rightTrigger = share(rightTrigger, 0); }
+  return { type: isTriggers ? 'trigger-rumble' : 'dual-rumble', effect };
+}
+export function makeRumble(padInUse, wanted, buzz) {
+  return (said) => {
+    const its = rumbleOf(said);
+    if (its === null) { if (said.duration !== undefined) buzz(Number(said.duration)); else buzz(said.kind); return; }
+    if (!wanted()) return;
+    const actuator = padInUse()?.vibrationActuator, { type, effect } = its;
+    if (!actuator?.playEffect) { if (navigator.vibrate && navigator.userActivation?.hasBeenActive !== false) navigator.vibrate(effect.startDelay > 0 ? [0, effect.startDelay, effect.duration] : effect.duration); return; }
+    actuator.playEffect(type, effect).catch(() => { if (type === 'trigger-rumble') { const force = Math.max(effect.leftTrigger, effect.rightTrigger); actuator.playEffect('dual-rumble', { startDelay: effect.startDelay, duration: effect.duration, strongMagnitude: Math.max(effect.strongMagnitude, force), weakMagnitude: Math.max(effect.weakMagnitude, force) }).catch(() => {}); } });
+  };
+}
 export function makeEffects({ own, haptic }) {
   const layer = document.createElement('div'), parts = {};
   layer.id = 'spawn6-effects';
@@ -23,7 +42,8 @@ export function makeEffects({ own, haptic }) {
         el.animate([{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 0 }], { duration: seconds(payload.duration, 0.45), iterations: pulses });
         return true;
       }
-      if (name === 'haptic') { const { kind, duration, strongMagnitude, weakMagnitude } = payload; if (duration !== undefined) haptic(Number(duration), strongMagnitude, weakMagnitude); else haptic(kind); return true; }
+      if ((name === 'screenShake' || name === 'hitstop') && payload.haptic !== false) haptic({ kind: 'dual-rumble', duration: Math.min(1, Number(payload.duration) || (name === 'hitstop' ? 0.05 : 0.2)) * 1000, strongMagnitude: name === 'hitstop' ? 0.6 : payload.intensity ?? 0.3, weakMagnitude: name === 'hitstop' ? 0.6 : payload.intensity ?? 0.3 });
+      if (name === 'haptic') { haptic(payload); return true; }
       return false;
     },
     letterbox(to) {

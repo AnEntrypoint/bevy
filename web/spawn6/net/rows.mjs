@@ -42,6 +42,7 @@ export class Rows {
     this.debt = 0;
     this.onNote = () => {};
     this.onTables = () => {};
+    this.traffic = { netInBytes: 0, netOutBytes: 0, netInMessages: 0, netOutMessages: 0 };
     this.began = false;
     this.later = [];
     this.untold = new Set();

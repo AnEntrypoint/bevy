@@ -1,14 +1,15 @@
 import { desk, room as numbers, ballOf, boxOf, capsuleOf } from "./engine.mjs";
 import { arc } from "./ties.mjs";
 
-const HIT = 9, REACH = 200, BODIES = { all: 0, static: 1, dynamic: 2 }, UP = [0, 1, 0], STEP = 0.3, CLIMB = 45, RADIUS = 0.35, HEIGHT = 1.9, PACE = 0.1;
+const HIT = 9, REACH = 200, BODIES = { all: 0, static: 1, dynamic: 2, standing: 3 }, UP = [0, 1, 0], STEP = 0.3, CLIMB = 45, RADIUS = 0.35, HEIGHT = 1.9, PACE = 0.1;
 const v3 = (v) => (Array.isArray(v) ? [v[0] ?? 0, v[1] ?? 0, v[2] ?? 0] : [v?.x ?? 0, v?.y ?? 0, v?.z ?? 0]);
 const xyz = (v) => ({ x: v[0], y: v[1], z: v[2] });
 const idOf = (v) => (v !== null && typeof v === "object" ? v.id : v);
 const list = (v) => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
 
 export function toShape(options) {
-  const { shape } = options, kind = typeof shape === "string" ? shape : shape?.kind ?? shape?.type, radius = shape?.radius ?? options.radius ?? 0;
+  const { shape: asked } = options, named = typeof asked === "object" && asked !== null ? ["sphere", "capsule", "box"].find((kind) => asked[kind] !== undefined) : undefined, shape = named === undefined ? asked : named === "sphere" ? { kind: named, radius: asked.sphere?.radius ?? asked.sphere } : { ...asked[named], kind: named }, kind = typeof shape === "string" ? shape : shape?.kind ?? shape?.type, radius = shape?.radius ?? options.radius ?? 0;
+  if (kind === undefined && shape) throw new Error(`raycast: no shape ${JSON.stringify(shape)}`);
   if (kind === undefined) return radius > 0 ? { shape: ballOf(radius), low: radius, turn: null } : null;
   if (kind === "sphere") return { shape: ballOf(radius || 0.5), low: radius || 0.5, turn: shape.rotation };
   if (kind === "capsule") { const half = (shape.height ?? 1) / 2, r = radius || 0.5; return { shape: capsuleOf(half, r), low: half + r, turn: shape.rotation }; }
@@ -27,18 +28,20 @@ export class Asker {
   }
 
   cast(from, way, most, options, skips, passes = null) {
-    this.begin(options, skips);
-    const swept = toShape(options), n = numbers(), many = options.multiple === true || options.verdict === true || passes !== null;
+    const swept = toShape(options), { land } = this, isLaid = swept !== null && land?.isBlocky === true && options.terrain !== false && options.bodies !== "dynamic";
+    if (isLaid) land.along(from, way, most, swept.low);
+    this.begin(isLaid ? { ...options, ground: true } : options, skips);
+    const n = numbers(), many = options.multiple === true || options.verdict === true || passes !== null;
     n[0] = from[0]; n[1] = from[1]; n[2] = from[2]; n[3] = way[0]; n[4] = way[1]; n[5] = way[2];
     const t = swept?.turn; n[6] = t?.x ?? 0; n[7] = t?.y ?? 0; n[8] = t?.z ?? 0; n[9] = t?.w ?? 1;
     const count = desk.engine.yard_ray(this.yard, swept?.shape ?? 0, most, many), r = numbers(count * HIT), hits = [];
     for (let i = 0, at = 0; i < count; i++, at += HIT) {
-      const owner = this.owner(r[at] - 1);
-      if (owner === undefined || (passes !== null && !passes(owner))) continue;
+      const owner = isLaid && land.parts.has(r[at] - 1) ? null : this.owner(r[at] - 1);
+      if (owner === undefined || (owner !== null && passes !== null && !passes(owner))) continue;
       hits.push({ owner, distance: r[at + 1], normal: [r[at + 2], r[at + 3], r[at + 4]], position: [r[at + 5], r[at + 6], r[at + 7]] });
       if (!options.multiple && !options.verdict) break;
     }
-    if (this.land !== null && options.terrain !== false && options.bodies !== "dynamic") {
+    if (this.land !== null && !isLaid && options.terrain !== false && options.bodies !== "dynamic") {
       const least = hits.length > 0 && !options.multiple ? hits[0].distance : most, hit = this.land.ray(from, way, least, swept?.low ?? 0);
       if (hit !== null) { hits.push({ owner: null, distance: hit.distance, normal: hit.normal, position: from.map((v, k) => v + way[k] * hit.distance - (k === 1 ? swept?.low ?? 0 : 0)) }); hits.sort((a, b) => a.distance - b.distance); }
     }
@@ -87,16 +90,19 @@ export class Asker {
     return { traversable: true, approximate: [], params };
   }
 
-  jump(from, to, { speed, jumpSpeed, gravity }, mover, skips, name, bodies) {
+  jump(from, to, { speed, jumpSpeed, gravity }, mover, skips, name, bodies, paths = null) {
     const options = { bodies }, find = (p) => this.floor(p[0], p[2], p[1] + mover.maxStep + 0.05, mover.capsuleHeight + mover.maxStep + 1, options, skips), a = find(from), b = find(to), run = Math.hypot(to[0] - from[0], to[2] - from[2]), apex = (jumpSpeed * jumpSpeed) / (2 * gravity);
     const params = { speed, jumpSpeed, gravity, capsuleRadius: mover.capsuleRadius, capsuleHeight: mover.capsuleHeight, maxStep: mover.maxStep, body: mover.body }, floor = (hit) => (hit === null ? null : { top: hit.position[1], by: name(hit.owner) ?? "terrain" });
     const out = { reachable: false, floorFrom: floor(a), floorTo: floor(b), run, apex, approximate: [], params };
     if (a === null || b === null) return { ...out, reason: a === null ? "no_floor_at_from" : "no_floor_at_to" };
     out.rise = b.position[1] - a.position[1];
-    if (out.rise > apex + mover.maxStep) return { ...out, reason: "rise_exceeds_apex" };
-    out.time = (jumpSpeed + Math.sqrt(Math.max(0, jumpSpeed * jumpSpeed - 2 * gravity * Math.min(out.rise, apex)))) / gravity;
-    out.maxRun = speed * out.time;
-    return out.maxRun + 1e-6 < run ? { ...out, reason: "run_exceeds_reach" } : { ...out, reachable: true };
+    const judge = (rise, run) => {
+      if (rise > apex + mover.maxStep) return { reachable: false, reason: "rise_exceeds_apex", short: rise - apex + Math.max(0, run - (speed * jumpSpeed) / gravity) };
+      const time = (jumpSpeed + Math.sqrt(Math.max(0, jumpSpeed * jumpSpeed - 2 * gravity * Math.min(rise, apex)))) / gravity, maxRun = speed * time;
+      return maxRun + 1e-6 < run ? { reachable: false, time, maxRun, reason: "run_exceeds_reach", short: run - maxRun } : { reachable: true, time, maxRun };
+    };
+    const { short, ...got } = judge(out.rise, run), moves = paths?.(a.owner, b.owner, { run, rise: out.rise, floors: { from, to }, judge });
+    return { ...out, ...got, ...(moves ? { mover: moves } : {}) };
   }
 }
 

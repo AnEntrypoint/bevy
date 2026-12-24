@@ -7,6 +7,7 @@ export function musicOf(world) {
       if (old?.ref === ref && old.loop === loop && old.volume === volume) return;
       world.setPath(row, `music.layers.${layer}`, { ref, loop, volume, fade: fade ?? (old ? 0.8 : 0), at: old?.ref === ref ? old.at : at() });
     },
+    crossfade(ref, ms) { this.play(ref, ms === undefined ? {} : { fade: ms / 1000 }); },
     stop({ fade = 0.8, layer } = {}) {
       const layers = row.data.music?.layers;
       if (!layers) return;

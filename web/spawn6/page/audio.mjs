@@ -1,4 +1,4 @@
-import { BUSES, busOf, loudAt, brightAt, headOf, cutOf, placeIn, musicPlan, choose, REF, REACH } from './audio-plan.mjs';
+import { BUSES, busOf, loudAt, brightAt, headOf, cutOf, placeIn, musicPlan, choose, nearOf, REACH } from './audio-plan.mjs';
 import { makeVibe } from './vibe.mjs';
 
 const HELD = 96 * 1024 * 1024, JUDGE = 250, READ = 250, CEILING_DB = -1.5, MAKEUP = 10 ** (((CEILING_DB * 0.95) * 0.6) / 20), QUIET = 0.0005;
@@ -112,7 +112,7 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
     if (send !== null) voice.pan.connect(send);
   }
   function reach(voice, spec) {
-    voice.near = Math.max(0.01, spec.refDistance ?? REF);
+    voice.near = Math.max(0.01, nearOf(spec.refDistance, spec.maxDistance));
     voice.far = Math.max(voice.near + 0.01, Math.min(far, spec.maxDistance ?? REACH));
     voice.rolloff = Math.max(0, Math.min(1, spec.rolloffFactor ?? 1));
     voice.pan.refDistance = voice.near;
@@ -235,7 +235,7 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
     const spec = { clip: payload.clip, gain: payload.volume ?? payload.gain ?? 1, pitch: payload.pitch, loop: payload.loop, bus: busOf(payload.clip, payload.bus), spatial: isSpatial, maxDistance: payload.maxDistance, refDistance: payload.refDistance, rolloffFactor: payload.rolloffFactor };
     const shot = { id, ref: payload.clip, sourceId: event.sourceId, priority: payload.priority ?? 0, born: (born += 1), loud: 1, spec: () => spec, isShot: true };
     shot.where = (out) => { if (payload.follow === true && source !== null && source.alive) world.poseOf(source, out, true); else { out[0] = x; out[1] = y; out[2] = z; } };
-    if (isSpatial) { shot.where(at); if (loudAt(Math.hypot(at[0] - ear[0], at[1] - ear[1], at[2] - ear[2]), spec.refDistance, Math.min(far, spec.maxDistance ?? REACH), spec.rolloffFactor) < QUIET && !spec.loop && payload.onPlaying === undefined) return; }
+    if (isSpatial) { shot.where(at); if (loudAt(Math.hypot(at[0] - ear[0], at[1] - ear[1], at[2] - ear[2]), nearOf(spec.refDistance, spec.maxDistance), Math.min(far, spec.maxDistance ?? REACH), spec.rolloffFactor) < QUIET && !spec.loop && payload.onPlaying === undefined) return; }
     const say_ = (reason) => { shots.delete(id); if (source !== null && source.alive) world.soundEnded(source, { soundId: id, clip: payload.clip, reason }); };
     shot.over = say_;
     shot.ended = say_;
@@ -278,7 +278,7 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
       if (!audio || (audio.kind ?? 'clip') !== 'clip' || voice.isDone || voice.failed || audio.paused === true) continue;
       voice.priority = audio.priority ?? 0;
       voice.loud = audio.gain ?? 1;
-      if (audio.spatial !== false && voice.spec().spatial) { voice.where(at); voice.loud *= loudAt(Math.hypot(at[0] - ear[0], at[1] - ear[1], at[2] - ear[2]), audio.refDistance ?? REF, Math.min(far, audio.maxDistance ?? REACH), audio.rolloffFactor ?? 1); }
+      if (audio.spatial !== false && voice.spec().spatial) { voice.where(at); voice.loud *= loudAt(Math.hypot(at[0] - ear[0], at[1] - ear[1], at[2] - ear[2]), nearOf(audio.refDistance, audio.maxDistance), Math.min(far, audio.maxDistance ?? REACH), audio.rolloffFactor ?? 1); }
       live.push(voice);
     }
     for (const shot of shots.values()) live.push(shot);

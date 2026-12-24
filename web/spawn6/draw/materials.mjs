@@ -5,6 +5,7 @@ import { dropId } from "./desk.mjs";
 import { LOOK } from "./words.mjs";
 import { weave, shim, wire } from "./weave.mjs";
 import { Painted } from "./painted.mjs";
+import { storeOf, letStore, dropPasses } from "./compute.mjs";
 import { readColour } from "./colour.mjs";
 
 const { TSL } = THREE;
@@ -29,7 +30,7 @@ export class Kind {
     Object.assign(this, { id: nextKind++, name, material, phase, shades, blend, write, test, bias, order, mask, slots, where, programs: new Map(), used: 0, users: 0 });
     kinds.add(this);
   }
-  get isPlain() { const m = this.material; return !m.cuts && !m.positionNode && !m.bendNode && !m.sways && !m.vertexNode && !m.depthNode; }
+  get isPlain() { const m = this.material; return !m.cuts && !m.positionNode && !m.bendNode && !m.sways && !m.vertexNode && !m.depthNode && !m.castShadowPositionNode; }
   entry(layout, variant, isFlat, budget) {
     if (variant === "shade" && this !== plainShade && this.isPlain) { plainShade ??= new Kind("plain shadow", { where: "a shadow" }); return plainShade.entry(layout, variant, isFlat, budget); }
     const key = variant + (isFlat ? " flat " : " ") + layout.key;
@@ -39,18 +40,18 @@ export class Kind {
     its = { key, variant, program: null, groups: new Map(), own: null, seen: -1, fault: null };
     this.programs.set(key, its);
     try {
-      const isShade = variant === "shade", [near, slope] = this.bias;
-      const depth = isShade ? "depth " + DEEP_FORMAT + " 1 less-equal 2 2.5 0" : "depth " + DEEP_FORMAT + " " + (this.write ? 1 : 0) + " " + (this.test ? "greater-equal" : "always") + " " + -Math.round(near) + " " + -slope + " 0";
-      const made = weave(this.material, layout, { variant, isFlat, targets: ["target " + MAIN_FORMAT + " " + this.mask + (this.blend ? " " + (BLENDS[this.blend] ?? this.blend) : "")], depth, where: this.where });
+      const isShade = variant === "shade", isMain = variant === "main", [near, slope] = this.bias, nearer = isMain ? 0 : 4;
+      const depth = isShade ? "depth " + DEEP_FORMAT + " 1 less-equal 2 2.5 0" : "depth " + DEEP_FORMAT + " " + (this.write && isMain ? 1 : 0) + " " + (this.test ? "greater-equal" : "always") + " " + (nearer - Math.round(near)) + " " + -slope + " 0";
+      const made = weave(this.material, layout, { variant, isFlat, targets: ["target " + MAIN_FORMAT + " " + (isMain ? this.mask + (this.blend ? " " + (BLENDS[this.blend] ?? this.blend) : "") : 15)], depth, where: this.where });
       Object.assign(its, made);
       for (const row of made.pictures) row.slot = row.node.slot ?? null;
-      if (made.owns.length) { its.data = new Float32Array(made.ownBytes / 4); its.whole = new Uint32Array(its.data.buffer); its.signed = new Int32Array(its.data.buffer); its.last = new Float32Array(its.data.length).fill(NaN); its.own = new Buffer(made.ownBytes); }
-      for (const row of made.stores) { row.buffer = new Buffer(Math.max(16, row.node.value.array ? row.node.value.array.byteLength : row.node.value.byteLength)); row.version = -1; }
+      readyOwns(its);
+      for (const row of made.stores) { if (row.node.isStorageBufferNode) { row.shared = storeOf(row.node.value); row.shared.users++; row.buffer = row.shared.buffer; continue; } row.buffer = new Buffer(Math.max(16, row.node.value.array ? row.node.value.array.byteLength : row.node.value.byteLength)); row.version = -1; }
       counts.built++;
     } catch (error) { its.fault = error; tell(error, this.where); }
     return its;
   }
-  drop() { kinds.delete(this); for (const its of this.programs.values()) { for (const group of its.groups.values()) dropId("group", group.id); its.own?.drop(); for (const row of its.stores ?? []) row.buffer.drop(); } this.programs.clear(); }
+  drop() { kinds.delete(this); for (const its of this.programs.values()) { for (const group of its.groups.values()) dropId("group", group.id); its.own?.drop(); for (const row of its.stores ?? []) if (row.shared) letStore(row.node.value); else row.buffer.drop(); } this.programs.clear(); dropPasses(this); }
 }
 
 const put = (its, row, value) => {
@@ -61,9 +62,9 @@ const put = (its, row, value) => {
   else if (value) { out[at] = value.x ?? value[0] ?? 0; if (count > 1) out[at + 1] = value.y ?? value[1] ?? 0; if (count > 2) out[at + 2] = value.z ?? value[2] ?? 0; if (count > 3) out[at + 3] = value.w ?? value[3] ?? 0; }
 };
 const frameNow = { renderer: shim, scene: null, object: null, camera: null, material: null, time: 0, deltaTime: 0, frameId: 0 };
-export function refresh(its, kind) {
-  if (its.seen === desk.frame) return;
-  its.seen = desk.frame;
+export const BASE_AT = 19;
+export function readyOwns(its) { if (its.owns.length) { its.data = new Float32Array(its.ownBytes / 4); its.whole = new Uint32Array(its.data.buffer); its.signed = new Int32Array(its.data.buffer); its.last = new Float32Array(its.data.length).fill(NaN); its.own = new Buffer(its.ownBytes); } }
+export function refreshOwns(its, kind) {
   frameNow.time = desk.time; frameNow.deltaTime = desk.dt; frameNow.frameId = desk.frame; frameNow.material = kind.material; frameNow.camera = desk.camera; shim.size[0] = desk.wide; shim.size[1] = desk.high; shim.ratio = desk.ratio;
   frameNow.object = kind.object ??= { material: kind.material, matrixWorld: new THREE.Matrix4() };
   for (const node of its.updates) node.update(frameNow);
@@ -73,17 +74,22 @@ export function refresh(its, kind) {
     for (let k = 0; k < its.data.length; k++) if (its.data[k] !== its.last[k] && !(Number.isNaN(its.data[k]) && Number.isNaN(its.last[k]))) { isNews = true; break; }
     if (isNews) { its.last.set(its.data); its.own.write(0, its.data); }
   }
-  for (const row of its.stores) { const { value } = row.node, version = value.version ?? (row.node.updateType !== "none" ? desk.frame : 0); if (row.version === version) continue; row.version = version; const data = value.array ?? value; if (row.buffer.room(data.byteLength)) shared.gen++; row.buffer.write(0, data); }
+}
+export function refresh(its, kind) {
+  if (its.seen === desk.frame) return;
+  its.seen = desk.frame;
+  refreshOwns(its, kind);
+  for (const row of its.stores) { if (row.shared) { storeOf(row.node.value); continue; } const { value } = row.node, version = value.version ?? (row.node.updateType !== "none" ? desk.frame : 0); if (row.version === version) continue; row.version = version; const data = value.array ?? value; if (row.buffer.room(data.byteLength)) shared.gen++; row.buffer.write(0, data); }
 }
 
 const pictureOf = (row, look) => (row.slot ? look.pictures[row.slot] : row.node.value.userData?.gpu) ?? shared.blank;
 export function groupOf(its, look, phase) {
-  let key = phase;
+  const isShade = phase === "shade", isGlass = phase === "glass";
+  let key = isGlass ? phase + " " + shared.behind.id + " " + shared.deep.id : phase;
   for (const row of its.pictures) { const picture = pictureOf(row, look); key += " " + picture.id; }
-  let group = its.groups.get(key), gen = shared.gen;
+  let group = its.groups.get(key), gen = shared.gen + (isGlass ? shared.behind.gen + shared.deep.gen : 0);
   for (const row of its.pictures) gen += pictureOf(row, look).gen;
   if (group && group.gen === gen) return group.id;
-  const isShade = phase === "shade", isGlass = phase === "glass";
   const rows = [bufferRow(0, shared.things), bufferRow(1, shared.seen), bufferRow(2, shared.looks), bufferRow(3, shared.bones), bufferRow(4, shared.scene), bufferRow(5, shared.lamps), viewRow(6, isShade ? shared.blankShades : shared.shades, "2d-array"), viewRow(7, isShade ? shared.blankRound : shared.surround, "2d-array"), viewRow(8, isGlass ? shared.behind : shared.blank), viewRow(9, isGlass ? shared.deep : shared.blankDeep)];
   if (its.own) rows.push(bufferRow(10, its.own));
   for (const row of its.pictures) { const picture = pictureOf(row, look); rows.push(viewRow(row.binding, picture, row.dimension)); }

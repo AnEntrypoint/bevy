@@ -10,7 +10,7 @@ export function onLoss({ reason, message }, page = globalThis) {
   try { before = Number(page.sessionStorage.getItem(KEY)) || 0; page.sessionStorage.setItem(KEY, String(Date.now())); isKept = true; } catch { before = 0; }
   console.error("the graphics device was lost: " + (message || reason || "no reason given"));
   if (isKept && Date.now() - before > GAP_MS) { page.location.reload(); return "reloaded"; }
-  loading.fail("The graphics of this device stopped", "They stopped again soon after a restart. Close other pages that draw much, then load this page again."); return "told";
+  loading.fail("The graphics of this device stopped: close other pages that draw much."); return "told";
 }
 
 export function watchLoss(Adapter = globalThis.GPUAdapter) {

@@ -62,6 +62,7 @@ function make(unit) {
   else {
     const own = unit.look?.blend ? { blend: OVER, ...(part.e.pipeline ?? {}) } : (part.e.pipeline ?? {}), pipeline = { ...own, ...(pass.pipeline ?? {}) }, isOver = p.entry === "overlay", blend = want.store ? null : pipeline.blend === undefined ? (isOver ? OVER : null) : pipeline.blend;
     if (blend) { for (const t of targets) if (blends(t.format)) t.blend = blend; if (pipeline.depthWriteEnabled === undefined) pipeline.depthWriteEnabled = false; }
+    if (want.backdrop) pipeline.depthCompare = "less-equal";
     const quads = part.kind === "quads", isEach = want.each === true;
     const lanes = { mesh: quads ? { stride: 0, step: "vertex", at: {} } : { stride: part.shape.layout.stride, step: "vertex", at: part.shape.layout.at }, row: { stride: isEach && !want.packs ? 0 : 8, step: "instance", ...LANES_ROW }, copy: { stride: unit.each ? part.shape.copy.stride : 0, step: "instance", at: { place_: 0, turn_: 12, size_: 28, ...part.shape.copy.at } } };
     look = { targets: unit.pick ? [{ format: "rgba32uint" }] : targets, lanes, pipeline, depth: unit.pick ? (isOver ? null : "depth32float") : isOver && !depthName ? null : depthName ? formatOf(textures.get(depthName)) : p.targets.some((t) => SCREENS.has(t)) && isOver ? null : "depth32float" };

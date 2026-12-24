@@ -437,6 +437,26 @@ export function skinned(source, palette, fit, out = null) {
   }
   return out;
 }
+const boneIds = new Uint16Array(12), boneSums = new Float32Array(12);
+function heaviest(rig, { joints, weights, indices }, face) {
+  if (!joints) return null;
+  const { nodes } = rig.entries;
+  let many = 0, best = 0;
+  for (let corner = 0; corner < 3; corner++) {
+    const v = indices ? indices[3 * face + corner] : 3 * face + corner;
+    if (!(4 * v + 3 < joints.length)) return null;
+    for (let k = 4 * v; k < 4 * v + 4; k++) {
+      if (weights[k] <= 0) continue;
+      const bone = nodes[joints[k]];
+      let at = 0;
+      while (at < many && boneIds[at] !== bone) at++;
+      if (at === many) { boneIds[many] = bone; boneSums[many++] = 0; }
+      boneSums[at] += weights[k];
+    }
+  }
+  for (let at = 1; at < many; at++) if (boneSums[at] > boneSums[best]) best = at;
+  return many ? rig.skeleton.names[boneIds[best]] ?? null : null;
+}
 export function posed(shown, into = null) {
   const rig = shown && rigs.get(shown), source = shown && (shapes.get(shown) ?? rests.get(shown)?.shape);
   if (!rig || !source) return null;
@@ -446,6 +466,7 @@ export function posed(shown, into = null) {
   if (its.positions?.length !== source.positions.length) its.positions = new Float32Array(source.positions.length);
   if (its.serial !== rig.serial || into) { skinned(source, paletteOf(rig), rig.fit, its.positions); its.serial = rig.serial; }
   its.indices = source.indices;
+  if (its.rig !== rig || its.source !== source) { its.rig = rig; its.source = source; its.boneAt = (face) => heaviest(rig, source, face); }
   return its;
 }
 export { NO_TURN, facing, sizeOf };
