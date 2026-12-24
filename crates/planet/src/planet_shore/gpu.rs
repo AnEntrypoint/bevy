@@ -1,4 +1,5 @@
 use super::chart::SPAN_M;
+use super::coast::CoastNodes;
 use super::material::{CUT_SHADER, SHEET_SHADER, SPRAY_SHADER};
 use super::source::ShoreSources;
 use super::swell::held_back;
@@ -22,6 +23,7 @@ use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::texture::GpuImage;
 use bevy::render::{ExtractSchedule, MainWorld, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
+use jayzee_world::surf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -132,6 +134,12 @@ pub struct ShoreParams {
     pub spray_gain: f32,
     pub seed: u32,
     pub touches: u32,
+    pub surf_passed: f32,
+    pub coast_turn: Vec4,
+    pub coast_at: Vec2,
+    pub coast_low: IVec2,
+    pub waves: [Vec2; surf::HELD],
+    pub coast: CoastNodes,
 }
 
 pub fn shore_params_bytes(params: &ShoreParams) -> Vec<u8> {

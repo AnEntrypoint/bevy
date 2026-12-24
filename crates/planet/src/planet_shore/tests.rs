@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 const RADIUS: f64 = 63_600.0;
 
-fn constant(source: &str, name: &str) -> f64 {
+pub(super) fn constant(source: &str, name: &str) -> f64 {
     let line = source.lines().find(|line| line.starts_with(&format!("const {name}:"))).unwrap_or_else(|| panic!("no constant {name}"));
     let value = line.split('=').nth(1).unwrap().trim().trim_end_matches(';').trim_end_matches('u');
     value.parse().unwrap_or_else(|_| panic!("{name} is {value}"))
@@ -410,14 +410,20 @@ fn an_anchor_measures_metres_on_the_ground() {
 #[test]
 fn the_foam_pattern_repeats_exactly_where_its_coordinates_wrap() {
     let period = super::window::PATTERN_M;
-    for call in ["shore_noise(p * 0.5, 512)", "shore_noise(p * 2.0 + 17.0, 2048)", "shore_noise(bent * 16.0, 16384)", "shore_noise(p + 31.0, 1024)", "shore_noise(base * 4.0, 4096)", "shore_noise(base * 2.0 + 11.0, 2048)", "shore_noise(base * 8.0 + 7.0, 8192)"] {
+    for call in ["shore_noise(p * 0.5, 512)", "shore_noise(p * 2.0 + 17.0, 2048)", "shore_noise(p + 31.0, 1024)", "shore_noise(base * 4.0, 4096)", "shore_noise(base * 2.0 + 11.0, 2048)", "shore_noise(base * 8.0 + 7.0, 8192)", "shore_noise(torn_at * 5.0, 5120)", "shore_noise(torn_at * 16.0 + 5.0, 16384)"] {
         assert!(SHEET_WGSL.contains(call), "{call}");
         let cells: f64 = call.trim_end_matches(')').rsplit(", ").next().unwrap().parse().unwrap();
         let scale: f64 = call.split_once("* ").map_or(1.0, |(_, rest)| rest.split([' ', ',']).next().unwrap().parse().unwrap());
         assert_eq!(period * scale, cells, "{call}");
     }
+    for name in ["FOAM_CLUMP", "FOAM_LUMP", "FOAM_SMALL", "FOAM_TINY"] {
+        assert!(SHEET_WGSL.contains(&format!(", {name}), 1024)")), "{name}");
+        let line = SHEET_WGSL.lines().find(|line| line.starts_with(&format!("const {name}:"))).unwrap();
+        let sides = line.rsplit_once('(').unwrap().1.trim_end_matches(");");
+        assert!(sides.split(", ").all(|side| period * side.parse::<f64>().unwrap() % 1024.0 == 0.0), "{line}");
+    }
     let lace_m = constant(SHEET_WGSL, "LACE_CELLS_M");
-    for (call, cell_m) in [("cell_walls(bent / LACE_CELLS_M, 2048)", lace_m), ("cell_walls(bent / (0.25 * LACE_CELLS_M) + 5.0, 8192)", 0.25 * lace_m), ("cell_walls(bent / (0.0625 * LACE_CELLS_M) + 9.0, 32768)", 0.0625 * lace_m)] {
+    for (call, cell_m) in [("cell_walls(bent / LACE_CELLS_M, 16384)", lace_m)] {
         assert!(SHEET_WGSL.contains(call), "{call}");
         let cells: f64 = call.trim_end_matches(')').rsplit(", ").next().unwrap().parse().unwrap();
         assert_eq!(period / cell_m, cells, "{call}");
@@ -426,10 +432,47 @@ fn the_foam_pattern_repeats_exactly_where_its_coordinates_wrap() {
 
 #[test]
 fn foam_of_any_strength_keeps_its_holes_and_lets_the_water_through() {
-    assert!(SHEET_WGSL.contains("let bar = mix(1.0, FOAM_FULL_BAR, amount);"));
+    assert!(SHEET_WGSL.contains("let bar = mix(FOAM_NO_BAR, FOAM_FULL_BAR, amount);"));
     let [bar, thin, thick, close] = ["FOAM_FULL_BAR", "FOAM_THIN_COVER", "FOAM_THICK_COVER", "FOAM_CLOSE_COVER"].map(|name| constant(SHEET_WGSL, name));
     assert!(bar > 0.1, "the middle of a foam cell is covered at full strength");
     assert!(thin < thick && thick < 0.9 && close * thick < 0.5, "foam at the eye hides the water behind it");
+}
+
+#[test]
+fn the_cells_in_old_foam_are_small_and_weak() {
+    let [cell, share] = ["LACE_CELLS_M", "LACE_SHARE"].map(|name| constant(SHEET_WGSL, name));
+    assert!((0.03..=0.1).contains(&cell) && share <= 0.2);
+}
+
+#[test]
+fn a_foam_pattern_is_gone_before_it_is_stretched_much_past_two_times() {
+    let [from, full] = ["FOAM_KEPT_FROM", "FOAM_KEPT_FULL"].map(|name| constant(SHEET_WGSL, name));
+    let unstretched = |east: DVec2, north: DVec2| {
+        let (a, b, c, d) = (1.0 - east.x, -north.x, -east.y, 1.0 - north.y);
+        0.5 * ((a + d).hypot(c - b) - (a - d).hypot(b + c))
+    };
+    for times in [1.0, 1.5, 2.3, 4.0] {
+        let pulled = 1.0 - 1.0 / times;
+        for turn in [0.0, 0.7, 1.9] {
+            let along = DVec2::from_angle(turn);
+            assert!((unstretched(along * along.x * pulled, along * along.y * pulled) - 1.0 / times).abs() < 1e-9);
+        }
+    }
+    assert!(1.0 / from <= 2.3 && 1.0 / full >= 1.5, "{from} {full}");
+}
+
+#[test]
+fn spray_never_fills_the_view() {
+    let [mist, drop, from, full] = ["MIST_MOST_SHARE", "DROP_MOST_SHARE", "CLOSE_FROM_M", "CLOSE_FULL_M"].map(|name| constant(super::source::SPRAY_WGSL, name));
+    assert!(mist <= 0.05 && drop < mist && from >= 0.9 && full > from);
+}
+
+#[test]
+fn the_earlier_sea_is_a_valid_shader_of_its_own() {
+    let now = sources(&far_text()).unwrap().sim;
+    let before = super::source::earlier_sea(&now).unwrap();
+    checked("the earlier sim", &before, &SIM_ENTRIES);
+    assert!(before.contains("0.16 * water.w *") && !before.contains("let middle = clamp"));
 }
 
 #[test]

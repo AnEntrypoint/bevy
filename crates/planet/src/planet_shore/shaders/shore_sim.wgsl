@@ -51,7 +51,9 @@ const BREAK_FULL: f32 = 0.5;
 const BREAK_LIFE: f32 = 5.0;
 const DRIVE_SIDE: i32 = 81;
 const DRIVE_DEPTH_MIN_M: f32 = 0.5;
-const DRIFT_CYCLE_S: f32 = 6.0;
+const DRIFT_CYCLE_S: f32 = 2.0;
+const DRIFT_EVEN_M: f32 = 0.6;
+const DRIFT_EVEN_RATE: f32 = 4.0;
 const NO_SURFACE_M: f32 = 0.06;
 const DRY_SINK_M: f32 = 0.004;
 const FILM_FULL_M: f32 = 0.004;
@@ -113,12 +115,16 @@ fn ground(cell: vec2<i32>) -> f32 {
 
 fn driven_from(first: i32, cell: vec2<i32>) -> f32 {
   let at = clamp((vec2<f32>(cell - shore.origin) + 0.5) / f32(shore.size), vec2<f32>(0.0), vec2<f32>(1.0)) * f32(DRIVE_SIDE - 1);
-  let low = min(vec2<i32>(floor(at)), vec2<i32>(DRIVE_SIDE - 2));
-  let part = at - vec2<f32>(low);
-  let base = first + low.y * DRIVE_SIDE + low.x;
-  let bottom = mix(drive[base], drive[base + 1], part.x);
-  let top = mix(drive[base + DRIVE_SIDE], drive[base + DRIVE_SIDE + 1], part.x);
-  return mix(bottom, top, part.y);
+  let middle = clamp(vec2<i32>(floor(at + 0.5)), vec2<i32>(1), vec2<i32>(DRIVE_SIDE - 2));
+  let part = at - vec2<f32>(middle);
+  let before = 0.5 * (0.5 - part) * (0.5 - part);
+  let own = 0.75 - part * part;
+  let after = 0.5 * (0.5 + part) * (0.5 + part);
+  let base = first + middle.y * DRIVE_SIDE + middle.x;
+  let bottom = drive[base - DRIVE_SIDE - 1] * before.x + drive[base - DRIVE_SIDE] * own.x + drive[base - DRIVE_SIDE + 1] * after.x;
+  let across = drive[base - 1] * before.x + drive[base] * own.x + drive[base + 1] * after.x;
+  let top = drive[base + DRIVE_SIDE - 1] * before.x + drive[base + DRIVE_SIDE] * own.x + drive[base + DRIVE_SIDE + 1] * after.x;
+  return bottom * before.y + across * own.y + top * after.y;
 }
 
 fn driven(cell: vec2<i32>) -> f32 {
@@ -382,7 +388,10 @@ fn carry(@builtin(global_invocation_id) id: vec3<u32>) {
     fresh = air_from(vec2<f32>(cell) - ridden * reach).x;
     let back = vec2<f32>(cell) - flow.xy * reach;
     lace = air_from(back).y;
-    drift = drift_from(back) + (flow.xy * shore.frame_s).xyxy;
+    let aside = i32(ceil(DRIFT_EVEN_M / shore.cell_m));
+    let around = 0.25 * (old_drift(cell + vec2<i32>(aside, 0)) + old_drift(cell - vec2<i32>(aside, 0)) + old_drift(cell + vec2<i32>(0, aside)) + old_drift(cell - vec2<i32>(0, aside)));
+    let evened = (around - drift) * (1.0 - exp(-shore.frame_s * DRIFT_EVEN_RATE));
+    drift = drift_from(back) + evened + (flow.xy * shore.frame_s).xyxy;
   } else {
     fresh = own.x;
   }
@@ -478,7 +487,7 @@ fn compose_surface(@builtin(global_invocation_id) id: vec3<u32>) {
       let at = cell + vec2<i32>(x, y);
       let water = settled_now(at);
       let bed = ground(at);
-      let roller = 0.16 * water.w * min(water.x, 0.6);
+      let roller = 0.16 * smoothstep(0.0, 1.0, water.w) * min(water.x, 0.6);
       let raised = textureLoad(bed_map, wrap_cell(clamp_cell(at)), 0).w;
       let full = select(FILM_FULL_M, OBSTACLE_FILM_M, raised > OBSTACLE_RAISED_M);
       tops[(y + 2) * 5 + x + 2] = vec2<f32>(bed + water.x + roller, smoothstep(DRY_M, full, water.x));
