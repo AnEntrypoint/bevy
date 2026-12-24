@@ -33,7 +33,7 @@ export class Budget {
 }
 
 export class List {
-  constructor(Type, room, wide = 1) { this.Type = Type; this.wide = wide; this.data = new Type(room * wide); this.free = []; this.count = 0; this.low = Infinity; this.high = 0; this.grew = true; }
+  constructor(Type, room, wide = 1) { this.Type = Type; this.wide = wide; this.data = new Type(room * wide); this.free = []; this.count = 0; this.low = Infinity; this.high = 0; this.grew = true; this.turns = null; this.turn = 0; }
   take() {
     const at = this.free.length ? this.free.pop() : this.count++;
     if (at * this.wide >= this.data.length) this.grow(at + 1);
@@ -41,6 +41,7 @@ export class List {
   }
   grow(least) { const more = new this.Type(Math.max(this.data.length * 2, least * this.wide)); more.set(this.data); this.data = more; this.grew = true; }
   give(at) { this.free.push(at); }
-  touch(at) { if (at < this.low) this.low = at; if (at >= this.high) this.high = at + 1; }
+  touch(at) { if (at < this.low) this.low = at; if (at >= this.high) this.high = at + 1; if (this.turns !== null) { if (at >= this.turns.length) this.follow(); this.turns[at] = ++this.turn; } }
+  follow() { const more = new Uint32Array(this.data.length / this.wide); if (this.turns) more.set(this.turns); this.turns = more; return more; }
   sent() { this.low = Infinity; this.high = 0; this.grew = false; }
 }

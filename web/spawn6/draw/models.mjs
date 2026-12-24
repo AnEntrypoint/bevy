@@ -11,7 +11,8 @@ import { dressOf, makeSampled, isSee } from "./dress.mjs";
 import { inkOf, inkBend, flatInk, writeInk } from "./ink.mjs";
 import { media } from "./pictures.mjs";
 import { readColour } from "./colour.mjs";
-import { kitOf, packedView, unpackView, unpackFaces, unpackPicture, PACKED_FACES, PACKED_VIEWS } from "../../spawn/draw/unpack.mjs";
+import { PACKED_FACES, PACKED_VIEWS } from "../../spawn/draw/unpack.mjs";
+import { partsOf, pictureUnpacked } from "../../spawn/draw/unpacking.mjs";
 import { Wisp, burnWisps } from "./wisps.mjs";
 import { brings } from "../../spawn/device/lasting.mjs";
 import { Skeleton, Clip, library, joined, undone, paceOf, nearest, warnOnce } from "./clips.mjs";
@@ -31,8 +32,7 @@ export async function opened(bytes) {
   const long = view.getUint32(12, true), json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + long))), bin = 28 + long <= bytes.length ? bytes.subarray(28 + long, 28 + long + view.getUint32(20 + long, true)) : new Uint8Array(0);
   for (const name of json.extensionsRequired ?? []) if (!KNOWN.has(name)) throw new Error("it needs " + name + ", which is not read here");
   if ((json.buffers ?? []).some((buffer) => buffer.uri !== undefined)) throw new Error("it keeps its bytes in another file; a .glb holds them itself");
-  const kit = await kitOf(json), taken = new Map(), cut = (v) => bin.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength);
-  const part = (i) => { const v = json.bufferViews[i], its = packedView(v); if (!its) return cut(v); if (!taken.has(i)) taken.set(i, unpackView(kit.meshopt, its, cut(its))); return taken.get(i); };
+  const cut = (v) => bin.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength), { part, faces } = await partsOf(json, cut);
   const cellsOf = (from, offset, Type, count) => { const at = from.byteOffset + offset, size = Type.BYTES_PER_ELEMENT; return at % size ? new Type(from.slice(offset, offset + count * size).buffer) : new Type(from.buffer, at, count); };
   const accessor = (i) => {
     const a = json.accessors[i], Type = KINDS[a.componentType], wide = WIDE[a.type], size = Type.BYTES_PER_ELEMENT, full = a.normalized ? FULL[a.componentType] : 0, out = new Float32Array(a.count * wide);
@@ -42,7 +42,6 @@ export async function opened(bytes) {
     if (a.sparse) { const { indices, values, count } = a.sparse, seats = cellsOf(part(indices.bufferView), indices.byteOffset ?? 0, KINDS[indices.componentType], count), cells = cellsOf(part(values.bufferView), values.byteOffset ?? 0, Type, count * wide); for (let n = 0; n < count; n++) for (let k = 0; k < wide; k++) out[seats[n] * wide + k] = put(cells[n * wide + k]); }
     return out;
   };
-  const faces = (p) => { const its = p.extensions?.[PACKED_FACES]; if (!its) return null; const wanted = {}; for (const [name, id] of Object.entries(its.attributes)) { const a = json.accessors[p.attributes[name]]; wanted[name] = { id, full: a?.normalized ? FULL[a.componentType] : 0 }; } return unpackFaces(kit.draco, part(its.bufferView), wanted); };
   return { json, part, accessor, faces };
 }
 
@@ -214,7 +213,7 @@ async function pictureFrom(bytes, mime, isColoured) {
     return { bitmap: small, wide: small.width, high: small.height };
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), format = view.getUint32(12, true), wide = view.getUint32(20, true), high = view.getUint32(24, true), packed = view.getUint32(44, true);
-  if (format === 0) { const got = await unpackPicture(bytes, isColoured, desk.features.has("texture-compression-bc")); return { levels: got.levels, format: got.format, isBlocks: got.isBlocks, wide: got.w, high: got.h }; }
+  if (format === 0) { const got = await pictureUnpacked(bytes, isColoured, desk.features.has("texture-compression-bc")); return { levels: got.levels, format: got.format, isBlocks: got.isBlocks, wide: got.w, high: got.h }; }
   if ((format !== 37 && format !== 43) || packed !== 0) throw new Error("one of its pictures is KTX2 of format " + format + (packed ? " packed by scheme " + packed : "") + "; plain rgba8 and basis are read here");
   return { wide, high, format: isColoured ? "rgba8unorm-srgb" : "rgba8unorm", isBlocks: false, levels: Array.from({ length: Math.max(1, view.getUint32(40, true)) }, (_, k) => { const from = Number(view.getBigUint64(80 + 24 * k, true)); return bytes.slice(from, from + Number(view.getBigUint64(88 + 24 * k, true))); }) };
 }

@@ -90,7 +90,7 @@ export class Registry {
     this.measured = false;
   }
 
-  isLensRead(name) { const word = name + "_camera"; for (const f of this.files.values()) if (textsOf(f).some((text) => typeof text === "string" && text.includes(word))) return true; return false; }
+  isLensRead(name) { const word = name + "_camera"; for (const f of this.files.values()) { f.lensed ??= textsOf(f).filter((text) => typeof text === "string" && text.includes("_camera")); if (f.lensed.some((text) => text.includes(word))) return true; } return false; }
 
   measure() {
     if (this.measured) return; this.measured = true;
@@ -145,6 +145,11 @@ export class Registry {
       while (work.length) { const item = work.pop(); if (seen.has(item)) continue; seen.add(item); for (const i of item.names) { const n = item.words[i]; if (file.items.has(n) && n !== "VertexOutput") return "solid"; const to = this.world.findOf(n, item.file, file); if (to) work.push(to); } }
     }
     return null;
+  }
+
+  leavesNothing(part, p) {
+    if (p.entry === "fragment" || p.entry === "overlay" || p.targets.some((t) => sampledAs(this.world.textures.get(t)?.format ?? "") !== "depth")) return false;
+    const fn = this.world.files.get(part.path)?.items.get(p.entry) ?? this.world.table().get(p.entry); return fn?.returns === "bool" && fn.words.slice(fn.body).join(" ") === "{ return false ; }";
   }
 
   returnOf(part) {

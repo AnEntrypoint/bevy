@@ -44,7 +44,7 @@ export function drawRoom(views, room, { isAway = false, finish }) {
   views[0].casts = isAway;
   const { engine } = desk, hasShades = shared.shades !== shared.blankShades, many = isAway ? light(views[0], views[0].place, hasShades ? AWAY_CASCADES : 0) : 0, lists = listed(views, room, many, isAway && hasShades);
   moved.main++;
-  if (isAway) moved.shade++;
+  if (isAway) { moved.shade++; moved.all++; }
   engine.draw_begin(false);
   lists.shades.forEach((list, k) => drawPass({ camera: cascades[k].slot, depth: { id: shared.shades.id, layer: k, clear: 1 }, items: items(list) }));
   lists.spots.forEach((list, k) => { const { view, layer, box, begins } = casts[k]; drawPass({ camera: view.slot, viewport: box ?? undefined, depth: { id: shared.shades.id, layer, clear: 1, load: !begins }, items: items(list) }); });

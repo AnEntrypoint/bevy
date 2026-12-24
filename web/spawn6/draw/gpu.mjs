@@ -17,7 +17,7 @@ const BLOCKS = [[/^bc[14]|^etc2-rgb8|^eac-r11/, 4], [/^bc|^etc2|^eac|^astc-4x4/,
 export function bitsOf(format) { for (const [is, bits] of BLOCKS) if (is.test(format)) return bits; const [, lanes, wide] = /^(rgba|bgra|rg|r)(\d+)/.exec(format) ?? [, "rgba", "8"]; return LANES[lanes] * wide; }
 const bytesFor = ({ wide, high, layers, mips, format, solid }) => { let sum = 0; for (let mip = 0; mip < mips; mip++) sum += Math.max(1, wide >> mip) * Math.max(1, high >> mip) * (solid ? Math.max(1, layers >> mip) : layers); return sum * bitsOf(format) / 8; };
 export class Buffer {
-  constructor(bytes, given = null) { this.id = newId("buffer"); this.size = 0; this.gen = 0; this.room(bytes); if (given) this.write(0, given); }
+  constructor(bytes, given = null) { this.id = newId("buffer"); this.size = 0; this.gen = 0; this.turn = 0; this.room(bytes); if (given) this.write(0, given); }
   room(bytes) {
     if (bytes <= this.size) return false;
     held.bytes -= this.size;
@@ -30,7 +30,7 @@ export class Buffer {
   write(offset, view) {
     let bytes = bytesOf(view);
     if (bytes.length & 3) { const whole = new Uint8Array((bytes.length + 3) & ~3); whole.set(bytes); bytes = whole; }
-    if (bytes.length) desk.engine.draw_write(this.id, offset, bytes);
+    if (bytes.length) { this.turn++; desk.engine.draw_write(this.id, offset, bytes); }
   }
   sync(list) {
     const { data, wide } = list, one = wide * data.BYTES_PER_ELEMENT;

@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { gzipSync } = require('node:zlib');
 const { summarizeAllocations } = require('./allocations.cjs');
+const { standInsOf } = require('./spawn-asked.cjs');
 const { speedInPage, watchForWhole } = require('./spawn-speed-page.cjs');
 const { alignSamples, quantile, readProfile, round, sumGarbage, sumGraphics, sumMainThread, sumPictures } = require('./spawn-speed-sums.cjs');
 const { readNames } = require('./wasm-names.cjs');
@@ -195,7 +196,7 @@ async function measureSpeed({ seat, address, more, look, root, gpu, game, genera
   host.loadAfter = loadNow();
 
   const speed = {
-    game, generation, gpu, at: new Date().toISOString(), tookSeconds: round((Date.now() - began) / 1000, 0), walks: way, host, load, laterMb: later.gzipMb, warm, pictures, main, graphics,
+    game, generation, gpu, at: new Date().toISOString(), tookSeconds: round((Date.now() - began) / 1000, 0), walks: way, standIns: standInsOf(root).length, host, load, laterMb: later.gzipMb, warm, pictures, main, graphics,
     garbage: { ...garbage, sampledKbPerSecond: allocated.kbPerSecond, sites: allocated.bySite },
     memory: { heapMb: round(held.heapBytes / MB), wasmMb: round(held.wasmBytes / MB), textures: held.textures, textureMb: round(held.textureBytes / MB), buffers: held.buffers, bufferMb: round(held.bufferBytes / MB), programs: held.programs, gpuMb: memoryBefore === null || memoryAfter === null ? null : round(memoryAfter - memoryBefore, 0) },
     picture: { colours, isFull: colours >= LEAST_COLOURS }, stood, stands,

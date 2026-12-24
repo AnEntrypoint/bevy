@@ -3,6 +3,7 @@ import { dirname, extname, join, posix } from "node:path";
 import { exportsOf, parse, walk } from "./ast.mjs";
 import { sha } from "./net.mjs";
 import { literal } from "./literal.mjs";
+import { SHOWN, standsIn } from "./pictures.mjs";
 import { listFiles } from "./world.mjs";
 
 const LIST = "spawn-files.json";
@@ -114,10 +115,10 @@ ${remote ? `      - run: sudo apt-get update -q && sudo apt-get install -yq webp
 `;
 
 export const publisher = (root, { later, sets, first }) => [
-  ["media.json", JSON.stringify({ sets, first, files: later.map(({ here, ...one }) => one) }, null, 1) + "\n"],
+  ["media.json", JSON.stringify({ sets, first, standIns: later.filter(standsIn).map(({ at }) => at), files: later.map(({ here, ...one }) => one) }, null, 1) + "\n"],
   [".github/publish-media.mjs", readFileSync(join(root, "scripts/spawn/publish-media.mjs"))],
 ];
-export const ignoreList = (later) => later.filter((f) => f.here === "itself").map((f) => `/${f.at}\n`).join("");
+export const ignoreList = (later) => later.filter((f) => f.here === "itself" || f.here === SHOWN).map((f) => `/${f.at}\n`).join("");
 
 export const readme = ({ name, description }) => `# ${name}
 

@@ -30,7 +30,7 @@ export const mediaUrl = (path) => placeOf(path).url;
 export function previewOf(path) {
   if (String(path).includes("?")) return null;
   const { name } = placeOf(path), is = site.previews[site.media[name] ?? name];
-  return is === undefined ? null : { path: is.at, wide: is.wide, high: is.high };
+  return is === undefined ? null : { path: is.at, wide: is.wide, high: is.high, ...(is.cells ? { cells: true } : {}) };
 }
 export const inSite = (path) => site.media[placeOf(path).name] !== undefined;
 export function codeUrl(path) {

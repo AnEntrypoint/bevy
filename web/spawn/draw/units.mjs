@@ -18,7 +18,7 @@ export const units = new Set();
 export const work = { owed: 0, faults: 0 };
 
 export class Unit {
-  constructor(p, part, look, each, pick) { this.p = p; this.part = part; this.look = look; this.each = each; this.pick = pick; this.now = null; this.next = null; this.key = ""; this.lost = ""; this.fault = null; this.seen = desk.frame; units.add(this); }
+  constructor(p, part, look, each, pick) { this.p = p; this.part = part; this.look = look; this.each = each; this.pick = pick; this.turns = 0; this.now = null; this.next = null; this.key = ""; this.lost = ""; this.fault = null; this.seen = desk.frame; units.add(this); }
   get isReady() { return this.now !== null && this.now.program.isReady && this.now.group !== 0; }
   get isDone() { return this.isReady && this.next === null ? true : this.lost !== "" && this.now === null; }
   drop() { units.delete(this); for (const made of [this.now, this.next]) if (made) letGo(made); this.now = this.next = null; }
@@ -35,13 +35,22 @@ function wantOf(unit) {
   return want;
 }
 
+const asked = { version: NaN, formats: "", key: "" };
+export function unitKey() {
+  const { version } = desk.registry, { formatsKey } = desk;
+  if (asked.version !== version || asked.formats !== formatsKey) { asked.version = version; asked.formats = formatsKey; asked.key = version + " " + formatsKey; }
+  return asked.key;
+}
+const stir = (unit) => { unit.turns++; desk.stirred++; };
+export const isCalm = (unit) => unit.isDone && unit.next === null && unit.fault === null;
+
 export function settleUnit(unit, budget) {
   unit.seen = desk.frame;
-  const key = desk.registry.version + " " + desk.formatsKey;
+  const key = unitKey();
   if (unit.fault !== null && (unit.key !== key || isTold(unit.fault))) { if (unit.key === key) tell(unit.fault.error, unit.fault.where); unit.fault = null; }
   if (unit.next !== null) {
-    if (unit.next.program.isReady) { if (unit.now && unit.now !== unit.next) letGo(unit.now); unit.now = unit.next; unit.next = null; desk.stirred++; }
-    else if (unit.next.program.isLost) { letGo(unit.next); unit.next = null; unit.lost = unit.key; if (unit.now === null) desk.stirred++; }
+    if (unit.next.program.isReady) { if (unit.now && unit.now !== unit.next) letGo(unit.now); unit.now = unit.next; unit.next = null; stir(unit); }
+    else if (unit.next.program.isLost) { letGo(unit.next); unit.next = null; unit.lost = unit.key; if (unit.now === null) stir(unit); }
   }
   const isDue = unit.key !== key && unit.next === null;
   if (isDue && !budget.has()) work.owed++;
@@ -49,7 +58,7 @@ export function settleUnit(unit, budget) {
     unit.key = key;
     try {
       const made = make(unit);
-      if (unit.now && unit.now.program === made.program) { made.group = unit.now.group; made.held = null; unit.now = made; desk.stirred++; unit.lost = ""; }
+      if (unit.now && unit.now.program === made.program) { made.group = unit.now.group; made.held = null; unit.now = made; stir(unit); unit.lost = ""; }
       else if (made.program.isLost) unit.lost = key;
       else { unit.next = made; unit.lost = ""; if (made.program.isReady) settleUnit(unit, budget); }
     } catch (error) { unit.lost = key; work.faults++; unit.fault = { error, where: (unit.part?.path ?? unit.p.file) + " in the pass '" + unit.p.label + "'", at: desk.frame, since: performance.now() }; }
@@ -117,7 +126,7 @@ function settleGroup(unit) {
   if (missing.length) { if (made.group) letGo(made); tell(new Error("no file says " + missing.join(", ") + " its shader reads"), file + " in the pass '" + p.label + "'"); return; }
   const key = made.program.id + " " + rows.join(" ") + " " + gens.join(" "); if (made.held === key && made.group) return;
   made.group ||= newId("group"); made.held = key;
-  if (!makeGroup(made.group, made.program, rows)) { letGo(made); made.held = null; } desk.stirred++;
+  if (!makeGroup(made.group, made.program, rows)) { letGo(made); made.held = null; } stir(unit);
 }
 
 const plain = (name) => name.replace(/[/.]/g, "_"), fields = new Map();

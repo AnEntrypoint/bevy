@@ -25,13 +25,13 @@ globalThis.createImageBitmap ??= async (from) => ({ width: from.width, height: f
 const live = [new Map(), new Map(), new Map(), new Map()], frames = [], faults = [], refused = new Set(); let now = null, picked = null, tables = new Map(), shown = 0, seen = 1, lag = 0;
 const reads = [], said = new Map();
 const engine = {
-  draw_begin() { now ??= { passes: [], counts: 0, copies: 0, tables: 0 }; }, draw_lag: () => lag, draw_submit() { if (!now || now.passes.length + now.counts + now.copies + now.tables === 0) return 0; frames.push(now); now = { passes: [], counts: 0, copies: 0, tables: 0 }; return 0; }, draw_show(id) { shown = id; },
+  draw_begin() { now ??= { passes: [], counts: 0, copies: 0, tables: 0 }; }, draw_lag: () => lag, draw_open: () => 0, draw_submit() { if (!now || now.passes.length + now.counts + now.copies + now.tables === 0) return 0; frames.push(now); now = { passes: [], counts: 0, copies: 0, tables: 0 }; return 0; }, draw_show(id) { shown = id; },
   draw_buffer(id, size) { assert.ok(size > 0); live[0].set(id, size); }, draw_texture(id, size, mips, format) { live[1].set(id, { size: [...size], mips, format }); return true; }, draw_drop(kind, id) { live[kind].delete(id); },
   draw_write(id, offset, bytes) { assert.equal(bytes.length % 4, 0); if (id >= 16) assert.ok(offset + bytes.length <= live[0].get(id), "a write past its buffer"); }, draw_write_texture() {}, draw_image: () => true,
   draw_program(id, state, wgsl) { live[2].set(id, { state, wgsl }); }, draw_program_state(id) { return refused.has(live[2].get(id).wgsl) || [...refused].some((r) => r instanceof RegExp && r.test(live[2].get(id).wgsl)) ? 2 : 1; }, draw_program_fault: () => "refused here",
   draw_group(id, program, rows) { const binds = live[2].get(program).state.split("\n").filter((l) => l.startsWith("bind 1 ") && !/sampler/.test(l)); assert.equal(rows.length / 8, binds.length); for (let i = 0; i < rows.length; i += 8) assert.ok(live[rows[i + 1] === 0 ? 0 : 1].has(rows[i + 2]), "a group row of nothing"); live[3].set(id, program); return true; },
   draw_table(id, rows) { tables.set(id, rows.slice()); }, draw_see: (view, ids) => { for (const v of view) assert.ok(Number.isFinite(v)); return ids.length > 0 ? 1 : 0; }, draw_said: () => seen, draw_wanted() { const list = []; for (const [id, levels] of said) for (let k = 0; k < levels.length / 3; k++) if (levels[3 * k] === 0) list.push(0, id, k); return new Uint32Array(list); }, draw_form(id, reach, levels) { said.set(id, [...levels]); }, draw_form_drop(id) { said.delete(id); }, draw_fields: () => false,
-  draw_pass(w) { now.passes.push([...w]); for (let i = 0; i < w[19]; i++) assert.ok(live[1].has(w[20 + 8 * i])); return true; }, draw_count() { now.counts++; }, draw_copy() { now.copies++; }, draw_copy_words() {},
+  draw_pass(w) { now.passes.push([...w]); for (let i = 0; i < w[19]; i++) assert.ok(live[1].has(w[20 + 8 * i])); return true; }, draw_count() { now.counts++; }, draw_copy() { now.copies++; }, draw_copy_layer(from, to, layer) { now.copies++; (now.layers ??= []).push(layer); }, draw_copy_words() {},
   draw_read_buffer(id, from, size, done) { reads.push(() => done(new Uint8Array(size))); return true; }, draw_read_texture(id, mip, box, row, done) { reads.push(() => done(picked ? new Uint8Array(new Uint32Array([picked, 0, 0, 2]).buffer) : new Uint8Array(row * box[4]))); return true; },
   draw_features: () => ["rg11b10ufloat-renderable"], draw_limits: () => [8192, 2048, 256, 16, 8, 4, 12, 2 ** 27, 2 ** 28, 8, 32, 65535, 256, 1000],
 };
@@ -89,6 +89,16 @@ test("a still view of still things is drawn once and again only when what it see
   draw.part("still.js", { textures: { stillDepth: { format: "depth32float", size: [64, 64] } }, cubes, passes: [{ label: "still", shader: "casts", target: "stillDepth", camera: [cubes, (thing, view) => { view.at.y += 9; view.rotation.x = -90; view.size.x = view.size.y = 8; view.size.z = far; view.fov = 0; }], moving: false }], shader: "fn casts(c: VertexOutput) -> bool { return true; }" }, { game: true });
   step(8); assert.deepEqual(faults, []); const passes = frames.at(-1).passes.length; assert.equal(frameNow.kept, 1); seen = 2; step(1); assert.equal(frameNow.kept, 0); assert.equal(frames.at(-1).passes.length, passes + 1); step(1); assert.equal(frameNow.kept, 1); far = 30; step(1); assert.equal(frameNow.kept, 0); step(1); assert.equal(frameNow.kept, 1);
   const { first } = desk.registry.passes.find((p) => p.label === "still").cameras; cameraWords(first).fill(0); step(1); assert.equal(frameNow.kept, 1); assert.ok(cameraWords(first).some((v) => v !== 0));
+});
+
+test("a view that only casts sees coarser levels by its own texel, and its empty layers are cleared once", () => {
+  const cubes = world.having("cube"), views = [], { draw_see } = engine; let isMoving = true;
+  const cast = (thing, view) => { view.at.y += 9; view.rotation.x = -90; view.size.x = view.size.y = 8; view.size.z = 20; view.fov = 0; };
+  draw.part("casting.js", { textures: { castDepth: { format: "depth32float", size: [64, 64] } }, passes: [{ label: "casting", shader: "castsIt", target: "castDepth", camera: [cubes, cast], moving: true }], shader: "fn castsIt(c: VertexOutput) -> bool { return true; }" }, { game: true });
+  engine.draw_see = (view, ids, sorted, phase) => { if (view[8] & 1 && ids.length > 0) views.push([view[7], view[8], view[9]]); return view[9] === 1 && !isMoving ? 0 : draw_see(view, ids); }; step(6); assert.deepEqual(faults, []);
+  views.length = 0; step(1); const [scale, kind] = views.find((view) => view[2] === 1); assert.equal(kind, 5); assert.ok(Math.abs(scale - 64 / 8 / 3) < 1e-9);
+  const passes = frames.at(-1).passes.length; isMoving = false; step(2); assert.equal(frames.at(-1).passes.length, passes - 1); isMoving = true; step(1); assert.equal(frames.at(-1).passes.length, passes);
+  engine.draw_see = draw_see; desk.registry.drop("casting.js"); step(2); assert.deepEqual(faults, []);
 });
 
 test("detail falls only while the graphics card is what makes frames slow", () => {
@@ -192,7 +202,17 @@ test("mending changes only what mixes kinds of number", () => {
 test("a swaying part is drawn again over what rests in a still view", () => {
   draw.part("sways.js", { schema: "bool", mesh: cube.mesh, shader: "fn vertex(v: VertexInput, k: Thing) -> VertexOutput { var c: VertexOutput; c.at = toWorld(v.at + vec3f(sin(camera.time), 0.0, 0.0), k); return c; }\nfn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }, { game: true });
   const leaf = world.spawn({ sways: true, at: [1, 0, 0, 0] }); const was = engine.draw_see; engine.draw_see = (view, ids) => (ids.length > 0 ? 1 : 0); step(200); assert.deepEqual(faults, []);
-  assert.equal(frameNow.kept, 1); assert.equal(frames.at(-1).copies, 1); const its = [...textures.values()].find((t) => /^what rests in still\.js/.test(t.name)); assert.ok(its); step(1); assert.equal(frameNow.kept, 1); engine.draw_see = was; world.destroy(leaf); step(1);
+  const from = frames.length; let held = 0, kept = 0; for (let i = 0; i < 8; i++) { step(1); held += frameNow.held; kept += frameNow.kept; } assert.deepEqual([held, kept, frames.slice(from).reduce((sum, frame) => sum + frame.copies, 0)], [4, 8, 4], "what sways is laid over the resting part every second frame"); assert.deepEqual(frames.slice(from).flatMap((frame) => frame.layers ?? []), [0, 0, 0, 0]);
+  const { draw_said } = engine; let word = 1; engine.draw_said = () => word; step(4); word = 2; for (let i = 0; i < 2; i++) { step(1); if (i === 0) assert.equal(frameNow.held, 0, "a view whose resting part changed is not held"); } engine.draw_said = draw_said; step(4);
+  const its = [...textures.values()].find((t) => /^what rests in still\.js/.test(t.name)); assert.ok(its); step(1); assert.equal(frameNow.kept, 1); engine.draw_see = was; world.destroy(leaf); step(1);
+});
+
+test("a part whose shader keeps no pixel of a depth picture is not drawn into it", () => {
+  const cubes = world.having("cube"), drawnIn = (label) => [...units].filter((unit) => unit.p.label === label).map((unit) => unit.part.path).sort(), its = (says) => ({ schema: "bool", mesh: cube.mesh, shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }\nfn lays(c: VertexOutput) -> bool { return " + says + "; }" });
+  draw.part("laying.js", { textures: { laidDepth: { format: "depth32float", size: [64, 64] } }, passes: [{ label: "laying", shader: "lays", target: "laidDepth", camera: [cubes, (thing, view) => { view.at.y += 9; view.rotation.x = -90; view.size.x = view.size.y = 8; view.size.z = 20; view.fov = 0; }], moving: false }], shader: "fn lays(c: VertexOutput) -> bool { return true; }" }, { game: true });
+  draw.part("sways.js", its("c.at.y > 0.5"), { game: true }); step(6); assert.deepEqual(faults, []); assert.deepEqual(drawnIn("laying"), ["sways.js"]);
+  draw.part("sways.js", its("false"), { game: true }); step(6); assert.deepEqual(faults, []); assert.deepEqual(drawnIn("laying"), []); assert.ok([...units].some((unit) => unit.part?.path === "sways.js" && unit.p.label !== "laying"));
+  desk.registry.drop("laying.js"); step(2); assert.deepEqual(faults, []);
 });
 
 test("a library's own displayColor does not take the glass's encoding away", () => {
@@ -281,13 +301,14 @@ test("what was read between two frames is submitted before a table it reads is g
   gpu.readBuffer(rows); assert.equal(open, 1); exports.buffers.read_rows = new Uint32Array(32); step(1); Object.assign(engine, { draw_begin, draw_submit, draw_read_buffer }); assert.ok(begun > 0); assert.deepEqual(faults, []);
 });
 
-test("a picture read by its size that never comes is not drawn, and said once", async () => {
+test("a picture read by its size that never comes is not drawn, its stand-in is, in the size of the picture, and each is said once", async () => {
   const { files } = await import("../device/device.mjs"), was = { ...files }, before = globalThis.createImageBitmap, wait = () => new Promise((done) => setTimeout(done, 5)), small = { "sites/lost.png": "media/small.webp", "sites/stand.png": "sites/stand.png" }, of = (path) => "sites/" + path.split("/").at(-1);
   globalThis.createImageBitmap = async (from, how) => ({ width: how?.resizeWidth ?? 64, height: how?.resizeHeight ?? 64, close() {} });
   Object.assign(files, { url: (path) => (path.startsWith("media/") ? path : of(path)), preview: (path) => ({ path: small[of(path)], wide: 512, high: 256 }), bytes: async () => new Uint8Array(4), full: async () => null, nears() {} });
   try {
-    draw.part("lost.js", { textures: { lostOne: { source: "lost.png" }, standOne: { source: "stand.png" } }, passes: [{ label: "losts", shader: "losts", target: "surface" }], shader: "fn losts(p: Pixel) -> vec4f { if (textureDimensions(lostOne, 0).x != 512u || textureDimensions(standOne, 0).x != 512u) { return vec4f(); } return lostOne(p.uv) + standOne(p.uv); }" }, { game: true });
-    for (let i = 0; i < 20; i++) { step(1); await wait(); } assert.equal(textures.get("lostOne").w, 1); assert.equal(textures.get("standOne").w, 1); assert.equal(faults.length, 2); assert.match(faults.join("\n"), /lost\.png: no such picture/); assert.match(faults.join("\n"), /only a stand-in/); faults.length = 0;
+    draw.part("lost.js", { textures: { lostOne: { source: "lost.png" } }, passes: [{ label: "losts", shader: "losts", target: "surface" }], shader: "fn losts(p: Pixel) -> vec4f { if (textureDimensions(lostOne, 0).x != 512u) { return vec4f(); } return lostOne(p.uv); }" }, { game: true });
+    draw.part("stood.js", { textures: { standOne: { source: "stand.png" } }, passes: [{ label: "stands", shader: "stands", target: "surface" }], shader: "fn stands(p: Pixel) -> vec4f { if (textureDimensions(standOne, 0).x != 512u) { return vec4f(); } return standOne(p.uv); }" }, { game: true });
+    for (let i = 0; i < 20; i++) { step(1); await wait(); } assert.equal(textures.get("lostOne").w, 1); assert.deepEqual([textures.get("standOne").w, textures.get("standOne").h], [512, 256]); assert.equal(faults.length, 2); assert.match(faults.join("\n"), /lost\.png: no such picture/); assert.match(faults.join("\n"), /only a stand-in/); faults.length = 0;
   } finally { Object.assign(files, was); globalThis.createImageBitmap = before; }
 });
 
@@ -332,11 +353,11 @@ test("a spared pass that is still being made holds no other back", () => {
   assert.equal(run(false), false); assert.equal(run(true), true); assert.deepEqual(faults, []);
 });
 
-test("no frame is begun while more than two are open on the device, and the detail goes down", () => {
-  let open = 0; const was = { open: engine.draw_open, detail: desk.detail }, begun = () => frames.length; engine.draw_open = () => open; step(3); const before = begun(), skipped = frameNow.skipped; step(1); assert.ok(begun() > before); assert.equal(frameNow.skipped, skipped);
+test("no frame is begun while the device is truly behind, and the detail goes down", () => {
+  let open = 0; lag = 300; const was = { open: engine.draw_open, detail: desk.detail }, begun = () => frames.length; engine.draw_open = () => open; step(3); const before = begun(), skipped = frameNow.skipped; step(1); assert.ok(begun() > before); assert.equal(frameNow.skipped, skipped);
   open = 3; const at = begun(); step(5); assert.equal(begun(), at); assert.equal(frameNow.skipped, skipped + 5); open = 2; step(1); assert.ok(begun() > at); assert.ok(desk.dt > 0.2, "the time that passed: " + desk.dt);
-  open = 9; const stuck = begun(); step(100); assert.ok(begun() > stuck, "a device that never answers stops the picture for good"); desk.detail = 1; for (let i = 0; i < 12; i++) { open = 3; step(9); open = 0; step(1); }
-  assert.ok(desk.detail < 1, "the detail stays at " + desk.detail); engine.draw_open = was.open; step(2); desk.detail = was.detail; assert.deepEqual(faults, []);
+  open = 3; lag = 60; const near = begun(); step(5); assert.ok(begun() - near >= 5, "a word that comes late holds no frame back"); lag = 300; open = 9; const stuck = begun(); step(100); assert.ok(begun() > stuck, "a device that never answers stops the picture for good"); desk.detail = 1; for (let i = 0; i < 12; i++) { open = 3; step(9); open = 0; step(1); }
+  assert.ok(desk.detail < 1, "the detail stays at " + desk.detail); engine.draw_open = was.open; lag = 0; step(2); desk.detail = was.detail; assert.deepEqual(faults, []);
 });
 
 test("a library's pass through a camera that no part joins only clears its pictures", () => {
@@ -439,3 +460,34 @@ test("a device that runs short has its large pictures pressed, the largest first
     assert.deepEqual(sent.slice(0, 2), [2048 * 1024, 1024 * 1024]); assert.deepEqual(formats(), ["bc7-rgba-unorm", "bc7-rgba-unorm", "rgba8unorm"]); assert.deepEqual(ids(), before); assert.equal(pressTextures(), false); assert.deepEqual([textures.get("heavyB").w, textures.get("heavyB").h], [2048, 1024]);
   } finally { faults.length = mark; Object.assign(globalThis, was); if (!had) desk.features.delete("texture-compression-bc"); desk.detail = held.detail; Object.assign(shorts, { count: 0, at: -Infinity, isDue: false, remakeAt: 0 }); engine.draw_image = draw_image; draw.part("heavy.js", {}, { game: true }); step(2); }
 }));
+
+test("a table is laid again only when a row of it changed", () => {
+  let many = 3, asked = 0; const { draw_table } = engine, laid = []; engine.draw_table = (id, rows) => { laid.push(id); draw_table(id, rows); };
+  draw.part("counted.js", { schema: "bool", vertexCount: 6, instances: () => { asked++; return many; }, shader: "fn vertex(v: VertexInput, k: Thing) -> VertexOutput { var c: VertexOutput; c.at = toWorld(vec3f(f32(v.index)), k); return c; }\nfn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }, { game: true });
+  step(12); assert.deepEqual(faults, []); laid.length = asked = 0; step(5); assert.ok(asked >= 5); assert.equal(laid.length, 0); many = 4; step(1); assert.ok(laid.length > 0); laid.length = 0; step(3); assert.equal(laid.length, 0); engine.draw_table = draw_table;
+});
+
+test("a mesh that reads another thing is looked at again only when that one changed", () => {
+  const mark = faults.length, made = []; draw.part("bulk.js", { schema: { pick: "f32" }, mesh(m, lod, thing) { made.push(thing.tree?.by?.wide?.n ?? -1); m.vertex(0, 0, 0); m.vertex(1, 0, 0); m.vertex(0, 1, thing.tree?.by?.wide?.n ?? 0); }, shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }, { game: true });
+  const read = [4, 5].map((n) => world.spawn({ wide: { n }, at: [1, n, 0, 0] })), things = read.map((by, i) => world.spawn({ bulk: { pick: i }, tree: { tall: 1, by }, at: [1, i, 9, 0] })); step(12); assert.deepEqual(made.filter((n) => n > 0).sort(), [4, 5]);
+  const p = parts.get("bulk.js"), { track } = p, { find } = track; let finds = 0; track.find = (...all) => { finds++; return find.apply(track, all); }; made.length = 0; step(4); assert.equal(finds, 0);
+  read[1].wide.n = 7; step(3); assert.deepEqual(made, [7]); assert.ok(finds > 0 && finds <= 3, finds + " looks"); finds = 0; read[0].wide.n = 4; step(3); assert.deepEqual(made, [7]);
+  things[0].tree.by = read[1]; step(3); assert.deepEqual(made, [7]); const [a, b] = things.map((t) => p.rows.get(memory.rowOf(+t))); assert.equal(a, b); read[1].wide.n = 8; step(3); assert.deepEqual(made, [7, 8]);
+  assert.deepEqual(faults.slice(mark), []); for (const t of [...things, ...read]) world.destroy(t); step(3); assert.equal(p.readers.of.size, 0); draw.part("bulk.js", {}, { game: true }); step(2);
+});
+
+test("ground chunks tile the land once, are laid again only when the cut changes, and a chunk made again keeps its place", () => {
+  const mark = faults.length, laid = [], made = [], { draw_part_lay } = engine; let salt = 0; engine.draw_part_lay = (id, rows) => laid.push(rows);
+  draw.part("soil.js", { chunkSize: 32, mesh(m, lod, chunk) { made.push(chunk.size); if (chunk.y !== 0) return; for (const [x, z] of [[0, 0], [1, 0], [0, 1]]) m.vertex(x * chunk.size, salt, z * chunk.size); }, shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }, { game: true });
+  step(400); assert.deepEqual(faults.slice(mark), []); const p = parts.get("soil.js"), rows = laid.at(-1), flat = [...p.chunks.all].filter((c) => c.f && c.seen === p.chunks.turn).map((c) => c.of); assert.equal(rows.length / 6, flat.length); assert.ok(flat.length > 50); assert.equal(p.chunks.owed, 0);
+  for (const a of flat) for (const b of flat) if (a !== b) assert.ok(a.x >= b.x + b.size || b.x >= a.x + a.size || a.z >= b.z + b.size || b.z >= a.z + a.size, "two chunks lie on each other");
+  const { turn } = p.chunks; laid.length = made.length = 0; step(20); assert.deepEqual([laid.length, made.length, p.chunks.turn], [0, 0, turn]);
+  const one = [...p.chunks.all].find((c) => c.f && c.seen === turn); one.stale = p.chunks.news = true; step(6); assert.equal(made.length, 1); assert.equal(laid.length, 0); assert.equal(p.chunks.turn, turn + 1);
+  engine.draw_part_lay = draw_part_lay; draw.part("soil.js", {}, { game: true }); step(2); assert.deepEqual(faults.slice(mark), []);
+});
+
+test("a number that is no thing leaves no trace in what a mesh read", () => {
+  const mark = faults.length; let made = 0; draw.part("bulk.js", { schema: { pick: "f32" }, mesh(m, lod, thing) { made++; let sum = thing.bulk.pick; for (let i = 0; i < 40; i++) if ((i + made / 7).length !== undefined || (3 * i).i) sum++; m.vertex(0, 0, 0); m.vertex(1, 0, 0); m.vertex(0, sum, 0); }, shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }, { game: true });
+  const things = [3, 3, 4, 3].map((pick, i) => world.spawn({ bulk: { pick }, at: [1, i, 9, 0] })); step(20); const { track } = parts.get("bulk.js"); assert.deepEqual(faults.slice(mark), []); const first = made; assert.equal(first, new Set(parts.get("bulk.js").rows.values()).size); assert.equal(track.isLoose, false); assert.equal(track.isForeign, false);
+  things[1].bulk.pick = 4; step(4); assert.equal(made, first); for (const t of things) world.destroy(t); step(3); draw.part("bulk.js", {}, { game: true }); step(2);
+});

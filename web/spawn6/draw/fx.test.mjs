@@ -206,6 +206,21 @@ test("every word of motion is written for the graphics card", () => {
   assert.deepEqual(faults.splice(0).map((its) => its.message), []); assert.ok([...allPrograms()].filter(([key]) => key.startsWith("bind 1 0 4") || /\ncompute compute_/.test(key)).length >= 6);
   fx.byId.get("all").drop();
 });
+test("an effect nobody sees goes on in slower steps, its light goes on, and it is up to date when it is seen", () => {
+  const FIRE = 'fx\npop flame rate=60 on=disc(.25) life=.5..0.9 v=up(1.6) sz=.3 acc=curl(.5)+drag(1) a=1 r=sprite(flame-wisp,add)\npop glow n=1 r=light(<1,.5,.2>,2,8)';
+  const count = (x) => { emit("fx", { script: FIRE, seed: 4, position: { x, y: 1, z: 0 } }, { id: "fire" + x }); const its = fx.byId.get("fire" + x), [flame, glow] = its.crowds, turns = { flame: 0, glow: 0 }; for (const [name, crowd] of [["flame", flame], ["glow", glow]]) { const { tick } = crowd; crowd.tick = (dt) => { turns[name]++; tick.call(crowd, dt); }; } return { its, flame, turns }; };
+  const seen = count(0), away = count(400);
+  for (let k = 0; k < 240; k++) step(1 / 60);
+  assert.ok(seen.turns.flame >= 239 && away.turns.glow >= 239, JSON.stringify([seen.turns, away.turns]));
+  assert.ok(away.turns.flame < 60 && away.turns.flame > 30, String(away.turns.flame));
+  assert.ok(Math.abs(away.flame.alive - seen.flame.alive) <= 8, away.flame.alive + " for " + seen.flame.alive);
+  const ages = Array.from({ length: away.flame.top }, (_, i) => i).filter((i) => away.flame.L[i]).map((i) => away.flame.D[i * away.flame.S + 6]);
+  assert.ok(new Set(ages.map((age) => age.toFixed(3))).size > ages.length / 2, "they are not born in bunches"); assert.ok(ages.every((age) => age >= 0));
+  see(400, 1, 5); step(1 / 60); step(1 / 60); const from = away.turns.flame; for (let k = 0; k < 10; k++) step(1 / 60);
+  assert.equal(away.turns.flame - from, 10); assert.ok(away.its.rest < 1e-9);
+  see(); for (const { its } of [seen, away]) its.drop(); quiet();
+});
+test("the sine of effects is the sine", () => { for (let x = -40; x < 40; x += 0.0137) assert.ok(Math.abs(fx.sine(x) - Math.sin(x)) < 1e-6); });
 test("a choice stands inside a sum and is read once per effect", () => {
   emit("fx", { script: "fx\npop k n=flick(.45,.2)*?mobile:16|28 sz=.1 r=sprite(mote,alpha)\npop m n=1 v=(?mobile:1|2)+1 sz=.1 r=sprite(mote,alpha)" }, { id: "pick" }); step(); step();
   quiet(); fx.byId.get("pick").drop();

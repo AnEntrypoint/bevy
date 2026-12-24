@@ -6,14 +6,15 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { deflateSync } from "node:zlib";
+import { deflateSync, inflateSync } from "node:zlib";
 import { fetchAssets } from "./assets.mjs";
 import { ROOT } from "./convert.mjs";
 import { Evaluator } from "./evaluate.mjs";
 import { Library } from "./library.mjs";
 import { Shelf, ask, each, keep, measure, rateOf, setLimits, sha } from "./net.mjs";
-import { pictureUses, plainPicture, standIn } from "./pictures.mjs";
+import { SHOWN, pictureUses, plainPicture, shapeReads, standIn, standsIn } from "./pictures.mjs";
 import { kindOf, looksSame, shrink, smaller } from "./publish-media.mjs";
+import { ignoreList } from "./site.mjs";
 import { World } from "./world.mjs";
 
 const temp = () => mkdtempSync(join(tmpdir(), "spawn-media-"));
@@ -90,6 +91,25 @@ export const other = () => files.bytes("cdn/5.png");`);
   assert.ok(new Evaluator(world));
   assert.equal(kindOf(standIn("cdn/a.png").bytes), ".png"); assert.equal(kindOf(standIn("cdn/a.glb").bytes), ".glb"); assert.equal(standIn("cdn/a.bin"), null);
   rmSync(game, { recursive: true }); rmSync(held, { recursive: true });
+});
+
+test("a stand-in leaves something of a model whose shape or outline is cut from its picture", () => {
+  const shaped = "fn depthAt(uv: vec2f) -> f32 { return textureSampleLevel(depths, near, uv, 0.).a; } fn vertex(v: VertexInput) -> VertexOutput { if (depthAt(v.uv) < .002) { return VertexOutput(vec3f()); } return VertexOutput(v.at); } fn fragment(c: VertexOutput) -> vec4f { return textureSample(paint, near, c.uv); }";
+  const cut = "fn leaf(uv: vec2f) -> vec4f { return textureSample(leaves, near, uv); } fn fragment(c: VertexOutput) -> vec4f { let k = leaf(c.uv); if (k.a < .6) { discard; } return k; }", glow = "fn fragment(c: VertexOutput) -> vec4f { return textureSample(glow, near, c.uv); }";
+  const shapeOf = shapeReads([shaped, cut, glow]), alphaOf = (shape) => inflateSync(standIn("cdn/a.png", { shape }).bytes.subarray(41, -16))[4];
+  assert.deepEqual(["depths", "paint", "leaves", "glow"].map(shapeOf), ["depth", null, "cut", null]);
+  assert.deepEqual(["depth", "cut", null].map(alphaOf), [128, 255, 0]);
+});
+
+test("a file that a published site shows stands in whole, and git leaves it out", async () => {
+  const cache = temp(), shelf = new Shelf(cache), path = `${shelf.at("cdn/sheet.png")}.shown`, shown = noise(300000);
+  mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, shown);
+  const got = await fetchAssets(new Map([["cdn/sheet.png", {}], ["cdn/other.png", {}]]), { cache, offline: true, remote: true, useOf: () => ({ kind: "colour", halve: false, normal: false }) }), of = (name) => got.later.find((f) => f.names.includes(name));
+  assert.ok(got.files.get(got.media["cdn/sheet.png"]).equals(shown));
+  assert.equal(of("cdn/sheet.png").here, SHOWN); assert.equal(of("cdn/sheet.png").sha256, undefined);
+  assert.deepEqual([standsIn(of("cdn/sheet.png")), standsIn(of("cdn/other.png"))], [false, true]);
+  assert.equal(ignoreList(got.later), `/${got.media["cdn/sheet.png"]}\n`);
+  rmSync(cache, { recursive: true });
 });
 
 test("remote media are listed, stood in for, and kept out of git when they are here", async () => {

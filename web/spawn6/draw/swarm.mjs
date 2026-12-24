@@ -87,7 +87,9 @@ const HELPERS = [
   "fn knot_(x: f32, y: f32, z: f32) -> f32 { return roll_((bitcast<u32>(i32(x)) * 73856093u) ^ (bitcast<u32>(i32(y)) * 19349663u) ^ (bitcast<u32>(i32(z)) * 83492791u), 7u) * 2.0 - 1.0; }",
   "fn noise1_(x: f32) -> f32 { let i = floor(x); return mix(knot_(i, 0.0, 0.0), knot_(i + 1.0, 0.0, 0.0), soft_(x - i)); }",
   "fn noise3_(x: f32, y: f32, z: f32) -> f32 { let i = floor(x); let j = floor(y); let k = floor(z); let u = soft_(x - i); let v = soft_(y - j); let w = soft_(z - k); let a = mix(mix(knot_(i, j, k), knot_(i + 1.0, j, k), u), mix(knot_(i, j + 1.0, k), knot_(i + 1.0, j + 1.0, k), u), v); let b = mix(mix(knot_(i, j, k + 1.0), knot_(i + 1.0, j, k + 1.0), u), mix(knot_(i, j + 1.0, k + 1.0), knot_(i + 1.0, j + 1.0, k + 1.0), u), v); return mix(a, b, w); }",
-  "fn curl_(a: f32, b: f32, t: f32, k: f32) -> f32 { return sin(a * 1.7 + t * 0.7 + k * 2.1) * cos(b * 1.3 - t * 0.5 + k) + 0.5 * sin(b * 3.1 + a * 0.9 + t * 1.1 + k * 4.3); }",
+  "var<private> spun_: vec3<f32>;",
+  "fn curl_(x: f32, y: f32, z: f32, t: f32) { let p = vec3<f32>(y, z, x); let q = vec3<f32>(z, x, y); let k = vec3<f32>(0.0, 1.0, 2.0); spun_ = sin(p * 1.7 + t * 0.7 + k * 2.1) * cos(q * 1.3 - t * 0.5 + k) + 0.5 * sin(q * 3.1 + p * 0.9 + t * 1.1 + k * 4.3); }",
+  "fn curled_(k: f32) -> f32 { return spun_[u32(k)]; }",
   "fn across_(x: f32, y: f32, z: f32, k: f32) -> f32 { var a = select(vec3f(0.0, z, -y), vec3f(-z, 0.0, x), abs(y) < 0.9); a /= or_(length(a), 1.0); let n = u32(k); if (n < 3u) { return a[n]; } let b = cross(vec3f(x, y, z), a); return b[n - 3u]; }",
 ].join("\n");
 const LINES = [

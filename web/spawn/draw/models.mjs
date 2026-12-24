@@ -3,7 +3,8 @@ import { files } from "../device/device.mjs";
 import { ownBuffer } from "./buffers.mjs";
 import { buildMips, fly } from "./textures.mjs";
 import { shapeOf, Bytes } from "./writer.mjs";
-import { kitOf, packedView, unpackView, unpackFaces, unpackPicture, PACKED_VIEWS, PACKED_FACES } from "./unpack.mjs";
+import { PACKED_VIEWS, PACKED_FACES } from "./unpack.mjs";
+import { partsOf, pictureUnpacked } from "./unpacking.mjs";
 
 const USE = 1 | 2 | 4 | 16, READ_ONLY = 2 | 4, EMPTY = 6;
 export const models = new Map();
@@ -28,9 +29,7 @@ export async function parse(path, bytes) {
   const long = view.getUint32(12, true), json = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + long))), bin = 20 + long < bytes.length ? bytes.subarray(28 + long, 28 + long + view.getUint32(20 + long, true)) : new Uint8Array(0);
   for (const name of json.extensionsRequired ?? []) if (!KNOWN.has(name)) throw new Error("it needs " + name + ", which is not read here");
   if ((json.buffers ?? []).some((b) => b.uri !== undefined)) throw new Error("it keeps its bytes in another file; a .glb holds them itself");
-  const kit = await kitOf(json), taken = new Map(), cut = (v) => { if ((v.buffer ?? 0) !== 0) throw new Error("it asks for bytes of a buffer it does not hold"); return bin.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength); };
-  const part = (i) => { const v = json.bufferViews[i], its = packedView(v); if (!its) return cut(v); if (!taken.has(i)) taken.set(i, unpackView(kit.meshopt, its, cut(its))); return taken.get(i); };
-  const faces = (p) => { const its = p.extensions?.[PACKED_FACES]; if (!its) return null; const wanted = {}; for (const [name, id] of Object.entries(its.attributes)) { const a = json.accessors[p.attributes[name]]; wanted[name] = { id, full: a?.normalized ? FULL[a.componentType] : 0 }; } return unpackFaces(kit.draco, part(its.bufferView), wanted); };
+  const cut = (v) => { if ((v.buffer ?? 0) !== 0) throw new Error("it asks for bytes of a buffer it does not hold"); return bin.subarray(v.byteOffset ?? 0, (v.byteOffset ?? 0) + v.byteLength); }, { part, faces } = await partsOf(json, cut);
   const accessor = (i) => {
     const a = json.accessors[i], Kind = KINDS[a.componentType], wide = WIDE[a.type], out = new Float32Array(a.count * wide), size = Kind.BYTES_PER_ELEMENT, full = a.normalized ? FULL[a.componentType] : 0;
     const fill = (from, base, stride, count, to) => { const cells = new DataView(from.buffer, from.byteOffset, from.byteLength), get = cells["get" + Kind.name.replace("Array", "")].bind(cells); for (let n = 0; n < count; n++) for (let k = 0; k < wide; k++) { const x = get(base + n * stride + k * size, true); out[to(n) * wide + k] = full ? Math.max(-1, x / full) : x; } };
@@ -100,7 +99,7 @@ async function readPicture(image, part, isColor) {
   if (image.bufferView === undefined) throw new Error("one of its pictures lies in another file; a .glb holds them itself"); const bytes = part(image.bufferView), format = isColor ? "rgba8unorm-srgb" : "rgba8unorm";
   if (!KTX.every((b, i) => bytes[i] === b)) { const bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType ?? "" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" }); return { format, w: bitmap.width, h: bitmap.height, bitmap }; }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), kind = view.getUint32(12, true), w = view.getUint32(20, true), h = view.getUint32(24, true), count = Math.max(1, view.getUint32(40, true)), packed = view.getUint32(44, true);
-  if (kind === 0) { const got = await unpackPicture(bytes, isColor, desk.features.has("texture-compression-bc")); if (got.levels.length > 1 || (w === 1 && h === 1)) return got; const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(got.levels[0].buffer), w, h), { premultiplyAlpha: "none", colorSpaceConversion: "none" }); return { format, w, h, bitmap }; }
+  if (kind === 0) { const got = await pictureUnpacked(bytes, isColor, desk.features.has("texture-compression-bc")); if (got.levels.length > 1 || (w === 1 && h === 1)) return got; const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(got.levels[0].buffer), w, h), { premultiplyAlpha: "none", colorSpaceConversion: "none" }); return { format, w, h, bitmap }; }
   if ((kind !== 37 && kind !== 43) || packed !== 0) throw new Error("its picture '" + (image.name ?? "") + "' is KTX2 of format " + kind + (packed ? " packed by scheme " + packed : "") + "; plain rgba8 and basis are read here");
   const levels = []; for (let k = 0; k < count; k++) { const from = Number(view.getBigUint64(80 + 24 * k, true)); levels.push(bytes.slice(from, from + Number(view.getBigUint64(88 + 24 * k, true)))); }
   return { format, w, h, levels };

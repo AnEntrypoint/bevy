@@ -82,3 +82,11 @@ test('before and after stand side by side only for one graphics card and a quiet
   assert.throws(() => speedDocument([speed('amd', 0, 20)], new Map([['one', speed('nvidia', 0, 30)]])), /not compared/);
   assert.match(speedLine(speed('amd', 0, 20)), /GPU not known ms/);
 });
+
+test('a game measured with stand-ins is marked as too low and never set against one with its own files', () => {
+  const lacking = { ...speed('amd', 0, 20), standIns: 13 }, whole = { ...speed('amd', 0, 30), standIns: 0 };
+  assert.match(speedDocument([lacking]), /\| one \(13 stand-ins, too low\) \|/);
+  assert.match(speedDocument([whole], new Map([['one', lacking]])), /not compared: the earlier run had 13 stand-ins and this one 0/);
+  assert.doesNotMatch(speedDocument([whole]), /too low/);
+  assert.match(speedLine(lacking), /WITH 13 STAND-INS, TOO LOW/);
+});

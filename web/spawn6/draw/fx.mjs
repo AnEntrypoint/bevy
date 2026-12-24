@@ -31,7 +31,15 @@ function noise3(x, y, z) {
   const row = (b, c) => { const a = knot(i, b, c); return a + (knot(i + 1, b, c) - a) * u; }, near = row(j, k), far = row(j, k + 1), low = near + (row(j + 1, k) - near) * v, high = far + (row(j + 1, k + 1) - far) * v;
   return low + (high - low) * w;
 }
-const curl = (a, b, t, k) => Math.sin(a * 1.7 + t * 0.7 + k * 2.1) * Math.cos(b * 1.3 - t * 0.5 + k) + 0.5 * Math.sin(b * 3.1 + a * 0.9 + t * 1.1 + k * 4.3);
+const FINE = 4096, PER_TURN = FINE / (2 * Math.PI), QUARTER = Math.PI / 2, WAVE = Float64Array.from({ length: FINE + 1 }, (_, i) => Math.sin(i / PER_TURN));
+export const sine = (x) => { const at = x * PER_TURN, i = Math.floor(at), k = i & (FINE - 1), a = WAVE[k]; return a + (WAVE[k + 1] - a) * (at - i); };
+const CURL = new Float64Array(3), curled = (k) => CURL[k];
+export function curl(x, y, z, t) {
+  const u = t * 0.7, v = QUARTER - t * 0.5, w = t * 1.1;
+  CURL[0] = sine(y * 1.7 + u) * sine(z * 1.3 + v) + 0.5 * sine(z * 3.1 + y * 0.9 + w);
+  CURL[1] = sine(z * 1.7 + u + 2.1) * sine(x * 1.3 + v + 1) + 0.5 * sine(x * 3.1 + z * 0.9 + w + 4.3);
+  CURL[2] = sine(x * 1.7 + u + 4.2) * sine(y * 1.3 + v + 2) + 0.5 * sine(y * 3.1 + x * 0.9 + w + 8.6);
+}
 const across = (x, y, z, k) => { const side = Math.abs(y) < 0.9; let ax = side ? -z : 0, ay = side ? 0 : z, az = side ? x : -y; const long = Math.hypot(ax, ay, az) || 1; ax /= long; ay /= long; az /= long; if (k < 3) return k === 0 ? ax : k === 1 ? ay : az; return k === 3 ? y * az - z * ay : k === 4 ? z * ax - x * az : x * ay - y * ax; };
 
 export function pathOf(lines) {
@@ -53,7 +61,7 @@ function fieldAt(field, x, y, z) {
   const { half, size, data, wide } = field, at = [x, y, z].map((v, k) => sat((v / half[k]) * 0.5 + 0.5) * (size[k] - 1)), low = at.map(Math.floor);
   for (let c = 0; c < wide; c++) { let sum = 0; for (let n = 0; n < 8; n++) { let w = 1, spot = 0, step = 1; for (let k = 0; k < 3; k++) { const up = (n >> k) & 1, f = at[k] - low[k], i = Math.min(size[k] - 1, low[k] + up); w *= up ? f : 1 - f; spot += i * step; step *= size[k]; } if (w > 0) sum += w * data[spot * wide + c]; } Q[c] = sum; }
 }
-const TOOLS = { or: (a, b) => a || b, step: (a, b) => (a >= b ? 1 : 0), roll, sat, noise1, noise3, curl, across, along, segment, fieldAt, Q };
+const TOOLS = { or: (a, b) => a || b, step: (a, b) => (a >= b ? 1 : 0), roll, sat, noise1, noise3, curl, curled, across, along, segment, fieldAt, Q };
 
 const ARGS = { M: 2, L: 2, H: 1, V: 1, C: 6, S: 4, Q: 4, T: 2, A: 7, Z: 0 };
 export function flatten(d, steps = 10) {
@@ -256,7 +264,7 @@ class Gen {
       case "normalize": { const v = this.ev(a[0]), n = this.let("U.or(" + long(v) + ",1)"); return this.both([v], (x) => x + "/" + n); }
       case "yaw": { const v = this.three(a[0]); return [this.let("Math.atan2(" + v[0] + "," + v[2] + ")")]; }
       case "noise": { const v = this.ev(a[0]); return [this.let(v.length === 1 ? "U.noise1(" + v[0] + ")" : "U.noise3(" + v[0] + "," + v[1] + "," + (v[2] ?? "0") + ")")]; }
-      case "curl": { const p = this.attr("p"), by = this.one(a[0]), q = p.map((v) => this.let(v + "*" + by)); return [0, 1, 2].map((k) => this.let("U.curl(" + q[(k + 1) % 3] + "," + q[(k + 2) % 3] + ",E[0]," + k + ")")); }
+      case "curl": { const p = this.attr("p"), by = this.one(a[0]), q = p.map((v) => this.let(v + "*" + by)); this.lines.push("U.curl(" + q.join() + ",E[0]);"); return [0, 1, 2].map((k) => this.let("U.curled(" + k + ")")); }
       case "cone": { const wide = this.one(a[0]), y = this.let("1-" + this.roll() + "*(1-Math.cos(" + wide + "*" + Math.PI / 180 + "))"), s = this.let("Math.sqrt(Math.max(0,1-" + y + "*" + y + "))"), turn = this.let(this.roll() + "*" + TAU); return [this.let(s + "*Math.cos(" + turn + ")"), y, this.let(s + "*Math.sin(" + turn + ")")]; }
       case "sphereDir": return this.direction();
       case "blast": return scaled(this.direction(), [this.one(a[0])]);
@@ -404,6 +412,7 @@ const between = (pair, r) => pair[0] + (pair[1] - pair[0]) * r;
 export const rounded = (pair, r) => Math.floor(pair[0] + (pair[1] + 1 - pair[0]) * r * 0.999999);
 let rays = 0;
 
+const SLOW = 0.05, DROWSY = 0.1, STEPS_A_SECOND = 30;
 class Crowd {
   constructor(effect, plan) {
     Object.assign(this, { effect, plan, data: plan.data, S: plan.wide, W: plan.outWide, room: 0, top: 0, alive: 0, free: [], heirs: [], owed: 0, fired: 0, nextBurst: null, isBegun: false, R: new Float64Array(6), low: new Float64Array(3), high: new Float64Array(3), big: 1, sinks: null, origin: null });
@@ -472,7 +481,7 @@ class Crowd {
     }
     if (effect.isStopping || t < R[3] || (window && (t < window[0] || t > window[1]))) { if (effect.isStopping && !plan.life) for (let i = 0; i < this.top; i++) if (this.L[i]) this.die(i); return; }
     if (data.count) { const want = Math.min(this.most, Math.round(R[0])); while (this.alive < want && this.born() >= 0); for (let i = this.top - 1; this.alive > want && i >= 0; i--) if (this.L[i]) this.die(i); }
-    if (data.rate) { this.owed += Math.max(0, R[1]) * dt; let n = Math.floor(this.owed); this.owed -= n; const env = effect.E, x = env[2], y = env[3], z = env[4], whole = n; for (; n > 0; n--) { const back = (n - 0.5) / whole * dt; env[2] = x - env[5] * back; env[3] = y - env[6] * back; env[4] = z - env[7] * back; if (this.born() < 0) break; } env[2] = x; env[3] = y; env[4] = z; }
+    if (data.rate) { this.owed += Math.max(0, R[1]) * dt; let n = Math.floor(this.owed); this.owed -= n; const env = effect.E, x = env[2], y = env[3], z = env[4], whole = n; for (; n > 0; n--) { const back = (n - 0.5) / whole * dt; env[2] = x - env[5] * back; env[3] = y - env[6] * back; env[4] = z - env[7] * back; const i = this.born(); if (i < 0) break; if (dt > SLOW) this.stagger(i, dt - back); } env[2] = x; env[3] = y; env[4] = z; }
     if (plan.burst) {
       this.nextBurst ??= Math.max(R[3], window?.[0] ?? 0);
       let guard = 8;
@@ -480,6 +489,7 @@ class Crowd {
     }
     this.isBegun = true;
   }
+  stagger(i, ahead) { const { D } = this, o = i * this.S; D[o + 6] = -ahead; for (let k = 0; k < 3; k++) D[o + k] -= D[o + 3 + k] * ahead; }
   get expected() { return this.alive; }
   get isOver() { return this.alive === 0 && this.isSpent; }
   get isSpent() {
@@ -566,7 +576,7 @@ export const effects = new Set(), byId = new Map();
 export class Effect {
   constructor({ script, params = {}, seed, id = "", row = null, its = null, place = null, position = null, attachTo = null, where: said = "an effect", order = null, sourceId = null, tags = null }) {
     if (tags !== null && !(Array.isArray(tags) && tags.every((tag) => typeof tag === "string"))) throw new Error("an effect's tags are a list of words");
-    Object.assign(this, { script, params, id, row, its, place, attachTo, where: said, order, sourceId, tags: tags ?? [], seed: typeof seed === "number" ? seed | 0 : seedOf(String(id)), time: 0, serial: 0, crowds: [], plan: null, isStopping: false, isPaused: false, isOff: false, isOver: false, driven: null, E: new Float64Array(FIXED), P: new Float64Array(0), M: new Matrix4(), pulses: [], pulseWides: {}, turn: 0, isNew: true, hidden: false, mask: 0xffffffff });
+    Object.assign(this, { script, params, id, row, its, place, attachTo, where: said, order, sourceId, tags: tags ?? [], seed: typeof seed === "number" ? seed | 0 : seedOf(String(id)), time: 0, serial: 0, crowds: [], plan: null, isStopping: false, isPaused: false, isOff: false, isOver: false, driven: null, E: new Float64Array(FIXED), P: new Float64Array(0), M: new Matrix4(), pulses: [], pulseWides: {}, turn: 0, rest: 0, isDrowsy: false, canDrowse: false, isNew: true, hidden: false, mask: 0xffffffff });
     if (position) this.M.setPosition(position.x ?? position[0], position.y ?? position[1], position.z ?? position[2]);
     if (attachTo) { const on = desk.world.row(attachTo), m = on && shown[on.num]?.matrix; if (m) this.hang = new Matrix4().copy(bare(m, new Matrix4())).invert().multiply(this.M); }
     this.X = { paths: [], fields: [], floor: (x, z) => { const ground = this.ground(); return ground ? ground.heightAt(x, z) : -1e9; }, normal: (x, z) => this.ground()?.normalAt?.(x, z) ?? UPRIGHT };
@@ -602,7 +612,8 @@ export class Effect {
       const named = new Map();
       this.hasSwarm = swarms.includes(true); this.swarms = null;
       this.crowds = plan.pops.map((pop, k) => { const crowd = swarms[k] ? new Swarm(this, pop) : new Crowd(this, pop); named.set(pop.name, crowd); return crowd; });
-      for (const crowd of this.crowds) { const from = crowd.data.when?.pop; if (from) { crowd.origin = named.get(from); crowd.origin.heirs.push(crowd); crowd.owedBy = new Float32Array(crowd.origin.room); this.swarms = null; } crowd.reach = crowd.data.render.reduce((most, sink) => Math.max(most, (typeof sink.stretch === "number" ? sink.stretch * 4 : 0), typeof sink.length === "number" ? sink.length : 0), 0); crowd.sinks = crowd.data.render.map((sink, n) => sinkFor(crowd, sink, n)); }
+      for (const crowd of this.crowds) { const from = crowd.data.when?.pop; if (from) { crowd.origin = named.get(from); crowd.origin.heirs.push(crowd); crowd.owedBy = new Float32Array(crowd.origin.room); this.swarms = null; } crowd.reach = crowd.data.render.reduce((most, sink) => Math.max(most, (typeof sink.stretch === "number" ? sink.stretch * 4 : 0), typeof sink.length === "number" ? sink.length : 0), 0); crowd.sinks = crowd.data.render.map((sink, n) => sinkFor(crowd, sink, n)); crowd.isWatched = crowd.isSwarm === true || crowd.sinks.some((sink) => sink.isAlways); }
+      this.canDrowse = this.crowds.some((crowd) => !crowd.isWatched) && this.crowds.every((crowd) => !(crowd.isWatched && (crowd.origin || crowd.heirs?.length)) && !(crowd.data.render.some((sink) => sink.kind === "ribbon")) && !crowd.plan.burst);
     }
   }
   fill() { const { book } = this.plan; if (this.P.length !== Math.max(1, book.paramWide)) this.P = new Float64Array(Math.max(1, book.paramWide)); for (const [name, { at, count }] of book.paramAt) if (count) this.P.set(numbersOf(this.params[name]), at); }
@@ -649,7 +660,7 @@ export class Effect {
     if (this.isOver) return;
     const m = this.M.elements, far = this.isNew || Math.hypot(m[12] - x, m[13] - y, m[14] - z) > 20 || dt <= 0;
     if (far) { x = m[12]; y = m[13]; z = m[14]; }
-    const steps = Math.max(1, Math.min(8, Math.ceil(dt * 40))), h = dt / steps;
+    const steps = Math.max(1, Math.min(8, Math.ceil(dt * STEPS_A_SECOND - 1e-6))), h = dt / steps;
     for (let k = 0; k < 3; k++) env[5 + k] = far ? 0 : (m[12 + k] - (k === 0 ? x : k === 1 ? y : z)) / dt;
     this.isNew = false;
     for (let s = 1; s <= steps; s++) {
@@ -657,9 +668,17 @@ export class Effect {
       const share = s / steps;
       env[2] = x + (m[12] - x) * share; env[3] = y + (m[13] - y) * share; env[4] = z + (m[14] - z) * share;
       this.environment(h);
-      if (this.pulses.length) this.answer();
-      for (const crowd of this.crowds) crowd.emit(h);
-      for (const crowd of this.crowds) crowd.tick(h);
+      if (this.pulses.length) { this.isDrowsy = false; this.answer(); }
+      const due = (this.rest += h), isResting = this.isDrowsy && due < DROWSY;
+      if (!isResting) this.rest = 0;
+      if (!this.isDrowsy && due <= h * 1.001) { for (const crowd of this.crowds) crowd.emit(h); for (const crowd of this.crowds) crowd.tick(h); continue; }
+      for (const crowd of this.crowds) if (crowd.isWatched) crowd.emit(h);
+      for (const crowd of this.crowds) if (crowd.isWatched) crowd.tick(h);
+      if (isResting) continue;
+      env[1] = due;
+      for (const crowd of this.crowds) if (!crowd.isWatched) crowd.emit(due);
+      for (const crowd of this.crowds) if (!crowd.isWatched) crowd.tick(due);
+      env[1] = h;
     }
     this.isDone = this.crowds.every((crowd) => crowd.isOver);
   }
@@ -862,7 +881,7 @@ class Painter {
   renew(sink) {
     const { crowd } = this, { effect } = crowd, blend = BLENDS[sink.blend ?? "alpha"];
     if (blend === undefined) throw new Error("a particle's blend is add, alpha, multiply, subtract or distort, not '" + sink.blend + "'");
-    this.sink = sink; this.blend = blend; this.way = blend === 3 ? "multiply" : blend === 4 ? "subtract" : "over";
+    this.sheet = null; this.sink = sink; this.blend = blend; this.way = blend === 3 ? "multiply" : blend === 4 ? "subtract" : "over";
     const isOrdered = sink.sortingLayer !== undefined || sink.sortingOrder !== undefined;
     this.order = isOrdered ? (sink.sortingLayer ?? 0) * 100 + (sink.sortingOrder ?? 0) : effect.order ?? 0;
     const named = sink.textures ?? sink.texture ?? (sink.kind === "ribbon" ? "" : "soft-disc"), list = Array.isArray(named) ? named : [named], first = list[0];
@@ -887,13 +906,18 @@ class Painter {
     manners.data.set([sink.soft ?? 0, sink.lit ? 1 : 0, 0, this.blend, isStrip ? 1 : this.across, isStrip ? 1 : this.down, isStrip ? 1 / Math.max(1e-3, sink.textureLength ?? 1e3) : repeat[0], isStrip ? 1 : repeat[1], align, this.layers[0], 0, sink.align === "segment" ? 1 : 0], this.manner * 12);
     manners.touch(this.manner);
   }
+  sheetOf(texture) {
+    if (this.sheet && this.sheetFor === texture && this.sheetOrder === this.order && batches.get(this.sheet.key) === this.sheet) return this.sheet;
+    this.sheetFor = texture; this.sheetOrder = this.order;
+    return (this.sheet = batchFor("grain", this.way, this.sink.depthTest !== false, this.isPixel, texture, this.order));
+  }
   drop() { manners.give(this.manner); this.picture?.drop(); if (this.isReading) paint.reads--; }
 }
 class Sprites extends Painter {
   push() {
     const { crowd, sink, texture, layers, manner, n } = this;
     if (!texture) return;
-    const { plan, D, V, I, L, S, W, effect } = crowd, batch = batchFor("grain", this.way, sink.depthTest !== false, this.isPixel, texture, this.order), align = sink.align ?? "full", isTurned = plan.rides, [e, a] = [main.eye, main.ahead], stretch = sink.stretch ?? 0, axis = numbersOf(sink.axis) ?? [0, 1, 0], glow = plan.extras.get(n + " glow")?.at ?? -1, seg = plan.cols.get("seg")?.at ?? -1, many = layers.length;
+    const { plan, D, V, I, L, S, W, effect } = crowd, batch = this.sheetOf(texture), align = sink.align ?? "full", isTurned = plan.rides, [e, a] = [main.eye, main.ahead], stretch = sink.stretch ?? 0, axis = numbersOf(sink.axis) ?? [0, 1, 0], glow = plan.extras.get(n + " glow")?.at ?? -1, seg = plan.cols.get("seg")?.at ?? -1, many = layers.length;
     if (align === "segment" && seg < 0) throw new Error("align segment needs a path() to be born on");
     if (this.blend !== 1) batch.isSorted = true;
     for (let i = 0, top = crowd.top; i < top; i++) {
@@ -1170,12 +1194,15 @@ export function packEffects() {
   for (const effect of effects) {
     if (!effect.plan || effect.isOff) continue;
     const isHere = effect.place === null || effect.place === desk.place;
+    let isIdle = effect.canDrowse, some = 0;
     for (const crowd of effect.crowds) {
       if (crowd.isSwarm) { crowd.isShown = isHere && !effect.hidden && (effect.mask & main.layers) !== 0; continue; }
-      const isShown = isHere && !effect.hidden && (effect.mask & main.layers) !== 0 && crowd.isSeen(), hasLight = crowd.sinks.some((sink) => sink.isAlways);
+      const isShown = isHere && !effect.hidden && (effect.mask & main.layers) !== 0 && crowd.isSeen(), hasLight = crowd.isWatched;
+      if (!hasLight) { if (isShown) isIdle = false; some += crowd.alive; }
       if (!isShown && !(isHere && crowd.alive && (hasLight || crowd.plan.isRead))) { for (const sink of crowd.sinks) sink.rest?.(); continue; }
-      try { crowd.show(); for (const sink of crowd.sinks) if (isShown || sink.isAlways) sink.push(); else sink.rest?.(); } catch (error) { effect.fail(error); break; }
+      try { crowd.show(); for (const sink of crowd.sinks) if (isShown || sink.isAlways) sink.push(); else sink.rest?.(); } catch (error) { effect.fail(error); isIdle = false; break; }
     }
+    effect.isDrowsy = isIdle && some > 0;
   }
   mannerBuffer ??= new Buffer(manners.data.byteLength);
   mannerBuffer.sync(manners);

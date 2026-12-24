@@ -41,15 +41,15 @@ class Layers {
   }
 }
 
-function throughTriangle(p, a, b, c, from, way, most) {
-  const e1 = [p[b] - p[a], p[b + 1] - p[a + 1], p[b + 2] - p[a + 2]], e2 = [p[c] - p[a], p[c + 1] - p[a + 1], p[c + 2] - p[a + 2]];
-  const hx = way[1] * e2[2] - way[2] * e2[1], hy = way[2] * e2[0] - way[0] * e2[2], hz = way[0] * e2[1] - way[1] * e2[0], det = e1[0] * hx + e1[1] * hy + e1[2] * hz;
+export function throughTriangle(p, a, b, c, from, way, most) {
+  const ax = p[a], ay = p[a + 1], az = p[a + 2], ex = p[b] - ax, ey = p[b + 1] - ay, ez = p[b + 2] - az, fx = p[c] - ax, fy = p[c + 1] - ay, fz = p[c + 2] - az, wx = way[0], wy = way[1], wz = way[2];
+  const hx = wy * fz - wz * fy, hy = wz * fx - wx * fz, hz = wx * fy - wy * fx, det = ex * hx + ey * hy + ez * hz;
   if (Math.abs(det) < 1e-12) return -1;
-  const sx = from[0] - p[a], sy = from[1] - p[a + 1], sz = from[2] - p[a + 2], u = (sx * hx + sy * hy + sz * hz) / det;
+  const sx = from[0] - ax, sy = from[1] - ay, sz = from[2] - az, u = (sx * hx + sy * hy + sz * hz) / det;
   if (u < 0 || u > 1) return -1;
-  const qx = sy * e1[2] - sz * e1[1], qy = sz * e1[0] - sx * e1[2], qz = sx * e1[1] - sy * e1[0], v = (way[0] * qx + way[1] * qy + way[2] * qz) / det;
+  const qx = sy * ez - sz * ey, qy = sz * ex - sx * ez, qz = sx * ey - sy * ex, v = (wx * qx + wy * qy + wz * qz) / det;
   if (v < 0 || u + v > 1) return -1;
-  const t = (e2[0] * qx + e2[1] * qy + e2[2] * qz) / det;
+  const t = (fx * qx + fy * qy + fz * qz) / det;
   return t >= 0 && t <= most ? t : -1;
 }
 

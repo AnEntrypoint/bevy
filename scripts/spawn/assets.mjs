@@ -2,7 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
 import { walk } from "./ast.mjs";
 import { ORIGIN, Shelf, each, keep, measure, sha } from "./net.mjs";
-import { mapUse, standIn } from "./pictures.mjs";
+import { SHOWN, mapUse, standIn } from "./pictures.mjs";
 import { staticName } from "./rules.mjs";
 
 export const REMOTE_FROM = 256 * 1024;
@@ -35,6 +35,7 @@ export async function fetchAssets(names, { cache, offline = false, remote = fals
   const lay = (bytes, extension) => { const at = `media/${sha(bytes).slice(0, 24)}${extension}`; files.set(at, bytes); return at; };
   const heavy = (name) => (HEAVY.test(name) ? 1 : 0);
   const held = (key) => { const path = shelf.at(key); return existsSync(path) && (statSync(path).size > 0 || offline) ? readFileSync(path) : null; };
+  const heldShown = (key) => { const path = `${shelf.at(key)}.shown`; return existsSync(path) ? readFileSync(path) : null; };
   const door = async (key, url) => {
     const here = held(key);
     if (here) return here.length > 0 ? here : null;
@@ -55,8 +56,8 @@ export async function fetchAssets(names, { cache, offline = false, remote = fals
     if (!remote || (here && here.length <= REMOTE_FROM) || (!here && !offline && !heavy(key) && !optional)) { const bytes = await door(key, url); return bytes && lay(bytes, extension); }
     const about = here ? { bytes: here.length, sha256: sha(here) } : await aboutOf(key, url);
     if (!about) return null;
-    const stand = here || optional ? null : standIn(key, use), at = here ? lay(here, extension) : `media/${sha(/^"/.test(about.etag) && about.bytes ? `${about.etag} ${about.bytes}` : url).slice(0, 24)}${extension}`;
-    if (stand) { files.set(at, stand.bytes); if (about.wide) previews[at] = { at, wide: about.wide, high: about.high }; }
+    const shown = here ? null : heldShown(key), stand = here || optional ? null : shown ? { bytes: shown, what: SHOWN } : standIn(key, use), at = here ? lay(here, extension) : `media/${sha(/^"/.test(about.etag) && about.bytes ? `${about.etag} ${about.bytes}` : url).slice(0, 24)}${extension}`;
+    if (stand) { files.set(at, stand.bytes); if (about.wide && !shown) previews[at] = { at, wide: about.wide, high: about.high }; }
     const was = later.get(at);
     if (was) { was.names.push(name); if (use.kind === "data") was.kind = "data"; was.halve &&= use.halve; was.normal ||= use.normal ?? false; } else later.set(at, { names: [name], at, from: url, bytes: about.bytes, ...(about.sha256 ? { sha256: about.sha256 } : {}), kind: use.kind, halve: use.halve, normal: use.normal ?? false, ...(optional ? { optional } : {}), here: here ? "itself" : stand?.what ?? "nothing" });
     return optional && !here ? null : at;

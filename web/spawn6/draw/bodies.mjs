@@ -8,7 +8,7 @@ import { doorSpec, filledArch } from "./portals.mjs";
 import { inkOf, inkBend, flatInk, writeInk, hullOf } from "./ink.mjs";
 import { moduleOf, scriptOf, rolls, deviceNow, settlePictures, shrinkPictures } from "./pictures.mjs";
 import { shapeOf } from "./shapes.mjs";
-import { slicedLods } from "./scripted.mjs";
+import { MORE, slicedLods } from "./scripted.mjs";
 import { makeLines } from "./lines.mjs";
 import { bodyOf } from "./models.mjs";
 import { Painted } from "./painted.mjs";
@@ -51,6 +51,7 @@ export function settleMeshes(budget) {
     const [its, make] = builds.shift();
     try {
       const levels = make();
+      if (levels === MORE) { builds.unshift([its, make]); turn++; continue; }
       if (levels === null) { builds.push([its, make]); continue; }
       its.mesh = new Mesh(levels, true); its.facts = Array.isArray(levels) ? levels[0] : levels;
       for (const fn of its.fns) fn(its);
@@ -78,7 +79,7 @@ export class Body {
       const its = moduleOf(spec.script);
       its.ready.catch((error) => tell(error, at));
       let step = null;
-      return () => { if (!its.module) return null; step ??= slicedLods(its.module, spec.script, { params: spec.params ?? {}, seed: spec.seed ?? 0, quality: desk.quality, device: deviceNow(), forward: spec.forward }); const levels = step(); return levels && this.finish(levels, repeats); };
+      return () => { if (!its.module) return null; step ??= slicedLods(its.module, spec.script, { params: spec.params ?? {}, seed: spec.seed ?? 0, quality: desk.quality, device: deviceNow(), forward: spec.forward }); const levels = step(); return levels ? this.finish(levels, repeats) : levels; };
     };
     this.held = holdMesh(key, this.makeAgain()); this.held.where = at;
     whenMesh(this.held, () => { if (!this.isOver) this.build(); });
