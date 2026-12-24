@@ -338,6 +338,7 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - Meshes with the same `m.same` key are shared, coarse levels are built first, and meshes stay within 384 MB; unseen ones are given back.
 - A picture that cannot be had is asked for again after 5, 15, 45, 120, 300 and 600 s and when the page comes back online; nothing waits for it. A shortage of graphics memory first packs large pictures to a quarter and draws with less detail; after more than four the page shows one sentence until the player presses "Try again".
 - `game/load.mjs` holds the compressed size of every file needed before the first frame. The converter writes the sizes of the stand-ins in the folder, publishing those of the real files.
+- `web/spawn/device/lasting.mjs` reads `media/<hash>` files with `force-cache`, only where `game/site.mjs` says `lasting: true` (set when every file is there, or by the publisher). So a file under such a name must never change: whatever rewrites one renames it to the hash of its new bytes.
 - An offline conversion holds stand-ins: judge looks on the published site or on a conversion with a filled `target/spawn-assets`.
 - Two pages of one game need up to 2.8 GB of graphics memory (game-70), so one pair of pages runs at a time on the 6 GB card.
 

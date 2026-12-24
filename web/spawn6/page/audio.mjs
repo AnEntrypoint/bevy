@@ -1,5 +1,6 @@
 import { BUSES, busOf, loudAt, brightAt, headOf, cutOf, placeIn, musicPlan, choose, nearOf, pathThrough, bend, REACH } from './audio-plan.mjs';
 import { makeVibe } from './vibe.mjs';
+import { brings } from '../../spawn/device/lasting.mjs';
 
 const HELD = 96 * 1024 * 1024, JUDGE = 250, READ = 250, CEILING_DB = -1.5, MAKEUP = 10 ** (((CEILING_DB * 0.95) * 0.6) / 20), QUIET = 0.0005;
 const Native = globalThis.AudioContext ?? globalThis.webkitAudioContext;
@@ -73,10 +74,10 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
       its.ready = (async () => {
         const url = media(ref);
         if (url === null || url === undefined) throw new Error(`${ref}: the sound is not on this site`);
-        const answer = await fetch(url);
-        if (!answer.ok) throw new Error('the site answered ' + answer.status);
+        const { answer, bytes } = await brings(url);
+        if (bytes === null) throw new Error('the site answered ' + answer.status);
         if (ctx === null) build();
-        its.sound = await ctx.decodeAudioData(await answer.arrayBuffer());
+        its.sound = await ctx.decodeAudioData(bytes.buffer);
         its.bytes = its.sound.length * its.sound.numberOfChannels * 4;
         held += its.bytes;
         trim(ref);

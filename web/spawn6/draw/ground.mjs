@@ -12,6 +12,7 @@ import { readColour } from "./colour.mjs";
 import { dressOf } from "./dress.mjs";
 import { moduleOf, pictureLayers, media, runTexture, deviceNow } from "./pictures.mjs";
 import { lodsOf } from "./scripted.mjs";
+import { bringsBlob } from "../../spawn/device/lasting.mjs";
 import { simplex2 } from "../builtin/noise.mjs";
 import { hashOf, mixed } from "../world/value.mjs";
 import { Field, LEVELS, STEP, REACH, BRICK, LOWEST, MOST_SHARED, COVER_LEVELS, STOREYS, STOREY_LEVELS, tileWide, drifted, gridShape, selectTiles, readBrick, meshBrick, smoothBrick, joinSlots, shapesOf } from "./tiles.mjs";
@@ -300,7 +301,7 @@ const listOf = (materials) => (Array.isArray(materials) ? materials : Object.ent
 const lineOf = (place, key) => "places/" + place + "/config.yaml " + key;
 const averages = new Map();
 async function averageOf(name) {
-  const source = /\.m?js($|[?#])/.test(name) ? (await runTexture(name)).source : await createImageBitmap(await (await fetch(media(name) ?? desk.site?.fileUrl?.(name) ?? name)).blob());
+  const source = /\.m?js($|[?#])/.test(name) ? (await runTexture(name)).source : await createImageBitmap((await bringsBlob(media(name) ?? desk.site?.fileUrl?.(name) ?? name)).blob);
   const canvas = new OffscreenCanvas(16, 16), pen = canvas.getContext("2d", { willReadFrequently: true });
   pen.imageSmoothingQuality = "high"; pen.drawImage(source, 0, 0, 16, 16);
   const { data } = pen.getImageData(0, 0, 16, 16), sum = [0, 0, 0];

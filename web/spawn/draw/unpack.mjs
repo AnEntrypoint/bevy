@@ -1,6 +1,8 @@
+import { brings } from "../device/lasting.mjs";
+
 const PLACES = { draco: "../../vendor/gltf/draco.wasm", basis: "../../vendor/gltf/basis.wasm" };
 const BC7 = 6, RGBA = 13;
-export const reads = { async bytes(url) { const answer = await fetch(url); if (!answer.ok) throw new Error(url.pathname + ": HTTP " + answer.status); return new Uint8Array(await answer.arrayBuffer()); } };
+export const reads = { async bytes(url) { const { answer, bytes } = await brings(url); if (bytes === null) throw new Error(url.pathname + ": HTTP " + answer.status); return bytes; } };
 
 const once = (make) => { let held = null; return () => (held ??= make().catch((error) => { held = null; throw error; })); };
 const binary = (name) => reads.bytes(new URL(PLACES[name], import.meta.url));

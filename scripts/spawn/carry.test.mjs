@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -74,6 +75,19 @@ test("publishing fetches the list of a surface and then its pictures", { skip: !
   const media = JSON.parse(readFileSync(join(root, "game/media.mjs"), "utf8").replace(/^export default |;\s*$/g, "")), set = JSON.parse(readFileSync(join(root, media["cdn/wall.png.pbr.json"]), "utf8"));
   for (const picture of [set.maps.basecolor, set.maps.normal]) assert.ok(picture !== grey && existsSync(join(root, picture)) && media[picture] === picture, picture);
   assert.equal(media["cdn/no.png.pbr.json"], undefined);
+  rmSync(root, { recursive: true });
+});
+
+test("after publishing every name is the hash of its bytes, lists of surfaces too, and the page is told so", async (t) => {
+  const hashed = (bytes) => createHash("sha256").update(bytes).digest("hex").slice(0, 24), at = `media/${"a".repeat(24)}.json`, model = `media/${"b".repeat(24)}.glb`, glb = Buffer.from("glTF\x02\0\0\0\x0c\0\0\0", "latin1");
+  const root = lay({ "index.html": "", [at]: JSON.stringify({ maps: { shape: model } }), [model]: "stand-in", "game/site.mjs": "export default { settings: {}, lasting: false, media, previews, load };\n", "game/media.mjs": `export default ${JSON.stringify({ "cdn/wall.png.pbr.json": at, "cdn/m.glb": model })};\n`, "media.json": JSON.stringify({ sets: [at], first: { code: ["index.html"], media: [at] }, files: [{ names: ["cdn/m.glb"], at: model, from: "https://source.invalid/core/cdn/m.glb", bytes: null, kind: "file" }] }) });
+  t.mock.method(globalThis, "fetch", async () => new Response(glb));
+  await publish(root, {});
+  const media = JSON.parse(readFileSync(join(root, "game/media.mjs"), "utf8").replace(/^export default |;\s*$/g, "")), said = JSON.parse(readFileSync(join(root, "media.json"), "utf8")), set = media["cdn/wall.png.pbr.json"];
+  for (const name of Object.values(media)) assert.equal(name.slice(6, 30), hashed(readFileSync(join(root, name))), name);
+  assert.deepEqual([JSON.parse(readFileSync(join(root, set), "utf8")).maps.shape, said.sets, said.first.media], [media["cdn/m.glb"], [set], [set]]);
+  assert.ok(!existsSync(join(root, at)) && !existsSync(join(root, model)));
+  assert.match(readFileSync(join(root, "game/site.mjs"), "utf8"), /lasting: true, media/);
   rmSync(root, { recursive: true });
 });
 

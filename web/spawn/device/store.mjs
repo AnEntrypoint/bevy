@@ -1,6 +1,7 @@
 import { site, mediaUrl, placeOf, previewOf, inSite } from "./site.mjs";
 import { formOf, formed } from "./forms.mjs";
 import { asker, missing } from "./faults.mjs";
+import { brings as bringsWhole } from "./lasting.mjs";
 
 const memory = new Map();
 let opening = null;
@@ -67,8 +68,7 @@ function next() {
     fetches(job).then(job.done, job.fails).finally(() => { fullsRunning--; next(); });
   }
 }
-async function ranged(answer, [low, high]) {
-  const bytes = new Uint8Array(await answer.arrayBuffer());
+function ranged(answer, bytes, [low, high]) {
   if (answer.status === 206) return Object.assign(bytes, { total: Number(/\/(\d+)$/.exec(answer.headers.get("content-range") ?? "")?.[1] ?? NaN) });
   return Object.assign(low === 0 ? bytes : bytes.slice(low, high + 1), { total: bytes.length });
 }
@@ -77,10 +77,10 @@ async function fetches({ url, path, range }) {
   for (let turn = 0; turn < TRIES; turn++) {
     if (turn !== 0) await new Promise((r) => setTimeout(r, 400 * turn * turn));
     try {
-      const answer = await (range === null ? fetch(url) : fetch(url, { headers: { range: "bytes=" + range[0] + "-" + range[1] } }));
+      const { answer, bytes } = await bringsWhole(url, range === null ? undefined : { headers: { range: "bytes=" + range[0] + "-" + range[1] } });
       if (answer.status === 404 || answer.status === 410 || answer.status === 204 || answer.status === 416) return null;
-      if (answer.ok && range !== null) return await ranged(answer, range);
-      if (answer.ok) return new Uint8Array(await answer.arrayBuffer());
+      if (answer.ok && range !== null) return ranged(answer, bytes, range);
+      if (answer.ok) return bytes;
       last = new Error(path + ": the site answered " + answer.status);
     } catch (error) { last = error; }
   }

@@ -12,20 +12,38 @@ import { buildOf, ignoreList, publisher, readme, workflow, writeSite } from "./s
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
 const GLUE = "spawn/engine/spawn.js", ENGINE = "spawn/engine/spawn_bg.wasm", ASKED_LATE = /^(game\/world|shell|vendor)\/|^spawn\/core\/(sql|minds)\.mjs$/;
+const MAIN = /<script type="module" src="([^"]+)"/g;
+const saidIn = (page, rule) => [...page.matchAll(rule)].map(([, path]) => path);
+const besides = (path, source) => (typeof source?.value === "string" && /^\.\.?\//.test(source.value) ? posix.normalize(posix.join(posix.dirname(path), source.value)) : null);
 export function startingCode(files, eager) {
-  const page = String(files.get("index.html") ?? ""), said = (rule) => [...page.matchAll(rule)].map(([, path]) => path), code = new Set(["index.html"]);
-  const queue = [...said(/<script type="module" src="([^"]+)"/g), ...eager];
-  for (const path of said(/<link rel="stylesheet" href="([^"]+)"/g)) if (files.has(path)) code.add(path);
+  const page = String(files.get("index.html") ?? ""), code = new Set(["index.html"]);
+  const queue = [...saidIn(page, MAIN), ...eager];
+  for (const path of saidIn(page, /<link rel="stylesheet" href="([^"]+)"/g)) if (files.has(path)) code.add(path);
   while (queue.length) {
     const path = queue.pop();
     if (code.has(path) || !files.has(path) || !/\.m?js$/.test(path)) continue;
     code.add(path);
-    const text = String(files.get(path)), program = parse(text, path), take = (source) => { if (typeof source?.value !== "string" || !/^\.\.?\//.test(source.value)) return null; return posix.normalize(posix.join(posix.dirname(path), source.value)); };
-    for (const s of program.body) { const to = take(s.source); if (to) queue.push(to); }
-    if (/\bimport\s*\(/.test(text)) walk(program, (n) => { if (n.type !== "ImportExpression") return; const to = take(n.source); if (to && !ASKED_LATE.test(to)) queue.push(to); });
+    const text = String(files.get(path)), program = parse(text, path);
+    for (const s of program.body) { const to = besides(path, s.source); if (to) queue.push(to); }
+    if (/\bimport\s*\(/.test(text)) walk(program, (n) => { if (n.type !== "ImportExpression") return; const to = besides(path, n.source); if (to && !ASKED_LATE.test(to)) queue.push(to); });
   }
   if (code.has(GLUE) && files.has(ENGINE)) code.add(ENGINE);
   return [...code].sort();
+}
+
+const TABLES = ["game/site.mjs", "game/load.mjs", "game/media.mjs", "game/previews.mjs"];
+const ROOM = ["shell/seat-key.mjs", "shell/net.mjs"], RELAYS = "vendor/nostr-tools/nostr.bundle.js";
+function closure(files, starts) {
+  const all = new Set(starts);
+  for (const path of all) if (files.has(path)) for (const s of parse(String(files.get(path)), path).body) { const to = besides(path, s.source); if (to) all.add(to); }
+  return all;
+}
+export function pageAhead(files, code) {
+  const page = String(files.get("index.html") ?? ""), first = closure(files, saidIn(page, MAIN));
+  const said = new Set(saidIn(page, /<link rel="modulepreload" href="([^"]+)"/g)), paths = [...new Set([...first, ...TABLES, ...code])].filter((path) => /\.m?js$/.test(path) && files.has(path) && !said.has(path)), here = new Set([...said, ...paths]);
+  const room = [...closure(files, ROOM)].filter((path) => files.has(path) && !here.has(path)).map((path) => `<link rel="modulepreload" fetchpriority="low" href="${path}">\n`);
+  if (files.has(RELAYS)) room.push(`<link rel="preload" as="script" fetchpriority="low" href="${RELAYS}">\n`);
+  return page.replace("</head>", () => `${paths.map((path) => `<link rel="modulepreload" href="${path}">\n`).join("")}${room.join("")}</head>`);
 }
 
 export function firstFiles({ files, media, cover, eager, out, names }) {
@@ -69,7 +87,7 @@ export async function laySite({ root, gameDir, outDir, said, say, game, world, p
   files.set("game/site.mjs", `import media from "./media.mjs";
 import previews from "./previews.mjs";
 import load from "./load.mjs";
-export default { id: ${JSON.stringify(id)}, build: ${JSON.stringify(build)}, name: ${JSON.stringify(game.name)}, description: ${JSON.stringify(game.description)}, settings: ${literal(game.settings)}, media, previews, load };
+export default { id: ${JSON.stringify(id)}, build: ${JSON.stringify(build)}, name: ${JSON.stringify(game.name)}, description: ${JSON.stringify(game.description)}, settings: ${literal(game.settings)}, lasting: ${assets.later.length === 0}, media, previews, load };
 `);
   const maker = accountOf(gameDir);
   if (maker) {
@@ -82,6 +100,8 @@ export default { id: ${JSON.stringify(id)}, build: ${JSON.stringify(build)}, nam
   files.set(".github/workflows/pages.yml", workflow(assets.later.length > 0));
   const later = assets.later.map((f) => { const name = f.names[0].replace(/(\.rig| \S+)$/, ""); return { ...f, ...(names.found.get(name) ?? names.found.get(name.replace(/\.pbr\.json$/, ""))) }; });
   const first = firstFiles({ files, media, cover, eager: order, out, names: names.found }), sizes = new Map(later.filter((f) => f.bytes !== null).map((f) => [f.at, f.bytes]));
+  files.set("game/load.mjs", "");
+  if (files.get("index.html")) files.set("index.html", pageAhead(files, first.code));
   const load = loadOf({ ...first, media: first.media.map((at) => assets.previews[at]?.at ?? at) }, (path) => files.get(path) ?? null, sizes), sums = loadSums(load);
   files.set("game/load.mjs", loadText(loadOf({ code: first.code, media: Object.keys(load.media) }, (path) => files.get(path) ?? null, new Map())));
   if (later.length) for (const [path, text] of publisher(root, { ...assets, first })) files.set(path, text);

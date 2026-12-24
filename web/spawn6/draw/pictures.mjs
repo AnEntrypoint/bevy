@@ -1,6 +1,7 @@
 import { desk, tell } from "./desk.mjs";
 import { Texture, mipsOf } from "./gpu.mjs";
 import { scriptPath, cdnName } from "../read/shape.mjs";
+import { bringsBlob } from "../../spawn/device/lasting.mjs";
 
 const held = new Map(), waiting = [], playing = new Set();
 let loading = 0;
@@ -22,9 +23,9 @@ class Picture {
 async function bitmapOf(name, { flip }) {
   const address = media(name) ?? (/^(https?:|blob:|data:|\.)/.test(name) ? name : desk.site?.fileUrl?.(name) ?? null);
   if (!address) throw new Error("the picture '" + name + "' is not on this site");
-  const got = await fetch(address);
-  if (!got.ok) throw new Error("the picture '" + name + "' did not come: " + got.status);
-  const blob = await got.blob(), options = { premultiplyAlpha: "none", colorSpaceConversion: "none", imageOrientation: flip ? "flipY" : "from-image" };
+  const { answer, blob } = await bringsBlob(address);
+  if (blob === null) throw new Error("the picture '" + name + "' did not come: " + answer.status);
+  const options = { premultiplyAlpha: "none", colorSpaceConversion: "none", imageOrientation: flip ? "flipY" : "from-image" };
   if (/svg/.test(blob.type) || /\.svg($|\?)/.test(address)) { const image = new Image(); image.src = URL.createObjectURL(blob); await image.decode(); const canvas = new OffscreenCanvas(image.naturalWidth || 512, image.naturalHeight || 512); canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height); URL.revokeObjectURL(image.src); return createImageBitmap(canvas, options); }
   let bitmap = await createImageBitmap(blob, options);
   const most = Math.min(MOST[desk.quality] ?? 4096, desk.limits.maxTextureDimension2D || 8192), long = Math.max(bitmap.width, bitmap.height);

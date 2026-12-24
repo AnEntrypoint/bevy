@@ -1,5 +1,6 @@
 import { makeUtilities, BASE } from './utilities.mjs';
 import { inlineFace, familyOf, names as faceNames, dataOf } from './fonts.mjs';
+import { bringsBlob } from '../../spawn/device/lasting.mjs';
 
 const LARGEST = 2048, AT_ONCE = 2;
 const FILTERS = {
@@ -39,7 +40,7 @@ export function makePanels({ world, media, font, fault, changed: tellChange }) {
   let running = 0;
 
   const inline = (ref) => {
-    if (!pictures.has(ref)) pictures.set(ref, fetch(media(ref)).then((answer) => (answer.ok ? answer.blob() : Promise.reject(new Error(ref + ' is not on the site')))).then(dataOf).catch((error) => { fault('a panel', error); return 'data:,'; }));
+    if (!pictures.has(ref)) pictures.set(ref, bringsBlob(media(ref)).then(({ blob }) => blob ?? Promise.reject(new Error(ref + ' is not on the site'))).then(dataOf).catch((error) => { fault('a panel', error); return 'data:,'; }));
     return pictures.get(ref);
   };
   async function carried(html) {

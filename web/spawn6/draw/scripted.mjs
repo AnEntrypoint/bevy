@@ -3,6 +3,7 @@ import { readColour } from "./colour.mjs";
 import { boxOf } from "./meshes.mjs";
 import { boxFrom, copied, instanceSet, pointOf, turned } from "./shapes.mjs";
 import { media } from "./pictures.mjs";
+import { bringsBlob } from "../../spawn/device/lasting.mjs";
 import { tell } from "./desk.mjs";
 
 const MOST = 4e6, WHITE = [1, 1, 1, 1], NONE = [0, 0, 0], STEPS = [6, 14, 30, 60];
@@ -40,9 +41,9 @@ export function pixelsOf(name) {
   if (!its) {
     pixels.set(name, (its = { data: null, error: null }));
     (async () => {
-      const got = await fetch(media(name) ?? name);
-      if (!got.ok) throw new Error("the samples '" + name + "' did not come: " + got.status);
-      const bitmap = await createImageBitmap(await got.blob(), { premultiplyAlpha: "none", colorSpaceConversion: "none" }), canvas = new OffscreenCanvas(bitmap.width, bitmap.height), pen = canvas.getContext("2d", { willReadFrequently: true });
+      const { answer, blob } = await bringsBlob(media(name) ?? name);
+      if (blob === null) throw new Error("the samples '" + name + "' did not come: " + answer.status);
+      const bitmap = await createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" }), canvas = new OffscreenCanvas(bitmap.width, bitmap.height), pen = canvas.getContext("2d", { willReadFrequently: true });
       pen.drawImage(bitmap, 0, 0);
       const { width, height, data } = pen.getImageData(0, 0, bitmap.width, bitmap.height);
       its.data = { width, height, data };

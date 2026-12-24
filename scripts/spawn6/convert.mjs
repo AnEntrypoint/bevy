@@ -101,7 +101,7 @@ export async function convert(gameDir, outDir, said, say = () => {}) {
   const eager = [...reach.eager], laid = await laySite({
     root: ROOT, gameDir, outDir, said, say, game, world: tree, page, engine, made: files, names, local: reach.local, useOf, known, sidecars, maybe, gaps,
     isOwn: () => true, order: [...new Set([...eager, ...game.texts.map((t) => t.path)])], reached: reach.paths, out,
-    worldText: () => gameModule({ game, reach, tree, templates, reads, texts }), index: (cover) => (existsSync(join(ROOT, PAGE)) ? indexPage(ROOT, { ...game, cover }, PAGE).replace("</head>", () => `${["game/world.mjs", ...eager.map(out)].map((href) => `<link rel="modulepreload" href="${href}">\n`).join("")}</head>`) : ""), hosts: [],
+    worldText: () => gameModule({ game, reach, tree, templates, reads, texts }), index: (cover) => (existsSync(join(ROOT, PAGE)) ? indexPage(ROOT, { ...game, cover }, PAGE) : ""), hosts: [],
     notes: [...game.problems.filter((p) => !p.runs).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...reach.notes, ...(reach.programs.size ? [`Programs a script reads as text, not modules: ${[...reach.programs].map((p) => `\`${p}\``).join(", ")}`] : [])],
     counts: { generation: 6, places: Object.keys(game.places).length, "things in cells": rows, "scripts reached": reach.scripts.length, "data files reached": reach.paths.length - reach.scripts.length, "text files a script may read": texts.length },
   });

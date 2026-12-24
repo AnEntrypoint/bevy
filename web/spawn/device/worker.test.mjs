@@ -17,7 +17,7 @@ test("it reaches no file of the page's core", async () => {
     for (const m of (await readFile(url, "utf8")).matchAll(/from "(\.[^"]+)"/g)) await walk(new URL(m[1], url));
   };
   await walk(new URL("./worker.mjs", import.meta.url));
-  assert.deepEqual([...seen].map((u) => u.split("/").at(-1)).sort(), ["faults.mjs", "forms.mjs", "keys.mjs", "natives.mjs", "site.mjs", "store.mjs", "worker.mjs"]);
+  assert.deepEqual([...seen].map((u) => u.split("/").at(-1)).sort(), ["faults.mjs", "forms.mjs", "keys.mjs", "lasting.mjs", "natives.mjs", "site.mjs", "store.mjs", "worker.mjs"]);
 });
 
 test("its world is empty and its calls do nothing", () => {

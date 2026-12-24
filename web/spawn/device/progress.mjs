@@ -1,5 +1,6 @@
 import { siteUrl } from "./site.mjs";
 import { loading } from "./shell.mjs";
+import { asks } from "./lasting.mjs";
 
 const PAUSES = [1000, 2000, 4000, 8000, 15000, 15000], STALLED_MS = 45000, LOOK_MS = 5000, TENTH = 1e5, ABREAST = 4, AGAIN_AFTER_MS = 60000;
 const GLUE = "spawn/engine/spawn.js", AGAIN = "spawn-again", HELD = "spawn-held:";
@@ -143,10 +144,10 @@ async function bringEngine({ at, whole }, glueComes, amount, show, its) {
 }
 
 async function bringMedia(paths, amount, show, its) {
-  const waiting = [...paths];
+  const waiting = [...paths], kept = { ...its, fetch: (url, how) => asks(url, how, its.fetch) };
   await Promise.all(Array.from({ length: ABREAST }, async () => {
     for (let path = waiting.shift(); path !== undefined; path = waiting.shift()) {
-      try { await brings(siteUrl(path), its, { priority: "low" }); } catch (error) { if (!(error instanceof Lost)) throw error; }
+      try { await brings(siteUrl(path), kept, { priority: "low" }); } catch (error) { if (!(error instanceof Lost)) throw error; }
       amount.came(path);
       show();
     }

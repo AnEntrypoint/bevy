@@ -13,12 +13,13 @@ import { media } from "./pictures.mjs";
 import { readColour } from "./colour.mjs";
 import { kitOf, packedView, unpackView, unpackFaces, unpackPicture, PACKED_FACES, PACKED_VIEWS } from "../../spawn/draw/unpack.mjs";
 import { Wisp, burnWisps } from "./wisps.mjs";
+import { brings } from "../../spawn/device/lasting.mjs";
 import { Skeleton, Clip, library, joined, undone, paceOf, nearest, warnOnce } from "./clips.mjs";
 import { Rig, rests, runRigs, sendBones, onChange, attach, settleChildren, tellModel, skinned, sizeOf, socket, bodyOf, skeleton, boneNames, morphNames, clipNames, clipLength, posed, onModel } from "./pose.mjs";
 
 const { TSL } = THREE, { uv, vec2, vec3, float, attribute, normalMap, positionLocal, normalLocal } = TSL;
 export { socket, bodyOf, skeleton, boneNames, morphNames, clipNames, clipLength, posed, onModel };
-export const fetching = { async bytes(address) { const got = await fetch(address); if (!got.ok) throw new Error("HTTP " + got.status); return new Uint8Array(await got.arrayBuffer()); } };
+export const fetching = { async bytes(address) { const { answer, bytes } = await brings(address); if (bytes === null) throw new Error("HTTP " + answer.status); return bytes; } };
 
 const KNOWN = new Set(["KHR_mesh_quantization", "KHR_texture_basisu", "KHR_texture_transform", "KHR_materials_unlit", "KHR_materials_emissive_strength", "KHR_materials_specular", "KHR_materials_ior", "KHR_materials_clearcoat", "KHR_materials_sheen", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_iridescence", "KHR_materials_anisotropy", "KHR_materials_dispersion", "KHR_materials_diffuse_transmission", "KHR_materials_pbrSpecularGlossiness", "KHR_materials_variants", "KHR_lights_punctual", "KHR_node_visibility", "EXT_texture_webp", "EXT_mesh_gpu_instancing", PACKED_FACES, ...PACKED_VIEWS]);
 const KINDS = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array }, WIDE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }, FULL = { 5120: 127, 5121: 255, 5122: 32767, 5123: 65535 };

@@ -22,6 +22,10 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 23. Converted Spawn games, limits without a server: `text:check` passes every text unread; mail, purchases, `notifyDm`, image and video jobs answer that the service is away; `prompt`, `llm:*` and `jev:decide` need a model built into the player's browser; a room's tables live with its host, and what changed after the last sending is lost when the host vanishes; the channel rules of a game's `chat.js` are not applied.
 24. The shore's near-water sheet compiles in 6.4 s on NVIDIA, because it holds the whole open-sea shader (4.4 s of it), which it needs only at its outer rim. A short near-water function with the open-sea mesh showing through at the rim should halve it.
 
+25. The jelly and cloth solver reads its fixed scene points (posts, rail, stump) from storage and solves the cloth in workgroup memory in /data/workspace/beach commit 2980916, about twice as fast there. Ours still does neither; take both and require the twin test's figures.
+26. Converted games on the integrated GPU show 11-31 pictures a second (game-70, two players, 2026-12-24). Lead: a drawing size that follows the pace and an edge-following enlargement, as in /data/workspace/beach/runtime/{scale,present}.js. Only for a game the speed table shows to be held up by the GPU, and never for a picture the game itself draws small and enlarges in blocks.
+27. Room signalling goes to public relays unsealed, network addresses included, because our copy of wireweave is older than `session-seal.js`. It needs the newer wireweave, which is the owner's to decide.
+
 ## Main thread
 
 5. Done: the sea is one mesh of fixed slots and only changed tiles are written (cruise 32-36 to about 7-8 on both GPUs). What remains, about 6-7, is the per-selection pass over every selected leaf and the land heights.

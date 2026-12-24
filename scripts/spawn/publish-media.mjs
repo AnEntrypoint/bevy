@@ -251,7 +251,10 @@ export async function publish(root, about) {
   if (faults.length) throw new Error(`${faults.length} of ${said.files.length} files are not there, so the site is not deployed`);
   const list = join(root, "game/media.mjs"), before = readFileSync(list, "utf8"), media = JSON.parse(before.slice(before.indexOf("{"), before.lastIndexOf("}") + 1));
   writeFileSync(list, `export default ${JSON.stringify({ ...media, ...added }, null, 1)};\n`);
-  for (const path of ["game/media.mjs", "index.html", ...said.sets]) { const text = readFileSync(join(root, path), "utf8"); writeFileSync(join(root, path), text.replace(/media\/[0-9a-f]{24}\.\w+/g, (at) => moved.get(at) ?? at)); }
+  const renamed = (path) => readFileSync(join(root, path), "utf8").replace(/media\/[0-9a-f]{24}\.\w+/g, (at) => moved.get(at) ?? at);
+  said.sets = said.sets.map((path) => { const text = renamed(path), at = `media/${sha(text).slice(0, 24)}.json`; writeFileSync(join(root, at), text); moved.set(path, at); return at; });
+  for (const path of ["game/media.mjs", "index.html"]) writeFileSync(join(root, path), renamed(path));
+  if (existsSync(join(root, "game/site.mjs"))) writeFileSync(join(root, "game/site.mjs"), renamed("game/site.mjs").replace("lasting: false, media, previews", "lasting: true, media, previews"));
   writeFileSync(join(root, "game/previews.mjs"), `export default ${JSON.stringify(Object.fromEntries(Object.entries(previews).sort(([a], [b]) => (a < b ? -1 : 1))), null, 1)};\n`);
   const laid = new Set(moved.values());
   for (const at of moved.keys()) if (!laid.has(at)) rmSync(join(root, at), { force: true });

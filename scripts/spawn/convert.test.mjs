@@ -9,7 +9,7 @@ import { analyse, parse } from "./ast.mjs";
 import { convert, readArguments, ROOT } from "./convert.mjs";
 import { Evaluator } from "./evaluate.mjs";
 import { Library } from "./library.mjs";
-import { startingCode } from "./lay.mjs";
+import { pageAhead, startingCode } from "./lay.mjs";
 import { literal } from "./literal.mjs";
 import { AssetNames } from "./names.mjs";
 import { ask, keep, sha } from "./net.mjs";
@@ -29,6 +29,12 @@ test("the small fixture converts, and only parts of the page itself may lack", a
   for (const path of ["index.html", ".nojekyll", ".github/workflows/pages.yml", "README.md", "CONVERSION.md", "game/site.mjs", "game/load.mjs", "game/media.mjs", "game/world.mjs", "game/world/block.js", "spawn/device/page.mjs"]) assert.ok(existsSync(join(out, path)), path);
   const page = readFileSync(join(out, "index.html"), "utf8");
   assert.doesNotMatch(page, /\{\{|(?:src|href)="\//);
+  const ahead = [...page.matchAll(/<link rel="modulepreload" href="([^"]+)"/g)].map((m) => m[1]), { default: load } = await import(join(out, "game/load.mjs"));
+  assert.deepEqual([...new Set(ahead)].sort(), [...Object.keys(load.code), "game/load.mjs"].sort()); assert.equal(new Set(ahead).size, ahead.length);
+  const room = [...page.matchAll(/<link rel="(\w+)"(?: as="script")? fetchpriority="low" href="([^"]+)"/g)].map((m) => m[2]);
+  for (const path of ["shell/net.mjs", "shell/seat-key.mjs", "vendor/wireweave/src/dtag.js", "vendor/xstate/dist/xstate.esm.js", "vendor/nostr-tools/nostr.bundle.js"]) assert.ok(room.includes(path) && existsSync(join(out, path)), path);
+  assert.ok(room.every((path) => !ahead.includes(path)));
+  assert.match(readFileSync(join(out, "game/site.mjs"), "utf8"), /lasting: true, media, previews, load/);
   for (const name of JSON.parse(readFileSync(join(out, "spawn-files.json"), "utf8"))) if (/^game\/.*\.m?js$/.test(name)) { const free = analyse(parse(readFileSync(join(out, name), "utf8"), name)).free; assert.deepEqual([...free.keys()].filter((k) => k.startsWith("$") || !(k in globalThis)), [], name); }
   rmSync(out, { recursive: true });
 });
@@ -42,6 +48,11 @@ test("the page's table of sizes names what its modules load at the start and not
     "game/world.mjs": 'export const all = () => import("./all.mjs"), load = { "late.js": () => import("./world/late.js") };', "game/all.mjs": 'import "./world/early.js";', "game/world/early.js": "", "game/world/late.js": "", "game/world/eager.js": "",
   }));
   assert.deepEqual(startingCode(files, ["game/world/eager.js", "game/world/not-a-script.yml"]), ["game/all.mjs", "game/world.mjs", "game/world/eager.js", "game/world/early.js", "index.html", "spawn/device/a.mjs", "spawn/device/b.mjs", "spawn/device/page.css", "spawn/device/page.mjs", "spawn/engine/spawn.js", "spawn/engine/spawn_bg.wasm", "vendor/kit/one.js"]);
+});
+
+test("the page names its whole start ahead, its own modules first and no module twice", () => {
+  const files = new Map(Object.entries({ "index.html": '<head><link rel="modulepreload" href="spawn/b.mjs">\n</head><script type="module" src="spawn/page.mjs"></script>', "spawn/page.mjs": 'import "./b.mjs"; import "./a.mjs";', "spawn/a.mjs": 'import "./c.mjs";', "spawn/b.mjs": "", "spawn/c.mjs": "", "game/a.mjs": "", "game/site.mjs": "", "game/load.mjs": "" }));
+  assert.deepEqual([...pageAhead(files, ["game/a.mjs", "game/site.mjs", "index.html", "spawn/a.mjs", "spawn/x.wasm"]).matchAll(/href="([^"]+)"/g)].map((m) => m[1]), ["spawn/b.mjs", "spawn/page.mjs", "spawn/a.mjs", "spawn/c.mjs", "game/site.mjs", "game/load.mjs", "game/a.mjs"]);
 });
 
 test("a game's file stands in the place of the library's", () => {
