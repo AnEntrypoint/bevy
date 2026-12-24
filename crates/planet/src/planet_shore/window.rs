@@ -31,6 +31,7 @@ const RETRY_MOVE_M: f64 = 4.0;
 const RETRY_TIDE_M: f64 = 0.1;
 const RISE_S: f64 = 1.6;
 const FALL_S: f64 = 0.5;
+const GIVE_WAY_S: f64 = 4.0;
 const SETTLE_BEFORE_SHOWN_S: f64 = 1.0;
 const FRAMES_BEFORE_CUT: u32 = 3;
 const SPEED_SETTLE_S: f64 = 0.3;
@@ -334,7 +335,7 @@ impl ShoreWindow {
                 return;
             }
         } else if self.pace.yields() {
-            seated.strength -= delta_s / FALL_S;
+            seated.strength -= delta_s / GIVE_WAY_S;
         } else if seated.covers() && f64::from(seated.steps) * step_s >= SETTLE_BEFORE_SHOWN_S {
             seated.strength += delta_s / RISE_S;
         }
@@ -555,7 +556,7 @@ mod tests {
     use super::*;
     use crate::planet_shore::bed::BedFill;
     use crate::planet_shore::chart::Anchor;
-    use crate::planet_shore::pace::LATE_MOST_S;
+    use crate::planet_shore::pace::{LATE_LONG_S, LATE_MOST_S};
 
     const RADIUS: f64 = 63_600.0;
     const TIER: ShoreTier = ShoreTier::Low;
@@ -854,19 +855,48 @@ mod tests {
                 let (mut before, mut latest) = (1.0, 0.0f64);
                 page_seconds(&mut window, &mut sea_s, rate, 60.0, |window, steps, at_s| {
                     let strength = window.strength();
-                    assert!(before - strength <= 1.0 / rate / FALL_S + 1e-9, "{tier:?} at {rate} frames a second cut from {before} to {strength}");
+                    assert!(before - strength <= 1.0 / rate / GIVE_WAY_S + 1e-9, "{tier:?} at {rate} frames a second cut from {before} to {strength}");
                     before = strength;
                     if strength > 0.0 {
                         latest = latest.max(window.pace.behind_s());
                     }
-                    if at_s > 6.0 {
+                    if at_s > 12.0 {
                         assert_eq!((strength, steps, window.state(true).stage), (0.0, 0, "too slow"), "{tier:?} at {rate} frames a second after {at_s} s");
                     }
                 });
-                assert!(latest > 0.4 && latest <= LATE_MOST_S, "{tier:?} at {rate} frames a second showed water {latest} s late");
+                assert!(latest > 1.4 && latest <= 2.0 * LATE_LONG_S, "{tier:?} at {rate} frames a second showed water {latest} s late");
                 page_seconds(&mut window, &mut sea_s, 60.0, 4.0, |_, _, _| {});
                 assert_eq!(window.strength(), 1.0, "{tier:?} stayed away after the page was fast again");
             }
+        }
+    }
+
+    #[test]
+    fn a_short_slow_spell_never_takes_the_near_water_away() {
+        for tier in ShoreTier::ALL {
+            let (mut window, mut sea_s) = (seated(tier), 0.0);
+            page_seconds(&mut window, &mut sea_s, 60.0, 5.0, |_, _, _| {});
+            for _ in 0..3 {
+                page_seconds(&mut window, &mut sea_s, 18.0, 2.5, |window, steps, at_s| assert!(window.strength() == 1.0 && steps > 0, "{tier:?} lost its water {at_s} s into a slow spell"));
+                page_seconds(&mut window, &mut sea_s, 60.0, 12.0, |window, _, at_s| assert_eq!(window.strength(), 1.0, "{tier:?} lost its water {at_s} s after a slow spell"));
+            }
+        }
+    }
+
+    #[test]
+    fn water_that_had_begun_to_give_way_rises_again_when_the_page_recovers() {
+        for tier in ShoreTier::ALL {
+            let (mut window, mut sea_s) = (seated(tier), 0.0);
+            page_seconds(&mut window, &mut sea_s, 60.0, 5.0, |_, _, _| {});
+            let mut slow_s = 0.0;
+            while window.strength() > 0.7 {
+                page_seconds(&mut window, &mut sea_s, 18.0, 1.0 / 18.0, |_, _, _| {});
+                slow_s += 1.0 / 18.0;
+                assert!(slow_s < 20.0);
+            }
+            let mut least = 1.0f64;
+            page_seconds(&mut window, &mut sea_s, 60.0, 6.0, |window, _, _| least = least.min(window.strength()));
+            assert!(least > 0.4 && window.strength() == 1.0, "{tier:?} fell to {least} after {slow_s} s of slow frames");
         }
     }
 

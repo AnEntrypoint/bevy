@@ -4,7 +4,8 @@ pub const LATE_MOST_S: f64 = 1.0;
 pub const REST_LEAST_S: f64 = 1.0;
 pub const REST_MOST_S: f64 = 64.0;
 pub const KEPT_S: f64 = 30.0;
-const LATE_FADES_S: f64 = 0.5;
+pub const LATE_LONG_S: f64 = 5.0;
+const LATE_FADES_S: f64 = 1.5;
 const CATCH_UP_SHARE: f64 = 0.1;
 const STEADY_STEPS: f64 = 0.75;
 const SLOW_SHARE: f64 = 1.05;
@@ -90,13 +91,13 @@ impl Pace {
         }
         let steps = self.owed(delta_s, due);
         let hidden = strength <= 0.0;
-        if self.jumped || self.behind_s() > LATE_MOST_S || (hidden && (self.yields() || self.is_slow())) {
+        let behind_s = self.behind_s();
+        if self.jumped || delta_s > LATE_MOST_S || behind_s > 2.0 * LATE_LONG_S || (hidden && (self.yields() || self.is_slow())) {
             self.rest();
             return None;
         }
-        if self.behind_s() > LATE_FADES_S {
-            self.keeps = Keeps::Yields;
-        }
+        let gives_way = behind_s > LATE_LONG_S || (self.is_slow() && (self.yields() || behind_s > LATE_FADES_S));
+        self.keeps = if gives_way { Keeps::Yields } else { Keeps::Time };
         self.kept_s = if strength >= 1.0 { self.kept_s + delta_s } else { 0.0 };
         if self.kept_s >= KEPT_S {
             self.next_rest_s = REST_LEAST_S;

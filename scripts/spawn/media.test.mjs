@@ -17,7 +17,7 @@ import { kindOf, looksSame, shrink, smaller } from "./publish-media.mjs";
 import { World } from "./world.mjs";
 
 const temp = () => mkdtempSync(join(tmpdir(), "spawn-media-"));
-const serve = async (answer) => { const server = createServer(answer); await new Promise((ok) => server.listen(0, "127.0.0.1", ok)); return { at: `http://127.0.0.1:${server.address().port}`, done: () => new Promise((ok) => { server.closeAllConnections(); server.close(ok); }) }; };
+const serve = async (answer) => { const server = createServer(answer); server.unref(); await new Promise((ok) => server.listen(0, "127.0.0.1", ok)); return { at: `http://127.0.0.1:${server.address().port}`, done: () => new Promise((ok) => { server.closeAllConnections(); server.close(ok); }) }; };
 const noise = (count, seed = 1) => { const out = Buffer.alloc(count); for (let i = 0, h = seed; i < count; i++) { h = (Math.imul(h, 1664525) + 1013904223) | 0; out[i] = h >>> 24; } return out; };
 
 for (const ranges of [true, false]) test(`a file that is cut goes on from what is there${ranges ? "" : ", also when the door knows no ranges"}`, async () => {
@@ -53,7 +53,7 @@ test("the next run goes on too, and starts over when the file is another", async
 test("names of the same file share one download, one at a time or together", async () => {
   const whole = noise(4000000);
   let sent = 0;
-  const door = await serve((_, answer) => { answer.writeHead(200, { etag: '"same"', "content-length": whole.length }); let at = 0; const go = () => { if (answer.destroyed || at >= whole.length) { answer.end(); return; } const piece = whole.subarray(at, at + 65536); at += piece.length; sent += piece.length; if (answer.write(piece)) setImmediate(go); else answer.once("drain", go); }; go(); });
+  const door = await serve((_, answer) => { answer.writeHead(200, { etag: '"same"', "content-length": whole.length }); let at = 0; const go = () => { if (answer.destroyed || at >= whole.length) { answer.end(); return; } const piece = whole.subarray(at, at + 65536); at += piece.length; sent += piece.length; answer.write(piece); setTimeout(go, 4); }; go(); });
   for (const atOnce of [1, 2]) {
     const cache = temp(), shelf = new Shelf(cache);
     sent = 0;
