@@ -35,7 +35,7 @@ jobs:
       - name: Check the moba wasm
         run: cargo check --manifest-path wasm-rts/Cargo.toml --target wasm32-unknown-unknown
       - name: Renderer choice of the game page
-        run: node --test scripts/check-game-renderer.mjs scripts/check-rejoin.mjs
+        run: node --test scripts/check-game-renderer.mjs scripts/check-gpu-pace.mjs scripts/check-rejoin.mjs
       - name: Build the release game for WebGPU and WebGL2
         env:
           GAME_PROFILE: release

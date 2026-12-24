@@ -198,7 +198,7 @@ jobs:
       - name: Hero rig tests
         run: node --test scripts/lib/hero-rig.test.mjs scripts/lib/slim-model.test.mjs
       - name: Game page and planet host tests
-        run: node --test scripts/check-game-renderer.mjs scripts/check-rejoin.mjs web/planet-room.test.mjs
+        run: node --test scripts/check-game-renderer.mjs scripts/check-gpu-pace.mjs scripts/check-rejoin.mjs web/planet-room.test.mjs
       - name: Fetch and pack the models the game draws
         env:
           GH_TOKEN: ${{ github.token }}
