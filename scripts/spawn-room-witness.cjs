@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const net = require('node:net');
@@ -9,9 +10,11 @@ const { serve } = require('./static-serve.cjs');
 const { SiteMirror } = require('./lib/site-mirror.cjs');
 const { contentOfFile, sayContent } = require('./lib/picture-content.cjs');
 const { CHROME_ARGS, mirrorFrames } = require('./kaggle/browser.cjs');
+const { SOFTWARE_ARGS } = require('./lib/game-renderer.cjs');
 
-const USAGE = 'usage: spawn-room-witness.cjs <site folder or https address> <out folder> [--host-gpu=nvidia|amd] [--joiner-gpu=nvidia|amd] [--walks=keys|mover|none] [--person=<property that only the bodies of players have, else found>] [--host-way=x,z] [--joiner-way=x,z] [--pushes=<block name or property@joiner>] [--from=x,z] [--press=KeyE] [--tells=<property.field that is true while its player holds a key>@<key>] [--push-way=x,z] [--push-seconds=n] [--shares=property.field,... or, of a Spawn 6 game, <row id, player or @world>:<path>,...] [--expect=<part of a missing file or of an error that is known>,...] [--relay=own|<wss address>, own (the relay of the site itself) for an https address, else one started here] [--cache=<folder that keeps the files of an https address>]';
+const USAGE = 'usage: spawn-room-witness.cjs <site folder or https address> <out folder> [--host-gpu=nvidia|amd|software] [--joiner-gpu=nvidia|amd|software] [--walks=keys|mover|none] [--person=<property that only the bodies of players have, else found>] [--host-way=x,z] [--joiner-way=x,z] [--pushes=<block name or property@joiner>] [--from=x,z] [--press=KeyE] [--tells=<property.field that is true while its player holds a key>@<key>] [--push-way=x,z] [--push-seconds=n] [--shares=property.field,... or, of a Spawn 6 game, <row id, player or @world>:<path>,...] [--expect=<part of a missing file or of an error that is known>,...] [--relay=own|<wss address>, own (the relay of the site itself) for an https address, else one started here] [--cache=<folder that keeps the files of an https address>]';
 const ICDS = { nvidia: '/usr/share/vulkan/icd.d/nvidia_icd.json', amd: '/usr/share/vulkan/icd.d/radeon_icd.json' };
+const SOFTWARE_CHROME_ARGS = ['--no-sandbox', ...SOFTWARE_ARGS, '--disable-gpu-watchdog', '--disable-hang-monitor'];
 const ROOM_ARGS = ['--no-proxy-server', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns', '--autoplay-policy=no-user-gesture-required', '--mute-audio'];
 const VIEWPORT = { width: 960, height: 540 };
 const DRAWN_WITHIN_MS = Number(process.env.DRAWN_WITHIN_MS || 240000);
@@ -41,7 +44,7 @@ const PROBLEMS_SHOWN = 12;
 const SAID_CHARS = 220;
 const NO_FRAME = /the canvas gave no frame/;
 const LISTED_AS_FILE = /^error Failed to load resource/;
-const GPU_FAULT = /used in submit|while destroyed|destroyed (texture|buffer|device)|device was lost|out[ _]?of[ _]?(device[ _]?)?memory|GPUValidationError|uncaptured|\[Invalid |is invalid|validation error/i;
+const GPU_FAULT = /used in submit|while destroyed|destroyed (texture|buffer|device)|device was lost|external Instance reference|out[ _]?of[ _]?(device[ _]?)?memory|GPUValidationError|uncaptured|\[Invalid |is invalid|validation error/i;
 const FAULT = /^(error|thrown|the page crashed)/;
 const OPTIONAL_FILE = /\/favicon\.ico(\?|$)/;
 const HARMLESS = /^warning (Compilation log for .*warning\(s\) generated|A valid external Instance reference no longer exists)/s;
@@ -184,7 +187,7 @@ const countFrames = () => {
   seen.behind = async (withinMs) => {
     if (!device) return null;
     const began = performance.now();
-    const done = await Promise.race([device.queue.onSubmittedWorkDone().then(() => true), new Promise((late) => setTimeout(late, withinMs, false))]);
+    const done = await Promise.race([device.queue.onSubmittedWorkDone().then(() => true, (error) => { console.error('the graphics device was lost: ' + error.message); return true; }), new Promise((late) => setTimeout(late, withinMs, false))]);
     return done ? performance.now() - began : withinMs;
   };
   GPUCanvasContext.prototype.getCurrentTexture = function () {
@@ -233,11 +236,11 @@ class Seat {
 
   async open(address, more = []) {
     fs.rmSync(this.profile, { recursive: true, force: true });
-    const icd = ICDS[this.gpu];
-    if (!icd) throw new Error(this.gpu + ' is not nvidia or amd');
+    const icd = ICDS[this.gpu], isSoftware = this.gpu === 'software';
+    if (!icd && !isSoftware) throw new Error(this.gpu + ' is not nvidia, amd or software');
     this.context = await chromium.launchPersistentContext(this.profile, {
-      executablePath: process.env.GPU_CHROME_BIN || '/usr/bin/chromium', headless: true, viewport: VIEWPORT, args: [...CHROME_ARGS, ...ROOM_ARGS, ...more],
-      env: { ...process.env, VK_ICD_FILENAMES: icd, VK_DRIVER_FILES: icd, GPU_CHROME_ICD: icd },
+      executablePath: process.env.GPU_CHROME_BIN || '/usr/bin/chromium', headless: HEADLESS, viewport: VIEWPORT, args: [...(isSoftware ? SOFTWARE_CHROME_ARGS : CHROME_ARGS), ...ROOM_ARGS, ...more],
+      env: isSoftware ? process.env : { ...process.env, VK_ICD_FILENAMES: icd, VK_DRIVER_FILES: icd, GPU_CHROME_ICD: icd },
     });
     await mirrorFrames(this.context);
     await this.context.addInitScript(countFrames);
@@ -266,7 +269,7 @@ class Seat {
       await pause(500);
     }
     await this.shot('not-drawn').catch(() => null);
-    throw new Error(this.name + ' drew nothing within ' + DRAWN_WITHIN_MS / 1000 + ' s: ' + (this.problems.slice(-PROBLEMS_SHOWN).join(' | ') || 'no word from the page'));
+    throw new Error(this.name + ' drew nothing within ' + DRAWN_WITHIN_MS / 1000 + ' s: ' + (this.problems.filter((text) => !HARMLESS.test(text)).slice(-PROBLEMS_SHOWN).join(' | ') || 'no word from the page'));
   }
 
   ask(what, ...given) {

@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const net = require('net');
 const os = require('os');
 const path = require('path');
@@ -1341,7 +1342,7 @@ const play = async (away) => {
   }
   const server = await serve(WITH_FRIEND ? openSite() : build);
   const gpu = process.env.FULL_MATCH_GPU || 'vulkan';
-  const launch = () => process.env.GAME_GATE ? connectTo(chromium, process.env.GAME_GATE) : chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: ['--no-sandbox', '--no-proxy-server', '--autoplay-policy=no-user-gesture-required', '--enable-precise-memory-info', ...(WITH_FRIEND ? PEER_ARGS : []), ...GPU_ARGS[gpu]] });
+  const launch = () => process.env.GAME_GATE ? connectTo(chromium, process.env.GAME_GATE) : chromium.launch({ headless: HEADLESS, executablePath: process.env.CHROME_PATH || undefined, args: ['--no-sandbox', '--no-proxy-server', '--autoplay-policy=no-user-gesture-required', '--enable-precise-memory-info', ...(WITH_FRIEND ? PEER_ARGS : []), ...GPU_ARGS[gpu]] });
   const { browser, adapter } = gpu === 'vulkan' ? await openBrowser(launch) : { browser: await launch(), adapter: null };
   report.adapter = adapter;
   try {

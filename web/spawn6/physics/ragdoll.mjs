@@ -82,7 +82,7 @@ export class Ragdoll {
     if (position) for (const bone of this.bones) if (Math.hypot(bone.pose[0] - position.x, bone.pose[1] - position.y, bone.pose[2] - position.z) < Math.hypot(best.pose[0] - position.x, best.pose[1] - position.y, best.pose[2] - position.z)) best = bone;
     const n = numbers();
     n.fill(0, 0, 9);
-    n[0] = impulse.x ?? 0; n[1] = impulse.y ?? 0; n[2] = impulse.z ?? 0;
+    if (Array.isArray(impulse)) n.set(impulse.slice(0, 3), 0); else { n[0] = impulse.x ?? 0; n[1] = impulse.y ?? 0; n[2] = impulse.z ?? 0; }
     if (position) { n[3] = position.x; n[4] = position.y; n[5] = position.z; }
     desk.engine.yard_push(this.room.yard, best.body, Boolean(position));
   }
@@ -107,7 +107,7 @@ export class Ragdoll {
     this.pull();
     if (this.out.settled) return true;
     this.calm = this.bones.every((bone) => bone.v < SLOW) ? this.calm + dt : 0;
-    if (this.spec.settleFreeze !== false && this.time >= (this.spec.settleSeconds ?? 3) && this.calm >= CALM) {
+    if (this.spec.settleFreeze !== false && this.calm >= Math.max(CALM, this.spec.settleSeconds ?? 3)) {
       this.out.settled = true;
       for (const bone of this.bones) desk.engine.yard_body_kind(this.room.yard, bone.body, 0);
     }

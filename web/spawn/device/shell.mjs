@@ -1,6 +1,9 @@
 import { site } from "./site.mjs";
 import { own, setOwn, isFixed, volumes, touches, canRoll, newLook, heard, saved } from "./me.mjs";
 import { setLevels } from "./sound.mjs";
+import { fault, faults } from "./faults.mjs";
+
+export { fault, faults };
 
 const ID = "spawn-shell";
 export const inShell = (event) => typeof event.target?.closest === "function" && event.target.closest("#" + ID) !== null;
@@ -90,25 +93,15 @@ export function open(name, ...more) {
   return null;
 }
 
-const told = new Set();
-export function fault(error, where = "") {
-  const stack = String(error?.stack ?? ""), message = String(error?.message ?? error), from = where || /game\/world\/([^\s)?]+:\d+)/.exec(stack)?.[1] || "";
-  const key = message + from;
-  if (told.has(key)) return;
-  told.add(key);
-  console.error(from ? from + ": " + message : message, error);
-  if (told.size > 3) return;
-  toast("Something in this game went wrong" + (from ? " (" + from + ")" : "") + ": " + message.slice(0, 240), 12);
-}
-
 export const loading = {
   say(text) { const at = document.getElementById("spawn-saying"); if (at) at.textContent = text; },
-  done() { const at = document.getElementById("spawn-loading"); if (!at || at.dataset.done) return; at.dataset.done = "1"; setTimeout(() => at.remove(), 400); if (button) button.hidden = false; },
-  fail(title, text) {
+  done() { const at = document.getElementById("spawn-loading"); if (!at || at.dataset.done || at.dataset.failed) return; at.dataset.done = "1"; setTimeout(() => at.remove(), 400); if (button) button.hidden = false; },
+  fail(title, text = "") {
     const at = document.getElementById("spawn-loading") ?? document.body.appendChild(el("div", { id: "spawn-loading" }));
+    if (at.dataset.failed) return;
     delete at.dataset.done;
     at.dataset.failed = "1";
-    at.replaceChildren(el("div", { role: "alert" }, el("h1", { textContent: title }), el("p", { textContent: text }), el("button", { type: "button", textContent: "Try again", onclick: () => location.reload() })));
+    at.replaceChildren(el("div", { role: "alert" }, el("h1", { textContent: title }), ...(text ? [el("p", { textContent: text })] : []), el("button", { type: "button", textContent: "Try again", onclick: () => location.reload() })));
   },
 };
 

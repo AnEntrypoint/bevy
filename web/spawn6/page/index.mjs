@@ -1,4 +1,4 @@
-import { fault as showFault, toast, loading, mountShell, inShell, openSettings, share, covers, menu } from '../../spawn/device/shell.mjs';
+import { toast, loading, mountShell, inShell, openSettings, share, covers, menu } from '../../spawn/device/shell.mjs';
 import { makeHaptic } from '../../spawn/device/sound.mjs';
 import { touches, newLook, volumes } from '../../spawn/device/me.mjs';
 import { makeInput } from './input.mjs';
@@ -11,7 +11,7 @@ import { makeChat } from './chat.mjs';
 import { makeTags } from './tags.mjs';
 import { makePanels } from './panels.mjs';
 import { makeAudio } from './audio.mjs';
-import { makeEffects } from './effects.mjs';
+import { makeEffects, makeRumble } from './effects.mjs';
 import { makeKept } from './kept.mjs';
 import { makeSettings, deviceOf } from './settings.mjs';
 import { faces, isHeld } from './fonts.mjs';
@@ -23,7 +23,7 @@ const bare = (path) => String(path).replace(/^(\.?\/)+/, '');
 export function createPage(kit) {
   const { game, canvas } = kit, config = game.config ?? {}, engine = config.engine ?? {}, query = new URLSearchParams(location.search), over = document.getElementById('spawn6-over');
   const its = { get world() { return kit.world; }, get draw() { return kit.draw; }, get rooms() { return kit.rooms; } };
-  let device = deviceOf(), size = [0, 0], player = null, placeName = null, inputsAt = null, lastFrame = 0, gatesAt = -1e9, surfaceSeen = null, keepsState = false, rolled = true, musicMoved = true, stopHearing = null;
+  let device = deviceOf(), size = [0, 0], player = null, placeName = null, inputsAt = null, lastFrame = 0, gatesAt = -1e9, surfaceSeen = null, keepsState = false, rolled = true, musicMoved = true, stopHearing = null, replayed = null, mark = null;
   const told = new Set(), rayAt = new Float64Array(6), ear = new Float64Array(7), gates = new Map(), engineAxes = {};
 
   const media = (ref) => {
@@ -35,7 +35,8 @@ export function createPage(kit) {
     const { script, line, message } = said, key = `${script}:${line}:${message}`;
     if (told.has(key)) return;
     told.add(key);
-    showFault(said.error ?? new Error(message), script ? script + (line ? ':' + line : '') : '');
+    const where = script ? script + (line ? ':' + line : '') + ': ' : '';
+    console.error(where + message, said.error ?? '');
   }
   const failed = (script, error) => fault({ script, line: /:(\d+):\d+\)?$/m.exec(String(error?.stack ?? '').split('\n').find((text) => text.includes(script)) ?? '')?.[1], message: String(error?.message ?? error), error: error instanceof Error ? error : undefined });
   const tell = (text) => { if (!told.has(text)) { told.add(text); console.warn(text); } };
@@ -65,7 +66,7 @@ export function createPage(kit) {
   const isEar = (row) => placeOf(row) === placeName;
   const audio = makeAudio({ world: proxied(() => its.world), game, media: (ref) => game.media(ref), fault: failed, volumes, config: config.audio, isEar, now: roomNow });
   const pads = { list: null, count: 0 };
-  const effects = makeEffects({ own: settings.settings, haptic: makeHaptic(() => (input.surface === 'gamepad' ? pads.list : null), touches) });
+  const effects = makeEffects({ own: settings.settings, haptic: makeRumble(() => (input.surface === 'gamepad' ? pads.list : null), touches, makeHaptic(() => (input.surface === 'gamepad' ? pads.list : null), touches)) });
   const kept = makeKept({ id: game.id, seat: () => its.rooms?.slot ?? (its.rooms?.slot === null ? null : 0), tell: (error) => tell('the player\'s state was not kept: ' + error.message) });
   const font = engine.ui?.theme?.font;
   if (!isHeld(font)) tell(`engine.ui.theme.font: the site has no font "${font}"; the reader's own is used`);
@@ -75,6 +76,7 @@ export function createPage(kit) {
     audio: { get context() { return audio.context; }, bus: (name) => audio.bus(name), buffer: (ref) => audio.buffer(ref) },
     capture: shoot,
     picture: (ref) => (its.draw?.image ? its.draw.image(ref) : Promise.reject(new Error('a texture script in an <img> needs draw.image'))),
+    every: () => { const most = Number(its.world.rowAt?.(0)?.data?.engine?.ui?.targetFps ?? engine.ui?.targetFps); return 1000 / (most > 0 ? Math.min(60, most) : 30); },
     scale: () => { const high = Number(its.world.rowAt?.(0)?.data?.engine?.ui?.referenceHeight ?? engine.ui?.referenceHeight); return high > 0 ? innerHeight / high : 1; },
     vars() {
       const [top, right, bottom, left] = insets(), rail = covers()[0];
@@ -170,7 +172,7 @@ export function createPage(kit) {
     for (const { row, path, value } of batch.changed) {
       const cut = path.indexOf('.'), top = cut < 0 ? path : path.slice(0, cut);
       if (row.num === 0) {
-        if (top === 'music') musicMoved = true; else if (top === 'inputs') inputsAt = null; else if (top === 'engine') hud.measure();
+        if (top === 'music') musicMoved = true; else if (top === 'inputs') inputsAt = null; else if (top === 'engine') hud.measure(); else if (top === 'nameplates') rolled = true;
         continue;
       }
       if (top === 'audio') audio.row(row); else if (top === 'ui') panels.set(row); else if (panels.size > 0) panels.changed(row, path);
@@ -233,11 +235,11 @@ export function createPage(kit) {
     get device() { return device; },
     quality: () => settings.settings.quality,
     controls: () => ({ touch: input.surface === 'touch', locked: hands.locked, inputs: input.surface }),
-    ports: { busy: isBusy, quality: () => settings.settings.quality, device: () => device, vibe: (row) => audio.vibe(row.num), controls: () => page.controls(), pixel: () => devicePixelRatio, size: () => ({ width: size[0] || innerWidth, height: size[1] || innerHeight }), get input() { return page.input; }, get settings() { return page.settings; }, get audio() { return page.audio; } },
+    get waits() { return !hud.painted && (its.world.rowAt?.(0)?.data?.ui?.startScreen ?? config.ui?.startScreen) === true; },
+    ports: { busy: isBusy, toast: (text) => toast(String(text)), quality: () => settings.settings.quality, device: () => device, vibe: (row) => audio.vibe(row.num), controls: () => page.controls(), pixel: () => devicePixelRatio, size: () => ({ width: size[0] || innerWidth, height: size[1] || innerHeight }), get input() { return page.input; }, get settings() { return page.settings; }, get audio() { return page.audio; } },
     begin() {
       stopHearing = its.world.subscribe(hear);
       audio.prepare();
-      its.world.onFault?.((said) => fault(said));
       mountShell(() => { input.release(); hands.unlock(); });
       menu.add('Invite a friend', invite);
       menu.add('Chat', () => chat.open());
@@ -249,8 +251,6 @@ export function createPage(kit) {
       pads.count = Array.from(navigator.getGamepads?.() ?? []).filter(Boolean).length;
       new ResizeObserver(resized).observe(canvas);
       addEventListener('pagehide', () => kept.flush());
-      addEventListener('error', (event) => { if (event.error || event.message) showFault(event.error ?? event.message); });
-      addEventListener('unhandledrejection', (event) => showFault(event.reason));
       document.addEventListener('visibilitychange', () => { audio.seen(document.visibilityState === 'visible'); if (document.visibilityState === 'hidden') kept.flush(); });
       navigator.keyboard?.getLayoutMap?.().then((map) => { input.layout(map); hud.dirty(); }, () => {});
       settings.on(() => { audio.levels(); hud.dirty(); });
@@ -290,16 +290,24 @@ export function createPage(kit) {
     paint(ms) {
       if (musicMoved) { musicMoved = false; audio.music(its.world.rowAt(0)?.data?.music, { music: player?.data?.music, ambience: player?.data?.ambience }); }
       if (keepsState) { keepsState = false; kept.write(player.data.state); }
-      if (rolled && player !== null) { rolled = false; const others = []; for (const row of its.world.rows(placeName)) if (row.kind === 'player' && row !== player) others.push(row); tags.roll(others); }
+      if (rolled && player !== null) { rolled = false; const others = []; if ((its.world.rowAt?.(0)?.data?.nameplates ?? config.nameplates) !== false) for (const row of its.world.rows(placeName)) if (row.kind === 'player' && row !== player) others.push(row); tags.roll(others); }
       audio.frame(ms, earNow());
+      if ((its.world.replaying ?? null) !== replayed) replay(its.world.replaying ?? null);
       chat.frame(ms);
       tags.paint(ms, morph);
       hud.paint(ms);
     },
     shown() { loading.done(); canvas.focus({ preventScroll: true }); hud.measure(); },
+    broken() { loading.fail('The game has stopped', 'Something in it broke. Try again to start it anew.'); },
     stop() { stopHearing?.(); audio.close(); kept.flush(); },
     get facts() { return { surface: input.surface, locked: hands.locked, sounds: audio.count, hears: audio.on, panels: panels.size, tags: tags.size, hud: hud.html.length, place: placeName }; },
   };
+  function replay(now) {
+    replayed = now;
+    over.classList.toggle('is-replay', now !== null && now.hud !== true);
+    if (mark === null && now?.cue) { mark = document.createElement('div'); mark.id = 'spawn6-replay'; mark.textContent = 'REPLAY'; over.append(mark); }
+    if (mark !== null) mark.hidden = !now?.cue;
+  }
   function setLevelsOnce() { audio.levels(); own_(); }
   return page;
 }

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fetchAssets } from "./assets.mjs";
-import { judge, namesIn, page, wordsOf } from "./capabilities.mjs";
+import { judge, namesIn, onlyNames, owe, page, usageOf, withShapes, wordsOf } from "./capabilities.mjs";
 import { unread } from "./convert.mjs";
 import { Evaluator } from "./evaluate.mjs";
 import { accountOf } from "./lay.mjs";
@@ -84,7 +84,25 @@ test("a reference's names, a game's words and a runtime's give the state of a fe
   const words = (text) => wordsOf([["a.js", text]]), areas = [{ generation: 6, area: "Walks", names: ["walk", "radius", "wallLeft"] }, { generation: 6, area: "Swims", names: ["swim"] }];
   const [walks, swims] = judge({ areas, games: [{ name: "g", generation: 6, words: words("walk({ radius: 1 }).wallLeft") }], runtime: { 6: words("const walk = 1, radius = 2;"), 7: new Map() }, tests: { 6: words("walk()"), 7: new Map() } });
   assert.deepEqual([walks.state, walks.missing, walks.users[0].lacks, walks.witness, swims.state, swims.users], ["partly", ["wallLeft"], ["wallLeft"], ["a.js"], "missing", []]);
-  assert.match(page([walks], [], []), /\| Walks \| 3 \| g \(3\) \| partly \| \*\*wallLeft\*\* \| a\.js \|/);
+  assert.match(page([walks], [], []), /\| Walks \| 3 \| g \(3\) \| partly \| \*\*wallLeft\*\* \|  \| a\.js \|/);
+});
+
+test("what a game uses is kept as the reference's own names and counts, never as the game's words", () => {
+  const areas = [{ generation: 6, area: "Walks", names: ["walk", "radius", "swim"] }, { generation: 7, area: "Old", names: ["secret"] }];
+  const said = [{ generation: 6, feature: "Walking", finds: "walk\\(", files: "\\.js$" }, { generation: 6, feature: "Unused", finds: "fly" }, { generation: 7, feature: "Old", finds: "walk" }];
+  assert.deepEqual(usageOf({ name: "g", generation: 6, files: [["a.js", "const secret = 1; walk({ radius: secret }); walk();"], ["b.yaml", "walk("]] }, areas, said), { name: "g", generation: 6, asked: 3, names: ["radius", "walk"], told: { Walking: 2 } });
+});
+
+test("what is no feature is left out, an open row has an owner and a sentence, and what is away on purpose is said", () => {
+  assert.deepEqual(onlyNames([{ generation: 6, area: "FieldLayerHandle", names: ["chunkKey"] }, { generation: 6, area: "ObjectSpec", names: ["ObjectPropertiesSpec", "id"] }, { generation: 7, area: "ObjectSpec", names: ["ObjectPropertiesSpec"] }]).map((a) => a.names), [["id"], ["ObjectPropertiesSpec"]]);
+  const row = (area, state, missing) => ({ generation: 6, area, state, missing, part: "World6" }), rows = [row("a", "partly", ["x"]), row("b", "partly", ["x", "y"]), row("c", "there, untested", []), row("d", "there and tested", []), row("e", "there, untested", [])];
+  const { silent, done } = owe(rows, [{ generation: 6, area: "a", owner: "Rooms", owes: "no server", stays: ["x"] }, { generation: 6, area: "b", owner: "Draw6", owes: "y", stays: ["x"] }, { generation: 6, area: "d", owner: "Draw6", owes: "old" }, { generation: 6, area: "e", owner: "Page6", witness: "check.cjs" }]);
+  assert.deepEqual([rows.map((r) => [r.part, r.state]), silent, done], [[["Rooms", "away on purpose"], ["Draw6", "partly"], ["World6", "there, untested"], ["World6", "there and tested"], ["Page6", "there and tested"]], ["Spawn 6, c"], ["Spawn 6, d"]]);
+});
+
+test("a fuller reference adds only names the table lacks, to the part it belongs to or to one of its own", () => {
+  const shape = (name, body) => `#### SHAPES.${name}\n\n\`\`\`ts\n${body}\n\`\`\`\n`, text = shape("Walks", "Walks = {\n  walk?: number   // not: this\n  hop?: number\n}") + shape("Swims", "Swims = {\n  hop: number\n  dive: number\n}");
+  assert.deepEqual(withShapes([{ generation: 6, area: "Walks", names: ["walk"] }], text), [{ generation: 6, area: "Walks", names: ["walk", "hop"] }, { generation: 6, area: "Swims", names: ["hop", "dive"] }]);
 });
 
 test("files that import each other start in an order in which nothing is used too early", () => {

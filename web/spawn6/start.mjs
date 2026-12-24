@@ -5,7 +5,7 @@ import { createPhysics } from './physics/index.mjs';
 import { createRooms } from './net/index.mjs';
 
 export const PARTS = { createPage, createWorld, createDraw, createPhysics, createRooms };
-export const MOST_TICKS = 5, LONGEST_WAIT = 30000;
+export const MOST_TICKS = 5, LONGEST_WAIT = 30000, MOST_FAILS = 90;
 
 export function makeClock(tick, most = MOST_TICKS) {
   let owed = 0, last = null;
@@ -49,17 +49,23 @@ export async function start(game, { canvas, site = {}, parts = PARTS }) {
 
   const clock = makeClock(world.tickSeconds ?? 1 / 30);
   const opened = performance.now();
-  let last = opened, stopTimer = null, asked = 0, ended = false;
+  let last = opened, stopTimer = null, asked = 0, ended = false, fails = 0;
   function ticks(ms) {
     for (let due = clock.due(ms); due > 0; due -= 1) { page.beforeStep(rooms.clientId); world.step(); kit.ticks += 1; }
   }
   function settle(ms) {
     const { done = 1, of = 1 } = draw.progress ?? {};
-    if (kit.frames > 1 && (done >= of || ms - opened > LONGEST_WAIT)) { kit.drawn = true; page.shown(); } else if (of > 1) page.say(`Preparing the picture: ${done} of ${of}`);
+    if (kit.frames > 1 && ((done >= of && page.waits !== true) || ms - opened > LONGEST_WAIT)) { kit.drawn = true; page.shown(); } else if (of > 1) page.say(`Preparing the picture: ${done} of ${of}`);
   }
   function frame(ms) {
     if (ended) return;
     asked = requestAnimationFrame(frame);
+    try { turn(ms); fails = 0; } catch (error) {
+      page.fault?.({ message: String(error?.message ?? error), error });
+      if ((fails += 1) === MOST_FAILS) { kit.stop(); page.broken?.(); }
+    }
+  }
+  function turn(ms) {
     const dt = Math.min(0.1, Math.max(0, (ms - last) / 1000));
     if (kit.drawn) kit.longest = Math.max(kit.longest, Math.round(ms - last));
     last = ms;

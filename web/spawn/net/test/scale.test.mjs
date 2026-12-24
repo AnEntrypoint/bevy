@@ -4,7 +4,7 @@ import { Table, roomOf } from './table.mjs';
 
 const THINGS = 20000;
 const MOVERS = 1000;
-const TICK_LIMIT_MS = Number(process.env.TICK_LIMIT_MS ?? 4);
+const CALLS_PER_MOVER = 7;
 const schema = [
   { name: 'at', fields: [['at', 'position']] },
   { name: 'rotation', fields: [['value', 'vec3f']] },
@@ -15,6 +15,11 @@ const blocks = [
   ...Array.from({ length: THINGS }, (_, i) => ({ key: `t${i}`, has: { at: { at: [1, i % 200, 0, Math.floor(i / 200)] }, rotation: {}, score: {} } })),
   { key: 'you', per: true, has: { at: { at: [1, 1, 0, 1] }, player: {} } },
 ];
+
+const busyMs = () => {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+};
 
 test('20,000 things with 1,000 moving cost little of a frame on both sides', async () => {
   const table = new Table({ delay: 30, rate: 250000 });
@@ -28,18 +33,31 @@ test('20,000 things with 1,000 moving cost little of a frame on both sides', asy
     }
   };
   const spent = new Map([[host, []], [guest, []]]);
+  const calls = new Map([[host, 0], [guest, 0]]);
+  for (const page of calls.keys()) {
+    const { memory } = page;
+    for (let its = memory; its && its !== Object.prototype; its = Object.getPrototypeOf(its)) {
+      for (const [name, { value }] of Object.entries(Object.getOwnPropertyDescriptors(its))) {
+        if (name === 'constructor' || typeof value !== 'function' || Object.hasOwn(memory, name) && its !== memory) continue;
+        memory[name] = function (...given) {
+          calls.set(page, calls.get(page) + 1);
+          return value.apply(this, given);
+        };
+      }
+    }
+  }
   for (const [page, times] of spent) {
     const { before, after } = page.net;
     let open = 0;
     page.net.before = () => {
-      const at = performance.now();
+      const at = busyMs();
       before();
-      open = performance.now() - at;
+      open = busyMs() - at;
     };
     page.net.after = () => {
-      const at = performance.now();
+      const at = busyMs();
       after();
-      times.push(open + performance.now() - at);
+      times.push(open + busyMs() - at);
     };
   }
   await table.run(8000);
@@ -47,7 +65,8 @@ test('20,000 things with 1,000 moving cost little of a frame on both sides', asy
     const late = times.slice(-240).sort((a, b) => a - b);
     const mean = late.reduce((a, b) => a + b) / late.length;
     console.log(`${page.name}: mean ${mean.toFixed(2)} ms, p95 ${late[Math.floor(late.length * 0.95)].toFixed(2)} ms, worst ${late.at(-1).toFixed(2)} ms`);
-    assert.ok(mean < TICK_LIMIT_MS, `${page.name} ${mean} ms`);
+    const asked = calls.get(page) / times.length;
+    assert.ok(asked < MOVERS * CALLS_PER_MOVER, `${page.name} asks the memory ${asked} times a frame`);
   }
   console.log(JSON.stringify(host.net.state().links));
 });

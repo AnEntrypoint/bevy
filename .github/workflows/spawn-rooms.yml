@@ -1,0 +1,50 @@
+name: spawn-rooms
+
+on:
+  push:
+    branches: ['main', 'compile/spawn-rooms*']
+    paths: ['web/spawn/**', 'web/spawn6/**', 'scripts/spawn/**', 'scripts/spawn6/**', 'scripts/spawn-room-witness.cjs', 'scripts/lib/picture-content.cjs', '.github/workflows/spawn-rooms.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: spawn-rooms-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  two-players:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - generation: 7
+            game: scripts/spawn/fixtures/small
+            more: --library scripts/spawn/fixtures/small
+          - generation: 6
+            game: scripts/spawn6/fixtures/small
+            more: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Tests of the rooms
+        run: node --test 'web/spawn/net/test/*.test.mjs' 'web/spawn6/net/test/*.test.mjs' scripts/lib/picture-content.test.cjs
+      - name: The small game becomes a site
+        run: node scripts/spawn/convert.mjs ${{ matrix.game }} "$RUNNER_TEMP/site" --offline ${{ matrix.more }} || node scripts/spawn/convert.mjs ${{ matrix.game }} "$RUNNER_TEMP/site" ${{ matrix.more }}
+      - name: Two browsers play one room
+        if: ${{ !cancelled() }}
+        env:
+          GPU_CHROME_BIN: /usr/bin/google-chrome
+          DRAWN_WITHIN_MS: 600000
+        run: node scripts/spawn-room-witness.cjs "$RUNNER_TEMP/site" "$RUNNER_TEMP/room" --host-gpu=software --joiner-gpu=software
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: room-${{ matrix.generation }}
+          path: ${{ runner.temp }}/room/*.png

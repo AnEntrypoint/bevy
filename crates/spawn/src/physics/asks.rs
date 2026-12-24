@@ -30,15 +30,16 @@ pub struct Hit {
 impl Yard {
     fn answers(&self, part: u32, filter: &Filter) -> bool {
         let of = &self.parts[part as usize];
-        let still = self.bodies[of.body as usize].kind == Kind::Static;
+        let kind = self.bodies[of.body as usize].kind;
         of.live
             && !self.skips(part)
             && (filter.sensors || !of.sensor)
             && (filter.ground || of.layer != GROUND)
             && of.size >= filter.least
             && match filter.bodies {
-                1 => still,
-                2 => !still,
+                1 => kind == Kind::Static,
+                2 => kind != Kind::Static,
+                3 => matches!(kind, Kind::Static | Kind::Kinematic),
                 _ => true,
             }
     }

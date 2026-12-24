@@ -1,17 +1,22 @@
 use avian3d::parry::{
-    bounding_volume::BoundingVolume,
+    bounding_volume::{Aabb, BoundingVolume},
     math::Pose,
     query::{self, Ray, RayCast, ShapeCastOptions},
 };
 use bevy::math::{DVec3, Vec3};
 
-use super::yard::{COLLIDED, Kind, Yard};
+use super::{
+    sweep::{Rod, sweep},
+    yard::{COLLIDED, Kind, Yard},
+};
 
 const TURNS: usize = 5;
 const FREES: usize = 4;
 const TINY: f64 = 1e-6;
 const FORGETS: u8 = 4;
 const LEVEL: f64 = 0.02;
+const ROOMY: f32 = 0.4;
+const LOOKS: u8 = 8;
 
 pub const GROUNDED: u32 = 1;
 pub const CEILING: u32 = 2;
@@ -40,10 +45,27 @@ pub struct Walk {
     pub mass: f64,
     pub ground: Option<Bump>,
     pub flags: u32,
-    rests: bool,
-    last: DVec3,
-    hits: Vec<(u32, u8)>,
+    pub asleep: bool,
+    pub clean: bool,
+    pub(super) rests: bool,
+    pub(super) last: DVec3,
+    pub(super) end: DVec3,
+    pub(super) age: u8,
+    pub(super) hits: Vec<(u32, u8)>,
     bumps: Vec<(Bump, f64)>,
+    near: Near,
+}
+
+struct Near {
+    area: Aabb,
+    found: Vec<u32>,
+    loose: bool,
+}
+
+impl Default for Near {
+    fn default() -> Self {
+        Self { area: Aabb::new_invalid(), found: Vec::new(), loose: false }
+    }
 }
 
 impl Default for Walk {
@@ -62,18 +84,40 @@ impl Default for Walk {
             mass: 70.0,
             ground: None,
             flags: 0,
+            asleep: false,
+            clean: false,
             rests: false,
             last: DVec3::ZERO,
+            end: DVec3::ZERO,
+            age: 0,
             hits: Vec::new(),
             bumps: Vec::new(),
+            near: Near::default(),
         }
     }
 }
 
 impl Yard {
-    fn blocks(&self, body: u32, layer: u32, part: u32) -> bool {
+    fn blocks(&self, body: u32, part: u32) -> bool {
         let other = &self.parts[part as usize];
-        other.live && !other.sensor && other.body != body && !self.passes(layer, other.layer) && !self.tied(body, other.body)
+        other.live
+            && !other.sensor
+            && other.body != body
+            && self.bodies[body as usize].parts.iter().any(|&mine| !self.parts[mine as usize].sensor && !self.passes(self.parts[mine as usize].layer, other.layer))
+            && !self.tied(body, other.body)
+    }
+
+    fn gathers(&self, body: u32, area: &Aabb, near: &mut Near) {
+        near.area = area.loosened(ROOMY);
+        near.found.clear();
+        near.loose = false;
+        self.within(&near.area, |other| {
+            if self.blocks(body, other) {
+                near.loose |= matches!(self.bodies[self.parts[other as usize].body as usize].kind, Kind::Kinematic | Kind::Walker);
+                near.found.push(other);
+            }
+        });
+        near.found.sort_unstable();
     }
 
     fn mine(&self, part: u32, shift: DVec3) -> Pose {
@@ -83,7 +127,7 @@ impl Yard {
         Pose::from_parts(at.as_vec3(), (body.q * of.turn).as_quat())
     }
 
-    fn around(&self, body: u32, part: u32, from: DVec3, way: DVec3, more: f64, found: &mut Vec<u32>) {
+    fn around(&self, body: u32, part: u32, from: DVec3, way: DVec3, more: f64, near: &mut Near) -> Aabb {
         let of = &self.parts[part as usize];
         let mut pose = self.mine(part, DVec3::ZERO);
         pose.translation = (from + pose.translation.as_dvec3()).as_vec3();
@@ -92,22 +136,23 @@ impl Yard {
         there.mins += way.as_vec3();
         there.maxs += way.as_vec3();
         let area = here.merged(&there).loosened(more as f32 + 0.02);
-        found.clear();
-        self.within(&area, |other| {
-            if self.blocks(body, of.layer, other) {
-                found.push(other);
-            }
-        });
-        found.sort_unstable();
+        if !near.area.contains(&area) {
+            self.gathers(body, &area, near);
+        }
+        area
     }
 
-    pub(super) fn sweeps(&self, body: u32, from: DVec3, way: DVec3, offset: f64) -> Option<Bump> {
+    fn meets(&self, part: u32, other: u32, area: &Aabb) -> bool {
+        let other = &self.parts[other as usize];
+        other.fat.intersects(area) && !self.passes(self.parts[part as usize].layer, other.layer)
+    }
+
+    fn sweeps(&self, body: u32, near: &mut Near, from: DVec3, way: DVec3, offset: f64) -> Option<Bump> {
         let long = way.length();
         if long < TINY {
             return None;
         }
         let mut best: Option<Bump> = None;
-        let mut found = Vec::new();
         let options = ShapeCastOptions {
             max_time_of_impact: 1.0,
             target_distance: (offset * 0.5) as f32,
@@ -118,10 +163,28 @@ impl Yard {
             if self.parts[part as usize].sensor {
                 continue;
             }
-            self.around(body, part, from, way, offset, &mut found);
+            let area = self.around(body, part, from, way, offset, near);
             let pose = self.mine(part, DVec3::ZERO);
             let shape = &self.parts[part as usize].shape;
-            for &other in &found {
+            let mine = &self.bodies[body as usize];
+            let rod = Rod::of(shape, mine.q * (self.parts[part as usize].at - mine.com), mine.q * self.parts[part as usize].turn);
+            for &other in &near.found {
+                if !self.meets(part, other, &area) {
+                    continue;
+                }
+                if let Some(rod) = &rod {
+                    let of = &self.parts[other as usize];
+                    let under = &self.bodies[of.body as usize];
+                    if let Some(met) = sweep(rod, way / long, long, offset * 0.5, &of.shape, under.feet() + under.q * of.at - from, under.q * of.turn) {
+                        if let Some(met) = met {
+                            let share = met.at / long;
+                            if best.is_none_or(|b| share < b.share) {
+                                best = Some(Bump { part: other, share, normal: met.normal, place: from + met.place });
+                            }
+                        }
+                        continue;
+                    }
+                }
                 let there = self.near(other, from);
                 let of = &self.parts[other as usize].shape;
                 let Ok(Some(hit)) = query::cast_shapes(&there, Vec3::ZERO, &*of.0, &pose, way.as_vec3(), &*shape.0, options) else {
@@ -145,8 +208,18 @@ impl Yard {
         })
     }
 
-    fn frees(&self, body: u32, mut x: DVec3, offset: f64) -> DVec3 {
-        let mut found = Vec::new();
+    fn frees(&self, body: u32, walk: &mut Walk, mut x: DVec3) -> DVec3 {
+        let offset = walk.offset;
+        walk.age = (walk.age + 1) % LOOKS;
+        for &part in &self.bodies[body as usize].parts {
+            if !self.parts[part as usize].sensor {
+                self.around(body, part, x, DVec3::ZERO, offset, &mut walk.near);
+            }
+        }
+        if walk.clean && walk.age != 0 && !walk.near.loose && x == walk.end {
+            return x;
+        }
+        walk.clean = false;
         for _ in 0..FREES {
             let mut most = 0.0;
             let mut push = DVec3::ZERO;
@@ -154,10 +227,13 @@ impl Yard {
                 if self.parts[part as usize].sensor {
                     continue;
                 }
-                self.around(body, part, x, DVec3::ZERO, offset, &mut found);
+                let area = self.around(body, part, x, DVec3::ZERO, offset, &mut walk.near);
                 let pose = self.mine(part, DVec3::ZERO);
                 let shape = &self.parts[part as usize].shape;
-                for &other in &found {
+                for &other in &walk.near.found {
+                    if !self.meets(part, other, &area) {
+                        continue;
+                    }
                     let of = &self.parts[other as usize];
                     if self.bodies[of.body as usize].dynamic() {
                         continue;
@@ -174,6 +250,7 @@ impl Yard {
                 }
             }
             if most <= 0.0 {
+                walk.clean = true;
                 break;
             }
             x += push;
@@ -203,9 +280,44 @@ impl Yard {
             let body = self.on_foot[k];
             if let Some(mut walk) = self.walkers[body as usize].take() {
                 self.walk_one(body, &mut walk, dt);
+                if walk.asleep {
+                    self.dozed.push(body);
+                }
                 self.walkers[body as usize] = Some(walk);
             }
         }
+        let walkers = &self.walkers;
+        self.on_foot.retain(|&body| walkers[body as usize].as_ref().is_some_and(|walk| !walk.asleep));
+    }
+
+    pub fn rouse(&mut self, body: u32) {
+        if let Some(walk) = &mut self.walkers[body as usize] {
+            walk.clean = false;
+            walk.rests = false;
+            if walk.asleep {
+                walk.asleep = false;
+                if let Err(at) = self.on_foot.binary_search(&body) {
+                    self.on_foot.insert(at, body);
+                }
+            }
+        }
+    }
+
+    pub(super) fn rouses_near(&mut self, part: u32) {
+        if self.stands == 0 || !self.holds(part) {
+            return;
+        }
+        let area = self.parts[part as usize].fat;
+        let mut near = Vec::new();
+        self.within(&area, |other| near.push(self.parts[other as usize].body));
+        for body in near {
+            self.rouse(body);
+        }
+    }
+
+    pub(super) fn holds(&self, part: u32) -> bool {
+        let part = &self.parts[part as usize];
+        !part.sensor && matches!(self.bodies[part.body as usize].kind, Kind::Static | Kind::Kinematic)
     }
 
     fn rested(&self, body: u32, walk: &Walk) -> bool {
@@ -228,8 +340,10 @@ impl Yard {
                 hit.1 = 0;
             }
             self.bodies[body as usize].v = DVec3::ZERO;
+            walk.asleep = true;
             return;
         }
+        walk.near.area = Aabb::new_invalid();
         walk.last = walk.wish;
         walk.bumps.clear();
         let from = self.bodies[body as usize].x;
@@ -247,24 +361,27 @@ impl Yard {
                 ride += under.q * under.belt;
             }
         }
-        let mut x = self.frees(body, from, walk.offset);
+        let mut x = self.frees(body, walk, from);
         let mut flags = 0;
         if ride != DVec3::ZERO {
             let way = ride * dt;
-            x += self.sweeps(body, x, way, walk.offset).map_or(way, |bump| way * bump.share);
+            x += self.sweeps(body, &mut walk.near, x, way, walk.offset).map_or(way, |bump| way * bump.share);
         }
         let want = walk.wish * dt;
         let rise = want.dot(up);
         let flat = want - up * rise;
         let on_foot = was.is_some() && rise <= TINY;
+        let mut stands = None;
         if on_foot {
             let n = was.map_or(up, |g| g.normal);
             let along = flat - up * (flat.dot(n) / n.dot(up).max(0.1));
             x = self.slides(body, walk, x, along, true, &mut flags);
             let snap = walk.snap.max(-rise).max(walk.offset);
-            match self.sweeps(body, x, -up * snap, walk.offset) {
-                Some(bump) if self.foothold(x, walk, bump).is_some() => x -= up * (snap * bump.share),
-                _ => x = self.slides(body, walk, x, up * rise.min(0.0), false, &mut flags),
+            let bump = self.sweeps(body, &mut walk.near, x, -up * snap, walk.offset);
+            stands = bump.and_then(|bump| self.foothold(x, walk, bump));
+            match stands {
+                Some(bump) => x -= up * (snap * bump.share),
+                None => x = self.slides(body, walk, x, up * rise.min(0.0), false, &mut flags),
             }
         } else {
             x = self.slides(body, walk, x, want, false, &mut flags);
@@ -272,14 +389,19 @@ impl Yard {
         walk.ground = None;
         if rise <= TINY {
             let feels = walk.offset + LEVEL;
-            if let Some(bump) = self.sweeps(body, x, -up * feels, walk.offset).and_then(|bump| self.foothold(x, walk, bump)) {
+            if stands.is_none() {
+                stands = self.sweeps(body, &mut walk.near, x, -up * feels, walk.offset).and_then(|bump| self.foothold(x, walk, bump));
+            }
+            if let Some(bump) = stands {
                 walk.ground = Some(bump);
                 walk.bumps.push((bump, 0.0));
                 flags |= GROUNDED;
             }
         }
         walk.flags = flags;
-        walk.rests = (x - from).length_squared() < 1e-10 && ride == DVec3::ZERO;
+        walk.end = x;
+        let firm = |bump: &(Bump, f64)| matches!(self.bodies[self.parts[bump.0.part as usize].body as usize].kind, Kind::Static | Kind::Kinematic);
+        walk.rests = (x - from).length_squared() < 1e-10 && ride == DVec3::ZERO && walk.bumps.iter().all(firm);
         let one = &mut self.bodies[body as usize];
         one.v = (x - from) / dt;
         one.sent = Some((x, one.q));
@@ -315,7 +437,7 @@ impl Yard {
             if left.length() < TINY {
                 break;
             }
-            let Some(bump) = self.sweeps(body, x, left, walk.offset) else {
+            let Some(bump) = self.sweeps(body, &mut walk.near, x, left, walk.offset) else {
                 x += left;
                 break;
             };
@@ -368,24 +490,35 @@ impl Yard {
         x
     }
 
-    fn steps_up(&self, body: u32, walk: &Walk, x: DVec3, left: DVec3) -> Option<DVec3> {
-        let [high, _] = walk.step?;
+    fn is_wide(&self, near: &[u32], place: DVec3, up: DVec3) -> bool {
+        let from = place + up * 0.1;
+        let ray = Ray::new(Vec3::ZERO, -up.as_vec3());
+        near.iter().any(|&part| {
+            let shape = &self.parts[part as usize].shape;
+            shape.cast_ray(&self.near(part, from), &ray, 0.2, true).is_some()
+        })
+    }
+
+    fn steps_up(&self, body: u32, walk: &mut Walk, x: DVec3, left: DVec3) -> Option<DVec3> {
+        let [high, wide] = walk.step?;
         let up = walk.up;
         let flat = left - up * left.dot(up);
         let ahead = flat.normalize_or_zero();
         if ahead == DVec3::ZERO {
             return None;
         }
-        let rise = self.sweeps(body, x, up * high, walk.offset).map_or(high, |bump| high * bump.share);
+        let rise = self.sweeps(body, &mut walk.near, x, up * high, walk.offset).map_or(high, |bump| high * bump.share);
         let above = x + up * rise;
         let reach = flat.length().max(walk.offset * 2.0);
-        if self.sweeps(body, above, ahead * reach, walk.offset).is_some_and(|bump| bump.share < 0.9) {
+        if self.sweeps(body, &mut walk.near, above, ahead * reach, walk.offset).is_some_and(|bump| bump.share < 0.9) {
             return None;
         }
         let over = above + ahead * reach;
-        let down = self.sweeps(body, over, -up * (rise + walk.offset), walk.offset)?;
+        let down = self.sweeps(body, &mut walk.near, over, -up * (rise + walk.offset), walk.offset)?;
         let gain = rise - (rise + walk.offset) * down.share;
-        if gain < 1e-3 || self.foothold(over, walk, down).is_none() {
+        let one = &self.bodies[body as usize];
+        let tall = (down.place - (x - one.q * one.com)).dot(up);
+        if gain < 1e-3 || tall > high + 1e-3 || self.foothold(over, walk, down).is_none() || !self.is_wide(&walk.near.found, down.place + ahead * wide, up) {
             return None;
         }
         Some(over - up * ((rise + walk.offset) * down.share))

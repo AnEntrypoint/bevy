@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -74,7 +75,7 @@ const waitFor = async (label, timeoutMs, fn) => {
     await waitPort(relayPort);
     browser = await chromium.launch({
       executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium',
-      headless: process.env.WITNESS_HEADFUL !== '1',
+      headless: HEADLESS,
       env: { ...process.env },
       args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, '--disable-features=WebRtcHideLocalIpsWithMdns', ],
     });

@@ -1,11 +1,12 @@
 'use strict';
 const path = require('path');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const { serve } = require('./static-serve.cjs');
 const { chromium } = require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
 const { closeBlankPages } = require('./blank-pages.cjs');
 
 (async () => {
-  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch({ executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium', headless: true, args: ['--no-sandbox'] });
+  const browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch({ executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium', headless: HEADLESS, args: ['--no-sandbox'] });
   const results = [];
   const check = (name, cond) => results.push([name, !!cond]);
   try {

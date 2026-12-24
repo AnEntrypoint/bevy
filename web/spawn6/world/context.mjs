@@ -76,8 +76,8 @@ export class Context {
   job(kind, args, done, more) { return this.world6.services.job(this, kind, args, done, more); }
   awaitJob(id) { return this.world6.services.awaitJob(id); }
   proposePurchase(buyer, item) { return this.world6.services.purchase(buyer, item); }
-  notifyDm() { this.world6.services.once("dm", "messages to a player's phone need Spawn; none was sent"); }
-  notifyDmOnce() { this.notifyDm(); }
+  notifyDm(text, options) { this.world6.services.social.note(this, text, options); }
+  notifyDmOnce(key, text, options) { this.world6.services.social.noteOnce(this, key, text, options); }
   presence(ids) { return this.world6.services.presence(ids); }
   trade(mine, options) { return this.world6.services.trade(this, mine, options); }
   resolveControls(surface) { return this.world6.controlsOf(surface); }

@@ -2,6 +2,7 @@ import { KEYS } from "./keys.mjs";
 import { site } from "./site.mjs";
 import { storage, files } from "./store.mjs";
 import { makeWorker, FontFace } from "./natives.mjs";
+import { fault } from "./faults.mjs";
 
 export { storage, files, FontFace };
 const nothing = () => undefined, no = () => false, nought = () => 0;
@@ -49,7 +50,7 @@ export const game = { get id() { return site.id; }, get name() { return site.nam
 
 export const navigator = globalThis.navigator;
 export const document = { fonts: globalThis.fonts };
-export const Worker = makeWorker((error, where) => { console.error(where, error); });
+export const Worker = makeWorker(fault);
 export const createImageBitmap = (...of) => globalThis.createImageBitmap(...of);
 export const addEventListener = (...of) => globalThis.addEventListener(...of);
 export const removeEventListener = (...of) => globalThis.removeEventListener(...of);

@@ -1,6 +1,8 @@
 import { TSL } from "../draw/three.mjs";
+import { note } from "../draw/compute.mjs";
 
 export { color, vertexColor, sceneDepth, sceneDepthAt, viewportSharedTexture, depthFade, audioLevel, audioSpectrum, objectWorldMatrix, objectPosition, objectScale, objectDirection, materialColor, materialOpacity, materialEmissive, convertToTexture, texture } from "../draw/nodes.mjs";
+export const instancedArray = (...given) => note(TSL.instancedArray(...given)), attributeArray = (...given) => note(TSL.attributeArray(...given));
 export const atan2 = (y, x) => TSL.atan(y, x);
 export const positionMorphed = TSL.positionLocal;
 export const {
@@ -26,7 +28,7 @@ export const {
   rotateUV, spherizeUV, spritesheetUV, equirectUV, equirectDirection, luminance, saturation, vibrance, hue, grayscale, posterize, blendBurn,
   blendDodge, blendOverlay, blendScreen, blendColor, premultiplyAlpha, unpremultiplyAlpha, sRGBTransferEOTF, sRGBTransferOETF, linearDepth, viewZToPerspectiveDepth, viewZToOrthographicDepth, perspectiveDepthToViewZ,
   orthographicDepthToViewZ, packNormalToRGB, unpackRGBToNormal, directionToColor, colorToDirection, directionToFaceDirection, negateOnBackSide, checker, gain, pcurve, sinc, parabola,
-  shapeCircle, V_GGX_SmithCorrelated, D_GGX, F_Schlick, BRDF_GGX, BRDF_Lambert, instancedArray, attributeArray, instance, compute, computeKernel, workgroupArray,
+  shapeCircle, V_GGX_SmithCorrelated, D_GGX, F_Schlick, BRDF_GGX, BRDF_Lambert, instance, compute, computeKernel, workgroupArray,
   workgroupBarrier, storageBarrier, textureBarrier, workgroupId, localId, invocationLocalIndex, invocationSubgroupIndex, numWorkgroups, subgroupSize, atomicAdd, atomicSub, atomicMax,
   atomicMin, atomicAnd, atomicOr, atomicXor, atomicStore, atomicLoad, PI, PI2, TWO_PI, HALF_PI, EPSILON, INFINITY,
   shadowPositionWorld, output, diffuseColor, roughness, metalness, emissive, nodeObject, overrideNode, sample,

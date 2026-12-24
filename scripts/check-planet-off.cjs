@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const path = require('path');
 const { spawn } = require('child_process');
 const { chromium } = require('playwright-core');
@@ -125,7 +126,7 @@ setTimeout(() => {
   const carried = buildFaults(game);
   check('the build without the planet carries none of its tables and shaders: ' + carried.join('; '), carried.length === 0);
   const relay = spawn(process.execPath, [path.join(__dirname, 'nostr-relay.cjs'), String(relayPort)], { stdio: 'ignore' });
-  const launch = () => chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: ['--no-sandbox', '--no-proxy-server', ...SOFTWARE_ARGS] });
+  const launch = () => chromium.launch({ headless: HEADLESS, executablePath: process.env.CHROME_PATH || undefined, args: ['--no-sandbox', '--no-proxy-server', ...SOFTWARE_ARGS] });
   const { browser } = await openBrowser(launch, { software: true });
   try {
     for (const [name, play] of [['switched off', switchedOff], ['switched on', switchedOn]]) {

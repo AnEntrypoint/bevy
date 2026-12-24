@@ -1,4 +1,5 @@
 import { mediaUrl, codeUrl } from "./site.mjs";
+import { asker, missing } from "./faults.mjs";
 
 const levels = { all: 1, music: 1, voice: 1 }, buses = new Set(), dials = new Set(), players = new Set(), contexts = new Set();
 const near = (param, to, context) => param.setTargetAtTime(to, context.currentTime, 0.03);
@@ -99,6 +100,8 @@ export const Audio = NativeAudio && function Audio(path) {
   audio.level = () => volume.set.call(audio, inGraph ? asked : asked * levels.all);
   Object.defineProperty(audio, "volume", { get: () => asked, set(to) { asked = +to; audio.level(); } });
   audio.graphed = () => { inGraph = true; audio.level(); };
+  const from = asker();
+  audio.addEventListener("error", () => { if (audio.getAttribute("src")) missing(String(path ?? audio.src), from, "the sound did not load"); });
   audio.addEventListener("play", () => players.add(audio));
   for (const type of ["pause", "ended"]) audio.addEventListener(type, () => players.delete(audio));
   audio.level();

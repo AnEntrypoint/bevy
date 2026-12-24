@@ -1,10 +1,10 @@
 import { desk, tell } from "./desk.mjs";
-import { CAMERA_WORDS, CAMERA_STRIDE, CAMERAS } from "./prelude.mjs";
+import { CAMERA_WORDS, CAMERA_STRIDE, CAMERA_SLOTS } from "./prelude.mjs";
 import * as memory from "../core/memory.mjs";
 import * as world from "../core/world.mjs";
 
 const NEAR = 0.1, SNAP = 64, STEP = CAMERA_STRIDE / 4;
-const held = new ArrayBuffer(CAMERA_STRIDE * CAMERAS), F = new Float32Array(held), U = new Uint32Array(held), I = new Int32Array(held), ALL = new Uint8Array(held);
+const held = new ArrayBuffer(CAMERA_STRIDE * CAMERA_SLOTS), F = new Float32Array(held), U = new Uint32Array(held), I = new Int32Array(held), ALL = new Uint8Array(held);
 export const FIXED = { main: 0, glass: 1, pick: 2, glassPick: 3, first: 8 };
 const xyz = (x = 0, y = 0, z = 0) => ({ x, y, z });
 

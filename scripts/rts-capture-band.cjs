@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const path = require('path');
 const { chromium } = require('playwright-core');
 const { serve } = require('./static-serve.cjs');
@@ -16,7 +17,7 @@ const browserArgs = ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe
 (async () => {
   fs.mkdirSync(outDir, { recursive: true });
   const srv = await serve(path.join(__dirname, '..'));
-  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: browserArgs });
+  const browser = await chromium.launch({ headless: HEADLESS, executablePath: process.env.CHROME_PATH || undefined, args: browserArgs });
   let captured = 0;
   try {
     const context = await browser.newContext({ viewport: { width: 2560, height: 1440 } });

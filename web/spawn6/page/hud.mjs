@@ -2,7 +2,7 @@ import { morph } from './morph.mjs';
 import { makeUtilities, layered } from './utilities.mjs';
 import { faces, familyOf } from './fonts.mjs';
 
-const EVERY = 1000 / 30, CLOCK = 100, LINKS = 3, HOSTS = /(^|\.)(discord\.gg|spawn\.co)$/;
+const CLOCK = 100, LINKS = 3, HOSTS = /(^|\.)(discord\.gg|spawn\.co)$/;
 const SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-pointer-lock allow-downloads';
 const MAY = 'microphone; camera; fullscreen; gamepad; geolocation; autoplay; clipboard-write; accelerometer; gyroscope';
 const CHROME = `
@@ -18,7 +18,8 @@ export function mediaIn(html, media) {
   return html.replace(/(\b(?:src|href|poster)=)(["'])(\/?cdn\/[^"']+)\2/g, (_, name, mark, ref) => name + mark + media(ref) + mark).replace(/url\((["']?)(\/?cdn\/[^"')]+)\1\)/g, (_, mark, ref) => `url(${mark}${media(ref)}${mark})`);
 }
 
-export function makeHud({ world, game, media, font, hands, input, audio, tell, fault, shell, project, capture, scale, vars, picture }) {
+export function makeHud({ world, game, media, font, hands, input, audio, tell, fault, shell, project, capture, scale, every = () => 1000 / 30, vars, picture }) {
+  let pace = 1000 / 30, painted = false;
   let frame = null, view = null, doc = null, root = null, mount = null, sheet = null, module = null, path = null, making = null;
   let seen = null, last = null, lastAt = -1e9, isDirty = false, isBlank = true, anchors = [], modals = [], zoom = 1, saidVars = '', mounted = false, opened = [], broken = '';
   const hearers = new Map(), utilities = makeUtilities(), out = new Float64Array(3), at = new Float64Array(7);
@@ -119,11 +120,12 @@ export function makeHud({ world, game, media, font, hands, input, audio, tell, f
       for (const [name, value] of Object.entries(its)) if (name !== 'default' && name !== 'onMount' && name !== 'onDestroy') view[name] = value;
       module = its;
       isDirty = true;
-    } catch (error) { if (frame === mine) fault(next, error); }
+    } catch (error) { if (frame === mine) { painted = true; fault(next, error); } }
   }
 
   function measure() {
     zoom = scale();
+    pace = every();
     root.style.zoom = zoom === 1 ? '' : zoom;
     const now = vars();
     if (now !== saidVars) { saidVars = now; doc.querySelector('style[data-vars]').textContent = `:root{${now}}`; }
@@ -149,7 +151,7 @@ export function makeHud({ world, game, media, font, hands, input, audio, tell, f
       if (typeof module.onMount === 'function') try { world.reading(player, (ctx, its) => module.onMount(mount, its ?? ctx.player)); } catch (error) { fault(path, error); }
       measure();
     }
-    if (ms - lastAt < EVERY) return;
+    if (ms - lastAt < pace - 2) return;
     if (!isDirty && seen !== null && !seen.moved() && !(seen.clock && ms - lastAt >= CLOCK)) return;
     lastAt = ms;
     isDirty = false;
@@ -163,6 +165,7 @@ export function makeHud({ world, game, media, font, hands, input, audio, tell, f
       html = '';
       if (broken !== error?.message) { broken = error?.message; fault(path, error); }
     }
+    painted = true;
     if (html === last) return;
     last = html;
     settle(morph(root, mediaIn(html, media)));
@@ -204,6 +207,7 @@ export function makeHud({ world, game, media, font, hands, input, audio, tell, f
     dirty() { isDirty = true; },
     tell(kind, ...of) { for (const hear of hearers.get(kind) ?? []) try { hear(...of); } catch (error) { fault(path, error); } },
     show(is) { if (frame !== null) frame.style.display = is ? '' : 'none'; },
+    get painted() { return path === null || painted; },
     get blank() { return isBlank; },
   };
 }

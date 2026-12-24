@@ -1,12 +1,13 @@
 'use strict';
 const http = require('node:http');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
-const { mirrorFrames } = require('./kaggle/browser.cjs');
+const { CHROME_ARGS, mirrorFrames } = require('./kaggle/browser.cjs');
 
 const ROOT = path.join(__dirname, '..'), WEB = path.join(ROOT, 'web'), STANDINS = path.join(__dirname, 'spawn6-page/standins.mjs');
-const [site, out] = process.argv.slice(2), KEEP = process.env.KEEP_MODULES === '1', HOLD = Number(process.env.HOLD_MS || 8000), GPU = process.env.GPU === '1', YARDS = process.env.YARDS, ENGINE = process.env.ENGINE || path.join(WEB, 'spawn/engine');
+const [site, out] = process.argv.slice(2), KEEP = process.env.KEEP_MODULES === '1', HOLD = Number(process.env.HOLD_MS || 8000), GPU = process.env.GPU ?? '', YARDS = process.env.YARDS, ENGINE = process.env.ENGINE || path.join(WEB, 'spawn/engine');
 if (!site || !out) { console.error('usage: node scripts/spawn6-run-check.cjs <site dir> <out dir>'); process.exit(2); }
 fs.mkdirSync(out, { recursive: true });
 const WITH_YARDS = "import * as yards from '/yards/jayzee_spawn.js';\nimport { setEngine } from '../physics/engine.mjs';\nconst lacks = {};\nif (!yards.yard_face) { lacks.yard_face = () => {}; console.warn('check: this engine has no yard_face; bodies are not turned by hand'); }\nsetEngine({ ...yards, ...lacks }, (await yards.default()).memory);\n";
@@ -52,8 +53,13 @@ const server = http.createServer((ask, answer) => {
     its.count += 1;
     said.set(kind, its);
   };
-  const gated = process.env.GAME_GATE ? await require('./lib/gate-browser.cjs').connectTo(chromium, process.env.GAME_GATE) : null;
-  const browser = gated ?? await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium', headless: true, args: ['--no-sandbox', ...(GPU ? [] : ['--enable-unsafe-swiftshader', '--use-webgpu-adapter=swiftshader', '--enable-unsafe-webgpu'])] });
+  const icd = { nvidia: '/usr/share/vulkan/icd.d/nvidia_icd.json', amd: '/usr/share/vulkan/icd.d/radeon_icd.json' }[GPU];
+  if (GPU !== '' && icd === undefined) throw new Error(GPU + ' is not nvidia or amd');
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM || '/usr/bin/chromium', headless: HEADLESS,
+    args: icd ? [...CHROME_ARGS, '--no-proxy-server', '--mute-audio'] : ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-webgpu-adapter=swiftshader', '--enable-unsafe-webgpu'],
+    env: icd ? { ...process.env, VK_ICD_FILENAMES: icd, VK_DRIVER_FILES: icd } : process.env,
+  });
   let failed = 0, visits = 0;
   const check = (name, isRight, facts = '') => { if (!isRight) failed += 1; console.log((isRight ? 'ok   ' : 'FAIL ') + name + (facts === '' ? '' : ': ' + facts)); };
   try {
@@ -79,6 +85,7 @@ const server = http.createServer((ask, answer) => {
     }, Number(process.env.START_MS || 60000));
     check('the game starts', started === true, started === true ? (Date.now() - began) / 1000 + ' s' : started);
     await page.screenshot({ path: path.join(out, 'start.png') });
+    if (started === true) { await page.waitForTimeout(3000); await page.screenshot({ path: path.join(out, 'soon.png') }); }
     if (started === true) {
       const facts = () => page.evaluate(() => {
         const { world } = kit, me = world.localPlayer(), at = new Float64Array(7), kinds = {};

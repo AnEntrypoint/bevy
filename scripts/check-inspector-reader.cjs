@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 const fs = require('fs');
+const { HEADLESS_ARGS } = require('./lib/browser-window.cjs');
 const path = require('path');
 const { spawn } = require('child_process');
 
@@ -33,7 +34,7 @@ const chromium = process.env.CHROMIUM || '/data/cache/bin/chromium';
 fs.mkdirSync(path.join(root, 'target'), { recursive: true });
 const profile = fs.mkdtempSync(path.join(root, 'target', 'reader-check-'));
 const server = spawn('python3', ['-m', 'http.server', String(httpPort), '--bind', '127.0.0.1'], { cwd: root, stdio: 'ignore' });
-const browser = spawn(chromium, ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=' + cdpPort, '--user-data-dir=' + profile, 'about:blank'], { stdio: 'ignore' });
+const browser = spawn(chromium, [...HEADLESS_ARGS, '--no-sandbox', '--disable-gpu', '--remote-debugging-port=' + cdpPort, '--user-data-dir=' + profile, 'about:blank'], { stdio: 'ignore' });
 const cleanup = () => {
   try { browser.kill('SIGKILL'); } catch (_) {}
   try { sinkProc.kill('SIGKILL'); } catch (_) {}

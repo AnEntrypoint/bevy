@@ -1,9 +1,10 @@
 'use strict';
 const path = require('path');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const { chromium } = (() => { try { return require('playwright-core'); } catch { return require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core'); } })();
 const { serve } = require('./static-serve.cjs');
 const gpuArgs = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=native', '--use-angle=vulkan'];
-const launch = { executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium', headless: process.env.WITNESS_HEADFUL !== '1' };
+const launch = { executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium', headless: HEADLESS };
 (async () => {
   const env = { ICD: process.env.VK_ICD_FILENAMES || '(unset)', DISPLAY: process.env.DISPLAY || '(unset)', chromium: launch.executablePath, args: gpuArgs.join(' ') };
   process.stdout.write('PROBE_ENV ' + JSON.stringify(env) + '\n');

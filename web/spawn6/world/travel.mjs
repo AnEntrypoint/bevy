@@ -1,5 +1,7 @@
 const no = (code, message, retriable = false) => ({ crossed: false, verdict: { code, message, retriable } });
 
+const linkOn = (row) => row.data.material?.view?.link ?? row.data.state?.link;
+
 export function readLink(link) {
   const text = String(link ?? "").trim(), m = /^(?:(@[\w.-]+\/[\w.-]+|https?:\S+?)\s*)?(?:\+([\w.-]+))?(?:#([\w./-]+))?$/.exec(text);
   return m && text !== "" ? { world: m[1] ?? null, place: m[2] ?? null, exit: m[3] ?? null } : null;
@@ -24,6 +26,13 @@ export class Travel {
     return { feet: at, turn: { yaw: (Math.atan2(-fx, -fz) * 180) / Math.PI } };
   }
 
+  backTo(gate, lot) {
+    for (const other of lot.rows) if (other !== gate && other.alive) { const back = linkOn(other); if (back !== undefined && readLink(back)?.exit === gate.name) return other; }
+    return null;
+  }
+
+  exitOf(gate, place) { return readLink(linkOn(gate))?.exit ?? this.backTo(gate, this.world.layPlace(place))?.name ?? null; }
+
   cross(ctx, entity, link, options = {}) {
     const { world } = this, row = world.rowFrom(entity), to = readLink(link ?? ctx.row.data.state?.link), gate = ctx.row;
     const refuse = (out) => { this.note(row, gate, link, "refused", out.verdict); world.life.tell(gate, "onRefuse", world.handle(row), out.verdict); return out; };
@@ -46,7 +55,7 @@ export class Travel {
     let exit = to.exit === null ? null : world.named(to.exit, name);
     if (exit !== null && exit.place !== name) exit = null;
     if (exit === null && to.exit !== null) world.fault(new Error(`the door leads to #${to.exit}, which is not in ${name}`), { script: null, hook: "cross", rowId: gate.id });
-    if (exit === null && gate.kind === "object") for (const other of lot.rows) { const back = other.data.state?.link; if (back !== undefined && readLink(back)?.exit === gate.name) { exit = other; break; } }
+    if (exit === null && gate.kind === "object") exit = this.backTo(gate, lot);
     const spot = exit === null ? this.spawnPoint(lot) : this.infront(exit), from = row.place;
     this.move(row, lot, spot);
     row.latch = exit?.id ?? null;

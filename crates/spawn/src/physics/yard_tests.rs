@@ -350,3 +350,156 @@ fn some_bodies_go_back_and_the_others_stay() {
     near(y.bodies[one as usize].x.y, 3.0, 1e-12);
     assert!(y.bodies[two as usize].x == stays);
 }
+
+#[test]
+fn a_swept_rod_meets_what_the_library_says_it_meets() {
+    use super::sweep::{Rod, sweep};
+    use avian3d::parry::{
+        math::Pose,
+        query::{ShapeCastOptions, cast_shapes},
+        shape::HeightField,
+        utils::Array2,
+    };
+    let heights: Vec<f32> = (0..81).map(|k| ((k * 37 % 11) as f32) * 0.12).collect();
+    let field = HeightField::new(Array2::new(9, 9, heights), Vec3::new(8.0, 1.0, 8.0));
+    let (points, triangles) = field.to_trimesh();
+    let shapes = [SharedShape::new(field), SharedShape::trimesh(points, triangles).unwrap(), SharedShape::cuboid(1.5, 0.4, 1.0)];
+    let me = SharedShape::capsule_y(0.6, 0.35);
+    let mut seed = 7u32;
+    let mut roll = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f64::from(seed >> 8) / f64::from(1u32 << 24)
+    };
+    let (mut met, mut apart) = (0, 0);
+    for turn in 0..600 {
+        let shape = &shapes[turn % 3];
+        let from = DVec3::new(roll() * 6.0 - 3.0, 2.6 + roll(), roll() * 6.0 - 3.0);
+        let way = DVec3::new(roll() * 2.0 - 1.0, -roll(), roll() * 2.0 - 1.0).normalize();
+        let lean = DQuat::from_rotation_z(roll() * 0.8 - 0.4);
+        let options = ShapeCastOptions { max_time_of_impact: 4.0, target_distance: 0.01, stop_at_penetration: false, compute_impact_geometry_on_penetration: true };
+        let there = Pose::from_parts(Vec3::ZERO, lean.as_quat());
+        let known = cast_shapes(&there, Vec3::ZERO, &*shape.0, &Pose::from_parts(from.as_vec3(), bevy::math::Quat::IDENTITY), way.as_vec3(), &*me.0, options).unwrap();
+        let rod = Rod::of(&me, from, DQuat::IDENTITY).unwrap();
+        let mine = sweep(&rod, way, 4.0, 0.01, shape, DVec3::ZERO, lean).expect("apart at the start");
+        apart += u32::from(known.is_some() != mine.is_some());
+        if let (Some(known), Some(mine)) = (known, mine) {
+            met += 1;
+            apart += u32::from((mine.at - f64::from(known.time_of_impact)).abs() > 0.02);
+            assert!(mine.normal.dot(way) < 0.0);
+        }
+    }
+    assert!(met > 200 && apart < 12, "{met} {apart}");
+}
+
+#[test]
+fn a_person_at_rest_sleeps_and_wakes_for_what_concerns_them() {
+    let mut y = yard();
+    let floor = ground(&mut y);
+    let who = person(&mut y, DVec3::Y * 0.02);
+    let far = person(&mut y, DVec3::new(20.0, 0.02, 0.0));
+    let asleep = |y: &Yard, one: u32| y.walkers[one as usize].as_ref().unwrap().asleep;
+    for one in [who, far] {
+        wish(&mut y, one, DVec3::NEG_Y * 2.0);
+    }
+    run(&mut y, 10);
+    assert!(asleep(&y, who) && asleep(&y, far) && y.on_foot.is_empty() && y.moved().count() == 0);
+    let feet = y.bodies[who as usize].feet();
+    y.face(who, DQuat::from_rotation_y(1.0));
+    assert!(asleep(&y, who), "a turn about the own axis changes nothing");
+    let lift = put(&mut y, Kind::Kinematic, DVec3::new(0.0, 0.0, 3.0), SharedShape::cuboid(0.5, 1.0, 0.5));
+    run(&mut y, 5);
+    assert!(asleep(&y, who) && asleep(&y, far));
+    for k in 0..60 {
+        y.send(lift, DVec3::new(0.0, 0.0, 3.0 - f64::from(k) * 0.05), DQuat::IDENTITY);
+        run(&mut y, 1);
+    }
+    assert!(y.bodies[who as usize].feet().z < feet.z - 0.3, "pushed aside: {}", y.bodies[who as usize].feet());
+    assert!(asleep(&y, far));
+    wish(&mut y, far, DVec3::new(1.0, -2.0, 0.0));
+    run(&mut y, 30);
+    near(y.bodies[far as usize].feet().x, 20.5, 0.03);
+    wish(&mut y, far, DVec3::NEG_Y * 2.0);
+    run(&mut y, 10);
+    assert!(asleep(&y, far));
+    y.drop_body(floor);
+    run(&mut y, 30);
+    assert!(y.bodies[far as usize].feet().y < -0.5);
+}
+
+#[test]
+fn a_person_held_by_a_crate_goes_on_when_it_goes() {
+    let mut y = yard();
+    ground(&mut y);
+    let load = cube(&mut y, DVec3::new(1.0, 0.5, 0.0));
+    y.weigh(load, Some(1e6), 0.0, None);
+    let who = person(&mut y, DVec3::Y * 0.02);
+    wish(&mut y, who, DVec3::new(1.0, -1.0, 0.0));
+    run(&mut y, 90);
+    let held = y.bodies[who as usize].feet().x;
+    assert!(held < 0.3, "{held}");
+    y.drop_body(load);
+    run(&mut y, 60);
+    assert!(y.bodies[who as usize].feet().x > held + 0.8);
+}
+
+#[test]
+fn people_go_back_with_a_kept_moment() {
+    let mut y = yard();
+    ground(&mut y);
+    put(&mut y, Kind::Static, DVec3::new(3.0, 0.0, 0.0), SharedShape::cuboid(1.0, 0.25, 5.0));
+    let (walks, stands) = (person(&mut y, DVec3::Y * 0.02), person(&mut y, DVec3::new(0.0, 0.02, 5.0)));
+    wish(&mut y, walks, DVec3::new(2.0, -2.0, 0.3));
+    wish(&mut y, stands, DVec3::NEG_Y);
+    run(&mut y, 20);
+    let mut kept = Vec::new();
+    y.save(&[], &mut kept);
+    let play = |y: &mut Yard| {
+        let mut out = Vec::new();
+        for k in 0..60 {
+            if k == 30 {
+                wish(y, stands, DVec3::new(-1.0, -1.0, 0.0));
+            }
+            run(y, 1);
+            out.extend([walks, stands].iter().flat_map(|&b| y.bodies[b as usize].x.to_array()).map(f64::to_bits));
+        }
+        out
+    };
+    let first = play(&mut y);
+    assert!(y.restore(&kept, &[]));
+    assert!(play(&mut y) == first);
+}
+
+#[test]
+fn a_step_is_climbed_by_its_height_and_its_width() {
+    let goes = |high: f64, deep: f64, most: f64, wide: f64| {
+        let mut y = yard();
+        ground(&mut y);
+        put(&mut y, Kind::Static, DVec3::new(1.0 + deep / 2.0, high / 2.0, 0.0), SharedShape::cuboid(deep as f32 / 2.0, high as f32 / 2.0, 3.0));
+        let who = person(&mut y, DVec3::Y * 0.02);
+        y.walkers[who as usize].as_mut().unwrap().step = Some([most, wide]);
+        wish(&mut y, who, DVec3::new(1.5, -2.0, 0.0));
+        run(&mut y, 90);
+        y.bodies[who as usize].feet().x > 0.9
+    };
+    assert!(goes(0.45, 3.0, 0.5, 0.1));
+    assert!(!goes(0.45, 3.0, 0.3, 0.1));
+    assert!(goes(0.29, 3.0, 0.3, 0.1));
+    assert!(!goes(0.34, 3.0, 0.3, 0.1));
+    assert!(goes(0.25, 0.3, 0.3, 0.1));
+    assert!(!goes(0.25, 0.05, 0.3, 0.2));
+}
+
+#[test]
+fn a_query_for_what_stands_meets_walls_and_lifts_only() {
+    let mut y = yard();
+    put(&mut y, Kind::Static, DVec3::X * 9.0, SharedShape::cuboid(0.5, 0.5, 0.5));
+    put(&mut y, Kind::Kinematic, DVec3::X * 6.0, SharedShape::cuboid(0.5, 0.5, 0.5));
+    cube(&mut y, DVec3::X * 3.0);
+    let far = |bodies: u8| {
+        let filter = Filter { bodies, ..Filter::default() };
+        y.ray(DVec3::ZERO, DVec3::X, 20.0, &filter, None).unwrap().distance
+    };
+    for (bodies, wants) in [(0, 2.5), (1, 8.5), (2, 2.5), (3, 5.5)] {
+        near(far(bodies), wants, 1e-3);
+    }
+}

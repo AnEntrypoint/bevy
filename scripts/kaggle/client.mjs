@@ -25,15 +25,15 @@ export const kaggle = (args) => {
 export const fill = (template, values) => Object.entries({ SESSION: readFileSync(join(root, 'scripts/kaggle/session.py'), 'utf8').trimEnd(), ...values })
   .reduce((text, [name, value]) => text.replaceAll('__' + name + '__', () => value), readFileSync(join(root, 'scripts/kaggle', template), 'utf8'))
 
-export const pushKernel = (id, code, datasets = []) => {
+export const pushKernel = (id, code, datasets = [], { gpu = true } = {}) => {
   const name = id.split('/')[1]
   const dir = join(root, 'target/kaggle/kernel-' + name)
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'kernel.py'), code)
-  writeFileSync(join(dir, 'kernel-metadata.json'), JSON.stringify({ id, title: name.replaceAll('-', ' '), code_file: 'kernel.py', language: 'python', kernel_type: 'script', is_private: true, enable_gpu: true, machine_shape: 'NvidiaTeslaT4', enable_internet: true, dataset_sources: datasets, competition_sources: [], kernel_sources: [], model_sources: [] }, null, 2))
+  writeFileSync(join(dir, 'kernel-metadata.json'), JSON.stringify({ id, title: name.replaceAll('-', ' '), code_file: 'kernel.py', language: 'python', kernel_type: 'script', is_private: true, enable_gpu: gpu, ...(gpu ? { machine_shape: 'NvidiaTeslaT4' } : {}), enable_internet: true, dataset_sources: datasets, competition_sources: [], kernel_sources: [], model_sources: [] }, null, 2))
   let pushed = kaggle(['kernels', 'push', '-p', dir])
-  for (const until = Date.now() + WAIT_MS; (!pushed.text.trim() || /Maximum batch GPU session count|timed out|Connection|50[0-9] Server/.test(pushed.text)) && Date.now() < until;) {
+  for (const until = Date.now() + WAIT_MS; (!pushed.text.trim() || /Maximum batch [GC]PU session count|timed out|Connection|50[0-9] Server/.test(pushed.text)) && Date.now() < until;) {
     spawnSync('sleep', [String(POLL_MS / 1000)])
     pushed = kaggle(['kernels', 'push', '-p', dir])
   }

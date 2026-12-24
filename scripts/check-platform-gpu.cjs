@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const path = require('path');
 const { chromium } = require(process.env.PLAYWRIGHT || '/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
 const { serve } = require('./static-serve.cjs');
@@ -14,7 +15,7 @@ const vendorPattern = { amd: /amd|radeon/i, nvidia: /nvidia/i }[(process.env.EXP
   const srv = await serve(root);
   const browser = await chromium.launch({
     executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium',
-    headless: true,
+    headless: HEADLESS,
     args: ['--no-sandbox', '--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=native', '--use-angle=vulkan'],
   });
   try {

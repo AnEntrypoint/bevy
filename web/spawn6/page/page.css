@@ -10,6 +10,8 @@
 #spawn6-effects > [data-effect^="bar-"] { inset: auto 0; height: 0; background: #000; opacity: 1; }
 #spawn6-effects > [data-effect="bar-top"] { top: 0; }
 #spawn6-effects > [data-effect="bar-bottom"] { bottom: 0; }
+#spawn6-over.is-replay > :not(#spawn6-replay, #spawn6-effects) { visibility: hidden !important; }
+#spawn6-over > #spawn6-replay { z-index: 3; inset: calc(16px + env(safe-area-inset-top)) auto auto calc(16px + env(safe-area-inset-left)); padding: 4px 10px; border-radius: 6px; background: #14161acc; color: #f2f4f7; font: 700 15px/1.4 system-ui, sans-serif; letter-spacing: .08em; }
 #spawn6-over > #spawn6-chat { z-index: 3; inset: auto auto calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); width: min(24rem, 60vw); font-size: 15px; line-height: 1.35; }
 #spawn6-chat p { margin: 4px 0 0; padding: 3px 8px; width: fit-content; max-width: 100%; box-sizing: border-box; border-radius: 6px; background: #14161acc; color: #f2f4f7; overflow-wrap: anywhere; }
 #spawn6-chat p[hidden], #spawn6-chat input[hidden] { display: none; }

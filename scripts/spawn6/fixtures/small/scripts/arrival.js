@@ -1,1 +1,1 @@
-export function onArrive(ctx) { ctx.self.state.score ??= 0; }
+export function onArrive(ctx, player) { player.state.score ??= 0; }

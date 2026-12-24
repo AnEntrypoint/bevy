@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const path = require('path');
 
 const { chromium } = require(process.env.PLAYWRIGHT_DIR || '/config/.bun/install/cache/playwright-core/1.64.1@@@1');
@@ -10,7 +11,7 @@ const lanes = (lanesArg || '4.5,12.5,20.5').split(',');
 const flags = fs.readFileSync('/data/cache/bin/browser-hwaccel-flags', 'utf8').trim().split(/\s+/);
 
 (async () => {
-  const browser = await chromium.launch({ executablePath: '/data/cache/bin/chromium', args: flags, headless: true });
+  const browser = await chromium.launch({ executablePath: '/data/cache/bin/chromium', args: flags, headless: HEADLESS });
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 2 });
   for (const lane of lanes) {
     const dir = path.join(outDir, `lane-${lane}`);

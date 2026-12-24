@@ -17,9 +17,11 @@ if (!games || !out) {
 }
 const sites = rest.find((word) => word.startsWith('--sites='))?.slice(8);
 const names = rest.filter((word) => !word.startsWith('--'));
-const run = (command, args) => {
-  const done = spawnSync(command, args, { cwd: HERE, encoding: 'utf8', maxBuffer: 1 << 28 });
-  return { code: done.status, said: done.stdout + done.stderr };
+const run = (log, command, args) => {
+  const file = fs.openSync(log, 'w');
+  const done = spawnSync(command, args, { cwd: HERE, stdio: ['ignore', file, file] });
+  fs.closeSync(file);
+  return { code: done.status, said: fs.readFileSync(log, 'utf8') };
 };
 
 let failed = 0;
@@ -29,8 +31,7 @@ for (const name of names.length > 0 ? names : Object.keys(RUNS)) {
   const site = sites ? path.join(path.resolve(sites), name) : path.join(place, 'site');
   fs.mkdirSync(place, { recursive: true });
   if (!sites) {
-    const made = run('node', ['scripts/spawn/convert.mjs', path.join(path.resolve(games), name), site, '--offline']);
-    fs.writeFileSync(path.join(place, 'convert.log'), made.said);
+    const made = run(path.join(place, 'convert.log'), 'node', ['scripts/spawn/convert.mjs', path.join(path.resolve(games), name), site, '--offline']);
     const gaps = /^(\d+) not carried over/m.exec(made.said)?.[1];
     if (gaps) console.log(name + ' was converted with ' + gaps + ' gaps, named in ' + path.join(place, 'convert.log'));
     if (made.code !== 0 && !gaps) {
@@ -46,9 +47,9 @@ for (const name of names.length > 0 ? names : Object.keys(RUNS)) {
   const expect = [options.expect, ...absent].filter(Boolean).join(',');
   if (expect) options.expect = expect;
   const witness = ['scripts/spawn-room-witness.cjs', site, path.join(place, 'room'), ...Object.entries(options).map(([key, value]) => '--' + key + '=' + value)];
-  const seen = TICKET ? run('node', [TICKET, 'run', 'bevy-room-' + name, '--', 'timeout', '-k', '20', process.env.ROOM_TIMEOUT || '900', 'node', ...witness]) : run('node', witness);
-  fs.writeFileSync(path.join(place, 'room.log'), seen.said);
+  const log = path.join(place, 'room.log');
+  const seen = TICKET ? run(log, 'node', [TICKET, 'run', 'bevy-room-' + name, '--', 'timeout', '-k', '20', process.env.ROOM_TIMEOUT || '900', 'node', ...witness]) : run(log, 'node', witness);
   if (seen.code !== 0) failed += 1;
-  console.log(name + ' ' + (/^RESULT .*$/m.exec(seen.said)?.[0] ?? 'NO RESULT, exit ' + seen.code) + ' ' + path.join(place, 'room.log'));
+  console.log(name + ' ' + (/^RESULT .*$/m.exec(seen.said)?.[0] ?? 'NO RESULT, exit ' + seen.code) + ' ' + log);
 }
 process.exit(failed === 0 ? 0 : 1);

@@ -324,6 +324,8 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 
 ### Checks
 
+- Browsers on this host open visibly on the desktop (owner, 2026-12-24): every check starts them through `scripts/lib/browser-window.cjs`, which goes without a window only where `CI` is set or there is no `DISPLAY`.
+
 - This host's network is about 100 KB/s for every session together (2026-12-23). One download at a time, one connection, `--limit-rate 40k`. A build comes here only through `scripts/slim-fetch.sh <game-<commit> | run:<run id>:<artifact>> <old build dir> <new dir> [file to leave out]...`: `slim-build.yml` cuts it to the files that differ from the build already here and packs them with zstd without the name section (133 MB becomes about 10), and `scripts/slim-build.mjs join` checks every file's hash. The base directory must stay unchanged.
 - Kaggle's headless Chrome often gives its first page no WebGPU adapter: `run-probe.cjs --adapter` tests only that, machine faults print `ENVIRONMENT` and exit 4, and `check.mjs` exits 3 for them and 1 only for a completed step that failed.
 - `node scripts/kaggle/game.mjs release:<commit>` plays the game build CI published to `game-builds` (`GAME_PLANET=0` without the planet); `check.mjs <commit> <build> <out> play` walks, digs, chops, burns and pushes in a room, alone and with a second page.

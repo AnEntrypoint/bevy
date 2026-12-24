@@ -1,7 +1,8 @@
 import { ROW, plain, same } from "./value.mjs";
-import { quatToEuler, turned } from "./turn.mjs";
+import { blended, quatToEuler, turned } from "./turn.mjs";
+import { easingOf } from "./tweens.mjs";
 
-const RAD = Math.PI / 180, POSE = new Float64Array(7), AHEAD = new Float64Array(3);
+const RAD = Math.PI / 180, POSE = new Float64Array(7), AHEAD = new Float64Array(3), AIM = new Float64Array(4), NEAR_M = 4;
 
 export class Rig {
   constructor(world) {
@@ -12,6 +13,45 @@ export class Rig {
     this.wrote = false;
     this.api = null;
     this.eye = null;
+    this.zoom = null;
+    this.stillFor = 0;
+    this.still = new Float64Array(8);
+  }
+
+  hold(seconds) {
+    const { view } = this.world;
+    if (!(seconds > 0)) throw new Error("hitstop needs a duration in seconds");
+    if (this.stillFor <= 0) { this.still.set(view.position, 0); this.still.set(view.quaternion, 3); this.still[7] = view.fov; }
+    this.stillFor = Math.max(this.stillFor, seconds);
+  }
+
+  zoomTo({ target, duration = 0.5, easing = "easeOut", offset, hold = 0 }) {
+    if (typeof target === "string" ? this.world.find(target) === null : !Number.isFinite(target?.x)) throw new Error("zoomTo needs a target: a place in the world or the id of a thing");
+    this.zoom = { target: typeof target === "string" ? this.world.find(target) : target, offset, hold, long: Math.max(0.001, duration), ease: easingOf(easing), age: 0 };
+  }
+
+  lead(dt) {
+    if (this.zoom !== null) this.near(dt);
+    if (this.stillFor <= 0) return;
+    this.stillFor -= dt;
+    const { view } = this.world, { still } = this;
+    for (let i = 0; i < 3; i++) view.position[i] = still[i];
+    for (let i = 0; i < 4; i++) view.quaternion[i] = still[3 + i];
+    view.fov = still[7];
+  }
+
+  near(dt) {
+    const { world, zoom } = this, { view } = world, { position: p, quaternion: q } = view, { long, hold, target } = zoom;
+    zoom.age += dt;
+    if (zoom.age >= long * 2 + hold || target.alive === false) { this.zoom = null; return; }
+    const k = zoom.age < long ? zoom.ease(zoom.age / long) : zoom.age < long + hold ? 1 : 1 - zoom.ease((zoom.age - long - hold) / long);
+    let at = target;
+    if (target.alive === true) { world.poseOf(target, POSE, true); at = { x: POSE[0], y: POSE[1] + 1, z: POSE[2] }; }
+    const dx = p[0] - at.x, dy = p[1] - at.y, dz = p[2] - at.z, far = Math.hypot(dx, dy, dz) || 1, part = Math.min(1, NEAR_M / far);
+    const eye = zoom.offset ? { x: at.x + (zoom.offset.x ?? 0), y: at.y + (zoom.offset.y ?? 0), z: at.z + (zoom.offset.z ?? 0) } : { x: at.x + dx * part, y: at.y + dy * part, z: at.z + dz * part };
+    world.lookTurn(eye, at, ["yaw", "pitch"], null, AIM);
+    p[0] += (eye.x - p[0]) * k; p[1] += (eye.y - p[1]) * k; p[2] += (eye.z - p[2]) * k;
+    blended(q, 0, AIM, 0, k, q, 0);
   }
 
   sourceOf() {

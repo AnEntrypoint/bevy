@@ -1,5 +1,6 @@
 'use strict';
 const http = require('node:http');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright-core');
@@ -27,12 +28,14 @@ const fileOf = (name) => {
 };
 const server = http.createServer((ask, answer) => {
   const name = path.posix.normalize(decodeURIComponent(new URL(ask.url, 'http://x').pathname));
-  const file = fileOf(name), body = name === '/' ? page_ : MADE[name] ?? (file && fs.existsSync(file) && fs.statSync(file).isFile() ? fs.readFileSync(file) : null);
+  const file = fileOf(name), isTitle = name === '/game/world.mjs' && isSlow, body = name === '/' ? page_ : MADE[name] ?? (file && fs.existsSync(file) && fs.statSync(file).isFile() ? fs.readFileSync(file) : null);
   if (body === null) { answer.writeHead(404); answer.end(); return; }
   answer.writeHead(200, { 'content-type': name === '/' ? 'text/html' : TYPES[path.extname(name)] ?? 'application/octet-stream' });
-  answer.end(body);
+  if (name === '/game/scripts/ui.js' && isSlow) { setTimeout(() => answer.end(body), 1500); return; }
+  answer.end(isTitle ? String(body).replace('config: { inputs,', 'config: { ui: { startScreen: true }, inputs,') : body);
 });
 
+let isSlow = false;
 const results = [];
 const check = async (name, run) => { try { const said = await run(); results.push([true, name]); console.log('ok   ' + name + (said ? ': ' + said : '')); } catch (error) { results.push([false, name]); console.log('FAIL ' + name + ': ' + String(error.message).split('\n').slice(0, 4).join(' | ')); } };
 const same = (got, want, what = '') => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what} got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`); };
@@ -41,12 +44,13 @@ const truly = (value, what) => { if (!value) throw new Error(what); };
 (async () => {
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const address = `http://127.0.0.1:${server.address().port}/`;
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium', headless: true, args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium', headless: HEADLESS, args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
   const open = async (how, query = '') => {
     const context = await browser.newContext(how), page = await context.newPage(), noise = [];
     page.on('console', (said) => { if ((said.type() === 'error' || said.type() === 'warning') && !/allow-scripts and allow-same-origin|AudioContext was not allowed to start/.test(said.text())) noise.push(said.text().slice(0, 400)); });
     page.on('pageerror', (error) => noise.push(String(error.stack).slice(0, 600)));
     await page.addInitScript(() => { if (!navigator.gpu) Object.defineProperty(navigator, 'gpu', { value: {} }); });
+    await page.addInitScript(() => { globalThis.seenFirst = []; addEventListener('DOMContentLoaded', () => { const at = document.getElementById('spawn-loading'); if (at === null) return; new MutationObserver(() => { if (at.dataset.done && seenFirst.length === 0) seenFirst.push(document.getElementById('spawn6-hud')?.contentDocument.getElementById('score')?.textContent ?? null); }).observe(at, { attributes: true }); }); });
     await page.goto(address + query);
     await page.evaluate(async () => { const until = Date.now() + 20000; for (;;) { const its = await import('/spawn6/page/start.mjs'); globalThis.kit = its.running; if (its.running?.drawn === true) return; if (Date.now() > until) throw new Error('the game did not start: ' + document.getElementById('spawn-saying')?.textContent); await new Promise((done) => setTimeout(done, 50)); } }).catch((error) => { console.log(noise.join('\n')); throw error; });
     return { page, noise, hud: async () => (await page.$('#spawn6-hud')).contentFrame() };
@@ -91,6 +95,17 @@ const truly = (value, what) => { if (!value) throw new Error(what); };
       await page.keyboard.up('d');
       await page.waitForTimeout(150);
       same([held, await page.evaluate(() => kit.world.axes.moveX), await page.evaluate(() => kit.world.inputs.filter((its) => its.name === 'jump').length)], [1, 0, 1]);
+    });
+    await check('the pointer knows its place on the page and whether it stands on the HUD', async () => {
+      const at = () => page.evaluate(() => { const { x, y, ndcX, ndcY, overUi } = kit.page.input.state.pointer; return [x, y, ndcX, ndcY, overUi]; });
+      await page.mouse.move(720, 135); await page.waitForTimeout(80);
+      same(await at(), [720, 135, 0.5, 0.5, false]);
+      const box = await (await frame.$('#buy')).boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.waitForTimeout(80);
+      const [x, y, , , overUi] = await at();
+      same([Math.abs(x - box.x - box.width / 2) < 1, Math.abs(y - box.y - box.height / 2) < 1, overUi], [true, true, true]);
+      await page.mouse.move(720, 135); await page.waitForTimeout(80);
+      same((await at())[4], false);
     });
     await check('a drag turns the look', async () => {
       await page.mouse.move(600, 300); await page.mouse.down(); await page.mouse.move(700, 300, { steps: 4 }); await page.mouse.up();
@@ -191,6 +206,10 @@ const truly = (value, what) => { if (!value) throw new Error(what); };
       const said = await page.evaluate(() => [document.querySelector('#spawn6-chat p').textContent, kit.world.inputs.length === globalThis.wasPressed, document.querySelector('#spawn6-chat input').hidden]);
       same([before, ...said], [true, 'Me hello w <b>d</b>', true, true]);
     });
+    await check('a replay hides the HUD unless it asks for it, and shows its mark', async () => {
+      const look = async (now) => { await page.evaluate((its) => { kit.world.replaying = its; }, now); await page.waitForTimeout(120); return page.evaluate(() => [getComputedStyle(document.getElementById('spawn6-hud')).visibility, document.getElementById('spawn6-replay')?.checkVisibility() === true]); };
+      same([await look({ cue: true }), await look({ hud: true }), await look(null)], [['hidden', true], ['visible', false], ['visible', false]]);
+    });
     await check('a photo of the game without its HUD', async () => { const said = await frame.evaluate(async () => { const its = await spawn.view.captureFrame({ type: 'image/png', maxSize: 200 }); return [its.type, its.size > 100]; }); same(said, ['image/png', true]); });
     await check('a screen that throws goes blank, says so, and comes back', async () => {
       await page.evaluate(() => kit.world.set('@world', 'state.breaks', true));
@@ -200,6 +219,7 @@ const truly = (value, what) => { if (!value) throw new Error(what); };
       await page.waitForTimeout(200);
       truly(blank === '' && (await page.evaluate(() => kit.page.hud.html.length)) > 100, 'blank ' + blank.length);
       truly(noise.some((text) => text.includes('broke on purpose')), 'no word of it');
+      same(await page.evaluate(() => document.getElementById('spawn-notes').textContent.includes('broke on purpose')), false, 'the player reads it;');
     });
     await check('a key can be changed and is kept', async () => {
       await page.evaluate(() => kit.page.settings && document.querySelector('#spawn-shell'));
@@ -249,6 +269,17 @@ const truly = (value, what) => { if (!value) throw new Error(what); };
       truly(up > 0.8 && said[0] === 0 && said[1] < from - 0.05 && said[2] === 'low', JSON.stringify([up, from, said]));
     });
     await check('the phone says nothing wrong', async () => same(phone.noise, []));
+    isSlow = true;
+    const title = await open({ viewport: { width: 960, height: 540 } }, '?title');
+    await check('a start screen is the first picture, however late its script comes', async () => {
+      const said = await title.page.evaluate(() => seenFirst);
+      same(said, ['Score 1']);
+    });
+    await check('a game whose every frame breaks says so plainly', async () => {
+      await title.page.evaluate(() => { kit.draw.frame = () => { throw new Error('no such buffer'); }; });
+      await title.page.waitForFunction(() => /has stopped/.test(document.getElementById('spawn-loading')?.textContent ?? ''), null, { timeout: 10000 });
+      same([await title.page.evaluate(() => document.body.innerText.includes('no such buffer')), title.noise.filter((text) => text.includes('no such buffer')).length], [false, 1]);
+    });
   } finally { await browser.close(); server.close(); }
   const failed = results.filter(([ok]) => !ok).length;
   console.log(`${results.length - failed} of ${results.length} passed`);

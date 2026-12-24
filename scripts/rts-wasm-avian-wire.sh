@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
+export DISPLAY=${DISPLAY:-:1.0} XAUTHORITY=${XAUTHORITY:-/data/cache/srt-desktop/instances/desk1/xauth}
 cd "$(dirname "$0")/.." || exit 2
 PW=${PW:-/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project}
 export PLAYWRITER_IDLE_MS=${PLAYWRITER_IDLE_MS:-900000} PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium

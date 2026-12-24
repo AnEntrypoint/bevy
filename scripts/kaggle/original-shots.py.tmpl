@@ -1,0 +1,23 @@
+__SESSION__
+
+GAMES = json.loads('__GAMES__')
+PROBE = r'''__PROBE__'''
+WORK = "/tmp/shots"
+
+try:
+    os.makedirs(WORK, exist_ok=True)
+    sh("(apt-get update -qq || true) && apt-get install -y -qq mesa-vulkan-drivers")
+    results = {}
+    prepare_browser(results)
+    log(json.dumps(results))
+    with open(WORK + "/page.cjs", "w") as handle:
+        handle.write(PROBE)
+    sh("cd %s && npm init -y --silent && npm install --silent --ignore-scripts playwright-core" % WORK)
+    running = []
+    for game in GAMES:
+        text = sh("node %s/page.cjs '%s' %s/%s" % (WORK, game["address"], OUT, game["name"]), timeout=2700, check=False)
+        log(game["name"] + " " + text[-600:])
+except Exception as failure:
+    log("FAILED " + repr(failure))
+    with open(os.path.join(OUT, "failure.txt"), "w") as handle:
+        handle.write(repr(failure))

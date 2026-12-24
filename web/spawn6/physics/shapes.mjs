@@ -71,14 +71,16 @@ function known(p) {
   switch (p.kind) {
     case "cube": { const s = n("size", 1); return [box(s, s, s), s / 2]; }
     case "box": { const s = p.size === undefined ? null : three(p.size, 1), h = n("height", s?.[1] ?? 1); return [box(n("width", s?.[0] ?? 1), h, n("depth", s?.[2] ?? 1)), h / 2]; }
-    case "wall": return p.holes?.length > 0 ? null : [box(n("width", 1), n("height", 1), n("depth", 0.1)), n("height", 1) / 2];
-    case "sphere": { const r = n("radius", 0.5); return whole ? [{ kind: "sphere", radius: r }, r] : null; }
-    case "capsule": { const r = n("radius", 0.5), half = n("halfHeight", p.height !== undefined ? Math.max(0, p.height / 2 - r) : 0.5); return [{ kind: "capsule", half, radius: r }, half + r]; }
-    case "cylinder": case "frustum": { const r = n("radius", 0.5), h = n("height", 1); return whole ? [round(n("radiusTop", r), n("radiusBottom", r), h), h / 2] : null; }
-    case "cone": { const h = n("height", 1); return whole ? [round(0, n("radius", 0.5), h), h / 2] : null; }
+    case "wall": return p.holes?.length > 0 || (p.facing ?? "z") !== "z" ? null : [box(n("width", 4), n("height", 3), n("depth", 0.2)), n("height", 3) / 2];
+    case "sphere": { const r = n("radius", 1); return whole ? [{ kind: "sphere", radius: r }, r] : null; }
+    case "capsule": { const r = n("radius", 1), half = n("halfHeight", p.height !== undefined ? Math.max(0, p.height / 2 - r) : 0.5); return [{ kind: "capsule", half, radius: r }, half + r]; }
+    case "cylinder": case "frustum": { const r = n("radius", 1), h = n("height", 1); return whole ? [round(n("radiusTop", p.kind === "frustum" ? 0.5 : r), n("radiusBottom", r), h), h / 2] : null; }
+    case "cone": { const h = n("height", 1); return whole ? [round(0, n("radius", 1), h), h / 2] : null; }
     default: return null;
   }
 }
+
+export const isDrawnShape = ({ model, spline, geometry, primitive }) => Boolean(model || spline || geometry || (primitive && known(primitive) === null));
 
 function boundsOf(points) {
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
@@ -182,6 +184,7 @@ export function piecesOf(kit, row, spec, scale) {
   const whole = asked === "mesh" || asked === "hull" || asked === "auto";
   if (bounds === null && whole && !FLAT.has(p?.kind)) {
     const drawn = draw?.triangles?.(row) ?? null;
+    if (drawn?.isEmpty) return { pieces: out, pending: false };
     if (drawn !== null && drawn.positions.length >= 9) {
       const concave = (asked === "mesh" || (asked === "auto" && (HOLLOW.has(p?.kind) || data.spline))) && spec.body !== "dynamic" && !walks;
       const key = `${drawn.key ?? (data.model ? JSON.stringify(data.model) : p ? JSON.stringify(p) : `${row.id}/${row.serial}`)}/${JSON.stringify(data.layout?.box ?? 0)}/${drawn.version ?? 0}`;

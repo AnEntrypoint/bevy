@@ -92,7 +92,7 @@ pub struct Part {
     pub restitution: f64,
     pub blends: [Blend; 2],
     pub size: f64,
-    fat: Aabb,
+    pub(super) fat: Aabb,
     skipped: u32,
 }
 
@@ -289,7 +289,8 @@ pub struct Yard {
     swaps: usize,
     turn: u32,
     skipping: u32,
-    dozed: Vec<u32>,
+    pub(super) dozed: Vec<u32>,
+    pub(super) stands: usize,
 }
 
 fn root(of: &mut [u32], mut i: u32) -> u32 {
@@ -357,6 +358,7 @@ impl Yard {
         match self.bodies[at as usize].kind {
             Kind::Dynamic => self.wake(at),
             Kind::Walker => {
+                self.stands += 1;
                 self.walkers[at as usize] = Some(super::walk::Walk::default());
                 self.on_foot.push(at);
                 self.on_foot.sort_unstable();
@@ -376,7 +378,7 @@ impl Yard {
         drops(&mut self.awake, body);
         drops(&mut self.carriers, body);
         self.on_foot.retain(|&b| b != body);
-        self.walkers[body as usize] = None;
+        self.stands -= usize::from(self.walkers[body as usize].take().is_some());
         self.bodies[body as usize].live = false;
         self.free_bodies.push(body);
     }
@@ -387,13 +389,14 @@ impl Yard {
             return;
         }
         self.wake_near(body);
+        self.wake_standing(body);
         for pair in self.bodies[body as usize].pairs.clone() {
             self.drop_pair(pair);
         }
         drops(&mut self.awake, body);
         drops(&mut self.carriers, body);
         self.on_foot.retain(|&b| b != body);
-        self.walkers[body as usize] = None;
+        self.stands -= usize::from(self.walkers[body as usize].take().is_some());
         let one = &mut self.bodies[body as usize];
         one.kind = kind;
         one.awake = false;
@@ -402,6 +405,7 @@ impl Yard {
         match kind {
             Kind::Dynamic => self.wake(body),
             Kind::Walker => {
+                self.stands += 1;
                 self.walkers[body as usize] = Some(super::walk::Walk::default());
                 self.on_foot.push(body);
                 self.on_foot.sort_unstable();
@@ -435,6 +439,7 @@ impl Yard {
             self.parts[slot as usize] = part;
         }
         self.bodies[body as usize].parts.push(slot);
+        self.rouse(body);
         let fat = self.box_of(slot, 0.0).loosened(SKIN);
         self.fatten(slot, fat);
         slot
@@ -442,6 +447,8 @@ impl Yard {
 
     pub fn drop_part(&mut self, part: u32) {
         let body = self.parts[part as usize].body;
+        self.rouses_near(part);
+        self.rouse(body);
         let mine: Vec<u32> = self.bodies[body as usize].pairs.iter().copied().filter(|&p| self.pairs[p as usize].parts.contains(&part)).collect();
         for pair in mine {
             for of in self.pairs[pair as usize].parts {
@@ -561,12 +568,20 @@ impl Yard {
         one.x = feet + one.q * com;
     }
 
+    pub fn wake_standing(&mut self, body: u32) {
+        for k in 0..self.bodies[body as usize].parts.len() {
+            self.rouses_near(self.bodies[body as usize].parts[k]);
+        }
+    }
+
     pub fn place(&mut self, body: u32, feet: DVec3, turn: DQuat) {
+        self.wake_standing(body);
         let one = &mut self.bodies[body as usize];
         one.q = turn.normalize();
         one.x = feet + one.q * one.com;
         one.sent = None;
         self.shown(body, 0.0);
+        self.wake_standing(body);
         self.wake_near(body);
         self.wake(body);
     }
@@ -582,7 +597,12 @@ impl Yard {
         let one = &mut self.bodies[body as usize];
         if one.kind == Kind::Walker {
             if let Some(walk) = &mut self.walkers[body as usize] {
-                walk.wish = v;
+                if walk.wish != v {
+                    walk.wish = v;
+                    if walk.asleep {
+                        self.rouse(body);
+                    }
+                }
             }
             return;
         }
@@ -603,6 +623,7 @@ impl Yard {
         if !one.dynamic() {
             if let Some(walk) = &mut self.walkers[body as usize] {
                 walk.wish += impulse / walk.mass.max(1e-3);
+                self.rouse(body);
             }
             return;
         }
@@ -625,10 +646,12 @@ impl Yard {
     fn carries(&mut self, body: u32) {
         if !self.carriers.contains(&body) {
             self.carriers.push(body);
+            self.wake_standing(body);
         }
     }
 
     pub fn wake(&mut self, body: u32) {
+        self.rouse(body);
         let mut next = vec![body];
         while let Some(body) = next.pop() {
             let one = &mut self.bodies[body as usize];
@@ -747,10 +770,21 @@ impl Yard {
     }
 
     pub fn face(&mut self, body: u32, turn: DQuat) {
+        let one = &self.bodies[body as usize];
+        let (feet, was, turn) = (one.feet(), one.q, turn.normalize());
+        let upright = |part: &u32| {
+            let part = &self.parts[*part as usize];
+            let round = part.shape.as_ball().is_some() || part.shape.as_capsule().is_some() || part.shape.as_cylinder().is_some();
+            round && part.at.x.abs() + part.at.z.abs() < 1e-9 && part.turn.w.abs() > 1.0 - 1e-12
+        };
+        let same = (was * DVec3::Y).distance_squared(turn * DVec3::Y) < 1e-18 && one.parts.iter().all(upright);
+        let walled = self.walkers[body as usize].as_ref().is_some_and(|walk| walk.flags & (super::walk::WALL_LEFT | super::walk::WALL_RIGHT) != 0);
         let one = &mut self.bodies[body as usize];
-        let feet = one.feet();
-        one.q = turn.normalize();
+        one.q = turn;
         one.x = feet + one.q * one.com;
+        if !same || walled {
+            self.rouse(body);
+        }
     }
 
     fn may_touch(&self, a: u32, b: u32) -> bool {
@@ -776,8 +810,12 @@ impl Yard {
             self.found.clear();
             let fat = self.parts[part as usize].fat;
             self.found.extend(self.tree.intersect_aabb(&fat));
+            let holds = self.stands > 0 && self.holds(part);
             for k in 0..self.found.len() {
                 let other = self.found[k];
+                if holds {
+                    self.rouse(self.parts[other as usize].body);
+                }
                 if other == part || !self.may_touch(part, other) || !self.parts[other as usize].fat.intersects(&fat) {
                     continue;
                 }
@@ -787,7 +825,10 @@ impl Yard {
                 if self.bodies[short as usize].pairs.iter().any(|&p| self.pairs[p as usize].parts == key) {
                     continue;
                 }
-                self.add_pair(key);
+                let slot = self.add_pair(key);
+                if self.pairs[slot as usize].sensor {
+                    self.senses(slot);
+                }
             }
         }
         fresh.clear();
@@ -1411,8 +1452,27 @@ impl Yard {
                 put(part.into());
                 fat.mins.to_array().into_iter().chain(fat.maxs.to_array()).for_each(|n| put(n.into()));
             }
-            let wish = self.walkers[body as usize].as_ref().map_or(DVec3::ZERO, |walk| walk.wish);
-            wish.to_array().into_iter().for_each(&mut put);
+            let Some(walk) = &self.walkers[body as usize] else {
+                put(0.0);
+                continue;
+            };
+            put(1.0);
+            for v in [walk.wish, walk.last, walk.end] {
+                v.to_array().into_iter().for_each(&mut put);
+            }
+            for n in [walk.flags, u32::from(walk.asleep), u32::from(walk.rests), u32::from(walk.clean), walk.age.into(), u32::from(walk.ground.is_some())] {
+                put(n.into());
+            }
+            if let Some(ground) = walk.ground {
+                put(ground.part.into());
+                put(ground.share);
+                ground.normal.to_array().into_iter().chain(ground.place.to_array()).for_each(&mut put);
+            }
+            put(walk.hits.len() as f64);
+            for hit in &walk.hits {
+                put(hit.0.into());
+                put(hit.1.into());
+            }
         }
         let mut pairs: Vec<u32> = chosen.iter().flat_map(|&b| self.bodies[b as usize].pairs.iter().copied()).collect();
         pairs.sort_unstable_by_key(|&p| self.pairs[p as usize].parts);
@@ -1483,12 +1543,31 @@ impl Yard {
                     self.fresh.retain(|&p| p != part);
                 }
             }
-            let wish = three(from)?;
+            if from.next()? != 0.0 {
+                let (wish, last, end) = (three(from)?, three(from)?, three(from)?);
+                let flags = from.next()? as u32;
+                let (asleep, rests, clean) = (from.next()? != 0.0, from.next()? != 0.0, from.next()? != 0.0);
+                let age = from.next()? as u8;
+                let ground = if from.next()? != 0.0 { Some(super::walk::Bump { part: from.next()? as u32, share: from.next()?, normal: three(from)?, place: three(from)? }) } else { None };
+                let count = from.next()? as usize;
+                let mut hits = Vec::with_capacity(count.min(64));
+                for _ in 0..count {
+                    hits.push((from.next()? as u32, from.next()? as u8));
+                }
+                if known {
+                    self.rouse(body);
+                    if let Some(walk) = &mut self.walkers[body as usize] {
+                        (walk.wish, walk.last, walk.end, walk.flags, walk.rests, walk.clean, walk.age, walk.hits) = (wish, last, end, flags, rests, clean, age, hits);
+                        walk.ground = ground.filter(|ground| self.parts.get(ground.part as usize).is_some_and(|part| part.live));
+                        walk.asleep = asleep;
+                    }
+                    if asleep {
+                        self.on_foot.retain(|&b| b != body);
+                    }
+                }
+            }
             if !known {
                 continue;
-            }
-            if let Some(walk) = &mut self.walkers[body as usize] {
-                walk.wish = wish;
             }
             drops(&mut self.awake, body);
             let one = &mut self.bodies[body as usize];

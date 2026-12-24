@@ -1,5 +1,6 @@
 #!/bin/bash
 set -e
+export DISPLAY=${DISPLAY:-:1.0} XAUTHORITY=${XAUTHORITY:-/data/cache/srt-desktop/instances/desk1/xauth}
 cd "$(dirname "$0")/.."
 PW=/data/workspace/tools/gm/.gmnew/pw/bin/playwriter-project
 export GPU_CHROME_ICD="${GPU_CHROME_ICD:-/usr/share/vulkan/icd.d/nvidia_icd.json}"

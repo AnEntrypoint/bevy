@@ -1,5 +1,6 @@
 'use strict';
 const path = require('path');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const { chromium } = require('playwright-core');
 
 const url = process.argv[2] || 'https://lanmower.github.io/oscraft/';
@@ -11,7 +12,7 @@ const fill = { x: 116, y: 107 };
 const start = { x: 116, y: 149 };
 
 (async () => {
-  const browser = await chromium.launch({ headless: true, executablePath: chromePath, args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--ignore-gpu-blocklist'] });
+  const browser = await chromium.launch({ headless: HEADLESS, executablePath: chromePath, args: ['--no-sandbox', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-unsafe-webgpu', '--enable-features=Vulkan,WebGPU', '--ignore-gpu-blocklist'] });
   const errors = [];
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });

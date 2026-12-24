@@ -119,6 +119,9 @@ pub fn yard_layers(yard: u32) {
         for (k, layer) in yard.layers.iter_mut().enumerate() {
             *layer = n[k] as u32;
         }
+        for body in 0..yard.bodies.len() as u32 {
+            yard.rouse(body);
+        }
     });
 }
 
@@ -222,6 +225,7 @@ pub fn yard_body_facts(yard: u32, body: u32, lock: u32) {
         one.belt = three(n, 4);
         one.lock = lock as u16;
         yard.wake(body);
+        yard.wake_standing(body);
     });
 }
 
@@ -346,6 +350,7 @@ pub fn yard_walk(yard: u32, body: u32) {
             walk.pushes = n[13] != 0.0;
             walk.mass = n[14];
         }
+        yard.rouse(body);
     });
 }
 
@@ -413,7 +418,8 @@ pub fn yard_step(yard: u32, dt: f64, slices: u32) -> u32 {
             n.extend(one.q.to_array());
             n.extend(one.v.to_array());
             n.extend(one.w.to_array());
-            n.push(f64::from(u8::from(one.dynamic() && !one.awake)));
+            let stands = yard.walkers[body as usize].as_ref().is_some_and(|walk| walk.asleep);
+            n.push(f64::from(u8::from(stands || one.dynamic() && !one.awake)));
             let (flags, ground, normal) = yard.walkers[body as usize].as_ref().map_or((0, 0, DVec3::ZERO), |walk| {
                 (walk.flags, walk.ground.map_or(0, |g| g.part + 1), walk.ground.map_or(DVec3::ZERO, |g| g.normal))
             });

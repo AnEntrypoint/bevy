@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const { HEADLESS_ARGS } = require('./browser-window.cjs');
 const http = require('node:http');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
@@ -6,7 +7,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const root = path.join(__dirname, '..', '..');
 const CHROMIUM = '/usr/lib/chromium/chromium.real';
 const FLAGS = [
-    '--headless=new',
+    ...HEADLESS_ARGS,
     '--no-sandbox',
     '--use-gl=angle',
     '--use-angle=swiftshader',

@@ -13,7 +13,7 @@ node scripts/nostr-relay.cjs $relay_port > "$out/relay.out" 2>&1 &
 relay=$!
 PORT=$page_port python3 scripts/serve-wasm.py > "$out/serve.out" 2>&1 &
 serve=$!
-/usr/lib/chromium/chromium.real --headless=new --no-sandbox --remote-debugging-port=$chrome_port --user-data-dir="$out/profile" about:blank > "$out/chrome.out" 2>&1 &
+/usr/lib/chromium/chromium.real $([ -n "${DISPLAY:-}" ] || echo --headless=new) --no-sandbox --remote-debugging-port=$chrome_port --user-data-dir="$out/profile" about:blank > "$out/chrome.out" 2>&1 &
 chrome=$!
 for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:$page_port/web/bridge/index.html && curl -sf -o /dev/null http://127.0.0.1:$chrome_port/json/version && break; sleep 1; done
 ws=$(curl -s http://127.0.0.1:$chrome_port/json/version | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).webSocketDebuggerUrl))")

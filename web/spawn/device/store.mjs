@@ -1,5 +1,6 @@
 import { site, mediaUrl, placeOf, previewOf, inSite } from "./site.mjs";
 import { formOf, formed } from "./forms.mjs";
+import { asker, missing } from "./faults.mjs";
 
 const memory = new Map();
 let opening = null;
@@ -140,13 +141,15 @@ async function brings(place, order) {
   if (ask.shared !== true) return is;
   return is.total === undefined ? is.slice() : Object.assign(is.slice(), { total: is.total });
 }
+const isBeside = (name) => { for (let cut = name.lastIndexOf("."); cut > 0; cut = name.lastIndexOf(".", cut - 1)) if (inSite(name.slice(0, cut))) return true; return false; };
 export const files = {
   async bytes(path, saved, failed, far) {
-    const place = whereOf(path);
+    const place = whereOf(path), asked = failed ? null : asker();
     if (typeof far === "number" && !place.missing && !orders.has(place.url)) orders.set(place.url, far);
     let is = null;
     try { is = await brings(place); } catch (error) { if (failed) { failed(error); return null; } throw error; }
-    if (is === null) failed?.(new Error(path + ": no such file in this game"));
+    if (is === null && failed) failed(new Error(path + ": no such file in this game"));
+    else if (is === null && place.range === null && !isBeside(place.name)) missing(place.name, asked);
     return is;
   },
   full: async (path, order = 0) => brings(whereOf(path), order),

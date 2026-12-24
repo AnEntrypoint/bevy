@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
+const { CHROMIUM, HEADLESS } = require('./lib/browser-window.cjs');
 const path = require('node:path');
 const { chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
 const { CHROME_ARGS, bounded, mirrorFrames } = require('./kaggle/browser.cjs');
@@ -55,7 +56,7 @@ async function main() {
   fs.mkdirSync(out, { recursive: true });
   const site = new URL(/\/$|\.html$/.test(new URL(address).pathname) ? address : address + '/');
   const { files, missing, pictures } = await missingFiles(site);
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/google-chrome', headless: true, args: [...CHROME_ARGS, ...SOFTWARE_ARGS] });
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || CHROMIUM || '/usr/bin/google-chrome', headless: HEADLESS, args: [...CHROME_ARGS, ...SOFTWARE_ARGS] });
   const faults = [], bad = [], came = new Set();
   let bytes = 0, seen = null, shot = null, adapter = null;
   try {

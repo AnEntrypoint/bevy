@@ -1,4 +1,4 @@
-import { loading, fault } from '../../spawn/device/shell.mjs';
+import { loading } from '../../spawn/device/shell.mjs';
 import { setSite } from '../../spawn/device/site.mjs';
 
 export let running = null;
@@ -12,7 +12,7 @@ async function open() {
 }
 
 open().catch((error) => {
-  fault(error);
+  console.error(error);
   const isGpu = error?.name === 'NoGraphics';
-  loading.fail(isGpu ? 'This browser cannot draw the game' : 'The game did not start', isGpu ? 'It needs WebGPU: a current Chrome, Edge, Safari or Firefox on a device with a graphics card.' : String(error?.message ?? error).slice(0, 300));
+  loading.fail(isGpu ? 'This browser cannot draw the game' : 'The game did not start', isGpu ? 'It needs WebGPU: a current Chrome, Edge, Safari or Firefox on a device with a graphics card.' : 'Something in it is broken. Trying again may help.');
 });

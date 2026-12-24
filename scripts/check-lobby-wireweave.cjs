@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -39,7 +40,7 @@ const waitPort = (port) => new Promise((resolve, reject) => {
     await waitPort(relayPort);
     browser = process.env.CDP_URL ? await chromium.connectOverCDP(process.env.CDP_URL) : await chromium.launch({
       executablePath: process.env.CHROMIUM || '/data/cache/bin/chromium',
-      headless: process.env.LOBBY_HEADFUL !== '1',
+      headless: HEADLESS,
       env: { ...process.env },
       args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs, ...(process.env.LOBBY_HEADFUL === '1' ? ['--ozone-platform=x11'] : []), '--disable-features=WebRtcHideLocalIpsWithMdns', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection'],
     });

@@ -132,8 +132,8 @@ export class PhysicsWorld {
   overlapSegment(a, b, options = {}) { this.ready(); return { objects: [...this.asker.segment(v3(a), v3(b), options.radius ?? 0, options, this.skips(options), null)], approximate: [], terrain: null }; }
   mover(options) { const { body } = options; return { ...moverOf(null, null, null), ...(body ? { capsuleRadius: body.radius ?? 0.35 } : {}) }; }
   passed(options) { const skips = this.skips(options); if (options.body) this.owners.forEach((owner, part) => { if (owner === options.body) skips.push(part + 1); }); return skips; }
-  traverseCheck(from, to, options = {}) { this.ready(); return this.asker.traverse(v3(from), v3(to), this.mover(options), this.passed(options), () => undefined, options.includeDynamicBodies ? "all" : "static"); }
-  jumpCheck(from, to, options) { this.ready(); return this.asker.jump(v3(from), v3(to), { speed: options.speed, jumpSpeed: options.jumpSpeed, gravity: Math.hypot(this.gravity.x, this.gravity.y, this.gravity.z) }, this.mover(options), this.passed(options), () => "body", options.includeDynamicBodies ? "all" : "static"); }
+  traverseCheck(from, to, options = {}) { this.ready(); return this.asker.traverse(v3(from), v3(to), this.mover(options), this.passed(options), () => undefined, options.includeDynamicBodies ? "all" : "standing"); }
+  jumpCheck(from, to, options) { this.ready(); return this.asker.jump(v3(from), v3(to), { speed: options.speed, jumpSpeed: options.jumpSpeed, gravity: Math.hypot(this.gravity.x, this.gravity.y, this.gravity.z) }, this.mover(options), this.passed(options), () => "body", options.includeDynamicBodies ? "all" : "standing"); }
 }
 
 export function createWorld(options = {}) {

@@ -85,7 +85,7 @@ function findEyes() {
 }
 
 const mains = Array.from({ length: MOST_EYES }, () => new View()), overGlass = new View(), looked = [];
-export const live = { mainCamera: null, cameras: [], covered: false, kept: 0 };
+export const live = { mainCamera: null, cameras: [], covered: false, kept: 0, skipped: 0 };
 
 function lookOut(n, thing, css, rect) {
   const view = mains[n], size = heightAsked(), wide = desk.screenWide * rect[2], high = desk.screenHigh * rect[3];
@@ -222,7 +222,7 @@ function plan(p, main, eye, screen, storing, budget) {
   say(p, its.isReady); return its.isReady ? step : null;
 }
 const making = new Set();
-function foretell(p, unit) { const made = unit?.next ?? unit?.now; if (made) { for (const row of made.rows) if (row.access === "read_write") making.add(row.buffer); } else if (!unit || unit.lost === "") making.add(p.file); }
+function foretell(p, unit) { if (p.pass.spared === true) return; const made = unit?.next ?? unit?.now; if (made) { for (const row of made.rows) if (row.access === "read_write") making.add(row.buffer); } else if (!unit || unit.lost === "") making.add(p.file); }
 const wroteAt = new Map(), keeps = new Map();
 const wiping = new Map();
 function wiped(into) {
@@ -341,11 +341,11 @@ function pointed(screen) {
   if (!asked) pickState.busy = false; flush(); void screen;
 }
 
-const pace = { sum: 0, count: 0, lag: 0, calm: 0, hold: 480, busy: 0 };
-const GPU_SHARE = 0.7, STEPS = [1, 0.75, 0.5, 0.25];
+const pace = { sum: 0, count: 0, lag: 0, calm: 0, hold: 480, busy: 0, held: 0, late: 0 };
+const MOST_OPEN = 2, LONGEST_HOLD = 3, SOON = 1.5, GPU_SHARE = 0.7, STEPS = [1, 0.75, 0.5, 0.25];
 function govern(dt) {
-  if (!glass.drawn || work.owed > 0 || document.visibilityState === "hidden" || !(dt > 0) || dt > 0.24) return; if ((desk.owed ?? 0) + pendingPrograms() === 0) pace.busy = 0; else if (++pace.busy < 900) { pace.sum = pace.count = pace.lag = 0; return; } pace.sum += dt; pace.lag += desk.engine.draw_lag() / 1000; pace.count++; if (pace.count < 90) return;
-  const mean = pace.sum / pace.count, isGpu = pace.lag > pace.sum * GPU_SHARE || (desk.features.has("timestamp-query") && pace.lag > pace.count / 38), at = STEPS.indexOf(desk.detail); pace.sum = pace.count = pace.lag = 0;
+  if (!glass.drawn || work.owed > 0 || document.visibilityState === "hidden" || !(dt > 0) || (dt > 0.24 && pace.held === 0)) return; if ((desk.owed ?? 0) + pendingPrograms() === 0) pace.busy = 0; else if (++pace.busy < 900) { pace.sum = pace.count = pace.lag = pace.late = 0; return; } pace.sum += dt; pace.lag += pace.held > 0 ? dt : desk.engine.draw_lag() / 1000; pace.late += pace.held; pace.count++; if (pace.count < 90 && !(pace.late > SOON / 2 && pace.sum > SOON)) return;
+  const mean = pace.sum / pace.count, isGpu = pace.lag > pace.sum * GPU_SHARE || (desk.features.has("timestamp-query") && pace.lag > pace.count / 38), at = STEPS.indexOf(desk.detail); pace.sum = pace.count = pace.lag = pace.late = 0;
   if (mean > 1 / 38 && isGpu && at < STEPS.length - 1) { desk.detail = STEPS[at + 1]; if (pace.calm > 0) pace.hold = Math.min(pace.hold * 2, 7200); pace.calm = 0; } else if (mean < 1 / 55 || (mean > 1 / 38 && !isGpu)) { pace.calm += 90; if (pace.calm >= pace.hold && at > 0) { desk.detail = STEPS[at - 1]; pace.calm = 1; } } else pace.calm = Math.min(pace.calm, 1);
 }
 
@@ -376,8 +376,10 @@ function orderOf(name) {
 
 export function draw(seconds, dt) {
   if (!desk.ready) return;
+  if (glass.drawn && pace.held < LONGEST_HOLD && desk.engine.draw_open?.() > MOST_OPEN) { pace.held += dt; live.skipped++; return; }
+  const since = dt + pace.held; dt = Math.min(since, Math.max(dt, 0.25));
   desk.frame++; desk.seconds = seconds; desk.dt = dt; begunAt ||= seconds; me = players.me ? players.me.number : -1; work.owed = 0;
-  govern(dt); catchUp(); const css = sizes(), eyes = findEyes(); live.mainCamera = eyes[0] ?? null; const count = Math.max(1, eyes.length);
+  govern(since); pace.held = 0; catchUp(); const css = sizes(), eyes = findEyes(); live.mainCamera = eyes[0] ?? null; const count = Math.max(1, eyes.length);
   const budget = new Budget(glass.drawn ? 6 : 30), rects = Array.from({ length: count }, (_, i) => eyeRect(i, count)), alike = count > 1;
   desk.glassWide = css[0]; desk.glassHigh = css[1]; for (let i = 0; i < count; i++) lookOut(i, eyes[i] ?? null, css, rects[i]);
   desk.eyes = mains.slice(0, count).filter((v) => !v.isShut).map((v) => ({ space: v.at.space, at: [v.at.x, v.at.y, v.at.z] })); desk.eye = desk.eyes[0] ?? null; const ahead = buffers.get("preload")?.given; desk.ahead = null;
@@ -394,7 +396,7 @@ export function draw(seconds, dt) {
     if (apart) { const [x, y, w, h] = placeOf(rects[i], surface); if (i === 0) { written.add(display.id + ":0"); drawPass({ colours: [{ id: display.id }], items: [] }); } blit(surface, display, x, y, w, h); } if (alike) flush();
   }
   desk.glassWide = css[0]; desk.glassHigh = css[1]; glassView(overGlass); { const steps = []; for (const p of passOrder) { let step = null; try { step = plan(p, mains[0], null, screen, storing, linking); } catch (error) { tell(error, p.file + " in the pass '" + p.label + "'"); } if (step) { steps.push(step); shown = true; } } desk.engine.draw_rows(); camera(FIXED.glass, overGlass); for (const step of steps) encode(step, screen); }
-  for (const p of desk.registry.passes) { const s = states.get(p.pass); if (s && s.isWhole === false) whole = false; }
+  for (const p of desk.registry.passes) { const s = states.get(p.pass); if (s && s.isWhole === false && p.pass.spared !== true) whole = false; }
   for (const [pipeline, ran] of running) marks(pipeline, ran);
   afterSee(); for (const take of desk.afterFrame.splice(0)) take(); desk.calls = flush(); dropLoose(); pointed(screen); remember(count, eyes);
   const isLate = seconds - begunAt > FIRST_WAIT; if (shown && (glass.drawn || (whole && desk.owed === 0) || isLate)) { desk.engine.draw_show(display.id); glass.drawn = true; }

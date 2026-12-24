@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { CHROMIUM, HEADLESS } = require('./lib/browser-window.cjs');
 const { chromium } = require('playwright-core');
 const { CHROME_ARGS, EnvironmentFault, flat, mirrorFrames, openBrowser, watchPages } = require('./kaggle/browser.cjs');
 
@@ -8,7 +9,7 @@ const PAGE_TRIES = 2;
 const IDLE_COPY_MS = 500;
 const RESULT = 'RESULT ';
 
-const launch = () => chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || '/usr/bin/google-chrome', args: CHROME_ARGS });
+const launch = () => chromium.launch({ headless: HEADLESS, executablePath: process.env.CHROME_PATH || CHROMIUM || '/usr/bin/google-chrome', args: CHROME_ARGS });
 
 const explained = (answer, why) => {
   if (!String(answer).startsWith(RESULT + '{')) return answer;

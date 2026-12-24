@@ -1,5 +1,6 @@
 'use strict';
 const { spawn } = require('child_process');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const path = require('path');
 const WebSocket = require('ws');
 const { chromium } = (() => { try { return require('playwright-core'); } catch { return require(process.env.PLAYWRIGHT); } })();
@@ -42,7 +43,7 @@ proxy.on('connection', (client) => {
   const relay = spawn(process.execPath, [path.join(__dirname, 'nostr-relay.cjs'), String(relayPort)], { stdio: ['ignore', 'pipe', 'pipe'] });
   await new Promise((r) => setTimeout(r, 1500));
   const srv = await serve(repo);
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, headless: true, args: ['--no-proxy-server', '--no-sandbox', ...SOFTWARE_ARGS] });
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined, headless: HEADLESS, args: ['--no-proxy-server', '--no-sandbox', ...SOFTWARE_ARGS] });
   const context = await browser.newContext();
   const room = 'race-' + Date.now();
   const q = '&relay=' + encodeURIComponent('ws://127.0.0.1:' + proxyPort) + '&room=' + room;

@@ -44,6 +44,7 @@ jobs:
           cp "$RUNNER_TEMP/wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl/wasm-bindgen" target/tools-wasm/bin/
           curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_124/binaryen-version_124-x86_64-linux.tar.gz" | tar -xz -C target/tools-wasm/binaryen --strip-components=1
       - name: Build the physics alone
+        id: build
         run: bash tools/spawn-physics/build.sh target/spawn-physics-engine
       - uses: actions/upload-artifact@v4
         with:
@@ -55,7 +56,11 @@ jobs:
           retention-days: 14
       - name: Time and profile two thousand crates
         run: node tools/spawn-physics/bench.mjs target/spawn-physics-engine
+      - name: Time a town of 121 characters
+        if: always() && steps.build.outcome == 'success'
+        run: node tools/spawn-physics/crowd.mjs target/spawn-physics-engine
       - name: Node tests on this build
+        if: always() && steps.build.outcome == 'success'
         env:
           SPAWN_PHYSICS_WASM: ${{ github.workspace }}/target/spawn-physics-engine
         run: node --test 'web/spawn6/physics/*.test.mjs' 'web/spawn/lib/physics/*.test.mjs'

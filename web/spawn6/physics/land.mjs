@@ -1,7 +1,7 @@
 import { desk, room as numbers, meshOf } from "./engine.mjs";
 
 export const GROUND = 31;
-const CELLS = 32, CHUNK = 16, KEPT = 900, SWEEP = 64;
+const CELLS = 32, CHUNK = 16, KEPT = 900, SWEEP = 64, DEEP = 8, FACES = [0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5];
 
 export class Land {
   constructor(yard, ground) {
@@ -16,6 +16,10 @@ export class Land {
     this.tick = 0;
     this.kind = "off";
     this.wet = false;
+    this.epoch = 0;
+    this.ox = this.oz = 0;
+    this.isSide = false;
+    this.seenPlates = -1;
   }
 
   refresh() {
@@ -24,7 +28,9 @@ export class Land {
     if (ground === null) return;
     const kind = ground.kind;
     if (kind !== this.kind) { this.clear(); this.kind = kind; this.version = -1; }
-    if (kind === "off" || (this.version === ground.version && (kind !== "voxel" || this.seenCells === ground.cells?.version))) return;
+    if (kind === "off" || (this.version === ground.version && (kind !== "voxel" || this.seenCells === ground.cells?.version) && (kind !== "tilemap" || this.seenPlates === ground.tiles?.version))) return;
+    if (kind === "tilemap") { this.refreshPlates(); return; }
+    this.ox = this.oz = 0; this.isSide = false;
     const { changed } = ground;
     if (this.version >= 0 && kind === "heightmap") {
       if (changed.length < this.seen) this.clear();
@@ -35,19 +41,61 @@ export class Land {
     }
     this.seen = changed.length;
     this.version = ground.version;
+    this.epoch += 1;
     const ready = ground.ready?.();
     this.cellsAt = ground.cells?.changed.length ?? 0;
     this.seenCells = ground.cells?.version;
     this.wet = kind === "heightmap" && ((ready?.marks.some((m) => m.water !== null) ?? true) || Object.keys(ground.place?.data.fields ?? {}).some((name) => name.startsWith("terrain:water")));
   }
 
-  get wide() { return this.kind === "voxel" ? CHUNK * this.ground.cells.size : CELLS * this.ground.spacing; }
+  refreshPlates() {
+    const { ground } = this;
+    if (this.version !== ground.version) this.clear();
+    ground.ready();
+    const { tiles } = ground, { changed } = tiles;
+    if (this.version === ground.version) { for (let i = this.platesAt; i < changed.length; i++) if (changed[i] === null) this.clear(); else this.lose(changed[i]); }
+    this.ox = tiles.isBounded ? tiles.def.width / 2 / tiles.wide : 0;
+    this.oz = tiles.isBounded ? tiles.def.height / 2 / tiles.wide : 0;
+    this.isSide = tiles.isSide;
+    this.platesAt = changed.length;
+    this.seenPlates = tiles.version;
+    this.version = ground.version;
+    this.wet = false;
+    this.epoch += 1;
+  }
+
+  plates(x, z) {
+    const key = `${x},${z}`;
+    let tile = this.tiles.get(key);
+    if (tile !== undefined) { tile.used = this.tick; return tile; }
+    const boxes = this.ground.tiles.solids(x, z), deep = this.isSide ? 2 : 1;
+    tile = { x, z, part: 0, used: this.tick };
+    this.tiles.set(key, tile);
+    if (boxes.length === 0) return tile;
+    const from = boxes[0].min, n = numbers(boxes.length * (24 + FACES.length));
+    let o = 0;
+    for (const { min, max } of boxes) for (let c = 0; c < 8; c++) for (let k = 0; k < 3; k++) n[o++] = k === deep ? (c & (1 << k) ? DEEP : -DEEP) : (c & (1 << k) ? max : min)[k] - from[k];
+    for (let b = 0; b < boxes.length; b++) for (const c of FACES) n[o++] = b * 8 + c;
+    const shape = desk.engine.yard_mesh(boxes.length * 8, (boxes.length * FACES.length) / 3);
+    if (shape > 0) { tile.part = this.part(shape, from[0], this.isSide ? from[1] : 0, this.isSide ? 0 : from[2]); desk.engine.yard_shape_drop(shape); }
+    return tile;
+  }
+
+  get isBlocky() { return this.kind === "voxel" || this.kind === "tilemap"; }
+
+  along(from, way, most, reach) {
+    const pace = this.wide / 2, count = Math.ceil(most / pace);
+    for (let i = 0; i <= count; i++) { const t = Math.min(most, i * pace); this.need(from[0] + way[0] * t, from[1] + way[1] * t, from[2] + way[2] * t, reach + 0.1); }
+  }
+
+  get wide() { if (this.kind === "tilemap") return this.ground.tiles.wide * this.ground.tiles.size; return this.kind === "voxel" ? CHUNK * this.ground.cells.size : CELLS * this.ground.spacing; }
 
   lose(key) {
     const tile = this.tiles.get(key);
     if (tile === undefined) return;
     if (tile.part > 0) { desk.engine.yard_part_drop(this.yard, tile.part); this.parts.delete(tile.part - 1); }
     this.tiles.delete(key);
+    this.epoch += 1;
   }
 
   forget({ minX, minZ, maxX, maxZ }) {
@@ -71,6 +119,7 @@ export class Land {
   }
 
   tile(x, z) {
+    if (this.kind === "tilemap") return this.plates(x, z);
     const key = `${x},${z}`;
     let tile = this.tiles.get(key);
     if (tile !== undefined) { tile.used = this.tick; return tile; }
@@ -125,16 +174,23 @@ export class Land {
 
   need(x, y, z, reach) {
     if (this.kind === "off") return;
-    const { wide } = this, f = (v) => Math.floor(v / wide), x1 = f(x + reach), z1 = f(z + reach);
-    for (let i = f(x - reach); i <= x1; i++) for (let k = f(z - reach); k <= z1; k++) {
+    const { wide, ox, oz } = this, f = (v) => Math.floor(v / wide), v = this.isSide ? -y : z, x1 = Math.floor((x + reach) / wide + ox), z1 = Math.floor((v + reach) / wide + oz);
+    for (let i = Math.floor((x - reach) / wide + ox); i <= x1; i++) for (let k = Math.floor((v - reach) / wide + oz); k <= z1; k++) {
       if (this.kind === "voxel") for (let j = f(y - reach); j <= f(y + reach); j++) this.chunk(i, j, k);
       else this.tile(i, k);
     }
   }
 
+  under(stand, x, y, z, reach) {
+    const { wide, ox, oz } = this, f = Math.floor, v = this.isSide ? -y : z, x0 = f((x - reach) / wide + ox), x1 = f((x + reach) / wide + ox), z0 = f((v - reach) / wide + oz), z1 = f((v + reach) / wide + oz), isVoxel = this.kind === "voxel", y0 = isVoxel ? f((y - reach) / wide) : 0, y1 = isVoxel ? f((y + reach) / wide) : 0;
+    if (stand.epoch === this.epoch && stand.x0 === x0 && stand.x1 === x1 && stand.z0 === z0 && stand.z1 === z1 && stand.y0 === y0 && stand.y1 === y1) return;
+    stand.epoch = this.epoch; stand.x0 = x0; stand.x1 = x1; stand.y0 = y0; stand.y1 = y1; stand.z0 = z0; stand.z1 = z1;
+    this.need(x, y, z, reach);
+  }
+
   ahead(x, y, z, reach) {
     if (this.kind === "off") return false;
-    const { wide } = this, n = Math.ceil(reach / wide), cx = Math.floor(x / wide), cy = Math.floor(y / wide), cz = Math.floor(z / wide), tall = this.kind === "voxel" ? 1 : 0;
+    const { wide } = this, n = Math.ceil(reach / wide), cx = Math.floor(x / wide + this.ox), cy = Math.floor(y / wide), cz = Math.floor((this.isSide ? -y : z) / wide + this.oz), tall = this.kind === "voxel" ? 1 : 0;
     for (let ring = 0; ring <= n; ring++) for (let i = -ring; i <= ring; i++) for (let k = -ring; k <= ring; k++) {
       if (Math.max(Math.abs(i), Math.abs(k)) !== ring) continue;
       for (let j = -tall; j <= tall; j++) {
@@ -153,7 +209,7 @@ export class Land {
   }
 
   heightAt(x, z) {
-    if (this.kind === "off") return null;
+    if (this.kind === "off" || this.kind === "tilemap") return null;
     if (this.kind === "voxel") return this.ground.heightAt(x, z);
     const { wide } = this, side = CELLS + 1, i = Math.floor(x / wide), k = Math.floor(z / wide), { heights } = this.tile(i, k);
     const u = Math.min(CELLS - 1e-9, (x - i * wide) / this.ground.spacing), v = Math.min(CELLS - 1e-9, (z - k * wide) / this.ground.spacing), a = Math.floor(u), b = Math.floor(v), s = u - a, t = v - b;
@@ -171,6 +227,7 @@ export class Land {
   ray(from, way, most, radius = 0) {
     if (this.kind === "off") return null;
     if (this.kind === "voxel") return this.throughCells(from, way, most);
+    if (this.kind === "tilemap") return this.throughPlates(from, way, most);
     const { ground } = this, over = (t) => { const h = ground.heightAt(from[0] + way[0] * t, from[2] + way[2] * t); return h === null ? Infinity : from[1] + way[1] * t - radius - h; };
     const flat = Math.hypot(way[0], way[2]);
     if (flat < 1e-6) {
@@ -208,8 +265,21 @@ export class Land {
     }
   }
 
+  throughPlates(from, way, most) {
+    const { tiles } = this.ground, second = this.isSide ? 1 : 2, flip = this.isSide ? -1 : 1, c = tiles.cellAt({ x: from[0], y: from[1], z: from[2] }), at = [c.x, c.y], w = [way[0], way[second] * flip], o = tiles.corner(c.x, c.y), low = [o.x, (this.isSide ? o.y : o.z) * flip], p = [from[0], from[second] * flip], s = tiles.size;
+    const next = w.map((v, k) => (v === 0 ? Infinity : (low[k] + (v > 0 ? s : 0) - p[k]) / v)), pace = w.map((v) => (v === 0 ? Infinity : s / Math.abs(v))), solid = () => tiles.isSolid(tiles.at(at[0], at[1]));
+    if (solid()) return { distance: 0, normal: way.map((v) => -v) };
+    for (;;) {
+      const k = next[0] < next[1] ? 0 : 1, t = next[k];
+      if (!(t <= most)) return null;
+      at[k] += Math.sign(w[k]); next[k] += pace[k];
+      if (solid()) { const normal = [0, 0, 0]; normal[k === 0 ? 0 : second] = -Math.sign(way[k === 0 ? 0 : second]); return { distance: t, normal }; }
+    }
+  }
+
   inside(x, y, z) {
     if (this.kind === "off") return false;
+    if (this.kind === "tilemap") { const { tiles } = this.ground, c = tiles.cellAt({ x, y, z }); return tiles.isSolid(tiles.at(c.x, c.y)); }
     if (this.kind === "voxel") { const s = this.ground.cells.size; return this.ground.cells.solid(Math.floor(x / s), Math.floor(y / s), Math.floor(z / s)); }
     const h = this.heightAt(x, z);
     return h !== null && y < h;

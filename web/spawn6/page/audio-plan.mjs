@@ -5,8 +5,9 @@ export function busOf(clip, said) {
   const name = base(clip);
   return name.startsWith('music-') ? 'Music' : name.startsWith('ambience') || /(^|-)bed(-|\.)/.test(name) ? 'Ambience' : name.startsWith('voice-') ? 'Voice' : 'SFX';
 }
-export const REF = 1, REACH = 40;
-export function loudAt(distance, near = REF, far = REACH, rolloff = 1) {
+export const REACH = 40, nearOf = (said, far = REACH) => said ?? Math.min(far / 2, Math.max(4, far / 6));
+export function loudAt(distance, said, far = REACH, rolloff = 1) {
+  const near = nearOf(said, far);
   if (distance <= near) return 1;
   if (distance >= far) return rolloff >= 1 ? 0 : 1 - rolloff;
   return 1 - (Math.min(1, rolloff) * (distance - near)) / (far - near);

@@ -26,7 +26,7 @@ rm -f "$out/capture-$part.out"
 echo LANE_START $part $(date +%H:%M:%S)
 PORT=$port python3 scripts/serve-wasm.py > "$out/serve-$part.out" 2>&1 &
 serve=$!
-${RTS_CHROME:-/config/.local/bin/chrome} --headless=new --no-sandbox --enable-unsafe-swiftshader --remote-debugging-port=$dbg --user-data-dir="$out/profile-$part" about:blank > "$out/chrome-$part.out" 2>&1 &
+${RTS_CHROME:-/config/.local/bin/chrome} $([ -n "${DISPLAY:-}" ] || echo --headless=new) --no-sandbox --enable-unsafe-swiftshader --remote-debugging-port=$dbg --user-data-dir="$out/profile-$part" about:blank > "$out/chrome-$part.out" 2>&1 &
 chrome=$!
 for _ in $(seq 1 60); do curl -sf -o /dev/null http://127.0.0.1:$port/web/wasm-rts/index.html && curl -sf -o /dev/null http://127.0.0.1:$dbg/json/version && break; sleep 1; done
 ws=$(curl -s http://127.0.0.1:$dbg/json/version | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>console.log(JSON.parse(s).webSocketDebuggerUrl))")

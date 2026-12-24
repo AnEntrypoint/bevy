@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -42,8 +43,8 @@ const summarize = (s) => ({
 });
 
 async function runPages(urls) {
-  const hostBrowser = await chromium.launch({ headless: true, executablePath: chromePath, args: browserArgs });
-  const clientBrowser = await chromium.launch({ headless: true, executablePath: chromePath, args: browserArgs });
+  const hostBrowser = await chromium.launch({ headless: HEADLESS, executablePath: chromePath, args: browserArgs });
+  const clientBrowser = await chromium.launch({ headless: HEADLESS, executablePath: chromePath, args: browserArgs });
   const pages = {};
   try {
     const hostContext = await hostBrowser.newContext();

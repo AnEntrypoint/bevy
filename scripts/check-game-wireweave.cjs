@@ -1,5 +1,6 @@
 'use strict';
 const fs = require('fs');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -190,7 +191,7 @@ setTimeout(() => {
   relay.stdout.on('data', (d) => log('relay', d));
   relay.stderr.on('data', (d) => log('relay err', d));
   const srv = await serve(root);
-  const launch = () => chromium.launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined, args: browserArgs });
+  const launch = () => chromium.launch({ headless: HEADLESS, executablePath: process.env.CHROME_PATH || undefined, args: browserArgs });
   const browser = Object.values(renderers).includes('webgpu') ? (await openBrowser(launch, { software: true })).browser : await launch();
   try {
     await waitPort(relayPort);

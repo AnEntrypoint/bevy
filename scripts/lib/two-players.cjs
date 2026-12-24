@@ -1,5 +1,6 @@
 'use strict';
 const { chromium } = require('playwright-core');
+const { HEADLESS } = require('./browser-window.cjs');
 const { SOFTWARE_ARGS, watchPage } = require('./game-renderer.cjs');
 
 const SMALL = { width: 320, height: 180 };
@@ -24,7 +25,7 @@ const timeFrames = (leftAt) => {
 };
 
 const openPlayer = async (viewport = SMALL) => {
-  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || process.env.CHROMIUM || undefined, headless: true, args: ARGS });
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || process.env.CHROMIUM || undefined, headless: HEADLESS, args: ARGS });
   const context = await browser.newContext({ viewport });
   await context.addInitScript(timeFrames, LEFT_AT);
   await watchPage(context);

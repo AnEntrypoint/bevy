@@ -1,11 +1,12 @@
 'use strict';
 const path = require('path');
+const { HEADLESS } = require('./lib/browser-window.cjs');
 const { chromium } = require('/data/cache/npm-global/lib/node_modules/rea-agents/node_modules/playwright-core');
 const { serve } = require('./static-serve.cjs');
 const gpuArgs = ['--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=native', '--use-angle=vulkan'];
 (async () => {
   const srv = await serve(path.join(__dirname, '..'));
-  const browser = await chromium.launch({ executablePath: '/data/cache/bin/chromium', headless: true, args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs], env: { ...process.env } });
+  const browser = await chromium.launch({ executablePath: '/data/cache/bin/chromium', headless: HEADLESS, args: ['--no-proxy-server', '--no-sandbox', ...gpuArgs], env: { ...process.env } });
   const context = await browser.newContext();
   const mode = process.env.LAUNCH_MODE || 'plain';
   if (mode === 'warm') {
