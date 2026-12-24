@@ -1,5 +1,5 @@
 export const desk = {
-  engine: null, kit: null, world: null, site: null, page: null, place: null,
+  engine: null, tick: 0, kit: null, world: null, site: null, page: null, place: null,
   limits: {}, features: new Set(), frame: 0, time: 0, dt: 0, wide: 1, high: 1, ratio: 1, quality: "high", ready: false,
 };
 
@@ -19,7 +19,7 @@ export function tell(error, where) {
   const its = error instanceof Error ? error : new Error(String(error)), key = where + "\n" + its.message;
   if (told.has(key)) return;
   told.add(key);
-  faults.push({ where, message: its.message });
+  faults.push({ where, message: its.message, stack: its.stack });
   if (desk.world?.fault) desk.world.fault({ script: where, hook: "draw", message: its.message, error: its });
   else console.error(where + ": " + its.message, its);
 }
@@ -28,6 +28,7 @@ export const bytesOf = (view) => (view instanceof Uint8Array ? view : ArrayBuffe
 
 export class Budget {
   constructor(ms) { this.end = performance.now() + ms; this.used = 0; }
+  renew(ms) { this.end = performance.now() + ms; this.used = 0; }
   has() { return this.used++ === 0 || performance.now() < this.end; }
 }
 

@@ -1,8 +1,10 @@
+import { bare } from "./tree.mjs";
 import { posix } from "node:path";
 import { YamlError } from "../spawn/yaml.mjs";
 import { PLACE, SCRIPTED, THING, WORLD } from "./words.mjs";
 
 const CONFIG = "world.config.yaml";
+const AWAY = [[["routing", "script"], "a site without a server has no list of open rooms, so a page opens its own room or the one of its invite link"], [["routing", "alwaysOn"], "nothing runs while no page is open"], [["buyables"], "a purchase needs Spawn's server, so nothing can be bought"]];
 const isMap = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const SCRIPT = /\.m?js(#[\w$]+)?$/;
 
@@ -20,7 +22,7 @@ export function readGame(tree) {
   const near = (said, at) => { for (let n = at.length; n > 0; n--) { const line = said.line(...at.slice(0, n)); if (line) return line; } return 1; };
   const refer = (path, said, value, base = []) => strings(value, (text, at, owner) => {
     texts.push({ text, path, line: near(said, [...base, ...at]), at: [...base, ...at], owner });
-    if (!SCRIPT.test(text) || /\s/.test(text.trim())) return;
+    if (!SCRIPT.test(bare(text)) || /\s/.test(text.trim())) return;
     const line = near(said, [...base, ...at]), to = tree.named(text, path), key = at.findLast((k) => typeof k === "string");
     if (to) refs.push({ path: to, from: path, line, name: text.split("#")[1] ?? "" });
     else if (SCRIPTED.has(key) || at.includes("behavior") || at.includes("behaviors")) say(path, line, `${text}: no such script in the game`);
@@ -29,7 +31,7 @@ export function readGame(tree) {
 
   const top = has(CONFIG) ? read(CONFIG) : null, config = isMap(top?.value) ? top.value : {};
   if (!top) say(CONFIG, 0, "the game has no world.config.yaml");
-  else { keys(CONFIG, top, config, WORLD, [], CONFIG); refer(CONFIG, top, config); }
+  else { keys(CONFIG, top, config, WORLD, [], CONFIG); refer(CONFIG, top, config); for (const [at, why] of AWAY) if (at.reduce((v, k) => (isMap(v) ? v[k] : undefined), config) !== undefined) say(CONFIG, near(top, at), `${at.join(".")}: ${why}`, false); }
 
   const thing = (path, said, spec, at) => {
     if (!isMap(spec)) { say(path, near(said, at), `${at.at(-1)}: not a thing with its properties`); return; }
@@ -39,7 +41,7 @@ export function readGame(tree) {
   const names = [...new Set([...tree.files].map((p) => p.match(/^places\/([^/]+)\//)?.[1]).filter(Boolean))].sort();
   for (const place of names) {
     const folder = `places/${place}`, file = has(`${folder}/config.yaml`), said = file && read(file), own = isMap(said?.value) ? said.value : {}, rows = [];
-    if (said) { keys(file, said, own, PLACE, [], "a place"); refer(file, said, own); if (Array.isArray(own.objects)) own.objects.forEach((spec, i) => thing(file, said, spec, ["objects", i])); }
+    if (said) { keys(file, said, own, PLACE, [], "a place"); if (own.returnDoor !== undefined) say(file, said.line("returnDoor"), "returnDoor: there is no other world on this site to return to", false); refer(file, said, own); if (Array.isArray(own.objects)) own.objects.forEach((spec, i) => thing(file, said, spec, ["objects", i])); }
     for (const path of [...tree.files].filter((p) => posix.dirname(p) === `${folder}/cells` && /\.scene$/.test(p)).sort()) {
       const cell = read(path);
       if (!cell || cell.value === null) continue;

@@ -40,6 +40,7 @@ export class Session {
     this.lostAt = Infinity;
     this.leaving = new Map();
     this.hidden = false;
+    this.heir = null;
     this.handedAt = -Infinity;
     this.shared = new Map();
     this.profile = { name: '', guest: true, person: undefined };
@@ -312,9 +313,16 @@ export class Session {
     this.events.who();
   }
 
+  guestsInLine() {
+    const behind = (its) => Number(its.hello.number !== this.heir);
+    const guests = [...this.peers.values()].filter((its) => its.link).sort((a, b) => Number(a.hello.hidden) - Number(b.hello.hidden) || behind(a) - behind(b) || a.link.pace.rtt - b.link.pace.rtt);
+    this.heir = guests[0]?.hello.number ?? null;
+    return guests;
+  }
+
   tellWho() {
     this.whoDue = false;
-    const guests = [...this.peers.values()].filter((its) => its.link).sort((a, b) => Number(a.hello.hidden) - Number(b.hello.hidden) || a.link.pace.rtt - b.link.pace.rtt);
+    const guests = this.guestsInLine();
     const me = this.players.byNumber.get(this.number);
     const list = [{ number: this.number, id: me.id, host: true, person: this.profile.person, ...this.card() }];
     for (const { hello, person } of guests) list.push({ number: hello.number, id: hello.id, name: hello.name, guest: hello.guest, spectating: hello.spectating, person });
@@ -446,7 +454,8 @@ export class Session {
       return;
     }
     const ready = [...this.peers.values()].filter((its) => its.link?.ready && !its.hello.hidden && !its.hello.spectating && its.link.queue.length < 32 && its.link.streams.length === 0 && its.link.heardSeq > 0 && its.link.isPast(its.link.yieldSeq ?? Infinity, this.yieldTick));
-    ready.sort((a, b) => a.link.pace.rtt - b.link.pace.rtt);
+    const [heir] = this.guestsInLine();
+    ready.sort((a, b) => Number(a !== heir) - Number(b !== heir) || a.link.pace.rtt - b.link.pace.rtt);
     if (ready.length === 0) return;
     this.handedAt = now;
     this.control(ready[0].peer, { t: 'take' });
@@ -552,7 +561,7 @@ export class Session {
 
   bye() {
     this.replica.links.clear();
-    const next = this.hosting ? [...this.peers.values()].filter((its) => its.link).sort((a, b) => Number(a.hello.hidden) - Number(b.hello.hidden) || a.link.pace.rtt - b.link.pace.rtt)[0]?.hello.number ?? null : null;
+    const next = this.hosting ? this.guestsInLine()[0]?.hello.number ?? null : null;
     this.everyone({ t: 'bye', next });
     this.transport.leave();
   }

@@ -27,7 +27,7 @@ export class Cursor {
     if (place !== "*" && where !== (place === "." ? this.placeId : place)) return false;
     if (scope === "place") return row.kind === "place";
     if (scope === "players" ? row.kind !== "player" : row.kind !== "player" && row.kind !== "object") return false;
-    return id === "*" || row.id === id;
+    return id === "*" || row.name === id;
   }
 
   note(row, path) {
@@ -43,7 +43,7 @@ export class Cursor {
   gone(row) { if (this.last.has(row)) this.pending.add(row); }
 
   pathOf(row, tail) {
-    const { scope } = this.glob, head = scope === "world" ? "world" : scope === "place" ? (this.glob.place === "." ? "place" : `world.places.${row.id}`) : this.glob.place === "." ? `place.${scope}.${row.id}` : this.glob.place === "*" ? `world.${scope}.${row.id}` : `world.places.${row.place}.${scope}.${row.id}`;
+    const { scope } = this.glob, head = scope === "world" ? "world" : scope === "place" ? (this.glob.place === "." ? "place" : `world.places.${row.id}`) : this.glob.place === "." ? `place.${scope}.${row.name}` : this.glob.place === "*" ? `world.${scope}.${row.id}` : `world.places.${row.place}.${scope}.${row.id}`;
     return tail === "" ? head : `${head}.${tail}`;
   }
 

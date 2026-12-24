@@ -98,7 +98,7 @@ export function onBatch(batch) {
 const stale = [], done = new Set();
 
 export function placeRows() {
-  for (const its of gliding) { if (!its.row.alive) { gliding.delete(its); continue; } const up = its.row.parent; if (!up || !gliding.has(shown[up.num])) down(its); if (desk.tick - its.tick > 2) gliding.delete(its); }
+  for (const its of gliding) { if (!its.row.alive) { gliding.delete(its); continue; } const up = its.row.parent; if (!up || !gliding.has(shown[up.num])) down(its); if (desk.tick - its.tick > 2 && !desk.world.gliding?.has(its.row)) gliding.delete(its); }
 }
 function down(its) { its.lay(); for (const child of its.row.children) { const one = shown[child.num]; if (one) down(one); } }
 export const stirRow = (row) => glide(row);

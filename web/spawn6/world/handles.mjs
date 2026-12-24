@@ -31,6 +31,7 @@ class FieldTraps {
     if (this.world.reader !== null) this.world.reader.note(this.row, this.list ? this.path : this.name(key));
     if (value === undefined) {
       if (this.labels && key === "label") { const [, group, name] = this.path.split("."); return this.world.ports.page?.input?.labelOf?.(group, name) ?? null; }
+      if (key === "params" && target.kind === "scripted") return this.book.field(this.row, (target.params = {}), this.name(key), false);
       if (this.path === "bones" && this.grows && key !== "then" && key !== "toJSON") return this.book.field(this.row, (target[key] = {}), this.name(key), false);
       return undefined;
     }
@@ -38,12 +39,17 @@ class FieldTraps {
     return this.book.field(this.row, value, this.list ? this.path : this.name(key), this.list || Array.isArray(value));
   }
 
+  ownKeys(target) {
+    if (this.world.reader !== null) this.world.reader.whole(this.row, this.path);
+    return Reflect.ownKeys(target);
+  }
+
   set(target, key, value) {
     if (typeof key === "symbol") { target[key] = value; return true; }
     const next = this.world.plain(value);
     if (next === undefined) return this.deleteProperty(target, key);
     const before = target[key];
-    if (same(before, next) && (next !== null || key in target)) return true;
+    if (this.world.quiet || (same(before, next) && (next !== null || key in target))) return true;
     this.world.mayWrite(this.row, this.name(key));
     target[key] = next;
     if (this.list) this.world.wrote(this.row, this.path, undefined, target);
@@ -52,7 +58,7 @@ class FieldTraps {
   }
 
   deleteProperty(target, key) {
-    if (!(key in target)) return true;
+    if (this.world.quiet || !(key in target)) return true;
     this.world.mayWrite(this.row, this.name(key));
     const back = this.list ? undefined : this.world.authoredAt(this.row, this.name(key));
     if (back !== undefined) target[key] = back; else delete target[key];
@@ -77,7 +83,7 @@ const TURN = {
 
 class VecTraps {
   constructor(world, row, put) { this.world = world; this.row = row; this.put = put; }
-  set(t, key, v) { t[key] = v; this.put(this.world, this.row, t); return true; }
+  set(t, key, v) { if (this.world.quiet) return true; t[key] = v; this.put(this.world, this.row, t); return true; }
 }
 
 class EulerTraps {
@@ -86,15 +92,15 @@ class EulerTraps {
     if (key.length === 1) { const at = "xyzw".indexOf(key); if (at >= 0) return this.world.columns.turn[this.row.num * 4 + at]; }
     return t[key];
   }
-  set(t, key, v) { t[key] = v; this.world.putTurn(this.row, t); return true; }
+  set(t, key, v) { if (this.world.quiet) return true; t[key] = v; this.world.putTurn(this.row, t); return true; }
 }
 
 const frozenTurn = (q, o) => Object.freeze({ x: q[o], y: q[o + 1], z: q[o + 2], w: q[o + 3], ...quatToEuler(q[o], q[o + 1], q[o + 2], q[o + 3]) });
 const account = (name, other) => (world, row) => (row.account === null ? other : row.account[name] ?? other);
 
 export const READ = Object.assign(Object.create(null), {
-  id: (world, row) => row.id,
-  objectId: (world, row) => row.data.objectId ?? row.id,
+  id: (world, row) => row.name,
+  objectId: (world, row) => row.data.objectId ?? row.name,
   place: (world, row) => row.place,
   state: (world, row) => world.book.root(row, "state", true),
   session: (world, row) => (row.session ??= {}),
@@ -146,7 +152,7 @@ export const READ = Object.assign(Object.create(null), {
   isLocal: account("isLocal", false), isEditor: account("isEditor", false), isGodMode: account("isGodMode", false), isGuest: account("isGuest", false), isTestAccount: account("isTestAccount", false),
   party: account("party", null), partyMembership: account("partyMembership", null), guild: account("guild", null), preferredFov: account("preferredFov", null), mail: account("mail", NONE), friends: account("friends", NONE), saved: account("saved", NONE), wisps: account("wisps", NONE), den: account("den", null), invitedBy: account("invitedBy", null), region: account("region", null), pocket: account("pocket", NONE),
   latencyMs: (world, row) => (row.account?.isLocal ? world.ports.rooms?.latencyMs ?? null : null),
-  inputHeld(world, row) { const held = row.input?.held; if (held) for (const key in held) if (held[key]) return true; return false; },
+  inputHeld(world, row) { world.noteRow(); return row.account?.isLocal ? world.ports.page?.busy?.() ?? false : false; },
   talking: (world, row) => row.account?.talking ?? false,
   reduceMotion: (world, row) => (row.account?.isLocal ? world.ports.page?.settings?.reduceMotion ?? false : false),
   reduceFlashing: (world, row) => (row.account?.isLocal ? world.ports.page?.settings?.reduceFlashing ?? false : false),
@@ -270,14 +276,14 @@ export function objectsOf(world, place) {
       if (key === Symbol.iterator) return function* () { for (const row of world.rows(place.id)) yield world.handle(row); };
       if (typeof key === "symbol") return undefined;
       world.noteList();
-      const row = world.row(key);
+      const row = world.named(key, place.id);
       return row !== null && row.place === place.id ? world.handle(row) : undefined;
     },
-    set(t, key, spec) { if (spec === null || spec === undefined) world.destroy(key); else { if (world.row(key)) world.destroy(key); world.spawn({ ...spec, id: key }, null, place); } return true; },
-    deleteProperty(t, key) { world.destroy(key); return true; },
-    has: (t, key) => typeof key === "string" && world.row(key)?.place === place.id,
-    ownKeys: () => [...world.rows(place.id)].map((row) => row.id),
-    getOwnPropertyDescriptor(t, key) { const row = world.row(key); return row ? { value: world.handle(row), enumerable: true, configurable: true, writable: true } : undefined; },
+    set(t, key, spec) { const row = world.named(key, place.id); if (row !== null && row.place === place.id) world.destroy(row.id); if (spec !== null && spec !== undefined) world.spawn({ ...spec, id: key }, null, place); return true; },
+    deleteProperty(t, key) { const row = world.named(key, place.id); if (row !== null) world.destroy(row.id); return true; },
+    has: (t, key) => typeof key === "string" && world.named(key, place.id)?.place === place.id,
+    ownKeys: () => [...world.rows(place.id)].map((row) => row.name),
+    getOwnPropertyDescriptor(t, key) { const row = world.named(key, place.id); return row ? { value: world.handle(row), enumerable: true, configurable: true, writable: true } : undefined; },
   });
 }
 
@@ -362,8 +368,8 @@ function terrainOf(world, place) {
 function atmosphereOf(world, place) {
   const root = () => world.book.root(place, "atmosphere", true);
   return new Proxy({}, {
-    get(t, key) { if (key === "sunState") return world.sunState(place); if (key === RAW) return place.data.atmosphere; return root()[key]; },
-    set(t, key, value) { root()[key] = value; return true; },
+    get(t, key) { if (key === "sunState") return world.sunState(place); if (key === "timeOfDay") return world.hourIn(place); if (key === RAW) return place.data.atmosphere; return root()[key]; },
+    set(t, key, value) { if (key === "timeOfDay" && place.data.atmosphere?.cycle) root().cycle = { frozen: value }; else root()[key] = value; return true; },
     deleteProperty(t, key) { delete root()[key]; return true; },
     has: (t, key) => key === "sunState" || key in (place.data.atmosphere ?? {}),
     ownKeys: () => Object.keys(place.data.atmosphere ?? {}),

@@ -39,7 +39,7 @@ const eyes = [new THREE.PerspectiveCamera(), new THREE.OrthographicCamera()];
 const said = [];
 const nobody = {
   backend: { capabilities: { getUniformBufferLimit: () => 65536 }, utils: { getTextureSampleData: () => ONE }, compatibilityMode: false, device: null },
-  library: { fromMaterial: (material) => (material.isNodeMaterial ? material : null) }, lighting: { enabled: true }, contextNode: TSL.context({}), _currentRenderContext: null, depth: false, logarithmicDepthBuffer: false, reversedDepthBuffer: true, currentSamples: 0, shadowMap: { enabled: false }, toneMapping: 0, outputColorSpace: "srgb-linear", overrideNodes: {}, xr: { enabled: false },
+  library: { fromMaterial: (material) => (material.isNodeMaterial ? material : null) }, lighting: { enabled: true }, contextNode: TSL.context({}), _currentRenderContext: null, depth: false, logarithmicDepthBuffer: false, reversedDepthBuffer: true, coordinateSystem: THREE.WebGPUCoordinateSystem, currentSamples: 0, shadowMap: { enabled: false }, toneMapping: 0, outputColorSpace: "srgb-linear", overrideNodes: {}, xr: { enabled: false },
   getRenderTarget: () => null, getMRT: () => null, hasFeature: (name) => name === "float32-filterable" && nobody.wide, hasCompatibility: () => true, getPixelRatio: () => nobody.ratio, getDrawingBufferSize: (out) => out.set(nobody.size[0], nobody.size[1]), getViewport: (out) => out.set(0, 0, nobody.size[0], nobody.size[1]), wide: false, ratio: 1, size: [1, 1],
 };
 export const shim = nobody;
@@ -53,7 +53,8 @@ export class Weaver extends THREE.WGSLNodeBuilder {
     this.camera = eyes[isFlat ? 1 : 0]; this.variant = variant; this.scene = null; this.lightsNode = null;
     this.owns = []; this.pictures = []; this.stores = []; this.parts = {}; this.byNode = new Map(); this.libraries = new Set(); this.binding = 11; this.words = "";
   }
-  getInstanceIndex() { return "thing_at"; }
+  getInstanceIndex() { return this.geometry.hasAttribute("copy") ? "u32(" + this.getAttribute("copy", "float").name + ")" : "thing_at"; }
+  getVertexIndex() { return this.geometry.hasAttribute("knot") ? "u32(" + this.getAttribute("knot", "vec2").name + (this.context.knot ? ".y" : ".x") + ")" : this.getBuiltin("vertex_index", "vertexIndex", "u32", "attribute"); }
   getUniformFromNode(node, type, stage = this.shaderStage, name = null) {
     const its = THREE.NodeBuilder.prototype.getUniformFromNode.call(this, node, type, stage, name);
     if (its.wired) return its;
@@ -132,7 +133,7 @@ export class Weaver extends THREE.WGSLNodeBuilder {
     rows.push(V);
     if (!isBare) {
       const F = [fragment.structs, fragment.vars, fragment.codes, "@fragment fn fragment_( " + fragment.varyings + " ) -> " + fragment.returnType + " {\n thing_at = thing_in; look_at = things[thing_at].facts.x;\n" + fragment.flow + "\n}\n"].join("\n");
-      const names = new Set([...[fragment.structs, fragment.vars, fragment.codes].join("\n").matchAll(/^\s*(?:fn|struct|const|alias|var(?:<[^>]*>)?)\s+(\w+)/gm)].map((m) => m[1]));
+      const names = new Set([...[fragment.structs, fragment.vars, fragment.codes].join("\n").matchAll(/^(?:\s*(?:fn|struct)|const|alias|var(?:<[^>]*>)?)\s+(\w+)/gm)].map((m) => m[1]));
       rows.push(names.size ? F.replace(/(\.?)\b([A-Za-z_]\w*)\b/g, (whole, dot, name) => (dot === "" && names.has(name) ? name + "_f" : whole)) : F);
     }
     let words = rows.join("\n");

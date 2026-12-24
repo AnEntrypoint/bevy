@@ -78,7 +78,7 @@ export async function fetchAssets(names, { cache, offline = false, remote = fals
       if (remote && offline && !held(name)) {
         const at = `media/${sha(url).slice(0, 24)}.json`;
         if (sidecars.has(name)) { later.set(at, { names: [name], at, from: url, bytes: null, kind: "set", halve: false, normal: false, optional: true, here: "nothing" }); done++; return; }
-        files.set(at, Buffer.from(JSON.stringify({ maps: { basecolor: lay(plainPicture([128, 128, 128, 255]), ".png") } })));
+        files.set(at, Buffer.from(JSON.stringify({ maps: { basecolor: lay(plainPicture([128, 128, 128, 0]), ".png") } })));
         later.set(at, { names: [name], at, from: url, bytes: null, kind: "set", halve: false, normal: false, here: "a plain grey surface" });
         media[name] = at; done++;
         return;

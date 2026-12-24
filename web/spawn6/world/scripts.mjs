@@ -53,7 +53,7 @@ export class Scripts {
     if (this.counters.length === 0) return false;
     const parts = path.split(".");
     return this.counters.some((c) => {
-      const own = c.kind === row.kind ? c.parts : c.parts[0] === "players" && row.kind === "player" ? c.parts.slice(2) : c.parts[0] === "objects" && row.kind === "object" && (c.parts[1] === "*" || c.parts[1] === row.id) ? c.parts.slice(2) : null;
+      const own = c.kind === row.kind ? c.parts : c.parts[0] === "players" && row.kind === "player" ? c.parts.slice(2) : c.parts[0] === "objects" && row.kind === "object" && (c.parts[1] === "*" || c.parts[1] === row.name) ? c.parts.slice(2) : null;
       return own !== null && own.length === parts.length && own.every((p, i) => p === "*" || p === parts[i]);
     });
   }

@@ -36,8 +36,9 @@ export async function runTexture(path, params = {}) {
   const make = module[name] ?? module.default;
   if (typeof make !== "function") throw new Error(script + " exports no " + name + "(ctx)");
   const random = rolls(path);
-  const ctx = { params: given, random, quality: desk.quality, device: deviceNow(), param: (key, value) => given[key] ?? value, canvas(wide, high) { return new OffscreenCanvas(wide, high ?? wide); } };
-  const made = await make(ctx), canvas = made?.canvas ?? made;
+  let first = null;
+  const ctx = { params: given, random, quality: desk.quality, device: deviceNow(), param: (key, value) => given[key] ?? value, canvas(wide, high) { const pen = new OffscreenCanvas(wide, high ?? wide).getContext("2d"); first ??= pen.canvas; return pen; } };
+  const made = await make(ctx), canvas = made?.canvas ?? made ?? first;
   if (!canvas?.width) throw new Error(script + ": texture(ctx) gave back no canvas");
   return { source: canvas, meta: module.meta ?? {} };
 }

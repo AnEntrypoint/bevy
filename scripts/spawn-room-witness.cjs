@@ -2,12 +2,15 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
+const net = require('node:net');
 const { chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
 const { serve } = require('./static-serve.cjs');
 const { SiteMirror } = require('./lib/site-mirror.cjs');
+const { contentOfFile, sayContent } = require('./lib/picture-content.cjs');
 const { CHROME_ARGS, mirrorFrames } = require('./kaggle/browser.cjs');
 
-const USAGE = 'usage: spawn-room-witness.cjs <site folder or https address> <out folder> [--host-gpu=nvidia|amd] [--joiner-gpu=nvidia|amd] [--walks=keys|mover|none] [--person=<property that only the bodies of players have, else found>] [--host-way=x,z] [--joiner-way=x,z] [--pushes=<block name or property@joiner>] [--from=x,z] [--press=KeyE] [--push-way=x,z] [--push-seconds=n] [--shares=property.field,... or, of a Spawn 6 game, <row id, player or @world>:<path>,...] [--cache=<folder that keeps the files of an https address>]';
+const USAGE = 'usage: spawn-room-witness.cjs <site folder or https address> <out folder> [--host-gpu=nvidia|amd] [--joiner-gpu=nvidia|amd] [--walks=keys|mover|none] [--person=<property that only the bodies of players have, else found>] [--host-way=x,z] [--joiner-way=x,z] [--pushes=<block name or property@joiner>] [--from=x,z] [--press=KeyE] [--tells=<property.field that is true while its player holds a key>@<key>] [--push-way=x,z] [--push-seconds=n] [--shares=property.field,... or, of a Spawn 6 game, <row id, player or @world>:<path>,...] [--expect=<part of a missing file or of an error that is known>,...] [--relay=own|<wss address>, own (the relay of the site itself) for an https address, else one started here] [--cache=<folder that keeps the files of an https address>]';
 const ICDS = { nvidia: '/usr/share/vulkan/icd.d/nvidia_icd.json', amd: '/usr/share/vulkan/icd.d/radeon_icd.json' };
 const ROOM_ARGS = ['--no-proxy-server', '--force-webrtc-ip-handling-policy=default_public_and_private_interfaces', '--allow-loopback-in-peer-connection', '--disable-features=WebRtcHideLocalIpsWithMdns', '--autoplay-policy=no-user-gesture-required', '--mute-audio'];
 const VIEWPORT = { width: 960, height: 540 };
@@ -29,10 +32,18 @@ const LEFT_BEHIND_M = 9;
 const PRESS_EVERY_MS = 2500;
 const PRESSES = 4;
 const STANDS_MS = 700;
+const SHOT_TRIES = 3;
+const LAG_WITHIN_MS = 60000;
+const RELAY_WITHIN_MS = 20000;
 const DRIVES_WITHIN_MS = 15000;
 const DRIVE_KEYS = ['KeyW', 'KeyS'];
 const PROBLEMS_SHOWN = 12;
-const REFUSED_BY_MIRROR = /status of 403|the site answered 403/;
+const SAID_CHARS = 220;
+const NO_FRAME = /the canvas gave no frame/;
+const LISTED_AS_FILE = /^error Failed to load resource/;
+const GPU_FAULT = /used in submit|while destroyed|destroyed (texture|buffer|device)|device was lost|out[ _]?of[ _]?(device[ _]?)?memory|GPUValidationError|uncaptured|\[Invalid |is invalid|validation error/i;
+const FAULT = /^(error|thrown|the page crashed)/;
+const OPTIONAL_FILE = /\/favicon\.ico(\?|$)/;
 const HARMLESS = /^warning (Compilation log for .*warning\(s\) generated|A valid external Instance reference no longer exists)/s;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -48,7 +59,7 @@ const place = (at) => (at ? [at.x, at.y, at.z].map(round).join(' ') : 'nowhere')
 function readArguments(args) {
   const [site, out, ...rest] = args;
   if (!site || !out) throw new Error(USAGE);
-  const options = { 'host-gpu': 'nvidia', 'joiner-gpu': 'nvidia', walks: 'keys', person: '', 'host-way': '-1,0', 'joiner-way': '1,0', 'push-way': '0,-1', 'push-seconds': '4', cache: '', shares: '', pushes: '', from: '', press: '' };
+  const options = { 'host-gpu': 'nvidia', 'joiner-gpu': 'nvidia', walks: 'keys', person: '', 'host-way': '-1,0', 'joiner-way': '1,0', 'push-way': '0,-1', 'push-seconds': '4', cache: '', shares: '', expect: '', relay: '', pushes: '', from: '', press: '', tells: '' };
   for (const word of rest) {
     const [, name, value] = /^--([\w-]+)=(.*)$/.exec(word) ?? [];
     if (!(name in options)) throw new Error(word + ' is unknown. ' + USAGE);
@@ -155,6 +166,57 @@ const inPage6 = async () => {
   return true;
 };
 
+const countFrames = () => {
+  const seen = { asked: 0, presented: 0 };
+  globalThis.__framesSeen = seen;
+  const { requestAnimationFrame: ask } = globalThis;
+  globalThis.requestAnimationFrame = (work) => ask((ms) => {
+    seen.asked += 1;
+    work(ms);
+  });
+  if (typeof GPUCanvasContext === 'undefined') return;
+  const { getCurrentTexture, configure } = GPUCanvasContext.prototype;
+  let device = null;
+  GPUCanvasContext.prototype.configure = function (given) {
+    device = given.device;
+    return configure.call(this, given);
+  };
+  seen.behind = async (withinMs) => {
+    if (!device) return null;
+    const began = performance.now();
+    const done = await Promise.race([device.queue.onSubmittedWorkDone().then(() => true), new Promise((late) => setTimeout(late, withinMs, false))]);
+    return done ? performance.now() - began : withinMs;
+  };
+  GPUCanvasContext.prototype.getCurrentTexture = function () {
+    const texture = getCurrentTexture.call(this);
+    seen.presented += 1;
+    return texture;
+  };
+};
+
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address();
+  await new Promise((done) => server.close(done));
+  return port;
+}
+
+async function openRelay() {
+  const port = await freePort();
+  const child = spawn(process.execPath, [path.join(__dirname, 'nostr-relay.cjs'), String(port)], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await new Promise((done, refuse) => {
+    const late = setTimeout(() => refuse(new Error('the relay did not start')), RELAY_WITHIN_MS);
+    child.once('exit', (code) => refuse(new Error('the relay ended with ' + code)));
+    child.stdout.on('data', (said) => {
+      if (!String(said).includes('NOSTR_RELAY')) return;
+      clearTimeout(late);
+      done();
+    });
+  });
+  return { url: 'ws://127.0.0.1:' + port, close: () => child.kill() };
+}
+
 class Seat {
   constructor(name, gpu, out, person, look) {
     this.look = look;
@@ -164,6 +226,8 @@ class Seat {
     this.person = person;
     this.profile = path.join(out, 'profile-' + name);
     this.problems = [];
+    this.files = new Map();
+    this.shots = [];
     this.held = new Set();
   }
 
@@ -176,9 +240,16 @@ class Seat {
       env: { ...process.env, VK_ICD_FILENAMES: icd, VK_DRIVER_FILES: icd, GPU_CHROME_ICD: icd },
     });
     await mirrorFrames(this.context);
+    await this.context.addInitScript(countFrames);
     this.page = await this.context.newPage();
     this.page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) this.problems.push(message.type() + ' ' + message.text().slice(0, 500)); });
     this.page.on('pageerror', (error) => this.problems.push('thrown ' + String(error.stack ?? error).slice(0, 700)));
+    const missing = (address, why) => { if (!OPTIONAL_FILE.test(address) && !address.startsWith('blob:')) this.files.set(address.replace(/[?#].*$/, ''), why); };
+    this.page.on('response', (response) => { if (response.status() >= 400) missing(response.url(), response.status()); });
+    this.page.on('requestfailed', (request) => {
+      const why = request.failure()?.errorText ?? 'failed';
+      if (why !== 'net::ERR_ABORTED') missing(request.url(), why);
+    });
     this.page.on('crash', () => this.problems.push('the page crashed'));
     await this.page.goto(address, { waitUntil: 'domcontentloaded', timeout: 120000 });
     await this.ready();
@@ -210,7 +281,25 @@ class Seat {
 
   async shot(name) {
     const file = path.join(this.out, name + '-' + this.name + '.png');
-    await this.page.screenshot({ path: file, timeout: 60000 });
+    const frames = () => this.page.evaluate(() => {
+      const { asked, presented } = globalThis.__framesSeen;
+      return { asked, presented, ms: performance.now() };
+    });
+    const blind = () => this.problems.filter((text) => NO_FRAME.test(text)).length;
+    let content = null, isBlind = true, counts = '';
+    for (let tries = 0; tries < SHOT_TRIES && isBlind; tries += 1) {
+      const behind = await this.page.evaluate((withinMs) => globalThis.__framesSeen.behind?.(withinMs), LAG_WITHIN_MS);
+      const [before, blindBefore] = [await frames(), blind()];
+      await this.page.screenshot({ path: file, timeout: 60000 });
+      const after = await frames();
+      content = contentOfFile(file);
+      isBlind = blind() > blindBefore;
+      counts = (after.asked - before.asked) + ' animation frames and ' + (after.presented - before.presented) + ' presents in ' + Math.round(after.ms - before.ms) + ' ms, the graphics device ' + Math.round(behind ?? -1) + ' ms behind';
+      if (isBlind) console.log('BLIND ' + path.basename(file) + ' ' + counts);
+      if (isBlind && after.presented === before.presented) break;
+    }
+    if (isBlind || content.isEmpty) this.shots.push(path.basename(file) + ' ' + sayContent(content) + ' (' + counts + ')');
+    this.shotCount = (this.shotCount ?? 0) + 1;
     return file;
   }
 
@@ -268,7 +357,14 @@ async function witness({ site, out, options }) {
   fs.mkdirSync(out, { recursive: true });
   const isLive = /^https:/.test(site);
   const served = isLive ? new SiteMirror(site, options.cache || path.join(out, 'site-cache')) : await serve(path.resolve(site));
-  const address = isLive ? served.site.href : served.url + '/index.html';
+  const relay = options.relay || isLive ? null : await openRelay();
+  const relayUrl = relay?.url ?? (options.relay === 'own' ? '' : options.relay);
+  const onRelay = (given) => {
+    const to = new URL(given);
+    if (relayUrl) to.searchParams.set('relay', relayUrl);
+    return to.href;
+  };
+  const address = onRelay(isLive ? served.site.href : served.url + '/index.html');
   const more = isLive ? await served.open() : [];
   const generation = await generationOf(isLive ? new URL('spawn-files.json', served.site.href).href : path.resolve(site), isLive);
   const look = generation === '6' ? inPage6 : inPage7;
@@ -280,6 +376,7 @@ async function witness({ site, out, options }) {
   };
   const shoot = async (name, ...seats) => { for (const seat of seats) pictures.push(await seat.shot(name)); };
   let { walks } = options;
+  const expected = options.expect.split(',').filter(Boolean);
   const paths = options.shares.split(',').filter(Boolean);
   const both = async (what, ...given) => Promise.all([host.ask(what, ...given), joiner.ask(what, ...given)]);
 
@@ -305,7 +402,7 @@ async function witness({ site, out, options }) {
     await host.open(address, more);
     const alone = await until(() => host.ask('net'), (net) => net.wire !== 'opening', MEETS_WITHIN_MS);
     check('the host page opens a room over the relay', alone.is && alone.last.wire === 'open' && alone.last.role === 'host', JSON.stringify(alone.last) + ' drawn after ' + host.drawnMs + ' ms');
-    const invite = await host.ask('invite');
+    const invite = onRelay(await host.ask('invite'));
     await joiner.open(invite, more);
     const met = await until(() => both('net'), ([a, b]) => a.players === 2 && b.players === 2 && b.role === 'guest', MEETS_WITHIN_MS);
     const [hostNet, joinerNet] = met.last;
@@ -382,6 +479,18 @@ async function witness({ site, out, options }) {
       }
     }
 
+    if (options.tells) {
+      const [said, key] = options.tells.split('@');
+      const ofJoiner = (all) => all[said].find((entry) => entry.startsWith(joinerNet.me + '='));
+      const rested = ofJoiner(await host.ask('shared', [said]));
+      await joiner.page.mouse.move(VIEWPORT.width / 2, VIEWPORT.height / 2);
+      await joiner.hold([key]);
+      const held = await until(() => host.ask('shared', [said]), (all) => ofJoiner(all) !== undefined && ofJoiner(all) !== rested, AGREES_WITHIN_MS);
+      await joiner.hold([]);
+      const back = await until(() => host.ask('shared', [said]), (all) => ofJoiner(all) === rested, AGREES_WITHIN_MS);
+      check('a key the joiner holds is seen on the page of the host', held.is && back.is && rested !== undefined, rested + ' became ' + ofJoiner(held.last) + ' while ' + key + ' was held, then ' + ofJoiner(back.last));
+    }
+
     const beforeReload = (await host.ask('people'))[joinerNet.me];
     await joiner.reload();
     const back = await until(() => both('net'), ([a, b]) => a.players === 2 && b.players === 2 && b.role === 'guest', RETURNS_WITHIN_MS);
@@ -423,12 +532,24 @@ async function witness({ site, out, options }) {
     for (const seat of [host, joiner]) if (seat.context) pictures.push(await seat.shot('stopped').catch(() => seat.name + ' gave no picture'));
   } finally {
     for (const seat of [host, joiner]) {
+      const isExpected = (text) => expected.some((part) => text.includes(part));
+      const files = [...seat.files].map(([address, why]) => why + ' ' + address);
+      const said = [...new Set(seat.problems.map((text) => text.replace(/\s+/g, ' ')))].filter((text) => !HARMLESS.test(text) && !NO_FRAME.test(text));
+      const gpu = said.filter((text) => GPU_FAULT.test(text) && !isExpected(text));
+      const faults = said.filter((text) => FAULT.test(text) && !GPU_FAULT.test(text) && !LISTED_AS_FILE.test(text) && !isExpected(text));
+      const lacking = files.filter((text) => !isExpected(text));
+      const some = (list) => list.length + (list.length ? ': ' + list.slice(0, PROBLEMS_SHOWN).map((text) => text.slice(0, SAID_CHARS)).join(' | ') : '');
+      check('every picture of the ' + seat.name + ' has content', seat.shotCount > 0 && seat.shots.length === 0, seat.shots.length + ' of ' + (seat.shotCount ?? 0) + ' are empty' + (seat.shots.length ? ': ' + seat.shots.join(' | ') : ''));
+      check('every file the ' + seat.name + ' asked for came', lacking.length === 0, some(lacking) + (files.length > lacking.length ? '; expected: ' + some(files.filter(isExpected)) : ''));
+      check('the graphics device of the ' + seat.name + ' had no fault', gpu.length === 0, some(gpu));
+      check('the page of the ' + seat.name + ' reported no error', faults.length === 0, some(faults));
       const kinds = new Map();
-      for (const said of seat.problems.filter((text) => !HARMLESS.test(text) && !(isLive && REFUSED_BY_MIRROR.test(text))).sort()) kinds.set(said, (kinds.get(said) ?? 0) + 1);
+      for (const said of seat.problems.filter((text) => !HARMLESS.test(text)).sort()) kinds.set(said, (kinds.get(said) ?? 0) + 1);
       for (const [said, count] of [...kinds].slice(0, PROBLEMS_SHOWN)) console.log('SAID ' + seat.name + ' x' + count + ' ' + said.replace(/\s+/g, ' '));
       await seat.close();
     }
     await served?.close();
+    relay?.close();
   }
   if (isLive) console.log('MIRROR ' + served.report());
   console.log('PICTURES ' + pictures.join(' '));

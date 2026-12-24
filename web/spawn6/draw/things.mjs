@@ -142,7 +142,7 @@ export function look(view, { variant = "main", isFlat = false, budget = null } =
         const from = sp[b], wide = sp[b + 1];
         if (isDeep) {
           if (glass === far.length) { const a = new Float32Array(glass * 2), c = new Uint32Array(glass * 2); a.set(far); c.set(farAt); far = a; farAt = c; }
-          far[glass] = away; farAt[glass] = block; farSet[glass] = its; farOrder[glass] = glass; glass++;
+          far[glass] = view.isFlat ? dx * view.ahead[0] + dy * view.ahead[1] + dz * view.ahead[2] : away; farAt[glass] = block; farSet[glass] = its; farOrder[glass] = glass; glass++;
           continue;
         }
         room(wide);

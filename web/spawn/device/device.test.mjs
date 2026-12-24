@@ -348,14 +348,30 @@ test("the faces of the page are told to a thread, each as the same row", async (
 test("the picture is whole once drawn, made and nothing is pending", () => {
   const { glass, canvas } = device;
   let left = 2;
-  canvas.pending(() => left);
+  const told = [];
+  canvas.pending((whole, at, waits) => { told.push(waits); return left; });
   device.beat(1); glass.drawn = true;
   globalThis.requestAnimationFrame = () => {};
   globalThis.document ??= { getElementById: () => null };
   device.settle(); assert.equal(canvas.painted, false);
   left = 0; glass.making = true; device.settle(); assert.equal(canvas.painted, false);
   glass.making = false; device.settle(); assert.equal(canvas.painted, true);
+  assert.ok(told.length > 0 && told.every((waits) => waits === undefined));
   delete globalThis.requestAnimationFrame; delete globalThis.document;
+});
+
+test("a ttf font of the store is found by its name and by its address in a face's source, and sharing is the browser's own", async (t) => {
+  setSite({ id: "t", media: { "cdn/value.f6.ttf": "media/f6.ttf" } });
+  t.after(() => { setSite({}); delete globalThis.FontFace; delete globalThis.navigator.canShare; });
+  const sources = [];
+  globalThis.FontFace = class { constructor(family, source) { sources.push(source); } };
+  const { FontFace } = await import("./natives.mjs?ttf");
+  new FontFace("own", 'url("cdn/value.f6.ttf") format("truetype")');
+  assert.match(sources[0], /^url\("[^"]*\/media\/f6\.ttf"\) format\("truetype"\)$/);
+  t.mock.method(globalThis, "fetch", async (url) => new Response(url.endsWith("/media/f6.ttf") ? Uint8Array.of(0, 1, 0, 0) : "", { status: url.endsWith("/media/f6.ttf") ? 200 : 404 }));
+  assert.deepEqual([...await device.files.bytes("cdn/value.f6.ttf")], [0, 1, 0, 0]);
+  globalThis.navigator.canShare = () => true;
+  assert.equal(device.navigator.canShare({}), true);
 });
 
 test("a player's words: name, id and settings", () => {

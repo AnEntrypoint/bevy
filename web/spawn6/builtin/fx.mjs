@@ -149,7 +149,7 @@ const CALLS = {
   orbit: (radius, rps, phase, around, axis) => orbit({ radius, rps, phase, around, axis }), seek,
 };
 const METHODS = { sin: "sin", cos: "cos", abs: "abs", floor: "floor", fract: "fract", sqrt: "sqrt", neg: "neg", norm: "normalize", len: "length", min: "min", max: "max", mix: "mix", cross: "cross", dot: "dot", step: "step", smooth: "smoothstep", mod: "mod", pow: "pow", atan2: "atan2", yaw: "yaw", x: "x", y: "y", z: "z" };
-const TOKEN = /oklch\([^)]*\)|\.\.|\d+(?:\.\d+)?|\.\d+|[A-Za-z_][\w-]*|[-+*/()<>,:|$%#@?.;=]/y;
+const TOKEN = /oklch\([^)]*\)|\.\.|\d+(?:\.\d+)?|\.\d+|[A-Za-z_][\w-]*|[-+*/()<>,:|$%#@?.;=~^]/y;
 
 class Reader {
   constructor(text) {
@@ -238,8 +238,10 @@ class Reader {
   }
   post() {
     let v = this.atom();
-    while (this.next === "." ) {
-      this.at++;
+    while (this.next === "." || this.next === "~" || this.next === "^") {
+      const mark = this.tokens[this.at++];
+      if (mark === "~") { v = v.clamp01(); continue; }
+      if (mark === "^") { const less = this.take("-"), by = this.atom(); v = v.pow(less ? by.neg() : by); continue; }
       const name = this.tokens[this.at++], method = METHODS[name];
       if (!method) throw new Error(`no .${name}() in ${this.text}`);
       if (name.length === 1) { v = v[method]; continue; }
@@ -391,7 +393,7 @@ function popIn(line) {
 }
 
 export function readProgram(text) {
-  const lines = text.split("\n"), pops = [], opts = {};
+  const lines = text.replace(/([^\n])\n[ \t]+(?=[^\s/])/g, (all, last) => last + " ").split("\n"), pops = [], opts = {};
   let begun = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].replace(/(^|\s)\/\/.*$/, "").trim();

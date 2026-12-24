@@ -6,6 +6,7 @@ use bevy::render::error_handler::{ErrorType, RenderError, RenderErrorHandler, Re
 use bevy::render::renderer::{RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue};
 use bevy::render::view::{ExtractedWindow, prepare_windows};
 use bevy::render::{Render, RenderApp};
+use bevy::winit::WinitSettings;
 use jayzee_spawn as _;
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -54,6 +55,7 @@ pub fn draw_boot(canvas: String) {
             }),
         )
         .insert_resource(RenderErrorHandler(goes_on))
+        .insert_resource(WinitSettings::continuous())
         .add_plugins(GlassPlugin)
         .run();
 }

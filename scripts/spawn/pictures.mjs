@@ -55,7 +55,7 @@ function emptyModel() {
 }
 export function standIn(name, { normal } = {}) {
   const bare = name.replace(/[?#].*$/, "");
-  if (PICTURE.test(bare)) return { bytes: plainPicture(normal ? [128, 128, 255, 255] : [128, 128, 128, 255]), what: normal ? "a plain picture of a flat normal" : "a plain grey picture" };
+  if (PICTURE.test(bare)) return { bytes: plainPicture(normal ? [128, 128, 255, 0] : [128, 128, 128, 0]), what: normal ? "a plain picture of a flat normal" : "a plain grey picture" };
   if (SOUND.test(bare)) return { bytes: silence(), what: "a tenth of a second of silence" };
   if (/\.glb$/.test(bare)) return { bytes: emptyModel(), what: "an empty model" };
   return null;

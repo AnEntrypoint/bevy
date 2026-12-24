@@ -9,7 +9,7 @@ export function plain(v, clipOf = null) {
     return v;
   }
   const row = v[ROW];
-  if (row) return row.id;
+  if (row) return row.name;
   const raw = v[RAW] ?? v;
   if (Array.isArray(raw)) {
     const out = new Array(raw.length);

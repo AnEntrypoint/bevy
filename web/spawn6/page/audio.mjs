@@ -55,7 +55,7 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
       buffers.set(ref, its);
       its.ready = (async () => {
         const url = media(ref);
-        if (url === null || url === undefined) throw new Error('the sound is not on this site');
+        if (url === null || url === undefined) throw new Error(`${ref}: the sound is not on this site`);
         const answer = await fetch(url);
         if (!answer.ok) throw new Error('the site answered ' + answer.status);
         if (ctx === null) build();
@@ -166,6 +166,7 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
     const kind = audio.kind ?? 'clip', isHeard = hears(audio) && isEar(row);
     if (voice.kind !== kind || voice.script !== audio.script) { quiet(voice); voice.kind = kind; voice.script = audio.script; voice.failed = false; }
     if (!isHeard) { quiet(voice); return; }
+    if (kind === 'clip' && !audio.clip) { quiet(voice); say(row.id, new Error(`audio has no clip: ${JSON.stringify(audio).slice(0, 200)}`)); return; }
     if (kind === 'program' || kind === 'vibe') { program(voice, audio, kind); return; }
     const cut = JSON.stringify(CUTS.map((key) => audio[key])), isPaused = audio.paused === true;
     if (voice.cut !== cut || isNew) { if (voice.isPlaying) stop(voice); voice.cut = cut; voice.failed = false; voice.isDone = false; voice.bornAt = now(); }
@@ -300,9 +301,11 @@ export function makeAudio({ world, game, media, fault, volumes, config = {}, isE
     buffer: (ref) => buffer(String(ref)),
     ready: () => (isOn ? Promise.resolve() : new Promise((done) => waits.push(done))),
     wake,
+    prepare() { if (ctx === null && Native !== undefined) build(); },
     levels,
     seen(isSeen) { if (ctx !== null && isOn && isSeen && ctx.state !== 'running') ctx.resume().catch(() => {}); },
     row(row, isNew = false) {
+      if (row.kind === 'world' || row.kind === 'place') return;
       if (!row.data?.audio) { const had = rows.get(row.num); if (had) { quiet(had); rows.delete(row.num); } return; }
       let voice = rows.get(row.num);
       if (voice === undefined || voice.row !== row) {

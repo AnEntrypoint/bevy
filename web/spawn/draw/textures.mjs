@@ -28,6 +28,13 @@ export async function bitmapOf(path, swaps = null, isValues = false, name = null
   wholeOf(path, small, sized, name).then(swaps, (error) => { tell(error, path); swaps(null); });
   return first;
 }
+const tintOf = (source) => { const word = /#([^#]+)$/.exec(source)?.[1]; if (!word) return null; if (/^[0-9a-f]{6}$/i.test(word)) return [0, 2, 4].map((k) => parseInt(word.slice(k, k + 2), 16)).concat(255); if (!/^[A-Za-z0-9+/]{10}==$/.test(word)) return null; return [...atob(word)].slice(3).map((c) => c.charCodeAt(0)); };
+const flat = (tint) => createImageBitmap(new ImageData(new Uint8ClampedArray(tint), 1, 1), { premultiplyAlpha: "none", colorSpaceConversion: "none" });
+async function layerOf(t, source, swaps, isValues) {
+  const tint = tintOf(source); if (tint && source.startsWith("#")) return flat(tint);
+  try { return await bitmapOf(joinPath(t.path, source), swaps, isValues, t.name); } catch (error) { if (!tint) throw error; tell(error, t.path + ": textures." + t.name); return flat(tint); }
+}
+const isStandIn = (path) => { const small = files.preview(path); return small !== null && small !== undefined && files.url(path) === files.url(small.path); };
 const isPreviewed = (path) => { const small = files.preview(path); return small !== null && small !== undefined && files.url(path) !== files.url(small.path); };
 async function wholeOf(path, small, sized, name) {
   const coming = { path, name, order: 0 }; comings.set(coming, coming);
@@ -87,7 +94,7 @@ function make(t, w, h, d, mips, carries = false) {
 
 const mipped = (t, w, h, given) => { const asked = t.said.mipLevelCount; const format = formatOf(t); if (asked !== undefined) return Math.min(asked, mipsFor(w, h)); return given && isFiltered(format) && t.said.dimension !== "3d" && (t.isDeep = isReadDeep(t)) ? mipsFor(w, h) : 1; };
 const isReadDeep = (t) => typeof t.said.source !== "string" || desk.registry.isDeep(t.name);
-const isPlain = (t, list) => list.length === 1 && typeof list[0] === "string" && !t.said.cell && t.said.mipLevelCount === undefined && /^rgba8unorm(-srgb)?$/.test(t.said.format) && !desk.registry.stored?.has(t.name) && !desk.registry.passes.some((p) => p.targets.includes(t.name));
+const isPlain = (t, list) => list.length === 1 && typeof list[0] === "string" && !list[0].includes("#") && !t.said.cell && t.said.mipLevelCount === undefined && /^rgba8unorm(-srgb)?$/.test(t.said.format) && !desk.registry.stored?.has(t.name) && !desk.registry.passes.some((p) => p.targets.includes(t.name));
 function layPacked(t, its) {
   t.packed = "bc7-rgba-unorm" + (/srgb/.test(t.said.format) ? "-srgb" : ""); make(t, its.w, its.h, 1, its.levels.length); t.sent = desk.frame; t.mipDue = false;
   its.levels.forEach((bytes, k) => { const across = Math.ceil(Math.max(1, its.w >> k) / 4), down = Math.ceil(Math.max(1, its.h >> k) / 4); desk.engine.draw_write_texture(t.id, k, new Uint32Array([0, 0, 0, 4 * across, 4 * down, 1]), 16 * across, down, bytes); });
@@ -125,18 +132,19 @@ function begin(t) {
   if (isVideo(source)) { hold(t); t.video = source; return; }
   if (isCanvas(source) || isBitmap(source)) { lay(t, [source]); return; }
   const list = Array.isArray(source) ? source : [source];
-  t.count = list.length;
+  t.count = list.length; t.isTold = false;
   if (list.every((one) => isCanvas(one) || isBitmap(one))) { list.length ? lay(t, list.slice()) : hold(t); return; }
-  hold(t);
+  if (t.isLaid && list.length > 1 === t.d > 1 && Array.isArray(source)) t.isLaid = false; else hold(t);
+  if (isFile(source) && desk.registry.readBeside(t.name) && isStandIn(joinPath(t.path, source))) { t.isFull = true; tell(new Error(source + ": only a stand-in of this picture is here, so what is cut from it is not drawn"), t.path + ": textures." + t.name); return; }
   if (!t.isWhole && isLean() && isPlain(t, list)) { t.isDeep = isReadDeep(t); const name = joinPath(t.path, list[0]), isMine = () => textures.get(t.name) === t && t.asked === source; fly(leanPicture(name, t.isDeep).then((its) => { if (!isMine()) return; if (its) arrive(t, (to) => layPacked(to, its)); else { t.isWhole = true; begin(t); } }, (error) => { t.isFull = true; tell(error, t.path + ": textures." + t.name); })); return; }
   const isValues = !/srgb/.test(t.format), early = new Map(), isMine = () => textures.get(t.name) === t && t.asked === source, fails = (error) => { if (isMine()) t.isFull = true; tell(error, t.path + ": textures." + t.name); };
   if (isFile(source) && desk.registry.readBeside(t.name)) {
-    const path = joinPath(t.path, source), small = files.preview(path), lays = (full) => { if (isMine()) arrive(t, (to) => lay(to, [full])); full.close(); };
-    if (isPreviewed(path)) wholeOf(path, small, { resizeWidth: small.wide, resizeHeight: small.high, resizeQuality: isValues ? "pixelated" : "high" }, t.name).then(lays).catch(fails); else fly(bitmapOf(path, small ? () => {} : null, isValues, t.name).then(lays).catch(fails)); return;
+    const path = joinPath(t.path, source), small = files.preview(path);    const lays = (full) => { if (isMine()) arrive(t, (to) => lay(to, [full])); full.close(); };
+    if (isPreviewed(path)) { const sized = { resizeWidth: small.wide, resizeHeight: small.high, resizeQuality: isValues ? "pixelated" : "high" }; fly(wholeOf(path, small, sized, t.name).catch(async (error) => { tell(error, path); return decoded(await files.bytes(small.path), small.path, sized); }).then(lays).catch(fails)); } else fly(bitmapOf(path, small ? () => {} : null, isValues, t.name).then(lays).catch(fails)); return;
   }
   let due = list.filter((one) => typeof one === "string" && isPreviewed(joinPath(t.path, one))).length; const settles = (k, full) => { if (full) swapPicture(t, k, full); if (--due === 0) t.isFull = true; };
   const swaps = (k) => (full) => { if (!isMine()) { full?.close(); return; } if (!t.isLaid) { early.set(k, full); return; } settles(k, full); };
-  fly(Promise.all(list.map((one, k) => (typeof one === "string" ? bitmapOf(joinPath(t.path, one), swaps(k), isValues, t.name) : one))).then((all) => { if (textures.get(t.name) === t) { lay(t, all.filter(Boolean)); t.isLaid = true; if (due === 0) t.isFull = true; for (const [k, full] of early) settles(k, full); early.clear(); for (const one of all) if (isBitmap(one) && !list.includes(one)) one.close(); } }, fails));
+  fly(Promise.all(list.map((one, k) => (typeof one === "string" ? layerOf(t, one, swaps(k), isValues) : one))).then((all) => { if (textures.get(t.name) === t) { lay(t, all.filter(Boolean)); t.isLaid = true; if (due === 0) t.isFull = true; for (const [k, full] of early) settles(k, full); early.clear(); for (const one of all) if (isBitmap(one) && !list.includes(one)) one.close(); } }, fails));
 }
 
 function hold(t) {
@@ -195,6 +203,8 @@ function renew(t) {
   const row = Math.min(high, Math.floor((begins * source.BYTES_PER_ELEMENT) / (w * texelBytes(t.format)))); if (source.length > 0 && row < h) sendArray(t, source, [0, row, 0], [w, h - row, 1]);
 }
 
+export function tellList(list) { if (list.some((one) => typeof one === "number")) throw new TypeError("gpu.writeBuffer takes a typed array of a file's buffers"); for (const t of textures.values()) if (t.said.source === list) t.isTold = true; }
+
 export function settleTextures() {
   const stored = desk.registry.stored;
   for (const t of textures.values()) {
@@ -209,7 +219,7 @@ export function settleTextures() {
         const [w, h, d] = sizeNow(t); if (w !== t.w || h !== t.h || d !== t.d || t.format !== formatOf(t)) { make(t, w, h, d, mipped(t, w, h, false)); }
       }
     } else if (t.video) { const v = t.video; if (wideOf(v) > 0 && v.readyState >= 2 && t.at !== v.currentTime) { t.at = v.currentTime; lay(t, [v]); } }
-    else if (Array.isArray(source) && source.length !== t.count) begin(t);
+    else if (Array.isArray(source) && (t.isTold || source.length !== t.count)) begin(t);
     else if ((isCanvas(source) || Array.isArray(source)) && paintOf(source) !== t.paint) begin(t);
     if (stored?.has(t.name) && !t.stores) { make(t, t.w, t.h, t.d, t.mips); if (isView(source)) sendArray(t, source); }
   }

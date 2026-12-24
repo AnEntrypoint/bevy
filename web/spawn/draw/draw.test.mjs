@@ -24,7 +24,7 @@ globalThis.createImageBitmap ??= async (from) => ({ width: from.width, height: f
 const live = [new Map(), new Map(), new Map(), new Map()], frames = [], faults = [], refused = new Set(); let now = null, picked = null, tables = new Map(), shown = 0, seen = 1, lag = 0;
 const reads = [], said = new Map();
 const engine = {
-  draw_begin() { now ??= { passes: [], counts: 0, copies: 0, tables: 0 }; }, draw_lag: () => lag, draw_submit() { frames.push(now); now = { passes: [], counts: 0, copies: 0, tables: 0 }; return 0; }, draw_show(id) { shown = id; },
+  draw_begin() { now ??= { passes: [], counts: 0, copies: 0, tables: 0 }; }, draw_lag: () => lag, draw_submit() { if (!now || now.passes.length + now.counts + now.copies + now.tables === 0) return 0; frames.push(now); now = { passes: [], counts: 0, copies: 0, tables: 0 }; return 0; }, draw_show(id) { shown = id; },
   draw_buffer(id, size) { assert.ok(size > 0); live[0].set(id, size); }, draw_texture(id, size, mips, format) { live[1].set(id, { size: [...size], mips, format }); return true; }, draw_drop(kind, id) { live[kind].delete(id); },
   draw_write(id, offset, bytes) { assert.equal(bytes.length % 4, 0); if (id >= 16) assert.ok(offset + bytes.length <= live[0].get(id), "a write past its buffer"); }, draw_write_texture() {}, draw_image: () => true,
   draw_program(id, state, wgsl) { live[2].set(id, { state, wgsl }); }, draw_program_state(id) { return refused.has(live[2].get(id).wgsl) || [...refused].some((r) => r instanceof RegExp && r.test(live[2].get(id).wgsl)) ? 2 : 1; }, draw_program_fault: () => "refused here",
@@ -271,4 +271,30 @@ test("the passes of one file keep their order when another file reads one and wr
   draw.part("ordered.js", { buffers: { orderA: new Float32Array(16), orderTag: new Float32Array(16) }, passes: [pass("ordersOne"), pass("ordersTwo")], shader: "var<storage, read_write> orderA: array<vec4f>;\nvar<storage, read_write> orderTag: array<vec4f>;\nfn ordersOne(i: u32) { orderA[i] = orderB[i]; }\nfn ordersTwo(i: u32) { orderTag[i].x = 1.0; }" }, { game: true });
   draw.part("between.js", { buffers: { orderB: new Float32Array(16) }, passes: [pass("betweens")], shader: "var<storage, read_write> orderB: array<vec4f>;\nfn betweens(i: u32) { orderB[i] = orderTag[i]; }" }, { game: true });
   step(20); assert.deepEqual(faults, []); seen.length = 0; step(1); assert.ok(seen.includes("betweens")); assert.ok(seen.indexOf("ordersOne") < seen.indexOf("ordersTwo"), seen.join(" "));
+});
+
+test("what was read between two frames is submitted before a table it reads is given up", () => {
+  const rows = new Uint32Array(8), exports = { buffers: { read_rows: rows }, textures: { read_out: { size: [4, 4], format: "rgba8unorm" } }, passes: [{ label: "readsRows", target: "read_out", shader: "var<storage> read_rows: array<u32>;\nfn readsRows(p: Pixel) -> vec4f { return vec4f(f32(read_rows[0])); }" }] };
+  draw.part("read.js", exports, { game: true }); step(4); assert.deepEqual(faults, []); const { draw_begin, draw_submit, draw_read_buffer } = engine; let open = 0, begun = 0;
+  engine.draw_read_buffer = (...all) => { open++; return draw_read_buffer(...all); }; engine.draw_submit = () => { open = 0; return draw_submit(); }; engine.draw_begin = (whole) => { begun++; assert.equal(open, 0, "a copy still waits"); return draw_begin(whole); };
+  gpu.readBuffer(rows); assert.equal(open, 1); exports.buffers.read_rows = new Uint32Array(32); step(1); Object.assign(engine, { draw_begin, draw_submit, draw_read_buffer }); assert.ok(begun > 0); assert.deepEqual(faults, []);
+});
+
+test("a picture that never comes is drawn from its preview or not at all, and said once", async () => {
+  const { files } = await import("../device/device.mjs"), was = { ...files }, before = globalThis.createImageBitmap, wait = () => new Promise((done) => setTimeout(done, 5)), small = { "sites/lost.png": "media/small.webp", "sites/stand.png": "sites/stand.png" }, of = (path) => "sites/" + path.split("/").at(-1);
+  globalThis.createImageBitmap = async (from, how) => ({ width: how?.resizeWidth ?? 64, height: how?.resizeHeight ?? 64, close() {} });
+  Object.assign(files, { url: (path) => (path.startsWith("media/") ? path : of(path)), preview: (path) => ({ path: small[of(path)], wide: 512, high: 256 }), bytes: async () => new Uint8Array(4), full: async () => null, nears() {} });
+  try {
+    draw.part("lost.js", { textures: { lostOne: { source: "lost.png" }, standOne: { source: "stand.png" } }, passes: [{ label: "losts", shader: "losts", target: "surface" }], shader: "fn losts(p: Pixel) -> vec4f { if (textureDimensions(lostOne, 0).x != 512u || textureDimensions(standOne, 0).x != 512u) { return vec4f(); } return lostOne(p.uv) + standOne(p.uv); }" }, { game: true });
+    for (let i = 0; i < 20; i++) { step(1); await wait(); } assert.equal(textures.get("lostOne").w, 512); assert.equal(textures.get("standOne").w, 1); assert.equal(faults.length, 2); assert.match(faults.join("\n"), /lost\.png: no such picture/); assert.match(faults.join("\n"), /only a stand-in/); faults.length = 0;
+  } finally { Object.assign(files, was); globalThis.createImageBitmap = before; }
+});
+
+test("a list of pictures told of a change is laid again, and a colour stands for what is not there", async () => {
+  const before = globalThis.createImageBitmap, laid = [], wait = () => new Promise((done) => setTimeout(done, 5)); globalThis.createImageBitmap = async (from) => { if (from.data) laid.push([...from.data]); return { width: 1, height: 1, close() {} }; };
+  try {
+    const list = ["#cb0000"]; draw.part("listed.js", { textures: { listedOnes: { source: list } }, passes: [{ label: "lists", shader: "lists", target: "surface" }], shader: "fn lists(p: Pixel) -> vec4f { return listedOnes(p.uv, 0u); }" }, { game: true });
+    for (let i = 0; i < 6; i++) { step(1); await wait(); } assert.deepEqual(laid, [[203, 0, 0, 255]]); list[0] = "#AAABgID/gA=="; gpu.writeBuffer(list); for (let i = 0; i < 6; i++) { step(1); await wait(); }
+    assert.deepEqual(laid[1], [128, 128, 255, 128]); assert.throws(() => gpu.writeBuffer([1, 2])); assert.deepEqual(faults, []);
+  } finally { globalThis.createImageBitmap = before; }
 });

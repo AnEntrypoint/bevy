@@ -266,7 +266,7 @@ impl Solver {
         self.bodies.clear();
         for r in room.chunks_exact(BODY) {
             let i = at::INVERSE_INERTIA;
-            let q = DQuat::from_xyzw(r[at::Q], r[at::Q + 1], r[at::Q + 2], r[at::Q + 3]).normalize();
+            let q = unit(DQuat::from_xyzw(r[at::Q], r[at::Q + 1], r[at::Q + 2], r[at::Q + 3]));
             let kind = r[at::KIND] as u8;
             let lock = r[at::LOCK] as u16;
             let inertia = DMat3::from_cols(
@@ -348,7 +348,7 @@ impl Solver {
             }
             middle /= count as f64;
             let rubs = self.rubs.get(slot).copied().unwrap_or([(fa.friction * fb.friction).sqrt(), fa.restitution.max(fb.restitution)]);
-            let (la, lb) = ((middle - fa.x).length(), (middle - fb.x).length());
+            let (la, lb) = (long(middle - fa.x), long(middle - fb.x));
             let reach = if both { la.min(lb) } else if fa.moves() { la } else { lb };
             let roll = if fa.round && (!fb.round || fa.roll > fb.roll) { fa.roll } else if fb.round { fb.roll } else { 0.0 };
             let trace = |m: DMat3| m.x_axis.x + m.y_axis.y + m.z_axis.z;
@@ -502,7 +502,7 @@ impl Solver {
             self.bodies[i].w = Vec3::ZERO;
         }
         let w = self.bodies[i].w.as_dvec3();
-        let turn = w.length() * h;
+        let turn = long(w) * h;
         if !(turn <= QUARTER_TURN) {
             let kept = if turn.is_finite() { w * (QUARTER_TURN / turn) } else { DVec3::ZERO };
             self.bodies[i].w = kept.as_vec3();
@@ -638,9 +638,17 @@ impl Solver {
     }
 }
 
+pub fn long(v: DVec3) -> f64 {
+    v.length_squared().sqrt()
+}
+
+pub fn unit(q: DQuat) -> DQuat {
+    q * (1.0 / q.length_squared().sqrt())
+}
+
 fn turned_by(q: DQuat, turn: DVec3) -> DQuat {
     let half = turn * 0.5;
-    (q + DQuat::from_xyzw(half.x, half.y, half.z, 0.0) * q).normalize()
+    unit(q + DQuat::from_xyzw(half.x, half.y, half.z, 0.0) * q)
 }
 
 fn ranked(height: f64) -> i64 {

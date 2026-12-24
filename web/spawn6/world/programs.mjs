@@ -116,8 +116,9 @@ export class Programs {
     for (const mount of [...this.list]) {
       const own = mount.row === world.root ? mount.kinds.has("engine") || mount.kinds.has("sim") : mount.row === lot?.row && (mount.kinds.has(hook) || mount.kinds.has("sim"));
       if (!own || !this.ready(mount) || !mount.module[hook]) continue;
-      mount.ctx.held = lot?.row.id ?? player.place;
-      world.life.call(mount, hook, world.handle(player));
+      const ctx = new Context(world, mount.row, mount);
+      ctx.held = lot?.row.id ?? player.place;
+      world.life.within(mount, hook, () => mount.module[hook](ctx, world.handle(player)));
     }
   }
 

@@ -45,30 +45,30 @@ export class Context {
   warn(...args) { console.warn(`[${this.mount?.path ?? this.row.id}]`, ...said(args)); }
   error(...args) { console.error(`[${this.mount?.path ?? this.row.id}]`, ...said(args)); }
 
-  spawn(a, b) { return this.world6.spawn(typeof a === "string" ? { ...b, id: a } : a, this).id; }
+  spawn(a, b) { return this.world6.spawn(typeof a === "string" ? { ...b, id: a } : a, this).name; }
 
   destroy(what, options) {
     if (what === undefined) this.world6.destroy(this.row.id);
-    else for (const one of Array.isArray(what) ? what : [what]) this.world6.destroy(idOf(one), options);
+    else for (const one of Array.isArray(what) ? what : [what]) this.world6.destroy(this.world6.keyOf(one), options);
   }
 
   getObject(id) {
     if (id === null || id === undefined) return null;
     this.world6.noteList();
-    const row = this.world6.row(idOf(id));
+    const row = this.world6.find(id);
     return row === null || row.kind === "place" || row.kind === "world" ? null : this.world6.handle(row);
   }
 
   query(options = {}) { return this.world6.query(this, options); }
   attach(entity, parent, offset) { this.world6.attach(this.world6.rowFrom(entity), parent === null || parent === undefined ? null : this.world6.rowFrom(parent), offset); }
   cross(entity, link, options) { return this.world6.travel.cross(this, entity, link, options); }
-  enterPlace(a, b) { return this.world6.travel.enterPlace(this, b === undefined ? this.row.id : idOf(a), b ?? a); }
+  enterPlace(a, b) { return this.world6.travel.enterPlace(this, b === undefined ? this.row.id : this.world6.keyOf(a), b ?? a); }
 
   emit(name, payload, options) { return this.world6.life.emit(this, name, payload, options); }
   on(name, handler, options) { return this.world6.life.on(this, name, handler, options); }
   after(seconds, hook, payload) { return this.world6.life.after(this, seconds, hook, payload); }
   cancel(id) { this.world6.life.cancel(id); }
-  getTimers(owner) { return this.world6.life.timersOf(owner === undefined ? this.row.id : idOf(owner)); }
+  getTimers(owner) { return this.world6.life.timersOf(owner === undefined ? this.row.id : this.world6.keyOf(owner)); }
   sleep(seconds) { if (this.mount) this.world6.life.sleep(this.mount, seconds); }
   changed(glob) { return this.world6.changed(this, glob); }
 
@@ -98,10 +98,10 @@ export class Context {
   }
   getPixelProvenance() { return Promise.resolve({ clients: [] }); }
 
-  getFxState(id) { const row = this.world6.row(idOf(id)); return row === null ? null : this.world6.ports.draw?.fxState?.(row) ?? null; }
-  stopFx(id) { this.emit("stopFx", { id: idOf(id) }); }
-  pulseFx(id, name, options = {}) { this.emit("pulseFx", { id: idOf(id), name, at: options.at, data: options.data }); }
-  getVibeAudio(id) { const row = this.world6.row(idOf(id)); return row === null ? null : this.world6.ports.page?.vibe?.(row) ?? null; }
+  getFxState(id) { const row = this.world6.find(id); return row === null ? null : this.world6.ports.draw?.fxState?.(row) ?? null; }
+  stopFx(id) { this.emit("stopFx", { id: this.world6.keyOf(id) }); }
+  pulseFx(id, name, options = {}) { this.emit("pulseFx", { id: this.world6.keyOf(id), name, at: options.at, data: options.data }); }
+  getVibeAudio(id) { const row = this.world6.find(id); return row === null ? null : this.world6.ports.page?.vibe?.(row) ?? null; }
   getRoomId() { return this.world6.roomId; }
 }
 

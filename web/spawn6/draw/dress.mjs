@@ -7,7 +7,8 @@ import { pictureOf, moduleOf, deviceNow, runTexture } from "./pictures.mjs";
 import { lightingBy, hearing } from "./nodes.mjs";
 import { paint } from "./frame.mjs";
 import { waterKind } from "./water.mjs";
-import { viewPicture } from "./views.mjs";
+import { viewPicture, viewKind, viewNode } from "./views.mjs";
+import { terrainNodes } from "./ground.mjs";
 
 const { TSL } = THREE;
 const { uv, vec2, vec3, vec4, float, texture, attribute, normalMap, positionLocal, normalWorld, positionWorld, mx_noise_float, vertexColor, wgslFn } = TSL;
@@ -32,9 +33,17 @@ const blendOf = (spec) => {
 };
 const isSee = (spec) => spec.transparent === true || (typeof spec.opacity === "number" && spec.opacity < 1) || (spec.blending !== undefined && spec.blending !== "normal" && spec.blending !== "none");
 
+const clipSign = (spec) => (spec?.clippingPlanes?.length ? JSON.stringify(spec.clippingPlanes) + (spec.clipIntersection === true ? "every" : "any") : "");
+function clipBy(m, spec, where) {
+  if (spec?.drawsOver) tell(new Error("'drawsOver' is not drawn: the part keeps its ordinary depth"), where);
+  if (!spec?.clippingPlanes?.length) return;
+  const sides = spec.clippingPlanes.map(({ normal, constant = 0 }) => positionWorld.dot(vec3(normal[0], normal[1], normal[2])).add(constant).greaterThanEqual(0)), keeps = sides.reduce((all, one) => (spec.clipIntersection === true ? all.or(one) : all.and(one)));
+  m.maskNode = m.maskNode ? keeps.and(m.maskNode) : keeps; m.cuts = true;
+}
+const wearsOf = ({ wears, surface }) => (!surface ? "" : (wears?.roughness ?? true ? "r" : "") + (wears?.metalness ?? true ? "m" : ""));
 function standardKind(spec, facts) {
   const maps = MAPS.filter((name) => spec[name]), see = isSee(spec), blend = see ? blendOf(spec) : "";
-  const sign = [maps.join(), see, blend, spec.side ?? "front", spec.unlit === true, spec.alphaTest > 0, spec.wrap ?? "", spec.filter ?? "", spec.depthWrite ?? "", spec.depthTest ?? "", spec.renderOrder ?? 0, spec.dissolve !== undefined, spec.colorWrite ?? "", spec.polygonOffset ? (spec.polygonOffsetFactor ?? 0) + "," + (spec.polygonOffsetUnits ?? 0) : "", facts.colours, facts.surface, facts.glow, facts.sways, facts.shows ?? "", facts.picture ?? "", facts.still ? "still" : ""].join("|");
+  const sign = [maps.join(), see, blend, spec.side ?? facts.side ?? "front", spec.unlit === true, spec.alphaTest > 0, spec.wrap ?? "", spec.filter ?? "", spec.depthWrite ?? "", spec.depthTest ?? "", spec.renderOrder ?? 0, spec.dissolve !== undefined, spec.colorWrite ?? "", spec.polygonOffset ? (spec.polygonOffsetFactor ?? 0) + "," + (spec.polygonOffsetUnits ?? 0) : "", facts.colours, facts.surface, facts.glow, facts.sways, facts.shows ?? "", facts.picture ?? "", facts.still ? "still" : "", wearsOf(facts), clipSign(spec)].join("|");
   let kind = standards.get(sign);
   if (kind) return kind;
   const m = new Painted(), base = looked(0, 4), more = looked(1, 4), glow = looked(2, 4), lay = looked(3, 4), clamps = spec.wrap === "clamp" || facts.picture === "clamp", sampled = (name) => makeSampled(name, { wrap: clamps ? "clamp" : "repeat", filter: spec.filter })(at);
@@ -45,7 +54,7 @@ function standardKind(spec, facts) {
   if (maps.includes("alphaMap")) alpha = alpha.mul(sampled("alphaMap").g);
   if (maps.includes("normalMap")) m.normalNode = normalMap(sampled("normalMap"), vec2(more.z));
   let roughness = more.x, metalness = more.y;
-  if (facts.surface) { const own = attribute("surface", "vec4"); roughness = own.x; metalness = own.y; m.occlusionNode = own.z; }
+  if (facts.surface) { const own = attribute("surface", "vec4"); const has = wearsOf(facts); if (has.includes("r")) roughness = own.x; if (has.includes("m")) metalness = own.y; m.occlusionNode = own.z; }
   if (maps.includes("roughnessMap")) roughness = roughness.mul(sampled("roughnessMap").g);
   if (maps.includes("metalnessMap")) metalness = metalness.mul(sampled("metalnessMap").b);
   let light = glow.rgb;
@@ -55,7 +64,8 @@ function standardKind(spec, facts) {
   m.colorNode = colour; m.opacityNode = alpha; m.roughnessNode = roughness; m.metalnessNode = metalness; m.emissiveNode = light;
   m.cuts = spec.alphaTest > 0 || spec.dissolve !== undefined || Boolean(facts.picture);
   if (m.cuts) m.alphaTestNode = spec.alphaTest > 0 || !facts.picture ? wired("float", "max(looks[look_at + 1u].w, 0.004)") : float(0.5);
-  m.transparent = see; m.unlit = spec.unlit === true; m.side = SIDES[spec.side] ?? THREE.FrontSide; m.sways = facts.sways === true && !facts.still; m.additive = blend === "additive"; m.lightingFn = m.unlit ? null : globalLighting();
+  m.transparent = see; m.unlit = spec.unlit === true; m.side = SIDES[spec.side ?? facts.side] ?? THREE.FrontSide; m.sways = facts.sways === true && !facts.still; m.additive = blend === "additive"; m.lightingFn = m.unlit ? null : globalLighting();
+  clipBy(m, spec, facts.where ?? "a material");
   kind = new Kind("standard " + sign, { material: m, phase: see ? "glass" : "solid", shades: !see, blend, write: spec.depthWrite ?? !see, test: spec.depthTest ?? true, order: spec.renderOrder ?? 0, mask: spec.colorWrite === false ? 0 : 15, bias: spec.polygonOffset ? [spec.polygonOffsetUnits ?? 0, spec.polygonOffsetFactor ?? 0] : [0, 0], where: facts.where ?? "a material" });
   standards.set(sign, kind);
   return kind;
@@ -104,7 +114,7 @@ export function writeParams(look, book, given, first = FIRST) {
   for (const [name, { at, count, fallback }] of book.seats) { const numbers = numbersOf(given[name] ?? fallback ?? 0); if (numbers) for (let k = 0; k < count; k++) look.put(4 * first + at + k, numbers[k] ?? 0); }
 }
 
-const UNDRAWN = ["clearcoatNode", "sheenNode", "iridescenceNode", "anisotropyNode", "dispersionNode", "receivedShadowPositionNode"];
+const UNDRAWN = ["clearcoatNode", "sheenNode", "iridescenceNode", "anisotropyNode", "dispersionNode", "receivedShadowPositionNode", "computeNode", "attributeNode", "dataNode"];
 export function takeOver(made, facts) {
   const m = new Painted();
   for (const name of UNDRAWN) if (made[name]) tell(new Error("'" + name + "' is not drawn"), facts.where);
@@ -117,8 +127,8 @@ export function takeOver(made, facts) {
   const solid = typeof made.opacity === "number" ? made.opacity : 1;
   m.opacityNode = made.opacityNode ? float(made.opacityNode).mul(solid) : base.a.mul(solid);
   m.unlit = made.isMeshBasicNodeMaterial === true || made.isLineBasicNodeMaterial === true || made.isPointsNodeMaterial === true || made.isSpriteNodeMaterial === true;
-  const surface = facts.surface ? attribute("surface", "vec4") : null;
-  m.roughnessNode = made.roughnessNode ?? surface?.x ?? float(typeof made.roughness === "number" ? made.roughness : 1); m.metalnessNode = made.metalnessNode ?? surface?.y ?? float(typeof made.metalness === "number" ? made.metalness : 0); m.occlusionNode = made.aoNode ?? surface?.z ?? null;
+  const surface = facts.surface ? attribute("surface", "vec4") : null, has = wearsOf(facts);
+  m.roughnessNode = made.roughnessNode ?? (has.includes("r") ? surface.x : null) ?? float(typeof made.roughness === "number" ? made.roughness : 1); m.metalnessNode = made.metalnessNode ?? (has.includes("m") ? surface.y : null) ?? float(typeof made.metalness === "number" ? made.metalness : 0); m.occlusionNode = made.aoNode ?? surface?.z ?? null;
   if (made.emissive?.isColor && !m.emissiveNode && made.emissive.r + made.emissive.g + made.emissive.b > 0) m.emissiveNode = vec3(made.emissive.r, made.emissive.g, made.emissive.b).mul(made.emissiveIntensity ?? 1);
   if (facts.glow && !made.emissiveNode) m.emissiveNode = (m.emissiveNode ?? vec3(0)).add(attribute("glow", "vec3"));
   m.alphaTest = made.alphaTest ?? 0; m.side = made.side ?? THREE.FrontSide; m.fog = made.fog !== false; m.sways = facts.sways === true && !made.positionNode;
@@ -127,19 +137,26 @@ export function takeOver(made, facts) {
 const markers = (material) => { const seen = { readsScene: false, hears: false }, been = new Set(); const walk = (node) => { if (!node?.isNode || been.has(node)) return; been.add(node); if (node.readsScene) seen.readsScene = true; if (node.hears) seen.hears = true; for (const { childNode } of node._getChildren?.() ?? node.getChildren?.() ?? []) walk(childNode ?? null); if (node.getChildren) for (const child of node.getChildren()) walk(child); }; for (const name in material) if (material[name]?.isNode) walk(material[name]); return seen; };
 
 export function scriptedKind(module, path, given, facts) {
-  const key = path + "|" + [facts.colours, facts.surface, facts.glow, facts.sways, facts.sprite ?? "", facts.scatter ? facts.scatter.id ?? "scatter" : "", desk.quality].join("|");
+  const key = path + "|" + [facts.colours, facts.surface, facts.glow, facts.sways, facts.sprite ?? "", facts.scatter ? facts.scatter.id ?? "scatter" : "", facts.bend?.name ?? "", wearsOf(facts), clipSign(facts.spec), desk.quality].join("|");
   let list = scripts.get(key);
   if (!list) scripts.set(key, (list = []));
   for (const its of list) { let fits = true; for (const [name, value] of its.book.reads) if (JSON.stringify(given[name]) !== value) { fits = false; break; } if (fits) return its; }
   const book = paramBook({ ...given }), device = deviceNow();
-  const ctx = { params: book.params, param: book.param, texture: book.texture, constants: given, device, quality: desk.quality, scatter: facts.scatter, sprite: facts.spriteNodes, tile: facts.tile, terrain: facts.terrain, view: facts.view, field: facts.field, attribute: facts.attribute ? attribute("attribute", "float") : float(0) };
+  const ctx = { params: book.params, param: book.param, texture: book.texture, constants: given, device, quality: desk.quality, scatter: facts.scatter, fx: facts.fx, sprite: facts.spriteNodes, tile: facts.tile, get terrain() { return facts.terrain ?? terrainNodes(facts); }, view: facts.view ?? viewNode, field: facts.field, attribute: facts.attribute ? attribute("attribute", "float") : float(0) };
   const make = module.material ?? module.default;
   if (typeof make !== "function") throw new Error(path + " exports no material(ctx)");
-  const made = make(ctx);
+  const outer = TSL.getCurrentStack(), opening = TSL.stack();
+  let made;
+  TSL.setCurrentStack(opening);
+  try { made = make(ctx); } finally { TSL.setCurrentStack(outer); }
   if (!made?.isMaterial) throw new Error(path + ": material(ctx) gave back no material");
-  const m = takeOver(made, { ...facts, where: path }), see = made.transparent === true || (made.blending ?? 1) > THREE.NormalBlending || made.opacity < 1, seen = markers(m), glass = see || seen.readsScene;
+  const m = takeOver(made, { ...facts, where: path });
+  facts.bend?.(m, made);
+  const says = opening.nodes.some((node) => !node.isVarNode), see = made.transparent === true || (made.blending ?? 1) > THREE.NormalBlending || made.opacity < 1, seen = markers(m), glass = see || seen.readsScene;
   const blend = !see ? "" : made.blending === THREE.CustomBlending ? [THREE_OPS[made.blendEquation] ?? "add", THREE_FACTORS[made.blendSrc] ?? "src-alpha", THREE_FACTORS[made.blendDst] ?? "one-minus-src-alpha", THREE_OPS[made.blendEquationAlpha ?? made.blendEquation] ?? "add", THREE_FACTORS[made.blendSrcAlpha ?? made.blendSrc] ?? "one", THREE_FACTORS[made.blendDstAlpha ?? made.blendDst] ?? "one-minus-src-alpha"].join(" ") : made.premultipliedAlpha ? "premultiplied" : BLENDS[made.blending ?? 1];
+  m.opening = says ? opening.nodes : null;
   m.transparent = see; m.cuts = !see && (m.alphaTest > 0 || Boolean(m.alphaTestNode) || Boolean(m.maskNode)); m.additive = blend === "additive";
+  clipBy(m, facts.spec, path);
   m.lightingFn = m.unlit ? null : module.lighting ? lightingBy(module.lighting, ctx) : globalLighting();
   if (seen.readsScene) paint.reads++;
   if (seen.hears) hearing.users++;
@@ -160,17 +177,17 @@ export class Dress {
         this.book = own.book;
         this.take(own.kind);
         this.writeStandard(); writeParams(this.look, own.book, spec.params ?? {});
-        this.pictures(Object.fromEntries([...own.book.pictures].map(([slot, one]) => [slot, one])));
+        this.pictures({ ...Object.fromEntries(own.book.pictures), ...(spec.view ? { view: { held: viewPicture(spec, facts.row) } } : {}) });
         return;
       }
       if (spec.kind === "water") { const made = waterKind(spec, facts); this.book = null; this.take(made.kind); this.writeStandard(); made.write?.(this.look, spec); this.water = made; this.pictures(made.pictures ?? {}); return; }
+      if (spec.view) { const made = viewKind(spec, facts); this.book = null; this.take(made.kind); this.writeStandard(); made.write(this.look, spec); this.water = made; this.pictures(made.pictures); return; }
       this.book = null;
       this.take(standardKind(spec, facts));
       this.writeStandard();
       const wants = {};
       for (const name of MAPS) if (spec[name]) wants[name] = { name: spec[name], srgb: name === "texture" || name === "emissiveMap" };
       if (facts.picture && !spec.texture) wants.texture = { name: facts.pictureName, srgb: true };
-      if (spec.view) this.view = viewPicture(spec, facts.row);
       this.pictures(wants);
     } catch (error) { tell(error, facts.where ?? spec.script ?? "a material"); }
   }
@@ -184,7 +201,6 @@ export class Dress {
     this.offs.length = 0;
     const next = new Map(), { facts } = this;
     for (const slot in wants) { const { name, srgb, held } = wants[slot]; next.set(slot, held ?? pictureOf(name, { srgb, flip: facts.flip, where: facts.where })); }
-    if (this.view) next.set("texture", this.view);
     for (const old of this.held.values()) old.drop?.();
     this.held = next;
     const news = () => { if (this.isOver) return; const got = {}; for (const [slot, picture] of next) if (picture.texture) got[slot] = picture.texture; this.look.wear(got); this.rewear(); };
@@ -197,14 +213,14 @@ export class Dress {
   change(rest, value, spec = this.spec) {
     const was = this.spec;
     this.spec = spec ?? {};
-    if (was.kind !== this.spec.kind || was.script !== this.spec.script || !this.look) { this.resolve(); return true; }
+    if (was.kind !== this.spec.kind || was.script !== this.spec.script || Boolean(was.view) !== Boolean(this.spec.view) || !this.look) { this.resolve(); return true; }
     if (this.spec.kind === "scripted" && this.book) {
       const params = this.spec.params ?? {};
       for (const [name, had] of this.book.reads) if (JSON.stringify(params[name]) !== had) { this.resolve(); return true; }
       writeParams(this.look, this.book, params); this.writeStandard();
       return true;
     }
-    if (this.spec.kind === "water") { this.water?.write?.(this.look, this.spec); return true; }
+    if (this.spec.kind === "water" || this.spec.view) { this.writeStandard(); this.water?.write?.(this.look, this.spec); return true; }
     if (standardKind(this.spec, this.facts) !== this.kind || MAPS.includes(rest) || rest === "") { this.resolve(); return true; }
     this.writeStandard();
     return true;

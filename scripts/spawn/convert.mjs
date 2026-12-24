@@ -12,6 +12,7 @@ import { ROOT, laySite } from "./lay.mjs";
 import { AssetNames } from "./names.mjs";
 import { generationOf } from "./generation.mjs";
 import { rateOf, setLimits } from "./net.mjs";
+import { startOrder } from "./order.mjs";
 import { pictureUses } from "./pictures.mjs";
 import { FRAME, INPUT } from "./reach.mjs";
 import { readGame } from "./read.mjs";
@@ -106,7 +107,9 @@ export async function convert(gameDir, outDir, said, say = () => {}) {
   say(`${names.found.size} assets`);
   const absent = Object.fromEntries([...reach.absent()].map(([name, a]) => [name, { path: a.path, line: a.line, known: a.known }]));
   const order = [...new Set([...game.tools.filter((t) => !t.later).map((t) => t.path), ...reach.eager])];
-  made.files.set("game/all.mjs", order.map((path) => `import "./world/${path}";\n`).join(""));
+  const start = startOrder(world, order);
+  for (const e of start.early) gaps.push({ path: e.path, line: e.line, what: `${e.name} of ${e.to} is used before that file has run: the two import each other` });
+  made.files.set("game/all.mjs", start.order.map((path) => `import "./world/${path}";\n`).join(""));
   const count = (origin) => reach.paths.filter((p) => world.origin(p) === origin).length;
   const laid = await laySite({
     root: ROOT, gameDir, outDir, said, say, game, world, page: pageFiles(ROOT, gaps, { without: wantsSql(world, reach.paths, made.evaluator) ? [] : ["vendor/sqlite/"] }), engine, made: made.files, names, local: worldFiles(world, scanned, game.blocks).keys(), useOf: pictureUses(world, scanned, game.blocks), gaps,

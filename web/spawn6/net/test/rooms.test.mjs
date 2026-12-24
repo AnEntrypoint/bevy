@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { database, lookOf, open, roomNamed, Table } from './table.mjs';
 
@@ -36,8 +38,8 @@ for (const [name, net] of Object.entries(NETS)) {
     assert.equal(guest.world.row('lamp'), null);
     assert.deepEqual(guest.world.feetOf(made), [1, 2, 3]);
     assert.deepEqual(guest.world.players(), [host.id(), guest.id()].sort());
-    assert.equal(guest.world.row(host.id()).data.displayName, 'host');
-    assert.equal(guest.world.row(guest.id()).arrival.kind, 'join');
+    assert.equal(guest.world.row(host.id()).account.displayName, 'host');
+    assert.equal(guest.world.row(guest.id()).account.arrival.kind, 'join');
     agree([host, guest]);
   });
 
@@ -199,7 +201,7 @@ test('one clock, and the same player at the same spot after a reload', async () 
   const again = await open(table, 'again', { room: roomNamed(host), shelf: one.shelf, state: { coins: 5 } });
   await table.run(1500);
   assert.equal(again.id(), id);
-  assert.equal(again.world.row(id).arrival.kind, 'rejoin');
+  assert.equal(again.world.row(id).account.arrival.kind, 'rejoin');
   assert.deepEqual(again.world.feetOf(id), [7, 0, 2]);
   for (const page of [host, two]) {
     assert.deepEqual(page.world.feetOf(id), [7, 0, 2]);
@@ -287,4 +289,178 @@ test('a big world reaches a joiner while the game goes on, and costs little a fr
   host.tick = () => {};
   await table.run(4000);
   agree([host, guest]);
+});
+
+test('a page that prepares its picture for half a minute keeps its place in the room', async () => {
+  const { table, host, guests: [guest, other] } = await together(NETS.quick);
+  const { step } = guest;
+  guest.step = () => {};
+  host.world.write('crate', 'state.hp', 55);
+  await table.run(30000);
+  assert.ok(host.rooms.people().includes(guest.rooms.clientId));
+  assert.ok(other.world.row(guest.id()));
+  guest.step = step;
+  await table.run(1000);
+  assert.equal(guest.rooms.isHost, false);
+  agree([host, guest, other]);
+});
+
+const HAND = { player: { state: { score: 0 }, children: [{ id: 'hand', feetPosition: [0, 1, 0], state: { held: true } }] } };
+
+test('what a player holds stays with the player for who comes late, comes back, or takes the room over', async () => {
+  const { table, host, guests: [one, two] } = await together(NETS.quick, 3, { config: HAND });
+  one.world.write('lamp', 'parent', one.world.row(one.id()));
+  one.world.move('lamp', [0, 2, 0]);
+  await table.run(1000);
+  const late = await open(table, 'late', { room: roomNamed(host), config: HAND });
+  await table.run(1500);
+  const all = [host, one, two, late];
+  for (const page of all) {
+    assert.equal(page.world.row('lamp').parent?.id, one.id(), page.name);
+    assert.deepEqual(page.world.feetOf('lamp'), [0, 2, 0], page.name);
+    for (const other of all) assert.equal(page.world.row(`${other.id()}/hand`)?.parent?.id, other.id(), `${other.name} on ${page.name}`);
+    assert.deepEqual(page.world.faults, [], page.name);
+  }
+  agree(all);
+  table.kill(host);
+  assert.notEqual(await table.until(() => [one, two, late].filter((page) => page.rooms.isHost).length === 1, 40000), Infinity);
+  await table.run(20000);
+  for (const page of [one, two, late]) {
+    assert.equal(page.world.row('lamp').parent?.id, one.id(), page.name);
+    assert.ok(page.world.row(`${two.id()}/hand`), page.name);
+    assert.equal(page.world.row(`${host.id()}/hand`), null, page.name);
+  }
+  agree([one, two, late]);
+});
+
+test('a pose written by a page that does not run the thing holds, also when another guest runs it', async () => {
+  const { table, host, pages, guests: [one, two] } = await together(NETS.quick);
+  one.world.move('ball', [3, 4, 5]);
+  await table.run(1500);
+  for (const page of pages) assert.deepEqual(page.world.feetOf('ball'), [3, 4, 5], page.name);
+  two.world.move(one.id(), [8, 0, 8]);
+  await table.run(1500);
+  for (const page of pages) assert.deepEqual(page.world.feetOf(one.id()), [8, 0, 8], page.name);
+  assert.equal(host.rooms.state().moving, 0);
+});
+
+const CLOCKWORK = {
+  onSpawn(ctx) { ctx.state.born = (ctx.state.born ?? 0) + 1; ctx.after(4, 'ring', { by: 2 }); },
+  ring(ctx, { by }) { ctx.state.rang = (ctx.state.rang ?? 0) + by; },
+  update(ctx, dt) { ctx.state.runs = (ctx.state.runs ?? 0) + 1; ctx.feetPosition.x += dt; },
+  ears: { hit(ctx, { hard }) { ctx.state.hp -= hard; } },
+};
+const REFEREE = { cadence: '500ms', tick(ctx) { ctx.world.state.beats = (ctx.world.state.beats ?? 0) + 1; } };
+
+test('scripts run on one page, are heard by all, and a timer set by the first host rings at the next', async () => {
+  const more = { files: { robot: { feetPosition: [0, 0, 0], behavior: 'robot.js', state: { hp: 9 } } }, scripts: { 'robot.js': CLOCKWORK, 'sim.js': REFEREE }, sims: { world: 'sim.js' } };
+  const { table, host, pages, guests } = await together(NETS.quick, 3, more);
+  guests[0].world.world.life.emit(guests[0].world.world.pageContext(guests[0].world.row(guests[0].id())), 'hit', { hard: 4 });
+  await table.run(600);
+  for (const page of pages) {
+    assert.equal(page.world.get('robot', 'state.hp'), 5, page.name);
+    assert.equal(page.world.get('robot', 'state.born'), 1, page.name);
+    assert.ok(Math.abs(page.world.get('@world', 'state.beats') - table.time / 500) < 3, page.name);
+    assert.deepEqual(page.world.faults, [], page.name);
+  }
+  assert.ok(Math.abs(guests[1].world.feetOf('robot')[0] - host.world.feetOf('robot')[0]) < 0.5);
+  host.world.write('robot', '~timers.late', { script: 'robot.js', hook: 'ring', at: host.world.world.timeOf('main') + 30, payload: { by: 10 } });
+  await table.run(3000);
+  assert.equal(guests[0].world.get('robot', 'state.rang'), 2);
+  table.kill(host);
+  await table.run(40000);
+  const heir = guests.find((page) => page.rooms.isHost);
+  assert.equal(heir.world.get('robot', 'state.rang'), 12);
+  for (const page of guests) assert.equal(page.world.get('robot', 'state.hp'), 5, page.name);
+});
+
+test('a place that runs slower, or a page that stood still, keeps one time for all', async () => {
+  const { table, host, guests: [one, two] } = await together(NETS.quick);
+  host.world.write('@place/main', 'timeScale', 0.5);
+  await table.run(6000);
+  const { step } = two;
+  two.step = () => {};
+  await table.run(5000);
+  two.step = step;
+  await table.run(3000);
+  const late = await open(table, 'late', { room: roomNamed(host) });
+  await table.run(2500);
+  for (const page of [one, two, late]) assert.ok(Math.abs(page.world.world.timeOf('main') - host.world.world.timeOf('main')) < 0.3, `${page.name} ${page.world.world.timeOf('main') - host.world.world.timeOf('main')}`);
+});
+
+test('an event from another page says who sent it, whatever the sender wrote', async () => {
+  const { table, host, guests: [one, two] } = await together(NETS.quick);
+  const send = (event) => one.rooms.event({ name: 'told', payload: {}, sourceId: two.id(), from: two.id(), place: 'main', ...event });
+  send({ id: 'e1', to: '@world' });
+  send({ id: 'e2', to: two.id() });
+  await table.run(500);
+  const heardBy = (page, id) => page.world.heard.filter((event) => event.id === id).map((event) => event.from);
+  assert.deepEqual([heardBy(host, 'e1'), heardBy(two, 'e2'), heardBy(host, 'e2')], [[one.id()], [one.id()], []]);
+});
+
+test('the same id in two places is two things on every page', async () => {
+  const cave = { config: { state: {}, worldBounds: { bottom: false } }, rows: [{ id: 'crate', feetPosition: [1, 0, 1], state: { hp: 7 } }, { id: 'seat', feetPosition: [2, 0, 2], state: {} }] };
+  const { table, host, pages, guests: [one] } = await together(NETS.quick, 3, { places: { cave } });
+  one.world.world.transfer(one.world.row(one.id()), 'cave', null);
+  await table.run(1000);
+  const [key, first] = ['cave', 'main'].map((place) => one.world.world.named('crate', place).id);
+  assert.notEqual(key, first);
+  one.world.write(key, 'state.hp', 5);
+  host.world.write(first, 'state.hp', 60);
+  one.world.move(key, [3, 0, 3]);
+  await table.run(1500);
+  const late = await open(table, 'late', { room: roomNamed(host), places: { cave } });
+  await table.run(1500);
+  for (const page of [...pages, late]) {
+    assert.equal(page.world.get(key, 'state.hp'), 5, page.name);
+    assert.equal(page.world.get(first, 'state.hp'), 60, page.name);
+    assert.deepEqual(page.world.feetOf(key), [3, 0, 3], page.name);
+  }
+  agree([...pages, late]);
+});
+
+const tablesOf = async (held) => {
+  Object.assign(globalThis, { require: createRequire(import.meta.url), __dirname: import.meta.dirname });
+  const sqlite = await import('../../../vendor/sqlite/sql.mjs');
+  const wasmBinary = readFileSync(new URL('../../../vendor/sqlite/sql.wasm', import.meta.url));
+  return { pageKit: () => sqlite.default({ wasmBinary }), pageShelf: (id) => ({ read: async () => held.get(id) ?? null, write: async (bytes) => { held.set(id, bytes); } }) };
+};
+
+test('a guest writes into the tables of the host, and the next host has them', async () => {
+  const table = new Table(NETS.quick);
+  const said = 'ctx.sql`CREATE TABLE IF NOT EXISTS best (id TEXT, n INTEGER)` ctx.sql`INSERT INTO best VALUES (@caller, ${n})` ctx.sql`SELECT id, n FROM best ORDER BY n`';
+  const pages = [];
+  for (const name of ['host', 'one', 'two']) {
+    const page = await open(table, name, { room: pages.length > 0 ? roomNamed(pages[0]) : null, scripts: { 'best.js': {} } });
+    page.world.ports.tables = await tablesOf(new Map());
+    page.world.world.site.source = async () => said;
+    pages.push(page);
+  }
+  await table.run(2000);
+  const { world: { world } } = pages[1];
+  const answered = async (promise) => {
+    let answer = null;
+    promise.then((value) => { answer = { value }; }, (error) => { answer = { error }; });
+    for (let tries = 0; tries < 400 && answer === null; tries += 1) {
+      await table.run(50);
+      await new Promise((done) => { setTimeout(done, 2); });
+    }
+    if (answer?.error) throw answer.error;
+    return answer.value;
+  };
+  const ctxOf = (page) => page.world.world.pageContext(page.world.row(page.id()));
+  const ctx = ctxOf(pages[1]), n = 7;
+  await answered(ctx.sql`CREATE TABLE IF NOT EXISTS best (id TEXT, n INTEGER)`);
+  await answered(ctx.sql`INSERT INTO best VALUES (@caller, ${n})`);
+  for (let turn = 0; turn < 40; turn += 1) {
+    await table.run(500);
+    await new Promise((done) => { setTimeout(done, 5); });
+  }
+  table.kill(pages[0]);
+  await table.run(30000);
+  const heir = pages.slice(1).find((page) => page.rooms.isHost);
+  const other = pages.slice(1).find((page) => page !== heir);
+  assert.ok(heir);
+  const { rows } = await answered(ctxOf(other).sql`SELECT id, n FROM best ORDER BY n`);
+  assert.deepEqual(rows, [{ id: world.localPlayer().account.userId, n: 7 }]);
 });

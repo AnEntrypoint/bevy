@@ -7,6 +7,7 @@ import { makeHands } from './hands.mjs';
 import { makeTouch } from './touch.mjs';
 import { planOf } from './touch-plan.mjs';
 import { makeHud } from './hud.mjs';
+import { makeChat } from './chat.mjs';
 import { makeTags } from './tags.mjs';
 import { makePanels } from './panels.mjs';
 import { makeAudio } from './audio.mjs';
@@ -84,6 +85,8 @@ export function createPage(kit) {
   const tags = makeTags({ world: proxied(() => its.world), media, fault: failed, project, earshot: Number(config.earshot) || 40, script: tagScript });
   const panels = makePanels({ world: proxied(() => its.world), media, font, fault: failed, changed: (row) => its.draw?.panelChanged?.(row) });
   over.append(tags.layer, effects.layer, touch.host);
+  const chat = makeChat({ over, send: (text) => { if (player !== null) its.world.contextOf(player, null).emit('say', { text, scope: 'say' }); }, opened: () => hands.setModal(true), closed: () => { hands.setModal(false); canvas.focus({ preventScroll: true }); } });
+  const isBusy = () => chat.isOpen || settings.open || document.getElementById('spawn-panel')?.open === true;
   document.body.append(panels.host);
 
   async function shoot({ type = 'image/jpeg', quality = 0.9, maxSize = 1920, camera } = {}) {
@@ -180,6 +183,7 @@ export function createPage(kit) {
     for (const event of batch.events) {
       if (event.placeId !== undefined && event.placeId !== null && event.placeId !== placeName && event.name !== 'preload') continue;
       if (event.name === 'uiEvent') { hud.tell('event', event.payload?.name, event.payload?.payload); continue; }
+      if (event.name === 'say') { const by = its.world.row(event.sourceId); chat.line(event.spoken !== true || by === null || by === undefined ? '' : by.data.displayName ?? by.data.name ?? by.name ?? by.id, event.payload?.text, event.payload?.scope); continue; }
       if (effects.event(event)) continue;
       if (SERVED[event.name]) { SERVED[event.name](event.payload); continue; }
       audio.event(event);
@@ -212,7 +216,7 @@ export function createPage(kit) {
     if (at) { engineAxes.camPosX = at.x ?? at[0]; engineAxes.camPosY = at.y ?? at[1]; engineAxes.camPosZ = at.z ?? at[2]; }
   }
   function earNow() {
-    const id = placeData().listenerEntity, row = id ? its.world.row(id) : is2d() ? player : null;
+    const id = placeData().listenerEntity, row = id ? its.world.named(id, placeName) : is2d() ? player : null;
     if (row) { its.world.poseOf(row, ear, true); return ear; }
     const { position: p, quaternion: q } = its.world.view ?? {};
     if (!p || !q) return ear;
@@ -223,18 +227,21 @@ export function createPage(kit) {
 
   const page = {
     input: { take: () => input.state, get moved() { return input.moved; }, act: (name, data) => input.act(name, data), labelOf: (kind, name) => input.labelOf(kind, name), get serial() { return input.serial; }, get state() { return input.state; } },
-    look, audio, panels, kept, settings: settings.settings, hud, tags, touch, hands, toast, fault,
+    look, audio, panels, chat, kept, settings: settings.settings, hud, tags, touch, hands, toast, fault,
     onSettings: settings.on,
     say: loading.say,
     get device() { return device; },
     quality: () => settings.settings.quality,
     controls: () => ({ touch: input.surface === 'touch', locked: hands.locked, inputs: input.surface }),
-    ports: { quality: () => settings.settings.quality, device: () => device, vibe: (row) => audio.vibe(row.num), controls: () => page.controls(), pixel: () => devicePixelRatio, size: () => ({ width: size[0] || innerWidth, height: size[1] || innerHeight }), get input() { return page.input; }, get settings() { return page.settings; }, get audio() { return page.audio; } },
+    ports: { busy: isBusy, quality: () => settings.settings.quality, device: () => device, vibe: (row) => audio.vibe(row.num), controls: () => page.controls(), pixel: () => devicePixelRatio, size: () => ({ width: size[0] || innerWidth, height: size[1] || innerHeight }), get input() { return page.input; }, get settings() { return page.settings; }, get audio() { return page.audio; } },
     begin() {
       stopHearing = its.world.subscribe(hear);
+      audio.prepare();
       its.world.onFault?.((said) => fault(said));
       mountShell(() => { input.release(); hands.unlock(); });
       menu.add('Invite a friend', invite);
+      menu.add('Chat', () => chat.open());
+      addEventListener('keydown', (event) => { if (event.code === 'Enter' && !event.repeat && !event.defaultPrevented && !isBusy() && !input.bound.byCode.has('Enter') && (event.target === document.body || event.target === canvas || event.target === document.documentElement)) { event.preventDefault(); chat.open(); } });
       if (query.get('touch') === '1' || device.coarse) input.uses('touch');
       hands.begin();
       addEventListener('gamepadconnected', () => { pads.count += 1; });
@@ -285,6 +292,7 @@ export function createPage(kit) {
       if (keepsState) { keepsState = false; kept.write(player.data.state); }
       if (rolled && player !== null) { rolled = false; const others = []; for (const row of its.world.rows(placeName)) if (row.kind === 'player' && row !== player) others.push(row); tags.roll(others); }
       audio.frame(ms, earNow());
+      chat.frame(ms);
       tags.paint(ms, morph);
       hud.paint(ms);
     },

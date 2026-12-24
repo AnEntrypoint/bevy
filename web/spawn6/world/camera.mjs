@@ -63,7 +63,7 @@ export class Rig {
   target() {
     const { world } = this, player = world.localPlayer();
     if (player === null) return null;
-    const seen = player.data.spectating ? world.row(player.data.spectating?.target ?? player.data.spectating?.id ?? player.data.spectating) : null;
+    const seen = player.data.spectating ? world.named(player.data.spectating?.target ?? player.data.spectating?.id ?? player.data.spectating, player.place) : null;
     if (seen !== null && seen.alive) return seen;
     return player.controls !== null && player.controls.alive ? player.controls : player;
   }
@@ -134,7 +134,7 @@ export class Rig {
   film(shot) {
     const { world } = this, { view } = world;
     if (shot.mirror || shot === "mirror") return;
-    const parent = shot.parent ? world.row(shot.parent) : null;
+    const parent = shot.parent ? world.find(shot.parent) : null;
     let eye = shot.eye ?? { x: 0, y: 0, z: 0 }, aim = shot.aim;
     if (parent !== null) {
       world.poseOf(parent, POSE, true);
@@ -142,7 +142,7 @@ export class Rig {
       if (aim === undefined || aim === "forward") aim = put({ x: eye.x, y: eye.y, z: eye.z - 1 }); else if (typeof aim === "object") aim = put(aim);
       eye = put(eye);
     }
-    if (typeof aim === "string") { const row = world.row(aim); if (row) { world.poseOf(row, POSE, true); aim = { x: POSE[0], y: POSE[1] + 1, z: POSE[2] }; } }
+    if (typeof aim === "string") { const row = world.find(aim); if (row) { world.poseOf(row, POSE, true); aim = { x: POSE[0], y: POSE[1] + 1, z: POSE[2] }; } }
     view.position[0] = eye.x; view.position[1] = eye.y; view.position[2] = eye.z;
     if (aim && typeof aim === "object") world.lookTurn(eye, aim, ["yaw", "pitch"], null, view.quaternion);
     if (shot.fov !== undefined) view.fov = shot.fov;

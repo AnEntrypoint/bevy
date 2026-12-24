@@ -11,8 +11,9 @@ import * as sprites from "./sprites.mjs";
 import * as lines from "./lines.mjs";
 import * as panels from "./panels.mjs";
 import * as acts from "./acts.mjs";
+import * as views from "./views.mjs";
 
 export async function install(kit) {
-  for (const part of [sky, bodies, models, ground, water, scatter, lines, sprites, fx, panels, acts]) { const stage = await part.install(kit); if (stage) stages.push(stage); }
+  for (const part of [sky, bodies, models, ground, water, scatter, lines, sprites, fx, panels, acts, views]) { const stage = await part.install(kit); if (stage) stages.push(stage); }
   stages.push(post);
 }

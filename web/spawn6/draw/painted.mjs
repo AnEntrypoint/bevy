@@ -15,7 +15,11 @@ export class Painted extends NodeMaterial {
   constructor() {
     super();
     this.lights = false; this.fog = true; this.unlit = false; this.cuts = false; this.skinned = false; this.sways = false; this.receives = true; this.lightingFn = null; this.shape = null;
-    this.roughnessNode = null; this.metalnessNode = null; this.normalNode = null; this.occlusionNode = null; this.additive = false;
+    this.roughnessNode = null; this.metalnessNode = null; this.normalNode = null; this.occlusionNode = null; this.additive = false; this.opening = null;
+  }
+  setupDiffuseColor(builder, geometry) {
+    if (this.opening) { const now = TSL.getCurrentStack(); for (const node of this.opening) now.addToStack(node); }
+    return super.setupDiffuseColor(builder, geometry);
   }
   setupPosition(builder) {
     const { geometry } = builder;

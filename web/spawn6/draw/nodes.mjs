@@ -22,7 +22,7 @@ const spectrumAt = wgslFn("fn sound_at(x: f32) -> f32 { let at = clamp(x, 0.0, 1
 export const audioSpectrum = (x) => tag(spectrumAt(float(x)), "hears");
 
 const NOTHING = new Matrix4().makeScale(0, 0, 0);
-const matrixOf = (id) => { const row = desk.world?.row?.(id); return (row && shown[row.num]?.matrix) || NOTHING; };
+const matrixOf = (id) => { const row = desk.world?.named?.(id, desk.place); return (row && shown[row.num]?.matrix) || NOTHING; };
 export const objectWorldMatrix = (id) => uniform(new Matrix4()).onRenderUpdate((_, self) => { self.value.copy(matrixOf(id)); });
 export const objectPosition = (id) => uniform(new Vector3()).onRenderUpdate((_, self) => { self.value.setFromMatrixPosition(matrixOf(id)); });
 export const objectScale = (id) => uniform(new Vector3()).onRenderUpdate((_, self) => { self.value.setFromMatrixScale(matrixOf(id)); });
@@ -34,7 +34,7 @@ export const vertexColor = (index = 0) => TSL.vertexColor(index);
 
 export const sunDirection = wired("vec3", "scene.sun_to.xyz"), sunRadiance = wired("vec3", "scene.sun.rgb"), ambientRadiance = wired("vec3", "((scene.sky.rgb * 0.5 + scene.ground.rgb * 0.5 + scene.ambient.rgb) * 3.14159265)");
 export const wet = wired("float", "scene.sound.z"), rain = wired("float", "scene.sound.w"), windDirection = wired("vec2", "camera.wind.xy"), windSpeed = wired("float", "camera.wind.z"), windTravel = wired("vec2", "(camera.wind.xy * camera.wind.w)");
-const fogTo = wgslFn("fn fog_toward(way: vec3<f32>) -> vec3<f32> { return scene.fog.rgb; }"), sunSeen = wgslFn("fn sun_seen(p: vec3<f32>) -> f32 { return sun_shade(p, scene.sun_to.xyz); }");
+const fogTo = wgslFn("fn fog_toward(way: vec3<f32>) -> vec3<f32> { return fog_tint(way); }"), sunSeen = wgslFn("fn sun_seen(p: vec3<f32>) -> f32 { return sun_shade(p, scene.sun_to.xyz); }");
 export const fogColor = (toward) => fogTo(toward), sunVisibility = (p) => sunSeen(p);
 const allAt = wgslFn("fn lights_at(p: vec3<f32>, shadow: f32) -> vec3<f32> { var sum = scene.sun.rgb * select(1.0, sun_shade(p, scene.sun_to.xyz), shadow > 0.0); let n = lamp_many(p); for (var i = 1; i < n; i++) { _ = lamp_next(i, p, vec3f(0.0, 1.0, 0.0), shadow); sum += lamp_now.radiance * lamp_now.shadow; } return sum; }");
 const manyAt = wgslFn("fn lights_many(p: vec3<f32>) -> i32 { return lamp_many(p) - 1; }"), oneAt = wgslFn("fn lights_one(p: vec3<f32>, which: i32) -> vec3<f32> { let n = lamp_many(p); for (var i = 1; i < n; i++) { _ = lamp_next(i, p, vec3f(0.0, 1.0, 0.0), 1.0); if (i - 1 == which) { return lamp_now.radiance * lamp_now.shadow; } } return vec3f(0.0); }"), placeAt = wgslFn("fn lights_place(p: vec3<f32>, which: i32) -> vec3<f32> { var left = lamp_mask(p); var i = 0; for (var w = 0u; w < 4u; w++) { while (left[w] != 0u) { let k = firstTrailingBit(left[w]); left[w] &= left[w] - 1u; if (i == which) { return bitcast<vec4f>(lamps[(w * 32u + k) * 4u]).xyz; } i++; } } return vec3f(0.0); }");
@@ -61,4 +61,7 @@ export function lightingBy(script, ctx) {
     return vec3(script(surface, lights, ctx));
   })();
 }
+export const passes = { sampled: null };
+export const convertToTexture = (node) => { if (!passes.sampled) throw new Error("convertToTexture belongs in a look"); return passes.sampled(node); };
+export const texture = (from, at, level) => (from?.isNode && !from.isTextureNode && passes.sampled ? passes.sampled(from).sample(at) : TSL.texture(from, at, level));
 export { TSL, THREE, vec4, tag };

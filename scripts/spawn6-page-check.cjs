@@ -44,7 +44,7 @@ const truly = (value, what) => { if (!value) throw new Error(what); };
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium', headless: true, args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
   const open = async (how, query = '') => {
     const context = await browser.newContext(how), page = await context.newPage(), noise = [];
-    page.on('console', (said) => { if ((said.type() === 'error' || said.type() === 'warning') && !/allow-scripts and allow-same-origin/.test(said.text())) noise.push(said.text().slice(0, 400)); });
+    page.on('console', (said) => { if ((said.type() === 'error' || said.type() === 'warning') && !/allow-scripts and allow-same-origin|AudioContext was not allowed to start/.test(said.text())) noise.push(said.text().slice(0, 400)); });
     page.on('pageerror', (error) => noise.push(String(error.stack).slice(0, 600)));
     await page.addInitScript(() => { if (!navigator.gpu) Object.defineProperty(navigator, 'gpu', { value: {} }); });
     await page.goto(address + query);
@@ -180,6 +180,16 @@ const truly = (value, what) => { if (!value) throw new Error(what); };
       await page.evaluate(() => kit.world.set('player/me', 'state.coins', 7));
       await page.waitForTimeout(1300);
       same(JSON.parse(await page.evaluate(() => localStorage.getItem('spawn6:page-check:player'))), { state: { coins: 7 } });
+    });
+    await check('Enter opens the chat, what is typed is said and moves nobody', async () => {
+      await page.evaluate(() => document.getElementById('spawn-canvas').focus());
+      await page.keyboard.press('Enter');
+      const before = await page.evaluate(() => { globalThis.wasPressed = kit.world.inputs.length; return document.activeElement.closest('#spawn6-chat') !== null; });
+      await page.keyboard.type('hello w <b>d</b>');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => document.querySelectorAll('#spawn6-chat p').length === 1);
+      const said = await page.evaluate(() => [document.querySelector('#spawn6-chat p').textContent, kit.world.inputs.length === globalThis.wasPressed, document.querySelector('#spawn6-chat input').hidden]);
+      same([before, ...said], [true, 'Me hello w <b>d</b>', true, true]);
     });
     await check('a photo of the game without its HUD', async () => { const said = await frame.evaluate(async () => { const its = await spawn.view.captureFrame({ type: 'image/png', maxSize: 200 }); return [its.type, its.size > 100]; }); same(said, ['image/png', true]); });
     await check('a screen that throws goes blank, says so, and comes back', async () => {

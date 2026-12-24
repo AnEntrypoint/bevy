@@ -10,7 +10,7 @@ export class Travel {
 
   spawnPoint(lot) {
     const { data } = lot.row, { world } = this;
-    if (data.arrival) { const gate = world.row(data.arrival); if (gate) return this.infront(gate); }
+    if (data.arrival) { const gate = world.named(data.arrival, lot.row.id); if (gate) return this.infront(gate); }
     const feet = world.pointIn(lot, data.defaultSpawnPoint ?? { x: 0, z: 0 }), turn = data.defaultSpawnRotation;
     return { feet, turn: turn === undefined || turn === null ? null : turn };
   }
@@ -43,10 +43,10 @@ export class Travel {
       if (answer.gate !== undefined) return refuse(no("gate", typeof answer.gate === "string" ? answer.gate : answer.gate?.message ?? "you may not enter yet", true));
       if (answer.redirect !== undefined) return this.cross(ctx, entity, answer.redirect, options);
     }
-    let exit = to.exit === null ? null : world.row(to.exit);
+    let exit = to.exit === null ? null : world.named(to.exit, name);
     if (exit !== null && exit.place !== name) exit = null;
     if (exit === null && to.exit !== null) world.fault(new Error(`the door leads to #${to.exit}, which is not in ${name}`), { script: null, hook: "cross", rowId: gate.id });
-    if (exit === null && gate.kind === "object") for (const other of lot.rows) { const back = other.data.state?.link; if (back !== undefined && readLink(back)?.exit === gate.id) { exit = other; break; } }
+    if (exit === null && gate.kind === "object") for (const other of lot.rows) { const back = other.data.state?.link; if (back !== undefined && readLink(back)?.exit === gate.name) { exit = other; break; } }
     const spot = exit === null ? this.spawnPoint(lot) : this.infront(exit), from = row.place;
     this.move(row, lot, spot);
     row.latch = exit?.id ?? null;
@@ -58,7 +58,7 @@ export class Travel {
 
   note(row, gate, link, state, verdict) {
     const list = this.world.crossings;
-    list.push({ id: this.world.newId(), entityId: row.id, actorId: gate.id, link, state, verdict, at: this.world.now(), world: this.world.site.id ?? null });
+    list.push({ id: this.world.newId(), entityId: row.name, actorId: gate.name, link, state, verdict, at: this.world.now(), world: this.world.site.id ?? null });
     if (list.length > 256) list.shift();
   }
 

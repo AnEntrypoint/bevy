@@ -5,8 +5,10 @@ import { idText, Player, Players } from '../../spawn/net/players.mjs';
 import { Session } from '../../spawn/net/session.mjs';
 import { HOME_RELAY, LateWire } from '../../spawn/net/wire.mjs';
 import { clientOf, Rows } from './rows.mjs';
+import { TablesForHeir } from './tables.mjs';
 
 const WAIT_STEP_MS = 16;
+const BEAT_MS = 200;
 const SPOT_EVERY_MS = 5000;
 const ROOM_EVERY_MS = 30000;
 const FORMAT = 6;
@@ -24,13 +26,14 @@ export function createRooms(kit, { browser = pageBrowser(), sleep = (ms) => new 
   const started = Date.now() - browser.clock();
   let offset = 0;
   const memory = { now: () => (browser.clock() + started + offset) / 1000, scale: () => 1, shiftClock: (seconds) => { offset += seconds * 1000; } };
-  let [shelf, slot, roomId, saved, rows, session, wire, players, userId] = [];
+  let [shelf, slot, roomId, saved, rows, session, wire, players, userId, tables] = [];
   let made = 0;
   let boot = '';
   let ended = false;
   let savedChanges = 0;
   let spotAt = -Infinity;
   let roomAt = 0;
+  let framedAt = -Infinity;
   const spot = new Float64Array(7);
 
   const roomNow = () => (session.hosting ? { name: roomId, term: session.term, since: session.since, world: session.world } : null);
@@ -77,10 +80,25 @@ export function createRooms(kit, { browser = pageBrowser(), sleep = (ms) => new 
     browser.go(link(room));
   };
 
+  const heirLink = () => {
+    for (const its of rows.links) if (its.number === session.heir) return its;
+    return null;
+  };
+
   const update = () => {
     const now = browser.clock();
     session.syncClock(now);
     if (!alone) session.update(now);
+  };
+
+  const beatAlone = async () => {
+    while (!ended) {
+      await sleep(BEAT_MS);
+      const now = browser.clock();
+      if (ended || now - framedAt < 2 * BEAT_MS) continue;
+      update();
+      session.sendAll(now, null);
+    }
   };
 
   const begin = async () => {
@@ -115,6 +133,8 @@ export function createRooms(kit, { browser = pageBrowser(), sleep = (ms) => new 
       players = new Players();
       players.add(Object.assign(new Player(userId, number), { here: true }));
       rows = rooms.rows = new Rows(world, { number, memory, clock: browser.clock });
+      tables = new TablesForHeir(world, (error) => page?.toast?.('The tables of the room were not handed on: ' + error.message));
+      rows.onTables = (at, length, piece) => tables.hear(at, length, piece);
       wire = new LateWire(() => browser.wire({ relay: address.searchParams.get('relay') || site.relay || HOME_RELAY, room: roomId, namespace: `spawn-${game.id}`, displayName: `seat${slot ?? 'more'}` }));
       session = new Session({
         replica: rows, players, transport: wire, build,
@@ -141,10 +161,12 @@ export function createRooms(kit, { browser = pageBrowser(), sleep = (ms) => new 
         await sleep(WAIT_STEP_MS);
       }
       await begin();
+      if (!alone) beatAlone();
     },
 
     frame() {
       if (ended) return;
+      framedAt = browser.clock();
       if (entry !== null) {
         if (rows.isHost && saved?.format === FORMAT && saved.build === build) world.restore(saved.kept);
         saved = null;
@@ -161,6 +183,7 @@ export function createRooms(kit, { browser = pageBrowser(), sleep = (ms) => new 
       if (ended || !rows.began) return;
       const now = browser.clock();
       rows.rest();
+      if (rows.isHost && !alone) tables.send(heirLink(), now);
       if (!alone) session.sendAll(now, null);
       if (now - spotAt >= SPOT_EVERY_MS) {
         spotAt = now;

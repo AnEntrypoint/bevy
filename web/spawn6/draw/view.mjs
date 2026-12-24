@@ -10,8 +10,8 @@ export class View {
     this.slot = slots++; this.data = new Float32Array(FLOATS); this.view = new Matrix4(); this.projection = new Matrix4(); this.world = new Matrix4(); this.clip = new Matrix4(); this.under = new Matrix4(); this.planes = new Float32Array(20); this.eye = [0, 0, 0]; this.ahead = [0, 0, -1];
     this.place = null; this.layers = 0xffffffff; this.near = 0.1; this.far = 1000; this.wide = 1; this.high = 1; this.isFlat = false; this.detail = 1; this.small = 0; this.version = 0; this.isMain = false; this.last = new Float64Array(24);
   }
-  look(position, turn, { fov = 60, near = 0.1, far = 1000, flat = false, size = 10, wide, high, shift = null }) {
-    const now = [position.x, position.y, position.z, turn.x, turn.y, turn.z, turn.w, fov, near, far, flat ? 1 : 0, size, wide, high, shift?.[0] ?? 0, shift?.[1] ?? 0], { last } = this;
+  look(position, turn, { fov = 60, near = 0.1, far = 1000, flat = false, size = 10, squeeze = 1, wide, high, shift = null }) {
+    const now = [position.x, position.y, position.z, turn.x, turn.y, turn.z, turn.w, fov, near, far, flat ? 1 : 0, size, wide, high, shift?.[0] ?? 0, shift?.[1] ?? 0, squeeze], { last } = this;
     let isSame = this.version > 0;
     for (let k = 0; k < now.length; k++) if (last[k] !== now[k]) { isSame = false; last[k] = now[k]; }
     if (isSame) return false;
@@ -20,7 +20,7 @@ export class View {
     this.world.compose(position, turn, ONE); this.view.copy(this.world).invert();
     const aspect = wide / high, p = this.projection.elements;
     p.fill(0);
-    if (flat) { const up = size / 2, across = up * aspect; p[0] = 1 / across; p[5] = 1 / up; p[10] = 1 / (far - near); p[14] = far / (far - near); p[15] = 1; this.detail = high / size; }
+    if (flat) { const up = size / 2, across = up * aspect; p[0] = 1 / across; p[5] = 1 / (up * squeeze); p[10] = 1 / (far - near); p[14] = far / (far - near); p[15] = 1; this.detail = high / size; }
     else { const f = 1 / Math.tan((fov * Math.PI) / 360); p[0] = f / aspect; p[5] = f; p[10] = near / (far - near); p[14] = (far * near) / (far - near); p[11] = -1; this.detail = 1 / f / 0.57735; if (shift) { p[8] = shift[0]; p[9] = shift[1]; } }
     this.settle(position);
     this.planes[16] = -this.ahead[0]; this.planes[17] = -this.ahead[1]; this.planes[18] = -this.ahead[2]; this.planes[19] = this.ahead[0] * position.x + this.ahead[1] * position.y + this.ahead[2] * position.z + far;

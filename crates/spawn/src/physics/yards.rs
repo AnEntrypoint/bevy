@@ -505,11 +505,12 @@ pub fn yard_save(yard: u32, count: u32) -> u32 {
 }
 
 #[wasm_bindgen]
-pub fn yard_restore(yard: u32) -> bool {
+pub fn yard_restore(yard: u32, count: u32) -> bool {
     at(|desk| {
         let Some(Some(yard)) = desk.yards.get_mut(yard as usize) else {
             return false;
         };
-        yard.restore(&desk.bytes)
+        let only: Vec<u32> = desk.numbers[..count as usize].iter().map(|&n| n as u32).collect();
+        yard.restore(&desk.bytes, &only)
     })
 }

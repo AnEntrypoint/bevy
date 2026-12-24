@@ -14,7 +14,9 @@ export const qualityFor = (device) => (device.class === 'mobile' ? 'low' : devic
 
 export function makeSettings({ id, device, policy = {}, input, inputs }) {
   const hearers = new Set(), slot = `spawn6:${id}:keys`, { defaults = {}, caps = {} } = policy;
-  let rebound = {};
+  let rebound = {}, quality = null;
+  const levelOf = () => { const said = kept(QUALITY); return LEVELS.includes(said) ? said : null; };
+  quality = levelOf();
   try { rebound = JSON.parse(kept(slot) ?? '{}') ?? {}; } catch {}
   const chosen = (name) => { try { return JSON.parse(kept('spawn-player') ?? '{}')?.[name]; } catch { return undefined; } };
   let quiet = {};
@@ -23,13 +25,13 @@ export function makeSettings({ id, device, policy = {}, input, inputs }) {
   const settings = {
     get lookSensitivity() { return caps.controls?.lookSensitivity === false ? 1 : own.lookSensitivity; },
     get invertY() { return caps.controls?.invertY === false ? false : own.invertY; },
-    get fov() { return own.fov; },
+    get fov() { return own.fov || undefined; },
     get reduceMotion() { return own.reduceMotion || quiet.motion; },
     get reduceFlashing() { return own.reduceFlashing || quiet.flashing; },
-    get quality() { const said = kept(QUALITY); return LEVELS.includes(said) ? said : qualityFor(device()); },
+    get quality() { return quality ?? qualityFor(device()); },
     get volumes() { return volumes(); },
   };
-  const tell = () => { refresh(); for (const hear of hearers) hear(settings); };
+  const tell = () => { refresh(); quality = levelOf(); for (const hear of hearers) hear(settings); };
   heard(tell);
   let panel = null;
   function show() {

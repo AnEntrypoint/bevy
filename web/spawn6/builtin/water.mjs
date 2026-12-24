@@ -1,0 +1,32 @@
+import { TSL } from "../draw/nodes.mjs";
+import { library } from "../draw/water.mjs";
+
+const { wgslFn, float } = TSL;
+const made = (words) => wgslFn(words, [library]);
+const slope = made("fn water_slope_of(xz: vec2<f32>, t: f32, tile: f32, flow: vec2<f32>, speed: f32, gust: f32) -> vec2<f32> { return water_ripple_slope(xz, t, tile, flow, speed, gust); }");
+const foam = made("fn water_foam_of(xz: vec2<f32>, t: f32, velocity: vec2<f32>, amount: f32, scale: f32, softness: f32) -> f32 { return water_foam(xz, t, velocity, amount, scale, softness); }");
+const field = made("fn water_field_of(xz: vec2<f32>, t: f32, velocity: vec2<f32>, scale: f32, foot: f32) -> f32 { return water_foam_field_lod(xz, t, velocity, scale, foot); }");
+const coverage = made("fn water_coverage_of(amount: f32, field: f32, softness: f32) -> f32 { return water_foam_coverage(amount, field, softness); }");
+const through = made("fn water_through_of(tint: vec3<f32>, far: f32, depth: f32) -> vec3<f32> { return water_transmittance(tint, far, depth); }");
+const medium = made("fn water_medium_of(seen: vec3<f32>, through: vec3<f32>, scatter: vec3<f32>) -> vec3<f32> { return water_medium(seen, through, scatter); }");
+const distortion = made("fn water_distortion_of(uv: vec2<f32>, t: f32, far: f32, visibility: f32, strength: f32) -> vec2<f32> { return water_underwater_distortion(uv, t, far, visibility, strength); }");
+const box = made("fn water_box_of(origin: vec3<f32>, direction: vec3<f32>, lower: vec3<f32>, upper: vec3<f32>, seen: f32) -> f32 { return water_ray_box(origin, direction, lower, upper, seen); }");
+const caustics = made("fn water_web_of(xz: vec2<f32>, t: f32) -> f32 { return water_caustics(xz, t); }");
+const GIVEN = "(floor_at: vec3<f32>, surface: f32, to_sun: vec3<f32>, t: f32, tile: f32, flow: vec2<f32>, speed: f32, gust: f32, steep: f32, base: vec2<f32>, spread: f32) -> vec3<f32>", PASSED = "(floor_at, surface, to_sun, t, tile, flow, speed, gust, steep, base, spread); }";
+const causticsAt = made("fn water_web_at" + GIVEN + " { return water_caustics_at" + PASSED), causticsRefracted = made("fn water_web_bent" + GIVEN + " { return water_caustics_refracted" + PASSED);
+const fresnel = made("fn water_fresnel_of(nv: f32, f0: f32) -> f32 { return water_fresnel(nv, f0); }");
+const still = TSL.vec2(0, 0);
+
+export const waterRippleSlope = (xz, t, tile = 2.6, flow = still, flowSpeed = 0, gust = 0.35) => slope(xz, t, tile, flow, flowSpeed, gust);
+export const waterFoam = (xz, t, flowVelocity = still, amount = 0.5, scale = 1, softness = 0.08) => foam(xz, t, flowVelocity, amount, scale, softness);
+export const waterFoamField = (xz, t, flowVelocity = still, scale = 1) => field(xz, t, flowVelocity, scale, float(0));
+export const waterFoamFieldLod = (xz, t, flowVelocity, scale, footprint) => field(xz, t, flowVelocity, scale, footprint);
+export const waterFoamCoverage = (amount, given, softness = 0.08) => coverage(amount, given, softness);
+export const waterTransmittance = (deepTint, tintDistance, depth) => through(deepTint, tintDistance, depth);
+export const waterMedium = (scene, transmission, scatter) => medium(scene, transmission, scatter);
+export const waterUnderwaterDistortion = (uv, t, distance, visibility, strength = 1) => distortion(uv, t, distance, visibility, strength);
+export const waterRayBoxDistance = (origin, direction, lower, upper, sceneDistance) => box(origin, direction, lower, upper, sceneDistance);
+export const waterCaustics = (floorXZ, t) => caustics(floorXZ, t);
+export const waterCausticsAt = (floorPos, surfaceY, sunDirection, t, tile = 2.6, flow = still, flowSpeed = 0, gust = 0.35, steepness = 0.5, baseSlope = still, dispersion = 0) => causticsAt(floorPos, surfaceY, sunDirection, t, tile, flow, flowSpeed, gust, steepness, baseSlope, dispersion);
+export const waterCausticsRefracted = (floorPos, surfaceY, sunDirection, t, tile = 2.6, flow = still, flowSpeed = 0, gust = 0.35, steepness = 0.5, baseSlope = still, dispersion = 0) => causticsRefracted(floorPos, surfaceY, sunDirection, t, tile, flow, flowSpeed, gust, steepness, baseSlope, dispersion);
+export const waterFresnel = (nDotV, f0 = 0.02) => fresnel(nDotV, f0);

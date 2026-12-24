@@ -2,7 +2,7 @@ name: spawn
 
 on:
   push:
-    branches: ['main', 'ci/spawn*', 'compile/spawn-draw*']
+    branches: ['main', 'ci/spawn*', 'compile/spawn-draw*', 'compile/spawn-convert*']
     paths: ['crates/spawn/**', 'wasm-spawn/**', 'vendor/**', 'tools/wgsl-check/**', 'scripts/build-spawn.sh', 'scripts/spawn/**', 'scripts/spawn6/**', 'web/spawn/**', 'web/spawn6/**', '.github/workflows/spawn.yml']
   workflow_dispatch:
 
@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   words:
+    if: ${{ !startsWith(github.ref_name, 'compile/spawn-convert') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -58,6 +59,7 @@ jobs:
         run: node --test 'scripts/spawn/**/*.test.mjs' 'scripts/spawn6/**/*.test.mjs' 'web/spawn/**/*.test.mjs' 'web/spawn6/**/*.test.mjs'
 
   engine:
+    if: ${{ !startsWith(github.ref_name, 'compile/spawn-convert') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:

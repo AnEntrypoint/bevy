@@ -74,6 +74,6 @@ export function mount(element, coveredBy) {
 export function looksWhole(seconds, worldNow, faulted) {
   if (painted || !glass.drawn) return painted;
   drawnAt ||= seconds || 1e-9;
-  if ((!glass.making && pendings(false, worldNow, 0, faulted) === 0) || seconds - drawnAt > PAINTED_AT_LATEST) painted = true;
+  if ((!glass.making && pendings(false, worldNow, undefined, faulted) === 0) || seconds - drawnAt > PAINTED_AT_LATEST) painted = true;
   return painted;
 }

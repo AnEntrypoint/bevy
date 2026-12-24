@@ -1,4 +1,4 @@
-export const CASCADES = 4, SPOT_SHADES = 4, MOST_LAMPS = 128, TILES = [32, 18], SLICES = 64, LAMP_WORDS = 4, CLUSTER_AT = MOST_LAMPS * LAMP_WORDS, ENV_MIPS = 6, ENV_SIZE = 128, LOOK = 24, SCENE_VECS = 92, SCENE_AT = { sun_to: 0, sun: 4, sky: 8, ground: 12, ambient: 16, fog: 20, fogs: 24, splits: 28, texels: 32, shade: 36, spots: 100, counts: 164, slices: 168, sound: 172, spectrum: 176, more: 304 };
+export const CASCADES = 4, SPOT_SHADES = 4, MOST_LAMPS = 128, TILES = [32, 18], SLICES = 64, LAMP_WORDS = 4, CLUSTER_AT = MOST_LAMPS * LAMP_WORDS, ENV_MIPS = 6, ENV_SIZE = 128, LOOK = 24, SCENE_VECS = 102, SCENE_AT = { sun_to: 0, sun: 4, sky: 8, ground: 12, ambient: 16, fog: 20, fogs: 24, splits: 28, texels: 32, shade: 36, spots: 100, counts: 164, slices: 168, sound: 172, spectrum: 176, more: 304 };
 
 export const COMMON = `struct Camera { view: mat4x4f, projection: mat4x4f, world: mat4x4f, unprojection: mat4x4f, clip: mat4x4f, eye: vec4f, size: vec4f, range: vec4f, ahead: vec4f, flags: vec4f, wind: vec4f, plane: vec4f, spare: vec4f, more: vec4f }
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -11,7 +11,7 @@ struct Own_ { a: vec4f, b: vec4f, c: vec4f }
 `;
 
 export const SCENE = `struct Thing { a: vec4f, b: vec4f, c: vec4f, tint: vec4f, facts: vec4u }
-struct Scene { sun_to: vec4f, sun: vec4f, sky: vec4f, ground: vec4f, ambient: vec4f, fog: vec4f, fogs: vec4f, splits: vec4f, texels: vec4f, shade: array<mat4x4f, ${CASCADES}>, spots: array<mat4x4f, ${SPOT_SHADES}>, counts: vec4f, slices: vec4f, sound: vec4f, spectrum: array<vec4f, 32>, more: array<vec4f, 16> }
+struct Scene { sun_to: vec4f, sun: vec4f, sky: vec4f, ground: vec4f, ambient: vec4f, fog: vec4f, fogs: vec4f, splits: vec4f, texels: vec4f, shade: array<mat4x4f, ${CASCADES}>, spots: array<mat4x4f, ${SPOT_SHADES}>, counts: vec4f, slices: vec4f, sound: vec4f, spectrum: array<vec4f, 32>, more: array<vec4f, 26> }
 @group(1) @binding(0) var<storage, read> things: array<Thing>;
 @group(1) @binding(1) var<storage, read> seen: array<u32>;
 @group(1) @binding(2) var<storage, read> looks: array<vec4f>;
@@ -41,7 +41,9 @@ fn shade_soft(layer: i32, p: vec3f, wide: f32) -> f32 {
   let w0 = 3.0 - 2.0 * f; let w1 = 1.0 + 2.0 * f; let u = vec2f((2.0 - f.x) / w0.x - 1.0, f.x / w1.x + 1.0) * t.x; let v = vec2f((2.0 - f.y) / w0.y - 1.0, f.y / w1.y + 1.0) * t.y;
   return (w0.x * w0.y * shade_tap(layer, vec3f(base + vec2f(u.x, v.x), z)) + w1.x * w0.y * shade_tap(layer, vec3f(base + vec2f(u.y, v.x), z)) + w0.x * w1.y * shade_tap(layer, vec3f(base + vec2f(u.x, v.y), z)) + w1.x * w1.y * shade_tap(layer, vec3f(base + vec2f(u.y, v.y), z))) / 16.0;
 }
-fn sun_shade(position: vec3f, normal: vec3f) -> f32 {
+fn cloud_shade(p: vec3f) -> f32 { let k = scene.more[18].w; if (k <= 0.0) { return 1.0; } let at = (p.xz + scene.sun_to.xz / max(scene.sun_to.y, 0.1) * (scene.more[19].x - p.y) - scene.more[19].zw) / 6144.0 + 0.5; return 1.0 - k * textureSampleLevel(surround, smooth_clamp, at, 1, 0.0).r; }
+fn sun_shade(position: vec3f, normal: vec3f) -> f32 { return sun_lit(position, normal) * cloud_shade(position); }
+fn sun_lit(position: vec3f, normal: vec3f) -> f32 {
   if (scene.sun.w <= 0.0) { return 1.0; }
   let away = dot(position - camera.eye.xyz, camera.ahead.xyz); let count = i32(scene.counts.y);
   for (var k = 0; k < count; k++) {
@@ -96,6 +98,9 @@ fn shaded(s: Surface, receives: f32) -> vec3f {
   for (var w = 0u; w < 4u; w++) { var bits = mask[w]; while (bits != 0u) { let k = firstTrailingBit(bits); bits &= bits - 1u; let lamp = lamp_of(w * 32u + k, s.position, s.normal); let turn = max(dot(s.normal, lamp.direction), 0.0); if (lamp.is_lit && turn > 0.0) { sum += lamp.radiance * turn * select(1.0, lamp.shadow, receives > 0.0) * (base / 3.14159265 + gloss(s, lamp.direction, f0) * lamp.specular); } } }
   return sum;
 }
-fn haze(position: vec3f) -> f32 { let kind = scene.fogs.w; if (kind == 0.0) { return 0.0; } let away = distance(position, camera.eye.xyz); if (kind == 1.0) { return smoothstep(scene.fogs.x, scene.fogs.y, away) * scene.fog.w; } return (1.0 - exp(-scene.fogs.z * scene.fogs.z * away * away)) * scene.fog.w; }
-fn fogged(color: vec3f, position: vec3f) -> vec3f { return mix(color, scene.fog.rgb, haze(position)); }
+fn haze_low(position: vec3f) -> f32 { let fall = scene.more[20].y; if (fall <= 0.0) { return 1.0; } return exp2(-max(position.y - scene.more[20].x, 0.0) / fall); }
+fn fog_tint(way: vec3f) -> vec3f { let k = scene.more[20].z; if (k <= 0.0) { return scene.fog.rgb; } return mix(scene.fog.rgb, around(way, 0.6), min(k, 1.0)); }
+fn haze(position: vec3f) -> f32 { return haze_far(position) * haze_low(position); }
+fn haze_far(position: vec3f) -> f32 { let kind = scene.fogs.w; if (kind == 0.0) { return 0.0; } let away = distance(position, camera.eye.xyz); if (kind == 1.0) { return smoothstep(scene.fogs.x, scene.fogs.y, away) * scene.fog.w; } return (1.0 - exp(-scene.fogs.z * scene.fogs.z * away * away)) * scene.fog.w; }
+fn fogged(color: vec3f, position: vec3f) -> vec3f { return mix(color, fog_tint(normalize(position - camera.eye.xyz + vec3f(0.0, 1e-5, 0.0))), haze(position)); }
 `;

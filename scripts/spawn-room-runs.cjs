@@ -7,6 +7,7 @@ const path = require('node:path');
 const HERE = path.resolve(__dirname, '..');
 const RUNS = JSON.parse(fs.readFileSync(path.join(__dirname, 'spawn-room-runs.json'), 'utf8'));
 const USAGE = 'usage: spawn-room-runs.cjs <folder of the games> <out folder> [--sites=<folder with finished sites>] [game ...]';
+const NOT_FETCHED = /(\S+): not in the cache, and --offline/g;
 const TICKET = process.env.GATE_TICKET;
 
 const [games, out, ...rest] = process.argv.slice(2);
@@ -38,7 +39,13 @@ for (const name of names.length > 0 ? names : Object.keys(RUNS)) {
       continue;
     }
   }
-  const witness = ['scripts/spawn-room-witness.cjs', site, path.join(place, 'room'), ...Object.entries(RUNS[name]).map(([key, value]) => '--' + key + '=' + value)];
+  const report = path.join(site, 'CONVERSION.md');
+  const absent = fs.existsSync(report) ? [...new Set([...fs.readFileSync(report, 'utf8').matchAll(NOT_FETCHED)].map(([, file]) => file.replace(/[`*]/g, '')))] : [];
+  if (absent.length > 0) console.log(name + ' lacks ' + absent.length + ' files that the conversion was not allowed to fetch; their absence is expected');
+  const options = { ...RUNS[name] };
+  const expect = [options.expect, ...absent].filter(Boolean).join(',');
+  if (expect) options.expect = expect;
+  const witness = ['scripts/spawn-room-witness.cjs', site, path.join(place, 'room'), ...Object.entries(options).map(([key, value]) => '--' + key + '=' + value)];
   const seen = TICKET ? run('node', [TICKET, 'run', 'bevy-room-' + name, '--', 'timeout', '-k', '20', process.env.ROOM_TIMEOUT || '900', 'node', ...witness]) : run('node', witness);
   fs.writeFileSync(path.join(place, 'room.log'), seen.said);
   if (seen.code !== 0) failed += 1;

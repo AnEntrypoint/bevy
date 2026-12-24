@@ -6,6 +6,7 @@ import { World } from "../spawn/world.mjs";
 import { readYaml } from "../spawn/yaml.mjs";
 
 const SCRIPT = /\.m?js$/, DATA = /\.(ya?ml|json)$/;
+export const bare = (text) => text.replace(/(\.m?js)\?[^#\s]*/, "$1");
 export const isScript = (path) => SCRIPT.test(path);
 export const isData = (path) => DATA.test(path);
 export const modOf = (path) => path.match(/^mods\/[^/]+(?=\/)/)?.[0] ?? null;

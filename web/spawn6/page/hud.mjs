@@ -170,7 +170,7 @@ export function makeHud({ world, game, media, font, hands, input, audio, tell, f
   function follow() {
     if (anchors.length === 0) return;
     for (const el of anchors) {
-      const row = world.row(el.dataset.worldAnchor), saidAt = el.dataset.anchorOffset;
+      const row = world.named(el.dataset.worldAnchor, world.localPlayer()?.place), saidAt = el.dataset.anchorOffset;
       let isSeen = false;
       if (row !== null && row !== undefined) {
         if (saidAt === undefined) { isSeen = world.headOf(row, out) !== false; if (row.kind === 'player') out[1] += 0.15; } else {

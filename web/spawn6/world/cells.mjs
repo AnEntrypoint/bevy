@@ -103,6 +103,7 @@ export class Cells {
   }
 
   put(x, y, z, name, state = 0) {
+    if (this.ground.world.quiet) return false;
     const before = this.get(x, y, z);
     if (name === null && before !== null) this.behave(before, "onBreak", x, y, z);
     return this.fill({ x, y, z }, { x, y, z }, name, state, true);

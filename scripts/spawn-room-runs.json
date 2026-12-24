@@ -2,7 +2,9 @@
   "game-25": {},
   "game-28": {},
   "bush-doof": {},
-  "game-68": {},
+  "game-68": {
+    "tells": "chords.a.held@KeyA"
+  },
   "game-70": {
     "pushes": "drive@joiner",
     "from": "0,3.7",
@@ -10,7 +12,9 @@
     "push-seconds": "6",
     "shares": "drive.fuel,drive.water,drive.model"
   },
-  "game-71": {},
+  "game-71": {
+    "tells": "navigatorB.brush.held@Space"
+  },
   "wild-walkers": {
     "person": "arena/doorwalk"
   }

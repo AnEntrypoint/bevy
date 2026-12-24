@@ -384,7 +384,7 @@ export function draw(seconds, dt) {
   if (isView(ahead)) for (let i = 0; i + 3 < ahead.length && ahead[i] !== 0; i += 4) (desk.ahead ??= []).push({ space: ahead[i], at: [ahead[i + 1], ahead[i + 2], ahead[i + 3]], drawn: false });
   settlePrograms(); settleBuffers(); settleListed(); settleModels(budget); settleMeshes(budget); settleTextures();
   if (desk.engine.draw_fields()) desk.gen++;
-  desk.engine.draw_begin(true); drawsBegun = 0; looked.length = 0; written.clear(); live.kept = 0;
+  desk.engine.draw_submit(); desk.engine.draw_begin(true); drawsBegun = 0; looked.length = 0; written.clear(); live.kept = 0;
   const display = ownTexture("the display", desk.screenWide, desk.screenHigh, 1, "rgba8unorm"), apart = alike || desk.wide !== desk.screenWide || desk.high !== desk.screenHigh || desk.capturing === "bare", surface = apart ? ownTexture("the surface", desk.wide, desk.high, 1, "rgba8unorm") : display, screen = { display, surface };
   running.clear(); making.clear(); order(); noteWrites(); const storing = stores(), linking = new Budget(glass.drawn ? 8 : 40); let shown = false, whole = true;
   for (let i = 0; i < count; i++) {

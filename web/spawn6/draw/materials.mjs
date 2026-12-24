@@ -21,15 +21,17 @@ const BLENDS = {
 };
 export const MAIN_FORMAT = "rgba16float", DEEP_FORMAT = "depth32float";
 
-let nextKind = 1;
+let nextKind = 1, plainShade = null;
 export const kinds = new Set();
 export const counts = { owed: 0, built: 0 };
 export class Kind {
-  constructor(name, { material = new Painted(), phase = "solid", shades = phase === "solid", blend = "", write = phase !== "glass", test = true, bias = [0, 0], order = 0, mask = 15, slots = {}, where = name }) {
+  constructor(name, { material = new Painted(), phase = "solid", shades = phase === "solid", blend = "", write = phase !== "glass", test = true, bias = [0, 0], order = 0, mask = 15, slots = {}, where = name } = {}) {
     Object.assign(this, { id: nextKind++, name, material, phase, shades, blend, write, test, bias, order, mask, slots, where, programs: new Map(), used: 0, users: 0 });
     kinds.add(this);
   }
+  get isPlain() { const m = this.material; return !m.cuts && !m.positionNode && !m.bendNode && !m.sways && !m.vertexNode && !m.depthNode; }
   entry(layout, variant, isFlat, budget) {
+    if (variant === "shade" && this !== plainShade && this.isPlain) { plainShade ??= new Kind("plain shadow", { where: "a shadow" }); return plainShade.entry(layout, variant, isFlat, budget); }
     const key = variant + (isFlat ? " flat " : " ") + layout.key;
     let its = this.programs.get(key);
     if (its) return its;

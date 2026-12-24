@@ -10,6 +10,9 @@ const POSED = new Set(['feetPosition', 'rotation', 'velocity', 'angularVelocity'
 const JUDGED = new Set(['controller', 'parent', 'audience']);
 const PLAYER = 'player/';
 const SENT_FIRST = 80;
+const PUT = '~pose';
+const CLOCK_MS = 1000;
+const CLOCK_OFF_MS = 100;
 
 export const clientOf = (number) => number.toString(36);
 export const numberOf = (client) => Number.parseInt(client, 36) || 0;
@@ -38,6 +41,7 @@ export class Rows {
     this.tick = 0;
     this.debt = 0;
     this.onNote = () => {};
+    this.onTables = () => {};
     this.began = false;
     this.later = [];
     this.untold = new Set();
@@ -50,10 +54,15 @@ export class Rows {
     this.joined = new Map();
     this.infos = new Map();
     this.eyes = new Map();
+    this.clocks = new Map();
+    this.clockedAt = -Infinity;
+    this.muted = false;
     this.serial = 0;
     this.records = [];
     this.pool = [];
     this.fresh = new Set();
+    this.hung = new Set();
+    this.paths = new Set();
     this.me = null;
     world.subscribe((batch) => this.take(batch));
   }
@@ -99,13 +108,15 @@ export class Rows {
       this.untold.add(link);
       return;
     }
+    this.world.flush();
     link.say('["b"]');
-    for (const record of this.world.snapshot()) if (!record.id?.startsWith?.(PLAYER)) link.say(JSON.stringify(['r', record]));
-    for (const [id, number] of this.holders) link.say(JSON.stringify(['h', id, number]));
-    link.say('["z"]');
     for (const [number, raw] of this.joined) if (number !== link.number) link.say(this.bodyOf(number) ?? raw);
     const own = this.bodyOf(this.number);
     if (own) link.say(own);
+    for (const record of this.world.snapshot()) link.say(JSON.stringify(['r', record]));
+    link.say('["z"]');
+    for (const [id, number] of this.holders) link.say(JSON.stringify(['h', id, number]));
+    for (const [place, { off }] of this.clocks) link.say(JSON.stringify(['c', place, Math.round(off)]));
     link.ready = true;
   }
 
@@ -122,12 +133,23 @@ export class Rows {
   join(link, old, resume) {
     if (!this.began) return;
     const own = this.bodyOf(this.number);
-    if (own) link.say(own);
+    if (own) {
+      link.say(own);
+      this.tellHeld(link, this.world.row(PLAYER + clientOf(this.number)));
+    }
     if (!old || !resume) return;
     for (const op of old.unheard()) {
       if (op.raw !== undefined) {
-        if (!/^\["[njpt]"/.test(op.raw)) link.say(op.raw);
+        if (!/^\["[njptc]"/.test(op.raw)) link.say(op.raw);
       } else link.write(op.id, op.path, op.value, op.step);
+    }
+  }
+
+  tellHeld(link, holder) {
+    for (const row of holder.children) {
+      if (!isShared(row)) continue;
+      link.born(row.id, JSON.stringify(['m', this.world.recordOf(row)]));
+      this.tellHeld(link, row);
     }
   }
 
@@ -152,7 +174,11 @@ export class Rows {
     this.infos.delete(number);
     this.eyes.delete(number);
     for (const [id, mover] of this.movers) if (mover.from?.number === number) this.movers.delete(id);
+    this.world.flush();
+    this.muted = !this.isHost;
     this.world.leave(clientOf(number));
+    this.world.flush();
+    this.muted = false;
   }
 
   seen(numbers) {
@@ -165,30 +191,53 @@ export class Rows {
 
   take(batch) {
     if (batch.remote) return;
-    const { fresh } = this;
+    if (this.muted) {
+      for (const row of batch.destroyed) this.forget(row.id);
+      return;
+    }
+    const { fresh, hung } = this;
     for (const row of batch.destroyed) {
-      if (!isShared(row) || row.kind === 'player') continue;
+      if (!isShared(row) || row.kind !== 'object') continue;
       this.forget(row.id);
       for (const link of this.links) link.gone(row.id);
       this.changes += 1;
     }
     for (const row of batch.spawned) {
-      if (!isShared(row) || !row.alive) continue;
+      if (!isShared(row) || !row.alive || row.laid) continue;
       fresh.add(row);
       if (row.kind === 'player') {
         const own = row.id === PLAYER + clientOf(this.number) ? this.bodyOf(this.number) : null;
         if (own) this.tell(own);
         continue;
       }
+      if (row.kind !== 'object') continue;
       if (this.links.size > 0) {
         const raw = JSON.stringify(['m', this.world.recordOf(row)]);
         for (const link of this.links) link.born(row.id, raw);
       }
       this.changes += 1;
     }
-    for (const change of batch.changed) if (!fresh.has(change.row) && change.row.alive !== false && isShared(change.row)) this.wrote(change);
+    const { paths } = this;
+    let last = null;
+    for (const change of batch.changed) {
+      const { row, path } = change;
+      if (row !== last) paths.clear();
+      last = row;
+      if (fresh.has(row) || row.alive === false || !isShared(row) || this.isTold(path)) continue;
+      if (change.value !== null && typeof change.value === 'object') paths.add(path);
+      this.wrote(change);
+    }
+    paths.clear();
     for (const row of batch.moved) if (row.alive !== false && isShared(row)) this.moved(row);
+    for (const row of hung) this.settle(row);
+    hung.clear();
     fresh.clear();
+  }
+
+  isTold(path) {
+    if (this.paths.size === 0) return false;
+    for (let at = path.lastIndexOf('.'); at > 0; at = path.lastIndexOf('.', at - 1)) if (this.paths.has(path.slice(0, at))) return true;
+    return false;
   }
 
   forget(id) {
@@ -204,7 +253,10 @@ export class Rows {
     if (JUDGED.has(path)) this.world.reassigned(row);
     if (this.links.size === 0) return;
     const id = keyOf(row);
-    if (POSED.has(path)) this.holdGlide(id);
+    if (POSED.has(path)) {
+      this.holdGlide(id);
+      if (this.runs(row)) this.hung.add(row);
+    }
     const raw = JSON.stringify(value);
     const runner = this.runner(row);
     for (const link of this.links) {
@@ -221,11 +273,23 @@ export class Rows {
   }
 
   moved(row) {
-    if (this.links.size === 0 || !this.runs(row)) return;
+    if (this.links.size === 0) return;
+    if (!this.runs(row)) {
+      this.put(row);
+      return;
+    }
     let mover = this.movers.get(row.id);
     if (!mover || mover.row !== row) this.movers.set(row.id, mover = { row, pose: new Float64Array(POSE_WIDTH), time: 0, serial: 0, from: null, movedAt: 0 });
+    this.readPose(row, mover.pose);
+    this.serial += 1;
+    mover.serial = this.serial;
+    mover.from = null;
+    mover.time = mover.movedAt = this.shared;
+    if (this.claimed.has(row.id)) this.claimed.set(row.id, mover.time);
+  }
+
+  readPose(row, pose) {
     const { feet, turn, velocity, spin } = this.world.columns;
-    const { pose } = mover;
     const [three, four] = [row.num * 3, row.num * 4];
     for (let i = 0; i < 3; i += 1) {
       pose[i] = feet[three + i];
@@ -233,11 +297,53 @@ export class Rows {
       pose[10 + i] = spin[three + i];
     }
     for (let i = 0; i < 4; i += 1) pose[3 + i] = turn[four + i];
-    this.serial += 1;
-    mover.serial = this.serial;
-    mover.from = null;
-    mover.time = mover.movedAt = this.shared;
-    if (this.claimed.has(row.id)) this.claimed.set(row.id, mover.time);
+    return pose;
+  }
+
+  settle(row) {
+    if (this.links.size === 0 || !row.alive) return;
+    this.tell(JSON.stringify(['p', row.id, this.shared, this.readPose(row, new Array(POSE_WIDTH))]));
+  }
+
+  put(row) {
+    this.holdGlide(row.id);
+    const raw = JSON.stringify(this.readPose(row, new Array(POSE_WIDTH)));
+    const runner = this.runner(row);
+    for (const link of this.links) if (link.host ? link.number === runner : true) link.write(row.id, PUT, raw, undefined);
+  }
+
+  hearPut(id, pose) {
+    const row = this.world.row(id);
+    if (!row) return;
+    if (this.runs(row)) {
+      const [x, y, z, qx, qy, qz, qw, vx, vy, vz, wx, wy, wz] = pose;
+      this.world.putFeet(row, { x, y, z });
+      this.world.putTurn(row, { x: qx, y: qy, z: qz, w: qw });
+      this.world.askVelocity(row, { x: vx, y: vy, z: vz });
+      this.world.askSpin(row, { x: wx, y: wy, z: wz });
+      return;
+    }
+    const runner = this.runner(row);
+    if (this.isHost) for (const link of this.links) if (link.number === runner) link.write(id, PUT, JSON.stringify(pose), undefined);
+  }
+
+  keepClocks() {
+    const now = this.shared;
+    if (now - this.clockedAt < CLOCK_MS) return;
+    this.clockedAt = now;
+    const room = this.memory.now() * 1000;
+    for (const [place, lot] of this.world.lots) {
+      const its = this.clocks.get(place);
+      if (this.isHost) {
+        const off = lot.clock * 1000 - room;
+        if (Math.abs(off - (its?.off ?? 0)) <= CLOCK_OFF_MS) continue;
+        this.clocks.set(place, { off, at: now });
+        this.tell(JSON.stringify(['c', place, Math.round(off)]));
+        continue;
+      }
+      const due = room + (its ? its.off + (lot.pace - 1) * (now - its.at) : 0);
+      if (Math.abs(lot.clock * 1000 - due) > CLOCK_OFF_MS) lot.clock = due / 1000;
+    }
   }
 
   rotate() {
@@ -252,6 +358,7 @@ export class Rows {
 
   rest() {
     const now = this.shared;
+    this.keepClocks();
     for (const [id, mover] of this.movers) {
       if (now - mover.movedAt < RESTS_AFTER_MS) continue;
       this.movers.delete(id);
@@ -357,13 +464,17 @@ export class Rows {
     else if (tag === 'm') this.hearBorn(link, id);
     else if (tag === 'd') this.hearGone(link, id);
     else if (tag === 'e') {
+      if (this.isHost) id.from = PLAYER + clientOf(link.number);
       if (this.route(id, link) || !this.isHost) this.world.hear(id);
     } else if (tag === 'p') this.hearPose(link, id, op[2], op[3], this.clock(), true);
     else if (tag === 'h') this.hearHold(link, id, op[2]);
     else if (tag === 'j') this.hearBody(link, op);
-    else if (tag === 't') this.onNote(link, id, new TextEncoder().encode(op[2]));
-    else if (tag === 'b') link.gathering = [{ op: 'reset' }];
-    else if (tag === 'r') link.gathering.push(id);
+    else if (tag === 'c') this.clocks.set(id, { off: op[2], at: this.shared });
+    else if (tag === 'q') {
+      if (!this.isHost) this.onTables(id, op[2], op[3]);
+    } else if (tag === 't') this.onNote(link, id, new TextEncoder().encode(op[2]));
+    else if (tag === 'b') link.gathering = { bodies: [], records: [] };
+    else if (tag === 'r') link.gathering.records.push(id);
     else if (tag === 'z') this.hearWhole(link);
     else throw new RangeError(`a message of kind ${tag}`);
   }
@@ -376,28 +487,48 @@ export class Rows {
   }
 
   hearWhole(link) {
-    const records = link.gathering;
+    const { bodies, records } = link.gathering;
     link.gathering = null;
     for (const number of [...this.joined.keys()]) this.leave(number);
     this.holders.clear();
     this.claimed.clear();
     this.glides.clear();
     this.movers.clear();
-    this.world.apply(records);
+    this.clocks.clear();
+    this.clockedAt = -Infinity;
+    this.world.apply([{ op: 'reset' }, ...records.filter((record) => record.id === '@world')]);
+    for (const body of bodies) this.hearBody(link, body);
+    this.world.apply(records.filter((record) => record.id !== '@world'));
+    for (const [, number, , data] of bodies) this.seat(number, data);
     this.changes += 1;
     for (const ops of link.open.values()) for (const op of ops) this.again(op);
     this.rejudged();
   }
 
   again(op) {
-    if (op.step !== undefined) this.apply({ op: 'set', id: op.id, path: op.path, value: undefined, delta: op.step });
+    if (op.path === PUT) {
+      const pose = JSON.parse(op.value);
+      this.apply({ op: 'pose', id: op.id, feet: pose.slice(0, 3), turn: pose.slice(3, 7), velocity: pose.slice(7, 10), spin: pose.slice(10, 13) });
+    } else if (op.step !== undefined) this.step(op.id, op.path, op.step);
     else this.apply({ op: 'set', id: op.id, path: op.path, value: op.value === undefined ? undefined : JSON.parse(op.value) });
   }
 
+  step(id, path, by) {
+    const row = this.world.row(id);
+    if (!row) return null;
+    const before = valueAt(row.data, path);
+    this.apply({ op: 'set', id, path, value: (typeof before === 'number' ? before : 0) + by });
+    return row;
+  }
+
   hearSet(link, id, path, told) {
+    if (path === PUT) {
+      this.hearPut(id, told);
+      return;
+    }
     if (!this.isHost && link.covers(id, path)) return;
     const value = typeof told === 'number' ? told + link.steps(id, path) : told;
-    if (POSED.has(path)) this.holdGlide(id);
+    if (POSED.has(path)) this.glides.delete(id);
     this.apply({ op: 'set', id, path, value });
     for (const op of link.below(id, path)) if (!this.isHost || op.step !== undefined) this.again(op);
     if (JUDGED.has(path)) this.judged(id);
@@ -407,10 +538,8 @@ export class Rows {
   }
 
   hearStep(link, id, path, delta) {
-    this.apply({ op: 'set', id, path, value: undefined, delta });
-    if (!this.isHost) return;
-    const row = this.world.row(id);
-    if (!row) return;
+    const row = this.step(id, path, delta);
+    if (!row || !this.isHost) return;
     const runner = this.runner(row);
     const raw = JSON.stringify(valueAt(row.data, path));
     for (const other of this.links) other.write(id, path, raw, other !== link && other.number === runner ? delta : undefined);
@@ -437,12 +566,24 @@ export class Rows {
   hearBody(link, op) {
     const [, number, info, data] = op;
     if (number === this.number) return;
+    if (link.gathering) {
+      link.gathering.bodies.push(op);
+      return;
+    }
     const raw = JSON.stringify(op);
     this.here.add(number);
     this.joined.set(number, raw);
     this.infos.set(number, info);
     this.world.join({ ...info, isLocal: false, state: data.state, at: null, data });
+    this.seat(number, data);
     if (this.isHost) this.tell(raw, link);
+  }
+
+  seat(number, { parent }) {
+    const row = this.world.row(PLAYER + clientOf(number));
+    if (!row || typeof parent !== 'string') return;
+    const seat = this.world.named(parent, row.place);
+    if (seat && row.parent !== seat) this.apply({ op: 'set', id: row.id, path: 'parent', value: parent });
   }
 
   hearPose(link, id, time, pose, now, final) {

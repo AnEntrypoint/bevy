@@ -8,6 +8,7 @@ export class Player extends String {
     this.person = undefined;
     this.here = false;
     this.spectating = false;
+    this.talking = false;
     this.god = false;
     this.builds = false;
     this.mods = false;

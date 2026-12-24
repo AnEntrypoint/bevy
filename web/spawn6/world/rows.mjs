@@ -5,6 +5,7 @@ export class Row {
     this.num = num;
     this.serial = serial;
     this.id = id;
+    this.name = id;
     this.kind = kind;
     this.place = place;
     this.data = data;
@@ -53,6 +54,7 @@ export class Row {
     this.eulerView = null;
     this.line = null;
     this.scatter = null;
+    this.brood = null;
   }
 }
 

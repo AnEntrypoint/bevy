@@ -10,7 +10,7 @@ use bevy::math::{DMat3, DQuat, DVec3};
 use super::{
     joints::{BALL, HINGE, SLIDER},
     layout::{self, BODY, HEAD, JOINT, MANIFOLD, POINT},
-    solver::Solver,
+    solver::{Solver, long, unit},
 };
 
 pub const LEFT: u32 = u32::MAX;
@@ -692,7 +692,7 @@ impl Yard {
             return here;
         }
         let went = (body.v + if body.dynamic() { self.gravity * (body.falls * dt) } else { DVec3::ZERO }) * dt;
-        let spins = (body.w.length() * dt).min(1.0) as f32 * here.half_extents().length();
+        let spins = (long(body.w) * dt).min(1.0) as f32 * here.half_extents().length();
         let there = Aabb::new(here.mins + went.as_vec3(), here.maxs + went.as_vec3());
         here.merged(&there).loosened(spins)
     }
@@ -932,8 +932,8 @@ impl Yard {
         let [ba, bb] = bodies.map(|b| &self.bodies[b as usize]);
         let from = if ba.dynamic() { ba.x } else { bb.x };
         let (pa, pb) = (self.near(pair.parts[0], from), self.near(pair.parts[1], from));
-        let falls = self.gravity.length() * dt;
-        let fast = (bb.v - ba.v).length() + ba.w.length() * ba.reach.min(4.0) + bb.w.length() * bb.reach.min(4.0) + falls;
+        let falls = long(self.gravity) * dt;
+        let fast = long(bb.v - ba.v) + long(ba.w) * ba.reach.min(4.0) + long(bb.w) * bb.reach.min(4.0) + falls;
         let sight = SKIN + (fast * dt) as f32;
         for manifold in &mut pair.manifolds {
             manifold.points.clear();
@@ -1211,7 +1211,7 @@ impl Yard {
             }
         } else if one.kind == Kind::Kinematic {
             one.x += one.v * dt;
-            one.q = (DQuat::from_scaled_axis(one.w * dt) * one.q).normalize();
+            one.q = unit(DQuat::from_scaled_axis(one.w * dt) * one.q);
         }
     }
 
@@ -1443,16 +1443,17 @@ impl Yard {
         }
     }
 
-    pub fn restore(&mut self, bytes: &[u8]) -> bool {
+    pub fn restore(&mut self, bytes: &[u8], only: &[u32]) -> bool {
         let mut numbers = bytes.chunks_exact(8).map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
-        self.reads(&mut numbers).is_some()
+        self.reads(&mut numbers, only).is_some()
     }
 
-    fn reads(&mut self, from: &mut impl Iterator<Item = f64>) -> Option<()> {
+    fn reads(&mut self, from: &mut impl Iterator<Item = f64>, only: &[u32]) -> Option<()> {
         fn three(from: &mut impl Iterator<Item = f64>) -> Option<DVec3> {
             Some(DVec3::new(from.next()?, from.next()?, from.next()?))
         }
         let count = from.next()? as usize;
+        let mut taken = Vec::with_capacity(count);
         for _ in 0..count {
             let body = from.next()? as u32;
             let x = three(from)?;
@@ -1464,8 +1465,9 @@ impl Yard {
             let awake = from.next()? != 0.0;
             let still = from.next()?;
             let parts = from.next()? as usize;
-            let known = self.bodies.get(body as usize).is_some_and(|b| b.live);
+            let known = self.bodies.get(body as usize).is_some_and(|b| b.live) && (only.is_empty() || only.contains(&body));
             if known {
+                taken.push(body);
                 for pair in self.bodies[body as usize].pairs.clone() {
                     self.pairs[pair as usize].touching &= !self.pairs[pair as usize].sensor;
                     self.drop_pair(pair);
@@ -1505,7 +1507,7 @@ impl Yard {
             let parts = [from.next()? as u32, from.next()? as u32];
             let (touching, quiet) = (from.next()? != 0.0, from.next()? as u8);
             let (kept, rubbed) = (from.next()? as usize, from.next()? as usize);
-            let fits = parts.iter().all(|&p| self.parts.get(p as usize).is_some_and(|p| p.live)) && self.may_touch(parts[0], parts[1]);
+            let fits = parts.iter().all(|&p| self.parts.get(p as usize).is_some_and(|p| p.live)) && parts.iter().any(|&p| taken.contains(&self.parts[p as usize].body)) && self.may_touch(parts[0], parts[1]);
             let slot = fits.then(|| self.add_pair(parts));
             for _ in 0..kept {
                 let one = Kept {

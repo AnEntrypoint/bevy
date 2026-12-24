@@ -9,6 +9,7 @@ import { openCached } from "./library.mjs";
 const USAGE = "node scripts/spawn/capabilities.mjs <game dir>... [--missing [part]] | --learn <folder of Spawn 7's reference> <folder of Spawn 6's reference>";
 const NAMES = join(ROOT, "scripts/spawn/capabilities.json"), SAID = join(ROOT, "scripts/spawn/capabilities.said.json"), DOC = join(ROOT, "docs/SPAWN_CAPABILITIES.md");
 const PLAIN = new Set("string number boolean unknown void null undefined true false readonly keyof extends export import from const new type interface function return Promise Record Partial Extract Exclude ReadonlyArray Array Map Set Math ctx opts options args params payload str num bool deg int the and with for not each one into its that this when where what only also they their them from".split(" "));
+const FROM_BROWSER = new Set(["canShare", "download", "ttf", "ImageCapture", "grabFrame"]), STAND_IN = new Set(["property_field", "property_field_x", "name_count", "name_k", "lib/name"]);
 const PART6 = [[/builtin\/physics|joints|ragdoll/i, "Physics"], [/builtin\/(tsl|three|lighting|water|postfx)|AtmosphereDef|PrimitiveSpec|Looks|Material|Look|Sky|Light|Fog/i, "Draw6"], [/audio|UI rules|inputs|player settings|mobile|Selection|Settings|Haptic|Hud|Buyable|headset|Music|Sound/i, "Page6"], [/trade|places|portal|room|presence|Party|Guild/i, "Rooms"], [/./, "World6"]];
 const PART7 = [[/^(server|a spawn game|places|properties|tools|change over time|who runs a line|files)$/, "Memory"], [/^(physics|vehicles)$/, "Physics"], [/^(drawing|modeling|light|land|effects)$/, "Drawing"], [/^(globals|input|boxes|sound|assets|page|screens)$/, "Device"], [/^players$/, "Rooms"], [/./, "Memory"]];
 const partOf = (generation, area) => (generation === 6 ? PART6 : PART7).find(([is]) => is.test(area))[1];
@@ -83,6 +84,7 @@ function learn(folder7, folder6) {
   const areas = [...areas7(folder7), ...areas6(folder6)], library = openCached(join(ROOT, "target/spawn-library")), words = wordsOf([...library.paths.keys()].filter((p) => /\.m?js$/.test(p)).flatMap((p) => { try { return [[p, String(library.bytes(p))]]; } catch { return []; } }));
   for (const path of library.paths.keys()) { const bare = path.replace(/\.\w+$/, ""), [head, tail] = bare.split("/"); for (const n of [bare, `lib/${bare}`, ...(head === tail ? [`lib/${head}`] : [])]) if (!words.has(n)) words.set(n, [path, 1]); }
   for (const area of areas) if (area.generation === 7) area.library = area.names.filter((n) => words.has(n));
+  for (const area of areas) area.names = area.names.filter((n) => !STAND_IN.has(n));
   const full = areas.filter((a) => a.names.length);
   writeFileSync(NAMES, `[\n${full.map((a) => JSON.stringify(a)).join(",\n")}\n]\n`);
   console.log(`${full.length} areas, ${full.reduce((n, a) => n + a.names.length, 0)} names`);
@@ -92,7 +94,7 @@ export function judge({ areas, games, runtime, tests }) {
   const spread = new Map();
   for (const a of areas) for (const n of a.names) spread.set(n, (spread.get(n) ?? 0) + 1);
   return areas.map((area) => {
-    const g = area.generation, have = runtime[g], own = new Set(area.library ?? []), missing = area.names.filter((n) => !have.has(n) && !own.has(n)), rare = area.names.filter((n) => spread.get(n) <= 3 && n.length > 3);
+    const g = area.generation, have = runtime[g], own = new Set(area.library ?? []), missing = area.names.filter((n) => !have.has(n) && !own.has(n) && !FROM_BROWSER.has(n)), rare = area.names.filter((n) => spread.get(n) <= 3 && n.length > 3);
     const users = games.filter((game) => game.generation === g).map((game) => ({ name: game.name, names: rare.filter((n) => game.words.has(n)), lacks: missing.filter((n) => game.words.has(n)) })).filter((u) => u.names.length);
     const seen = new Map(); for (const n of area.names) { const at = tests[g].get(n); if (at) seen.set(at[0], (seen.get(at[0]) ?? 0) + 1); }
     const state = missing.length === area.names.length ? "missing" : missing.length ? "partly" : seen.size ? "there and tested" : "there, untested";
@@ -108,7 +110,7 @@ const cell = (text) => String(text).replaceAll("|", "\\|").replaceAll("\n", " ")
 const some = (names, most) => names.length > most ? `${names.slice(0, most).join(", ")} and ${names.length - most} more` : names.join(", ");
 
 export function page(rows, told, games) {
-  const lines = ["# What converted games can use", "", "Written by `node scripts/spawn/capabilities.mjs <game folders>`; do not edit it by hand. A row is one part of a reference. A name of the reference counts as there when the code that carries it over (the runtime of its generation, or for Spawn 7 also the game library, which goes with the site) names it; a row is tested when a test uses some of its names, which does not prove every one of them. Only files a game reaches are read. The games' column counts the names of the row that a game uses and that few other rows share.", "", `Games read: ${games.map((g) => `${g.name} (Spawn ${g.generation})`).join(", ")}.`, ""];
+  const lines = ["# What converted games can use", "", "Written by `node scripts/spawn/capabilities.mjs <game folders>`; do not edit it by hand. A row is one part of a reference. A name of the reference counts as there when the code that carries it over (the runtime of its generation, or for Spawn 7 also the game library, which goes with the site) names it, or when it is the browser's own; a row is tested when a test uses some of its names, which does not prove every one of them. Only files a game reaches are read. The games' column counts the names of the row that a game uses and that few other rows share.", "", `Games read: ${games.map((g) => `${g.name} (Spawn ${g.generation})`).join(", ")}.`, ""];
   for (const g of [7, 6]) {
     const of = rows.filter((r) => r.generation === g), notes = told.filter((r) => r.generation === g), count = (s) => of.filter((r) => r.state === s).length;
     lines.push(`## Spawn ${g}`, "", `${of.length} parts: ${["there and tested", "there, untested", "partly", "missing"].map((s) => `${count(s)} ${s}`).join(", ")}.`, "");

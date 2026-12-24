@@ -3,9 +3,8 @@ import { Texture, PASSES, PASS_STRIDE, drawPass, settlePrograms, pendingPrograms
 import { shared, DEEP_FORMAT, MAIN_FORMAT, counts } from "./materials.mjs";
 import { begin, look, send, sendLines, items, freshen, moved, tally, used } from "./things.mjs";
 import { light, cascades, spots, spotCount, roundStep, gatherRound, sizeShades, CASCADES } from "./light.mjs";
-import { placeRows } from "./rows.mjs";
-import { main } from "./view.mjs";
-import { WIND } from "./view.mjs";
+import { placeRows, layerBit, shown } from "./rows.mjs";
+import { main, WIND, Vector3, Quaternion } from "./view.mjs";
 
 export const stages = [];
 export const QUALITY = { low: { shades: 1024, cascades: 2, build: 5, small: 0.0022, scale: 0.8 }, medium: { shades: 1536, cascades: 3, build: 6, small: 0.0014, scale: 1 }, high: { shades: 2048, cascades: 4, build: 7, small: 0.0008, scale: 1 } };
@@ -24,24 +23,39 @@ function fit() {
   } else if (target.hdr.fit(wide, high)) { target.depth.fit(wide, high); target.shown.fit(wide, high); shared.behind.fit(wide, high); shared.deep.fit(wide, high); shared.gen++; }
 }
 
+const eye = new Vector3(), turn = new Quaternion(), hiddenNow = { sign: "", rows: new Set() };
+function hide(view) {
+  const me = view.hidePlayer ? desk.world.localPlayer?.() : null, sign = (me?.num ?? -1) + "|" + (view.hidden ? JSON.stringify(view.hidden) : "");
+  if (sign === hiddenNow.sign) return;
+  const next = new Set(), old = hiddenNow.rows;
+  if (me) next.add(me.num);
+  for (const id of Array.isArray(view.hidden) ? view.hidden : view.hidden ? Object.keys(view.hidden).filter((key) => view.hidden[key]) : []) { const row = desk.world.named(id, view.place); if (row) next.add(row.num); }
+  hiddenNow.sign = sign; hiddenNow.rows = next; desk.hiddenRows = next;
+  for (const num of new Set([...old, ...next])) shown[num]?.see();
+}
+
 const lists = { main: null, shades: [], spots: [] };
 const sawShade = [], before = { main: "", owed: 0 };
+const run = (name, ...given) => { for (const stage of stages) if (stage[name]) try { stage[name](...given); } catch (error) { tell(error, "the drawing part"); } };
 const lost = (program) => tell(new Error(program.lost), program.where);
 
 export function draw(dt, alpha) {
   const { world, engine } = desk, grade = QUALITY[desk.quality] ?? QUALITY.high;
   if (!engine || !desk.ready) return;
   const from = performance.now(), { view } = world;
-  desk.frame++; desk.dt = dt; desk.time = (world.now?.() ?? performance.now()) / 1000 % 36000;
-  const news = settlePrograms(lost), budget = new Budget(grade.build);
+  desk.frame++; desk.dt = dt; desk.time = (world.now?.() ?? performance.now()) / 1000 % 3600;
+  const news = settlePrograms(lost), budget = new Budget(desk.kit?.drawn === false ? 60 : grade.build);
   counts.owed = 0;
-  if (view) {
-    if (desk.place !== view.place) { const old = desk.place; desk.place = view.place; for (const stage of stages) stage.enter?.(view.place, old); }
-    main.look(view.position, view.quaternion, { fov: view.fov ?? 60, near: view.near ?? 0.1, far: view.far ?? 1000, flat: view.projection === "orthographic", size: (view.orthoSize ?? 10) * 2, wide: desk.wide, high: desk.high, shift: view.shift });
-    main.place = view.place; main.layers = view.layers ? view.mask ?? 0xffffffff : 0xffffffff; main.small = grade.small / main.detail;
+  if (view?.place) {
+    if (desk.place !== view.place) { const old = desk.place; desk.place = view.place; run("enter", view.place, old); }
+    const isFlat = view.projection === "orthographic", size = (view.orthoSize ?? 12) * 2;
+    main.look(eye.fromArray(view.position), turn.fromArray(view.quaternion), { fov: view.fov ?? 60, near: view.near ?? 0.1, far: view.far ?? 2000, flat: isFlat, size, squeeze: view.orthoSqueeze ?? 1, wide: desk.wide, high: desk.high });
+    main.place = view.place; main.layers = view.layers ? view.layers.reduce((mask, name) => mask | layerBit(name), 1) : 0xffffffff; main.small = grade.small / main.detail;
+    hide(view);
   }
   placeRows();
-  for (const stage of stages) stage.before?.(dt, alpha, budget);
+  run("before", dt, alpha, budget);
+  budget.renew(desk.kit?.drawn === false ? 60 : grade.build);
   main.write();
   sizeShades(grade.shades);
   const many = light(main, desk.place, grade.cascades), sign = [moved.main, moved.shade, main.version, shared.gen, many, spotCount, desk.place, counts.built].join();
@@ -57,7 +71,7 @@ export function draw(dt, alpha) {
   freshen();
   if (!engine.draw_begin(true)) return;
   if (roundStep) { let isDrawn = true; for (const stage of stages) if (stage.round) isDrawn = stage.round(slotOf) && isDrawn; if (isDrawn) gatherRound(slotOf); }
-  for (const stage of stages) stage.compute?.();
+  run("compute");
   const shadeSign = moved.shade + "," + pendingPrograms() + "," + counts.built + "," + shared.gen + "," + (desk.swaying ? desk.frame : 0);
   for (let k = 0; k < many; k++) {
     const its = cascades[k], now = shadeSign + "," + its.version;
@@ -68,14 +82,14 @@ export function draw(dt, alpha) {
   for (let k = 0; k < spotCount; k++) drawPass({ camera: spots[k].slot, depth: { id: shared.shades.id, layer: CASCADES + k, clear: 1 }, items: items(lists.spots[k]) });
   fit();
   const solid = items(lists.main.solid), glass = items(lists.main.glass);
-  for (const stage of stages) stage.solid?.(solid, main);
+  run("solid", solid, main);
   drawPass({ camera: main.slot, colours: [{ id: target.hdr.id, clear: paint.clear }], depth: { id: target.depth.id, clear: 0 }, items: solid });
-  for (const stage of stages) stage.glass?.(glass, main);
+  run("glass", glass, main);
   if (glass.length) {
     if (paint.reads) { engine.draw_copy(false, target.hdr.id, shared.behind.id); engine.draw_copy(false, target.depth.id, shared.deep.id); }
     drawPass({ camera: main.slot, colours: [{ id: target.hdr.id, load: true }], depth: { id: target.depth.id, load: true }, items: glass });
   }
-  for (const stage of stages) stage.after?.(target, main);
+  run("after", target, main);
   engine.draw_show(target.shown.id);
   stats.drawCalls = engine.draw_submit();
   stats.triangles = tally.triangles; stats.instances = tally.instances; stats.gpuMs = engine.draw_lag(); stats.cpuMs += (performance.now() - from - stats.cpuMs) * 0.1; stats.programs = counts.built; stats.pending = pendingPrograms() + counts.owed;

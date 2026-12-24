@@ -257,6 +257,7 @@ export class Ground {
   }
 
   stroke(name, { center, radius, fn }) {
+    if (this.world.quiet) return { changed: 0 };
     const size = GRID.cellSize, n = GRID.chunkCells, layers = this.layers(name) ?? {}, touched = new Map();
     const i0 = Math.ceil((center.x - radius) / size - 0.5), i1 = Math.floor((center.x + radius) / size - 0.5), k0 = Math.ceil((center.z - radius) / size - 0.5), k1 = Math.floor((center.z + radius) / size - 0.5);
     const p = { x: 0, z: 0 };

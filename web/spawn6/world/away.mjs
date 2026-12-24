@@ -1,13 +1,12 @@
+import { Desk } from "./desk.mjs";
+import { Jobs } from "./jobs.mjs";
 import { ROW } from "./value.mjs";
-
-const AWAY = "service_unavailable";
-const failed = (what) => ({ ok: false, error: { message: `${what} is a service of Spawn and not on this site`, code: AWAY, retriable: false, attempts: 1 }, durationMs: 0 });
-const refuse = (what) => { const { error } = failed(what); return Promise.reject(Object.assign(new Error(error.message), { code: AWAY, retriable: false })); };
 
 export class Services {
   constructor(world) {
     this.world = world;
-    this.jobs = new Map();
+    this.desk = new Desk(world);
+    this.jobs = new Jobs(world, (key, text) => this.once(key, text));
     this.trades = new Map();
     this.texts = new Map();
     this.told = new Set();
@@ -19,22 +18,9 @@ export class Services {
     console.warn(text);
   }
 
-  job(ctx, kind, args, done, more) {
-    const id = this.world.newId(), result = failed(kind);
-    this.once(`job ${kind}`, `${kind} needs Spawn's servers; the game is told that it is unavailable`);
-    this.jobs.set(id, result);
-    if (this.jobs.size > 200) this.jobs.delete(this.jobs.keys().next().value);
-    if (typeof done === "function") this.world.life.later(ctx, () => done(result));
-    else if (typeof done === "string") this.world.life.later(ctx, () => this.world.life.call(ctx.mount, done, result, more));
-    return id;
-  }
-
-  awaitJob(id) { return Promise.resolve(this.jobs.get(typeof id === "string" ? id : id?.id) ?? failed("this job")); }
-
-  sql() {
-    const ask = () => refuse("the game's database");
-    return Object.assign((strings, ...values) => ask(strings, values), { size: ask, backup: ask, restore: ask });
-  }
+  job(ctx, kind, args, done, more) { return this.jobs.start(ctx, kind, args, done, more); }
+  awaitJob(id) { return this.jobs.result(typeof id === "string" ? id : id?.id); }
+  sql() { return this.desk.tag(); }
 
   purchase(buyer, item) {
     this.once("purchase", "purchases need Spawn; nothing was bought");
@@ -50,9 +36,9 @@ export class Services {
   }
 
   trade(ctx, mine, other) {
-    const world = this.world, row = world.row(typeof mine === "string" ? mine : mine?.id), no = (refused, message) => ({ offered: false, refused, message });
+    const world = this.world, row = world.find(mine), no = (refused, message) => ({ offered: false, refused, message });
     if (other === null) { this.trades.delete(row?.id); return no("withdrawn", "the offer is withdrawn"); }
-    const theirs = world.row(typeof other.for === "string" ? other.for : other.for?.id), partner = world.row(typeof other.with === "string" ? other.with : other.with?.id);
+    const theirs = world.find(other.for), partner = world.find(other.with);
     if (!partner || !theirs) return no("unknown-target", "that player or thing is not here");
     if (partner === ctx.row) return no("same-party", "a trade needs two players");
     const holds = (who, what) => { for (let p = what; p; p = p.parent) if (p === who) return true; return false; };

@@ -6,7 +6,7 @@ import { View, main, Matrix4, Vector3, Quaternion } from "./view.mjs";
 
 export const sun = { to: [0.35, 0.82, 0.45], colour: [0, 0, 0], shadow: 1, soft: 1, far: 140 };
 export const air = { sky: [0, 0, 0], ground: [0, 0, 0], ambient: [0, 0, 0], surround: 1, fog: [0, 0, 0], near: 0, far: 0, density: 0, share: 1, kind: 0 };
-export const more = new Float32Array(64);
+export const more = new Float32Array(104), heaven = more.subarray(64);
 export const lamps = new Set();
 export const scene = new Float32Array(SCENE_VECS * 4), last = new Float32Array(SCENE_VECS * 4);
 

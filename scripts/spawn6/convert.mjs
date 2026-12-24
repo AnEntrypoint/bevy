@@ -5,6 +5,7 @@ import { BROWSER } from "../spawn/build.mjs";
 import { openEngine } from "../spawn/engine.mjs";
 import { Evaluator } from "../spawn/evaluate.mjs";
 import { ROOT, laySite } from "../spawn/lay.mjs";
+import { startOrder } from "../spawn/order.mjs";
 import { NotData, literal } from "../spawn/literal.mjs";
 import { AssetNames } from "../spawn/names.mjs";
 import { SIX, indexPage, pageFiles, provided } from "../spawn/site.mjs";
@@ -54,7 +55,7 @@ export function prepare(gameDir, { root = ROOT, builtin = builtins(root) } = {})
   const tree = new Tree(gameDir), game = readGame(tree), evaluator = new Evaluator(tree), reach = new Reach(tree, game, builtin.provider);
   reach.evaluate = (path, node) => evaluator.try(() => evaluator.expression(node, evaluator.module(path).frame)).value;
   reach.run();
-  const gaps = [...game.problems, ...reach.problems], files = new Map(), templates = {};
+  const gaps = [...game.problems.filter((p) => p.runs), ...reach.problems], files = new Map(), templates = {};
   for (const path of reach.scripts) {
     for (const [name, nodes] of tree.module(path).scopes.free) if (!BROWSER.has(name) && !KNOWN.has(name) && !(name in globalThis)) gaps.push({ path, line: nodes[0].loc.start.line, what: `the name ${name}: nobody provides it` });
     files.set(out(path), scriptModule(tree, path, builtin.file));
@@ -64,6 +65,9 @@ export function prepare(gameDir, { root = ROOT, builtin = builtins(root) } = {})
     for (const name of names) if (value === null || typeof value !== "object" || !Object.hasOwn(value, name)) gaps.push({ path, line: 1, what: `a script imports ${name}, which is not in it` });
     files.set(out(path), dataModule(value, names));
   }
+  const start = startOrder(tree, reach.order);
+  reach.order = start.order;
+  for (const e of start.early) gaps.push({ path: e.path, line: e.line, what: `${e.name} of ${e.to} is used before that file has run: the two import each other` });
   const reads = [...reach.reads].sort(), texts = [...reach.files].sort();
   for (const path of texts) if (!files.has(`game/world/${path}`)) files.set(`game/world/${path}`, cleanText(tree, path));
   const wanted = new Map(reach.scripts.filter((p) => p.startsWith("templates/") || /\/templates\//.test(p)).map((p) => [p, new Set(tree.exportNames(p))]));
@@ -91,14 +95,14 @@ export async function convert(gameDir, outDir, said, say = () => {}) {
   const known = new Map();
   game.assets = {};
   for (const name of names.found.keys()) { const path = held.get(name); if (path) { game.assets[name] = tree.data(path).value; const { bytes } = game.assets[name] ?? {}; if (Number.isInteger(bytes)) known.set(name, bytes); } }
-  const lacks = [], page = pageFiles(ROOT, lacks, { seeds: SIX, without: [] });
+  const lacks = [], page = pageFiles(ROOT, lacks, { seeds: SIX, without: reach.sql ? [] : ["vendor/sqlite/"] });
   if (!existsSync(join(ROOT, PAGE))) lacks.push({ path: PAGE, line: 0, what: "is not there" });
   gaps.push(...lacks);
   const eager = [...reach.eager], laid = await laySite({
     root: ROOT, gameDir, outDir, said, say, game, world: tree, page, engine, made: files, names, local: reach.local, useOf, known, sidecars, maybe, gaps,
     isOwn: () => true, order: [...new Set([...eager, ...game.texts.map((t) => t.path)])], reached: reach.paths, out,
-    worldText: () => gameModule({ game, reach, tree, templates, reads, texts }), index: (cover) => (existsSync(join(ROOT, PAGE)) ? indexPage(ROOT, { ...game, cover }, PAGE) : ""), hosts: [],
-    notes: [...reach.notes, ...(reach.programs.size ? [`Programs a script reads as text, not modules: ${[...reach.programs].map((p) => `\`${p}\``).join(", ")}`] : [])],
+    worldText: () => gameModule({ game, reach, tree, templates, reads, texts }), index: (cover) => (existsSync(join(ROOT, PAGE)) ? indexPage(ROOT, { ...game, cover }, PAGE).replace("</head>", () => `${["game/world.mjs", ...eager.map(out)].map((href) => `<link rel="modulepreload" href="${href}">\n`).join("")}</head>`) : ""), hosts: [],
+    notes: [...game.problems.filter((p) => !p.runs).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...reach.notes, ...(reach.programs.size ? [`Programs a script reads as text, not modules: ${[...reach.programs].map((p) => `\`${p}\``).join(", ")}`] : [])],
     counts: { generation: 6, places: Object.keys(game.places).length, "things in cells": rows, "scripts reached": reach.scripts.length, "data files reached": reach.paths.length - reach.scripts.length, "text files a script may read": texts.length },
   });
   return { ...laid, game, world: tree, reach };

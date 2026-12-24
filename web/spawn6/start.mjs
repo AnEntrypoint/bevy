@@ -5,7 +5,7 @@ import { createPhysics } from './physics/index.mjs';
 import { createRooms } from './net/index.mjs';
 
 export const PARTS = { createPage, createWorld, createDraw, createPhysics, createRooms };
-export const MOST_TICKS = 5;
+export const MOST_TICKS = 5, LONGEST_WAIT = 30000;
 
 export function makeClock(tick, most = MOST_TICKS) {
   let owed = 0, last = null;
@@ -31,7 +31,7 @@ function hiddenTimer(every, run) {
 
 export async function start(game, { canvas, site = {}, parts = PARTS }) {
   if (parts === PARTS && navigator.gpu === undefined) throw Object.assign(new Error('this browser has no WebGPU'), { name: 'NoGraphics' });
-  const ports = {}, kit = { game, site, canvas, ports, page: null, world: null, draw: null, physics: null, rooms: null, drawn: false, frames: 0, ticks: 0 };
+  const ports = {}, kit = { game, site, canvas, ports, page: null, world: null, draw: null, physics: null, rooms: null, drawn: false, frames: 0, ticks: 0, longest: 0 };
   const page = (kit.page = parts.createPage(kit)), world = (kit.world = parts.createWorld(game, ports)), draw = (kit.draw = parts.createDraw(kit)), physics = (kit.physics = parts.createPhysics(kit)), rooms = (kit.rooms = parts.createRooms(kit));
   ports.page = page.ports;
   ports.draw ??= draw;
@@ -41,24 +41,27 @@ export async function start(game, { canvas, site = {}, parts = PARTS }) {
   page.say('Loading the world');
   await world.load();
   page.say('Preparing the picture');
-  const watch = setInterval(() => { const { done, of } = draw.progress ?? {}; if (of > 0) page.say(`Preparing the picture: ${done} of ${of}`); }, 250);
-  try {
-    await Promise.all([physics.ready?.(), (async () => { page.say('Opening the room'); await rooms.ready?.(); })()]);
-    world.begin();
-    rooms.frame?.(performance.now());
-    page.laid();
-    await draw.ready?.();
-  } finally { clearInterval(watch); }
+  await Promise.all([physics.ready?.(), (async () => { page.say('Opening the room'); await rooms.ready?.(); })()]);
+  await draw.ready?.();
+  world.begin();
+  rooms.frame?.(performance.now());
+  page.laid();
 
   const clock = makeClock(world.tickSeconds ?? 1 / 30);
-  let last = performance.now(), stopTimer = null, asked = 0, ended = false;
+  const opened = performance.now();
+  let last = opened, stopTimer = null, asked = 0, ended = false;
   function ticks(ms) {
     for (let due = clock.due(ms); due > 0; due -= 1) { page.beforeStep(rooms.clientId); world.step(); kit.ticks += 1; }
+  }
+  function settle(ms) {
+    const { done = 1, of = 1 } = draw.progress ?? {};
+    if (kit.frames > 1 && (done >= of || ms - opened > LONGEST_WAIT)) { kit.drawn = true; page.shown(); } else if (of > 1) page.say(`Preparing the picture: ${done} of ${of}`);
   }
   function frame(ms) {
     if (ended) return;
     asked = requestAnimationFrame(frame);
     const dt = Math.min(0.1, Math.max(0, (ms - last) / 1000));
+    if (kit.drawn) kit.longest = Math.max(kit.longest, Math.round(ms - last));
     last = ms;
     page.frame(ms);
     rooms.frame?.(ms);
@@ -68,7 +71,7 @@ export async function start(game, { canvas, site = {}, parts = PARTS }) {
     page.paint(ms);
     rooms.sent?.(ms);
     kit.frames += 1;
-    if (!kit.drawn && kit.frames > 1) { kit.drawn = true; page.shown(); }
+    if (!kit.drawn) settle(ms);
   }
   function unseen() {
     const ms = performance.now();

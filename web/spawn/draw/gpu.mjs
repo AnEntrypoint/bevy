@@ -1,6 +1,6 @@
 import { desk, isView } from "./desk.mjs";
 import { writeBuffer, readBuffer } from "./buffers.mjs";
-import { writeTexture, readTexture } from "./textures.mjs";
+import { writeTexture, readTexture, tellList } from "./textures.mjs";
 import { meshNumber, readMesh, reachOf, partsOf } from "./meshes.mjs";
 import { makeProgram, makeGroup, bufferRow, settlePrograms } from "./programs.mjs";
 import { newId } from "./desk.mjs";
@@ -23,7 +23,7 @@ export const gpu = {
   get most() { return desk.limits.maxStorageBufferBindingSize ?? 0; },
   get covered() { return live.covered; },
   set covered(is) { live.covered = !!is; },
-  writeBuffer,
+  writeBuffer: (array, offset, count) => (Array.isArray(array) ? tellList(array) : writeBuffer(array, offset, count)),
   readBuffer,
   writeTexture,
   readTexture,

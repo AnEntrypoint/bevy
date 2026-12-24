@@ -1,11 +1,14 @@
 import { posix } from "node:path";
 import { walk } from "../spawn/ast.mjs";
 import { staticName } from "../spawn/rules.mjs";
-import { isData, isScript, modOf } from "./tree.mjs";
+import { bare, isData, isScript, modOf } from "./tree.mjs";
 import { SCRIPTED } from "./words.mjs";
 
 const plain = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const staticKey = (n) => (n.computed ? null : n.key.name ?? n.key.value);
 const TEXT = /\.(ya?ml|json|txt|md|csv|html|css|wgsl|scene)$/;
+const SERVICES = new Map([["proposePurchase", "nothing can be bought without Spawn's server"], ["notifyDm", "no mail is sent without Spawn's server"], ["notifyDmOnce", "no mail is sent without Spawn's server"], ["sql", "the tables are kept in the host's browser"]]);
+const JOBS = [[/^(llm|jev):/, "asks the model built into the browser; where there is none the game is told that it is unavailable"], [/^text:check$/, "passes every word unread"], [/^chat:send$/, null], [/^(mail:send|chat:history|player:(token|names)|image:.*|video:generate)$/, "needs Spawn's server, and the game is told that it is unavailable"]];
 const MEDIUM = /\.(png|jpe?g|webp|gif|svg|glb|gltf|hdr|mp3|ogg|wav|m4a|mp4|webm|woff2?|ttf|otf|bin)$/i;
 
 export function patternOf(n) {
@@ -18,7 +21,7 @@ const isOpen = (pattern) => pattern.includes("[^/]*");
 const rooted = (pattern, from) => { const text = pattern.replace(/^(?:\\\.)?\//, ""); if (!/^(\\\.){1,2}\//.test(pattern)) return text; const parts = posix.dirname(from) === "." ? [] : posix.dirname(from).split("/").map(plain); for (const part of pattern.split("/")) if (part === "\\.\\.") parts.pop(); else if (part !== "\\.") parts.push(part); return parts.join("/"); };
 
 export class Reach {
-  constructor(tree, game, provider) { this.tree = tree; this.game = game; this.provider = provider; this.facts = new Map(); this.problems = []; this.notes = []; this.paths = []; this.local = new Set(); this.reads = new Set(); this.files = new Set(); this.open = []; this.programs = new Set(); this.imported = new Map(); }
+  constructor(tree, game, provider) { this.sql = tree.files.has("scripts/db.js"); this.tree = tree; this.game = game; this.provider = provider; this.facts = new Map(); this.problems = []; this.notes = []; this.paths = []; this.local = new Set(); this.reads = new Set(); this.files = new Set(); this.open = []; this.programs = new Set(); this.imported = new Map(); }
 
   problem(path, line, what) { if (!this.problems.some((p) => p.path === path && p.line === line && p.what === what)) this.problems.push({ path, line, what }); }
   match(pattern, from) { const text = rooted(pattern, from), mod = modOf(from), all = this.tree.matching(new RegExp(`^${text}$`)); return all.length || !mod ? all : this.tree.matching(new RegExp(`^${plain(mod)}/${text}$`)); }
@@ -55,10 +58,16 @@ export class Reach {
         return undefined;
       }
       if (n.type === "CallExpression" && n.callee.type === "MemberExpression" && staticName(n.callee) === "read" && n.callee.object.type === "MemberExpression" && staticName(n.callee.object) === "files") this.reading(path, n);
+      if (n.type === "Identifier" && n.name === "sql" || n.type === "MemberExpression" && staticName(n) === "sql" || n.type === "Property" && staticKey(n) === "sql") this.sql = true;
+      if (n.type === "MemberExpression" && n.object.type === "Identifier" && n.object.name === "ctx") {
+        const name = staticName(n), id = name === "job" && n.up?.type === "CallExpression" ? n.up.arguments[0]?.value : null;
+        const why = SERVICES.get(name) ?? (typeof id !== "string" || tree.files.has(`jobs/${id}.js`) ? null : (JOBS.find(([is]) => is.test(id)) ?? [null, "is no job this site knows"])[1]);
+        if (why) this.notes.push(`\`${path}:${line}\` ctx.${name}${typeof id === "string" ? `("${id}")` : ""}: ${why}`);
+      }
       if (n.type === "Literal" && typeof n.value === "string") this.text(f, n.value, path, line, n.up);
       if (n.type === "TemplateLiteral" || (n.type === "BinaryExpression" && n.operator === "+" && !(n.up?.type === "BinaryExpression" && n.up.operator === "+"))) {
-        const pattern = patternOf(n);
-        if (isOpen(pattern) && !/\s/.test(pattern) && /^[\w./\\-]*\w\/.*\\\.\w+(#.*)?$/.test(pattern) && !/https?:/.test(pattern)) for (const to of this.match(pattern.replace(/#.*$/, ""), path)) this.take(f, to);
+        const whole = patternOf(n), pattern = whole.replace(/(\\\.m?js)\\\?.*$/, "$1");
+        if ((isOpen(pattern) || pattern !== whole) && !/\s/.test(pattern) && /^[\w./\\-]*\w\/.*\\\.\w+(#.*)?$/.test(pattern) && !/https?:/.test(pattern)) for (const to of this.match(pattern.replace(/#.*$/, ""), path)) this.take(f, to);
       }
       return undefined;
     });
@@ -66,7 +75,8 @@ export class Reach {
   }
 
   take(f, to) { if (isScript(to)) f.named.push(to); else if (MEDIUM.test(to)) this.local.add(to); }
-  text(f, text, path, line, up) {
+  text(f, whole, path, line, up) {
+    const text = bare(whole);
     if (text.length > 300 || !/\.\w{2,5}(#[\w$]+)?$/.test(text)) return;
     const to = this.tree.named(text, path);
     if (to) this.take(f, to);
@@ -102,7 +112,7 @@ export class Reach {
   }
 
   run() {
-    const order = [...new Set(this.game.refs.map((r) => r.path))].sort(), later = [];
+    const order = [...new Set(this.game.refs.map((r) => r.path))].sort(), later = this.tree.matching(/^jobs\/.*\.m?js$/).sort();
     this.eager = this.closure(order, new Set(), later);
     this.order = order.filter((path) => this.eager.has(path));
     this.all = new Set(this.eager);

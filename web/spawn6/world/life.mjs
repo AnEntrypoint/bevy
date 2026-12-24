@@ -2,7 +2,7 @@ import { hashOf } from "./value.mjs";
 import { Context } from "./context.mjs";
 import { idOf } from "./away.mjs";
 
-const NEAR = 500, CHECK = 15;
+const NEAR = 500, CHECK = 15, NAMING = ["id", "attachTo", "target", "follow"], LINES = 200, CROWD = 10, EARSHOT = 40;
 const ACTED = new Set(["impulse", "settle", "wake"]), SLOWED = new Set(["hitstop", "slowMo"]);
 const byTurn = (a, b) => a.order - b.order || a.row.serial - b.row.serial || a.index - b.index;
 
@@ -50,6 +50,7 @@ export class Life {
     this.inputs = new Set();
     this.scriptMs = 0;
     this.scratch = [];
+    this.lines = [];
   }
 
   refsOf(row) {
@@ -101,9 +102,22 @@ export class Life {
       for (const name of Object.keys(mount.module.ears ?? {})) this.listen(mount, name, mount.module.ears[name], {});
       if (mount.module.onInput) this.inputs.add(mount);
       this.activate(mount);
-      this.call(mount, "onSpawn");
+      this.spawned(mount);
     }
     this.births.length = 0;
+  }
+
+  spawned(mount) {
+    const { world } = this, { row, path } = mount;
+    if (mount.module.onSpawn === undefined) return;
+    const done = row.data["~born"], again = Array.isArray(done) && done.includes(path);
+    if (again) {
+      world.quiet = true;
+      try { this.call(mount, "onSpawn"); } finally { world.quiet = false; }
+      return;
+    }
+    this.call(mount, "onSpawn");
+    if (row.alive && !row.local && row.kind !== "camera") world.setPath(row, "~born", [...(done ?? []), path]);
   }
 
   activate(mount) {
@@ -169,8 +183,8 @@ export class Life {
     }
   }
 
-  approach() {
-    if (this.world.tick % CHECK !== 0) return;
+  approach(now = false) {
+    if (!now && this.world.tick % CHECK !== 0) return;
     for (const lot of this.world.lots.values()) for (const mount of lot.far) if (mount.gone || this.isNear(mount)) { lot.far.delete(mount); mount.far = false; this.activate(mount); }
   }
 
@@ -264,6 +278,7 @@ export class Life {
 
   after(ctx, seconds, hook, payload) {
     if (!Number.isFinite(seconds)) throw new Error(`ctx.after(${seconds}): seconds must be a number`);
+    if (this.world.quiet && typeof hook === "string") return this.world.newId();
     const { world } = this, { row, mount } = ctx, id = world.newId(), at = world.timeOf(world.placeNameOf(ctx)) + Math.max(0, seconds);
     if (typeof hook === "function") {
       (row.timers ??= new Map()).set(id, world.lotOf(row).due.add(at, { kind: "call", row, id, mount, fn: hook, payload }));
@@ -283,6 +298,7 @@ export class Life {
   }
 
   cancel(id) {
+    if (this.world.quiet) return;
     const row = this.world.rowWithTimer(id);
     if (row === null) return;
     row.timers.get(id).off = true;
@@ -294,7 +310,7 @@ export class Life {
     const { world } = this, row = world.row(id), out = [];
     for (const [key, entry] of row?.timers ?? []) {
       const left = Math.max(0, entry.at - world.timeOf(row.kind === "place" ? row.id : row.place));
-      out.push({ id: key, ownerId: row.id, dueInTicks: Math.ceil(left / world.tickSeconds), dueInSeconds: left, engineOwned: false, hook: row.data["~timers"]?.[key]?.hook });
+      out.push({ id: key, ownerId: row.name, dueInTicks: Math.ceil(left / world.tickSeconds), dueInSeconds: left, engineOwned: false, hook: row.data["~timers"]?.[key]?.hook });
     }
     return out;
   }
@@ -345,9 +361,12 @@ export class Life {
   emit(ctx, name, payload = {}, options = {}) {
     if (typeof name !== "string") throw new Error("ctx.emit needs the name of an event");
     const { world } = this, row = ctx.row, place = options.place ?? world.placeNameOf(ctx), body = world.plain(payload), id = world.newId();
+    if (body !== null && typeof body === "object" && world.lot(place)?.names.size > 0) for (const key of NAMING) if (typeof body[key] === "string") body[key] = world.keyOf(body[key]);
     if (body !== null && typeof body === "object" && !Array.isArray(body) && name === "playSound") body.soundId = id;
-    const event = { id, name, payload: body, sourceId: row.id, place, to: options.to === undefined ? undefined : idOf(options.to), audience: world.plain(options.audience), tick: world.tick, local: row.local };
-    if (options.via !== undefined) event.via = idOf(options.via);
+    if (world.quiet) return id;
+    const event = { id, name, payload: body, sourceId: row.id, place, placeId: place, to: options.to === undefined ? undefined : world.keyOf(options.to), audience: world.plain(options.audience), tick: world.tick, local: row.local };
+    if (name === "say" && ctx.mount === null && row.kind === "player") event.spoken = true;
+    if (options.via !== undefined) event.via = world.keyOf(options.via);
     this.send(event, row);
     return id;
   }
@@ -362,6 +381,7 @@ export class Life {
   }
 
   hear(event) {
+    if (event.name.startsWith("~")) { this.world.services.desk.hear(event); return; }
     if (event.id === undefined) {
       const source = this.world.row(event.sourceId), own = { id: this.world.newId(), payload: {}, tick: this.world.tick, local: source?.local ?? false, place: source?.place ?? this.world.localPlayer()?.place ?? null, ...event };
       const target = own.to === undefined ? null : this.world.row(own.to);
@@ -390,13 +410,14 @@ export class Life {
 
   hand(event) {
     const { world } = this;
-    if (event.name === "say") this.said(event);
+    const line = event.name === "say" ? this.said(event) : undefined;
+    if (line === null) return;
     const set = this.ears.get(event.name);
     if (set === undefined || set.size === 0) return;
-    const target = event.to === undefined ? null : world.row(event.to), audience = event.audience, only = audience?.player ?? (audience?.kind === "player" ? audience.id : null), spot = audience?.nearby ?? (audience?.kind === "nearby" ? audience.position : null) ?? (event.name === "noise" ? event.payload?.position : null);
-    const reach = audience?.radius ?? (event.name === "noise" ? event.payload?.radius : undefined) ?? 50;
+    const target = event.to === undefined ? null : world.row(event.to), audience = event.audience, only = audience?.player ?? (audience?.kind === "player" ? audience.id : null), spot = audience?.nearby ?? (audience?.kind === "nearby" ? audience.position : null) ?? (event.name === "noise" ? event.payload?.position : null) ?? (line !== undefined && world.countPlayers(event.place) > CROWD ? world.feetOf(world.row(event.sourceId)) : null);
+    const reach = audience?.radius ?? (event.name === "noise" ? event.payload?.radius : undefined) ?? (line !== undefined ? world.root.data.earshot ?? EARSHOT : 50);
     if (event.to !== undefined && target === null) return;
-    const meta = { name: event.name, sourceId: event.sourceId, placeId: event.place, to: event.to };
+    const meta = { name: event.name, sourceId: world.row(event.sourceId)?.name ?? event.sourceId, placeId: event.place, to: target?.name ?? event.to };
     for (const one of [...set]) {
       const { mount } = one, { row } = mount;
       if (mount.gone || !row.alive || !row.runs) continue;
@@ -408,13 +429,25 @@ export class Life {
       }
       if (one.once) one.off();
       if (row.asleep > 0) this.wake(row);
-      this.call(mount, one.handler, event.payload, meta);
+      this.call(mount, one.handler, line ?? event.payload, meta);
     }
   }
 
   said(event) {
-    const by = this.world.row(event.sourceId), line = { text: String(event.payload?.text ?? ""), scope: event.payload?.scope ?? "world", by: by ? this.world.handle(by) : null, kind: "text", at: this.world.now(), nonce: event.id };
-    for (const row of this.world.lot(event.place)?.rows ?? []) if (row.runs) for (const mount of row.mounts) if (mount.module?.onSay) this.tell(row, "onSay", line);
+    const { world } = this, by = world.row(event.sourceId), isSpoken = event.spoken === true && by?.kind === "player" && (event.from === undefined || event.from === by.id);
+    const line = { text: String(event.payload?.text ?? ""), scope: event.payload?.scope ?? "say", by: isSpoken ? world.handle(by) : null, kind: "text", at: world.now(), nonce: event.id };
+    this.lines.push({ ...line, by: isSpoken ? { userId: by.account?.userId ?? null, displayName: by.account?.displayName ?? null } : null });
+    if (this.lines.length > LINES) this.lines.shift();
+    if (!isSpoken) return null;
+    const hears = (path) => typeof world.scripts.get(world.scripts.split(path).path)?.onSay === "function";
+    if (this.refsOf(by).some(hears)) { if (by.runs) this.tell(by, "onSay", line); return line; }
+    const sims = world.programs.list.filter((mount) => mount.kinds.has("sim") && hears(mount.path)), mount = sims.find((one) => one.row.id === event.place && one.row.kind === "place") ?? sims.find((one) => one.row === world.root);
+    if (mount !== undefined && world.programs.runs(mount) && world.programs.ready(mount)) {
+      const ctx = new Context(world, mount.row, mount);
+      ctx.held = event.place;
+      this.within(mount, "onSay", () => mount.module.onSay(ctx, line));
+    }
+    return line;
   }
 
   feed() {

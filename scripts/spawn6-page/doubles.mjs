@@ -34,7 +34,7 @@ export function createWorld(game, ports) {
       batch.changed.push({ row: its, path, value });
     },
     emit(name, payload, sourceId, placeId = 'main') { batch.events.push({ name, payload, sourceId, placeId, id: 'e' + (world.calls += 1), at: time }); },
-    row: (id) => byId.get(id) ?? null, rowAt: (num) => rows[num] ?? null, rows: (place) => rows.filter((its) => its.place === place),
+    row: (id) => byId.get(id) ?? null, named: (id) => byId.get(id) ?? null, contextOf: (its) => ({ emit: (name, payload) => { world.emit(name, payload, its.id); batch.events.at(-1).spoken = true; } }), rowAt: (num) => rows[num] ?? null, rows: (place) => rows.filter((its) => its.place === place),
     localPlayer: () => byId.get('player/me'), camera: () => byId.get('camera/me'), modeOf: () => '3d',
     poseOf(its, out) { const at = sites[its.num] ?? [0, 0, 0]; out[0] = at[0]; out[1] = at[1]; out[2] = at[2]; out[3] = out[4] = out[5] = 0; out[6] = 1; return out; },
     headOf(its, out) { const at = sites[its.num]; if (!at) return false; out[0] = at[0]; out[1] = at[1] + 1.8; out[2] = at[2]; return true; },

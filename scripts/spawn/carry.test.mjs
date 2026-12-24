@@ -10,6 +10,7 @@ import { unread } from "./convert.mjs";
 import { Evaluator } from "./evaluate.mjs";
 import { accountOf } from "./lay.mjs";
 import { Library } from "./library.mjs";
+import { startOrder } from "./order.mjs";
 import { plainPicture } from "./pictures.mjs";
 import { publish } from "./publish-media.mjs";
 import { Reach } from "./reach.mjs";
@@ -84,4 +85,11 @@ test("a reference's names, a game's words and a runtime's give the state of a fe
   const [walks, swims] = judge({ areas, games: [{ name: "g", generation: 6, words: words("walk({ radius: 1 }).wallLeft") }], runtime: { 6: words("const walk = 1, radius = 2;"), 7: new Map() }, tests: { 6: words("walk()"), 7: new Map() } });
   assert.deepEqual([walks.state, walks.missing, walks.users[0].lacks, walks.witness, swims.state, swims.users], ["partly", ["wallLeft"], ["wallLeft"], ["a.js"], "missing", []]);
   assert.match(page([walks], [], []), /\| Walks \| 3 \| g \(3\) \| partly \| \*\*wallLeft\*\* \| a\.js \|/);
+});
+
+test("files that import each other start in an order in which nothing is used too early", () => {
+  const g = opened({ "a.js": 'import "./b.js"; export const SIDE = 4; export const go = () => 1;', "b.js": 'import { SIDE, go } from "./a.js"; export const later = () => go(); const make = () => ({ size: SIDE }); export const t = make();', "c.js": 'import "./a.js";', "x.js": 'import { Y } from "./y.js"; export const X = Y;', "y.js": 'import { X } from "./x.js"; export const Y = X;' });
+  assert.deepEqual(startOrder(g.world, ["c.js", "a.js", "b.js"]), { order: ["b.js", "c.js", "a.js"], early: [] });
+  assert.deepEqual(startOrder(g.world, ["x.js"]).early.map((e) => [e.path, e.name, e.to]), [["y.js", "X", "x.js"]]);
+  g.done();
 });

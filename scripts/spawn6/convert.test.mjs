@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -81,6 +81,30 @@ test("what cannot be carried over is named by file and line", () => {
 test("a script that only a tool of the maker loads is no gap", () => {
   const got = told({ "scripts/tool.js": 'import "node:fs";', "mods/m/mod.json": '{"name":"m"}', "mods/m/card.js": "return 1;", "sim.js": 'export function tick(ctx) { ctx.run(ctx.files.read("mods/m/card.js")); return "mods/m/card.js"; }' });
   assert.deepEqual([says(got), got.reads, got.reach.scripts], [[], ["mods/m/card.js"], ["sim.js"]]);
+});
+
+test("what needs a server is said by file and line, and is no gap", async () => {
+  const root = game({ "world.config.yaml": "name: T\nrouting:\n  maxPlayers: 4\n  alwaysOn: true\nbuyables: {}\n", "sim.js": 'export function tick(ctx) {\n  ctx.job("text:check", {});\n  ctx.sql`select 1`;\n}' }), out = mkdtempSync(join(tmpdir(), "spawn6-site-")), got = prepare(root, { builtin });
+  assert.deepEqual(says(got), []);
+  assert.deepEqual([got.game.problems.map((p) => [p.path, p.line]), got.reach.notes.slice()], [[["world.config.yaml", 4], ["world.config.yaml", 5]], ['`sim.js:2` ctx.job("text:check"): passes every word unread', "`sim.js:3` ctx.sql: the tables are kept in the host's browser"]]);
+  await convert(root, out, { "without-engine": true, offline: true });
+  assert.match(readFileSync(join(out, "CONVERSION.md"), "utf8"), /world\.config\.yaml:4` routing\.alwaysOn/);
+  assert.match(readFileSync(join(out, "index.html"), "utf8"), /<link rel="modulepreload" href="game\/world\/sim\.js">/);
+  assert.ok(existsSync(join(out, "vendor/sqlite/sql.wasm")));
+  rmSync(root, { recursive: true }); rmSync(out, { recursive: true });
+});
+
+test("a game's own jobs come along, and SQLite only for a game that asks for it", async () => {
+  const root = game({ "jobs/score.js": "export default () => 1;", "sim.js": 'export function tick(ctx) { ctx.job("score", {}); ctx.job("nope", {}); }' }), out = mkdtempSync(join(tmpdir(), "spawn6-site-")), got = prepare(root, { builtin });
+  assert.deepEqual([got.reach.scripts, got.reach.notes], [["jobs/score.js", "sim.js"], ['`sim.js:1` ctx.job("nope"): is no job this site knows']]);
+  await convert(root, out, { "without-engine": true, offline: true });
+  assert.ok(!existsSync(join(out, "vendor/sqlite")) && existsSync(join(out, "spawn6/start.mjs")));
+  rmSync(root, { recursive: true }); rmSync(out, { recursive: true });
+});
+
+test("a texture script named with a query comes along, also when its query is made as it runs", () => {
+  const got = told({ "places/a/cells/x0z0.scene": "a: {sprite: {texture: 'scripts/tex-one.js?hue=2'}, behavior: scripts/b.js}\n", "scripts/b.js": 'export const onSpawn = (ctx) => { ctx.self.material = { texture: "scripts/tex-two.js?a=1" }; ctx.self.sprite = { texture: `scripts/tex-three.js?k=${ctx.x}` }; };', "scripts/tex-one.js": "", "scripts/tex-two.js": "", "scripts/tex-three.js": "" });
+  assert.deepEqual([says(got), got.reach.scripts], [[], ["scripts/b.js", "scripts/tex-one.js", "scripts/tex-three.js", "scripts/tex-two.js"]]);
 });
 
 test("imports are rewritten in their place", () => {

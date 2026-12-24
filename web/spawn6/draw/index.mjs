@@ -9,13 +9,15 @@ import { main } from "./view.mjs";
 import { draw as drawFrame, stages, stats, target } from "./frame.mjs";
 import { onBatch, shown, everyShown } from "./rows.mjs";
 import { install } from "./parts.mjs";
+import { runTexture } from "./pictures.mjs";
 import * as models from "./models.mjs";
 import { fxState } from "./fx.mjs";
+import { watchLoss } from "../../spawn/draw/loss.mjs";
 
 const WAIT_MS = 60000, SHARE = { desktop: 2, tablet: 1.75, mobile: 1.5 };
 
 export function createDraw(kit) {
-  const { world, site, page, canvas } = kit;
+  const { world, page, canvas } = kit, site = kit.game ?? kit.site;
   Object.assign(desk, { kit, world, site, page, canvas });
   let stop = null, began = 0, isEnded = false;
   const resize = () => {
@@ -37,6 +39,7 @@ export function createDraw(kit) {
     ...ports, progress: { done: 0, of: 1 }, faults, desk,
     async ready() {
       if (!globalThis.navigator?.gpu) throw new Error("this browser has no WebGPU, which the picture needs");
+      watchLoss();
       const glue = kit.engine ?? await import("../../spawn/engine/spawn.js"), made = kit.engine ? null : await glue.default();
       kit.engine ??= glue; kit.engineMemory ??= made?.memory;
       canvas.id ||= "spawn-canvas";
@@ -49,7 +52,7 @@ export function createDraw(kit) {
       readyKinds(); readyLight();
       shared.things = new Buffer(rows.data.byteLength); shared.looks = new Buffer(looks.data.byteLength); shared.seen = new Buffer(16384); shared.bones = new Buffer(65536); shared.gen++;
       resize();
-      await install(kit);
+      await install(Object.create(kit, { site: { value: site } }));
       began = performance.now();
       desk.ready = true;
       stop = world.subscribe((batch) => { try { onBatch(batch); for (const stage of stages) stage.batch?.(batch); } catch (error) { tell(error, "the drawing part"); } });
@@ -59,6 +62,8 @@ export function createDraw(kit) {
     project(x, y, z, into) { const front = main.project(x, y, z, into); into[0] *= desk.cssWide; into[1] *= desk.cssHigh; return front; },
     ray: (x, y, into) => main.ray(x / desk.cssWide, y / desk.cssHigh, into),
     pick: (x, y) => { for (const stage of stages) { const got = stage.pick?.(x, y); if (got) return got; } return null; },
+    async image(path) { const { source } = await runTexture(path), blob = source.convertToBlob ? await source.convertToBlob() : await new Promise((done) => source.toBlob(done)); return URL.createObjectURL(blob); },
+    panelChanged(row) { desk.onPanel?.(rowOf(row)); },
     async picture() { await new Promise((done) => requestAnimationFrame(() => done())); return createImageBitmap(canvas); },
     end() { isEnded = true; stop?.(); desk.ready = false; for (const stage of stages) stage.end?.(); },
   };

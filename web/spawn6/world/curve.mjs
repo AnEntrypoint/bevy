@@ -28,13 +28,14 @@ const bezier = ({ from, c1, c2, to }, steps) => Array.from({ length: steps + 1 }
 });
 
 export class Line {
-  constructor({ points = [], beziers = null, closed = false, corners = "smooth", samples = "auto", up = [0, 1, 0], tangentAxis = "z" }) {
+  constructor({ points = [], beziers = null, closed = false, corners = "smooth", samples = "auto", up = [0, 1, 0], tangentAxis = "z", bends = corners !== "hard" }) {
     const steps = samples === "auto" ? 16 : Math.max(1, Math.round(samples / Math.max(1, points.length - 1)));
     let line = beziers?.length ? beziers.flatMap((b, i) => (i === 0 ? bezier(b, steps) : bezier(b, steps).slice(1))) : corners === "hard" || points.length < 3 ? [...points] : catmull(points, closed, steps);
     if (closed && line.length > 1) line.push(line[0]);
     line = line.filter((p, i) => i === 0 || Math.hypot(p[0] - line[i - 1][0], p[1] - line[i - 1][1], p[2] - line[i - 1][2]) > 1e-9);
     this.points = line;
     this.closed = closed;
+    this.bends = bends;
     this.up = unit(up);
     this.axis = tangentAxis;
     this.far = new Float64Array(line.length);
@@ -63,7 +64,8 @@ export class Line {
   sample(at, axis = this.axis) {
     if (this.points.length < 2) return null;
     const s = this.closed ? ((at % this.length) + this.length) % this.length : Math.max(0, Math.min(this.length, at)), i = this.spanAt(s);
-    const t = (s - this.far[i]) / (this.far[i + 1] - this.far[i] || 1), a = this.points[i], b = this.points[i + 1], u = this.way(i), v = this.way(i + 1);
+    const t = (s - this.far[i]) / (this.far[i + 1] - this.far[i] || 1), a = this.points[i], b = this.points[i + 1];
+    const u = this.bends ? this.way(i) : unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]), v = this.bends ? this.way(i + 1) : u;
     const tangent = unit([u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t, u[2] + (v[2] - u[2]) * t]);
     let lateral = cross(tangent, this.up);
     lateral = Math.hypot(...lateral) < 1e-6 ? [1, 0, 0] : unit(lateral);

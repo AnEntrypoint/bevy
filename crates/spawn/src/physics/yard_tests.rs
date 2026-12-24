@@ -312,10 +312,41 @@ fn a_kept_moment_plays_again_bit_for_bit() {
         out
     };
     let first = play(&mut y);
-    assert!(y.restore(&kept));
+    assert!(y.restore(&kept, &[]));
     assert!(play(&mut y) == first);
     let mut again = Vec::new();
-    assert!(y.restore(&kept));
+    assert!(y.restore(&kept, &[]));
     y.save(&[], &mut again);
     assert!(again == kept);
+}
+
+#[test]
+fn strangers_pass_through_each_other_until_they_are_met() {
+    let mut y = yard();
+    ground(&mut y);
+    let (low, high) = (cube(&mut y, DVec3::Y * 0.5), cube(&mut y, DVec3::Y * 1.5));
+    run(&mut y, 30);
+    near(y.bodies[high as usize].x.y, 1.5, 0.02);
+    y.estrange(high, vec![low]);
+    run(&mut y, 90);
+    near(y.bodies[high as usize].x.y, 0.5, 0.02);
+    near(y.bodies[low as usize].x.y, 0.5, 0.02);
+    y.estrange(high, Vec::new());
+    run(&mut y, 60);
+    let apart = (y.bodies[high as usize].x - y.bodies[low as usize].x).abs().max_element();
+    assert!(apart > 0.95, "{apart}");
+}
+
+#[test]
+fn some_bodies_go_back_and_the_others_stay() {
+    let mut y = yard();
+    ground(&mut y);
+    let (one, two) = (cube(&mut y, DVec3::Y * 3.0), cube(&mut y, DVec3::new(5.0, 3.0, 0.0)));
+    let mut kept = Vec::new();
+    y.save(&[], &mut kept);
+    run(&mut y, 60);
+    let stays = y.bodies[two as usize].x;
+    assert!(y.restore(&kept, &[one]));
+    near(y.bodies[one as usize].x.y, 3.0, 1e-12);
+    assert!(y.bodies[two as usize].x == stays);
 }

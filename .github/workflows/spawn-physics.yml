@@ -53,6 +53,8 @@ jobs:
             !target/spawn-physics-engine/*.names
           if-no-files-found: error
           retention-days: 14
+      - name: Time and profile two thousand crates
+        run: node tools/spawn-physics/bench.mjs target/spawn-physics-engine
       - name: Node tests on this build
         env:
           SPAWN_PHYSICS_WASM: ${{ github.workspace }}/target/spawn-physics-engine
