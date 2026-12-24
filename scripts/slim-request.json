@@ -1,0 +1,11 @@
+{
+  "build": "spawn-engine",
+  "run": "51524206160",
+  "have": {
+    "spawn.d.ts": "fc013e142826ceb1c3d4de25701dc86c2f6831f793b642881ee3d469fa124497",
+    "spawn.js": "da579ab5ff92f28be53f5e62d1dc6d44df1e3a6d1b1fd3f282092bec3af88daf",
+    "spawn_bg.wasm": "ae596c4fdc234124aa75db5b10d53c603bed616572a7f9f9745fa76552cc0695",
+    "spawn_bg.wasm.d.ts": "a1937cd4b9509a82141d82697ad0b269f6a2382ecb0ef3531d6e2a03df9340aa"
+  },
+  "without": []
+}
