@@ -111,6 +111,7 @@ pub struct Drawer {
     programs: Vec<Option<Program>>,
     groups: Vec<Option<BindGroup>>,
     tables: Vec<Vec<Option<Entry>>>,
+    batches: Vec<Vec<[u32; 10]>>,
     lists: Lists,
     common_layout: BindGroupLayout,
     common: Option<BindGroup>,
@@ -192,6 +193,7 @@ pub fn begin(device: Device, queue: Queue) {
         programs: Vec::new(),
         groups: Vec::new(),
         tables: Vec::new(),
+        batches: Vec::new(),
         lists: Lists::default(),
         common_layout,
         common: None,
@@ -223,7 +225,7 @@ pub fn begin(device: Device, queue: Queue) {
 }
 
 pub fn has_picture() -> bool {
-    with(|drawer| drawer.shown != 0)
+    with(|drawer| at(&drawer.pictures, drawer.shown).is_some())
 }
 
 pub fn show(surface: &Texture) {
@@ -415,6 +417,51 @@ impl Drawer {
             }
             self.draw_one(pass, draw, entry, alone);
         }
+    }
+
+    fn draw_batch(&mut self, pass: &mut RenderPass<'_>, batch: u32, begin: u32, count: u32) {
+        let Some(rows) = self.batches.get(batch as usize).and_then(|rows| rows.get(begin as usize..(begin as usize).saturating_add(count as usize))) else { return };
+        let mut held = [0; 5];
+        let mut calls = 0;
+        for &[program, group, vertices, index, first, many, base, from, instances, beside] in rows {
+            if many == 0 || instances == 0 || !self.is_ready(program) {
+                continue;
+            }
+            if held[0] != program {
+                self.pipe(program, |pipe| {
+                    if let Pipe::Draws(pipe) = pipe {
+                        pass.set_pipeline(pipe);
+                    }
+                });
+                held[0] = program;
+            }
+            if held[1] != group {
+                pass.set_bind_group(1, at(&self.groups, group), &[]);
+                held[1] = group;
+            }
+            for (lane, slot, buffer) in [(0, 2, vertices), (1, 3, beside)] {
+                if buffer != 0
+                    && held[slot] != buffer
+                    && let Some(buffer) = at(&self.buffers, buffer)
+                {
+                    pass.set_vertex_buffer(lane, buffer.slice(..));
+                }
+                held[slot] = buffer;
+            }
+            let on = from..from + instances;
+            if index == 0 {
+                pass.draw(first..first + many, on);
+            } else {
+                if held[4] != index {
+                    let Some(buffer) = at(&self.buffers, index) else { continue };
+                    pass.set_index_buffer(buffer.slice(..), IndexFormat::Uint32);
+                    held[4] = index;
+                }
+                pass.draw_indexed(first..first + many, base.cast_signed(), on);
+            }
+            calls += 1;
+        }
+        self.draws += calls;
     }
 
     fn is_ready(&self, program: u32) -> bool {
@@ -772,6 +819,18 @@ pub fn draw_table(id: u32, rows: &[u32]) {
 }
 
 #[wasm_bindgen]
+pub fn draw_batch(id: u32, rows: &[u32]) {
+    with(|drawer| {
+        if drawer.batches.len() <= id as usize {
+            drawer.batches.resize_with(id as usize + 1, Vec::new);
+        }
+        let batch = &mut drawer.batches[id as usize];
+        batch.clear();
+        batch.extend(rows.as_chunks().0);
+    });
+}
+
+#[wasm_bindgen]
 pub fn draw_fields() -> bool {
     with(|drawer| {
         let mut dirty = std::mem::take(&mut drawer.dirty);
@@ -873,6 +932,9 @@ pub fn draw_hide(row: u32, hidden: bool) {
 #[wasm_bindgen]
 pub fn draw_begin(whole: bool) -> bool {
     with(|drawer| {
+        if let Some(encoder) = drawer.encoder.take() {
+            drawer.submit(encoder);
+        }
         drawer.draws = 0;
         let is_resting = !drawer.lags.load(Relaxed);
         if let Some(meter) = drawer.meter.as_mut().filter(|_| whole) {
@@ -989,6 +1051,7 @@ pub fn draw_pass(words: &[f64]) -> bool {
             for [kind, a, b, c, d] in items {
                 match kind {
                     1 => drawer.draw_list(&mut pass, a, b, c),
+                    4 => drawer.draw_batch(&mut pass, a, b, c),
                     2 | 3 => {
                         let Some(group) = at(&drawer.groups, b) else { continue };
                         let set = drawer.pipe(a, |pipe| match pipe {
