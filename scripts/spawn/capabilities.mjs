@@ -6,8 +6,8 @@ import { generationOf } from "./generation.mjs";
 import { ROOT } from "./lay.mjs";
 import { openCached } from "./library.mjs";
 
-const USAGE = "node scripts/spawn/capabilities.mjs <game dir>... [--missing [part]] | --learn <folder of Spawn 7's reference> <folder of Spawn 6's reference>";
-const NAMES = join(ROOT, "scripts/spawn/capabilities.json"), SAID = join(ROOT, "scripts/spawn/capabilities.said.json"), DOC = join(ROOT, "docs/SPAWN_CAPABILITIES.md");
+const USAGE = "node scripts/spawn/capabilities.mjs [--read <game dir>...] [--missing [part]] | --learn <folder of Spawn 7's reference> <folder of Spawn 6's reference>";
+const NAMES = join(ROOT, "scripts/spawn/capabilities.json"), SAID = join(ROOT, "scripts/spawn/capabilities.said.json"), USED = join(ROOT, "scripts/spawn/capabilities.used.json"), DOC = join(ROOT, "docs/SPAWN_CAPABILITIES.md");
 const PLAIN = new Set("string number boolean unknown void null undefined true false readonly keyof extends export import from const new type interface function return Promise Record Partial Extract Exclude ReadonlyArray Array Map Set Math ctx opts options args params payload str num bool deg int the and with for not each one into its that this when where what only also they their them from".split(" "));
 const FROM_BROWSER = new Set(["canShare", "download", "ttf", "ImageCapture", "grabFrame"]), STAND_IN = new Set(["property_field", "property_field_x", "name_count", "name_k", "lib/name"]);
 const PART6 = [[/builtin\/physics|joints|ragdoll/i, "Physics"], [/builtin\/(tsl|three|lighting|water|postfx)|AtmosphereDef|PrimitiveSpec|Looks|Material|Look|Sky|Light|Fog/i, "Draw6"], [/audio|UI rules|inputs|player settings|mobile|Selection|Settings|Haptic|Hud|Buyable|headset|Music|Sound/i, "Page6"], [/trade|places|portal|room|presence|Party|Guild/i, "Rooms"], [/./, "World6"]];
@@ -102,15 +102,19 @@ export function judge({ areas, games, runtime, tests }) {
   });
 }
 
-function saidRows(said, games) {
-  return said.map((row) => ({ ...row, users: games.filter((g) => g.generation === row.generation).flatMap((g) => { let n = 0; for (const [path, text] of g.files) if (!row.files || new RegExp(row.files).test(path)) n += (text.match(new RegExp(row.finds, "gm")) ?? []).length; return n ? [`${g.name} (${n})`] : []; }) }));
+const saidRows = (said, games) => said.map((row) => ({ ...row, users: games.filter((g) => g.generation === row.generation && g.told[row.feature]).map((g) => `${g.name} (${g.told[row.feature]})`) }));
+
+export function usageOf({ name, generation, files }, areas, said) {
+  const words = wordsOf(files), known = [...new Set(areas.filter((a) => a.generation === generation).flatMap((a) => a.names))].filter((n) => words.has(n)).sort(), told = {};
+  for (const row of said) if (row.generation === generation) { let n = 0; for (const [path, text] of files) if (!row.files || new RegExp(row.files).test(path)) n += (text.match(new RegExp(row.finds, "gm")) ?? []).length; if (n) told[row.feature] = n; }
+  return { name, generation, names: known, told };
 }
 
 const cell = (text) => String(text).replaceAll("|", "\\|").replaceAll("\n", " ");
 const some = (names, most) => names.length > most ? `${names.slice(0, most).join(", ")} and ${names.length - most} more` : names.join(", ");
 
 export function page(rows, told, games) {
-  const lines = ["# What converted games can use", "", "Written by `node scripts/spawn/capabilities.mjs <game folders>`; do not edit it by hand. A row is one part of a reference. A name of the reference counts as there when the code that carries it over (the runtime of its generation, or for Spawn 7 also the game library, which goes with the site) names it, or when it is the browser's own; a row is tested when a test uses some of its names, which does not prove every one of them. Only files a game reaches are read. The games' column counts the names of the row that a game uses and that few other rows share.", "", `Games read: ${games.map((g) => `${g.name} (Spawn ${g.generation})`).join(", ")}.`, ""];
+  const lines = ["# What converted games can use", "", "Written by `node scripts/spawn/capabilities.mjs`; do not edit it by hand. What the games use was read from them with `--read <game folders>` and stands in `scripts/spawn/capabilities.used.json`. A row is one part of a reference. A name of the reference counts as there when the code that carries it over (the runtime of its generation, or for Spawn 7 also the game library, which goes with the site) names it, or when it is the browser's own; a row is tested when a test uses some of its names, which does not prove every one of them. Only files a game reaches are read. The games' column counts the names of the row that a game uses and that few other rows share.", "", `Games read: ${games.map((g) => `${g.name} (Spawn ${g.generation})`).join(", ")}.`, ""];
   for (const g of [7, 6]) {
     const of = rows.filter((r) => r.generation === g), notes = told.filter((r) => r.generation === g), count = (s) => of.filter((r) => r.state === s).length;
     lines.push(`## Spawn ${g}`, "", `${of.length} parts: ${["there and tested", "there, untested", "partly", "missing"].map((s) => `${count(s)} ${s}`).join(", ")}.`, "");
@@ -122,15 +126,21 @@ export function page(rows, told, games) {
 
 async function main(argv) {
   if (argv[0] === "--learn") return learn(resolve(argv[1]), resolve(argv[2]));
-  const at = argv.indexOf("--missing"), dirs = at < 0 ? argv : argv.slice(0, at), part = at < 0 ? null : argv[at + 1];
-  if (!dirs.length) throw new Error(USAGE);
-  const games = [];
-  for (const dir of dirs.map((d) => resolve(d))) { const generation = generationOf(dir), files = await gameFiles(dir, generation); games.push({ name: basename(dir), generation, files, words: wordsOf(files) }); }
+  const after = (flag) => { const at = argv.indexOf(flag); if (at < 0) return null; const end = argv.findIndex((a, i) => i > at && a.startsWith("--")); return argv.slice(at + 1, end < 0 ? undefined : end); };
+  const dirs = after("--read"), missing = after("--missing"), areas = JSON.parse(readFileSync(NAMES, "utf8")), said = JSON.parse(readFileSync(SAID, "utf8"));
+  if (argv.length && !dirs && !missing) throw new Error(USAGE);
+  if (dirs) {
+    const used = [];
+    for (const dir of dirs.map((d) => resolve(d))) { const generation = generationOf(dir); used.push(usageOf({ name: basename(dir), generation, files: await gameFiles(dir, generation) }, areas, said)); }
+    writeFileSync(USED, `[\n${used.map((u) => JSON.stringify(u)).join(",\n")}\n]\n`);
+  }
+  if (!existsSync(USED)) throw new Error(`${relative(ROOT, USED)} is not there: write it with --read <game folders>`);
+  const games = JSON.parse(readFileSync(USED, "utf8")).map((u) => ({ ...u, words: new Set(u.names) }));
   const runtime = { 6: wordsOf([...sources("web/spawn6"), ...sources("web/spawn/device"), ...sources("scripts/spawn6")]), 7: wordsOf([...sources("web/spawn"), ...sources("scripts/spawn"), ...sources("wasm-spawn")]) };
   const tests = { 6: wordsOf([...sources("web/spawn6", true), ...sources("scripts/spawn6", true)]), 7: wordsOf([...sources("web/spawn", true), ...sources("scripts/spawn", true)]) };
-  const rows = judge({ areas: JSON.parse(readFileSync(NAMES, "utf8")), games, runtime, tests }), told = saidRows(existsSync(SAID) ? JSON.parse(readFileSync(SAID, "utf8")) : [], games);
-  if (at < 0) { writeFileSync(DOC, page(rows, told, games)); console.log(`${rows.length + told.length} rows in ${relative(ROOT, DOC)}`); }
-  else for (const r of rows) if (r.missing.length && (!part || r.part === part)) { const wanted = [...new Set(r.users.flatMap((u) => u.lacks.map((n) => `${n} (${u.name} ${games.find((g) => g.name === u.name).words.get(n).join(":")})`)))]; console.log(`${r.part}, Spawn ${r.generation}, ${r.area}: ${wanted.length ? `a game uses ${some(wanted, 6)}; ` : ""}${r.missing.length} of ${r.names.length} not there: ${some(r.missing, 30)}`); }
+  const rows = judge({ areas, games, runtime, tests }), told = saidRows(said, games);
+  if (!missing) { writeFileSync(DOC, page(rows, told, games)); console.log(`${rows.length + told.length} rows in ${relative(ROOT, DOC)}`); return; }
+  for (const r of rows) if (r.missing.length && (!missing[0] || r.part === missing[0])) { const wanted = [...new Set(r.users.flatMap((u) => u.lacks.map((n) => `${n} (${u.name})`)))]; console.log(`${r.part}, Spawn ${r.generation}, ${r.area}: ${wanted.length ? `a game uses ${some(wanted, 6)}; ` : ""}${r.missing.length} of ${r.names.length} not there: ${some(r.missing, 30)}`); }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) try { await main(process.argv.slice(2)); } catch (error) { console.error(error.message); process.exit(1); }

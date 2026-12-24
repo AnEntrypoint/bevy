@@ -173,7 +173,7 @@ export class Dress {
       if (spec.kind === "scripted") {
         const its = moduleOf(spec.script);
         if (!its.module) { its.ready.then(() => { if (!this.isOver) this.resolve(); }, (error) => tell(error, facts.where ?? spec.script)); return; }
-        const own = scriptedKind(its.module, spec.script, spec.params ?? {}, { ...facts, order: spec.renderOrder });
+        const own = scriptedKind(its.module, spec.script, spec.params ?? {}, { ...facts, spec, order: spec.renderOrder });
         this.book = own.book;
         this.take(own.kind);
         this.writeStandard(); writeParams(this.look, own.book, spec.params ?? {});

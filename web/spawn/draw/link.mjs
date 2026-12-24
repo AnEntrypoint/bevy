@@ -229,7 +229,7 @@ class Program {
     this.world = world; this.want = want; this.part = want.part ? world.files.get(want.part) : null;
     if (want.part && !this.part) throw new Error(want.part + " is no file that draws");
     this.kernel = world.kernel; this.extra = new Map(); this.bindings = new Map(); this.done = new Map(); this.names = new Map(); this.taken = new Map();
-    this.flags = { eye: want.main === true, main: want.main === true, depth: want.depth === true };
+    this.flags = { eye: (want.eye ?? want.main) === true, main: want.main === true, depth: want.depth === true };
     this.enables = new Set(); this.added = new Set(); this.wide = new Set(); this.stage = 0; this.stages = new Map();
     this.out = "VertexOutput"; this.consts = new Map();
     world.table(); world.asks();
@@ -600,7 +600,7 @@ class Program {
     if (has("slot")) fills("slot", "f32(v_.slot)");
     fills("instanceIndex", "n_"); fills("local", "select(c_.at, v_.at * sized_(k_)" + (w.model && !w.loose ? ".y" : "") + ", has(k_))");
     lines.push(...(said.has("at") ? ["if (any(c_.at != wld_)) { rel_ = c_.at - vec3f(camera.origin); }"] : []), "var o_: Passed_; o_.place_ = camera.near_ * vec4f(rel_, 1.0);");
-    if (w.backdrop) lines.push("o_.place_.z = min(o_.place_.z, o_.place_.w);");
+    if (w.backdrop) lines.push("o_.place_.z = o_.place_.w;");
     const blocks = (n, letter) => Array.from({ length: Math.ceil(n / 4) }, (_, i) => letter + i);
     for (const [spot, value] of put) lines.push("o_." + spot + " = " + value + ";");
     if (this.usesIt) lines.unshift("it_ = Thing(i_.row_.x);");

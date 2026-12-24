@@ -213,7 +213,7 @@ pub fn begin(device: Device, queue: Queue) {
         draws: 0,
     };
     let (uniform, vertex) = (BufferUsages::UNIFORM | BufferUsages::COPY_DST, BufferUsages::VERTEX | BufferUsages::COPY_DST);
-    for (id, size, usage) in [(CAMERAS, 120 * 512, uniform), (FIELDS, 1024, BufferUsages::STORAGE | BufferUsages::COPY_DST), (PASSES, 512 * 256, uniform), (FOURS, 4096, uniform), (ROWS, 8 << 12, vertex), (ZEROS, 256, vertex), (LONE, 256, vertex)] {
+    for (id, size, usage) in [(CAMERAS, 512 * CAMERA_STRIDE as u64, uniform), (FIELDS, 1024, BufferUsages::STORAGE | BufferUsages::COPY_DST), (PASSES, 512 * 256, uniform), (FOURS, 4096, uniform), (ROWS, 8 << 12, vertex), (ZEROS, 256, vertex), (LONE, 256, vertex)] {
         drawer.make_buffer(id, size, usage);
     }
     let mut lone = [0f32; 64];
@@ -303,7 +303,7 @@ impl Drawer {
             let part = |id: u32, size: Option<u64>| Some(BindingResource::Buffer(BufferBinding { buffer: at(&self.buffers, id)?, offset: 0, size: size.and_then(NonZeroU64::new) }));
             let entries = [
                 BindGroupEntry { binding: 0, resource: part(CAMERAS, Some(CAMERA_WORDS_BYTES))? },
-                BindGroupEntry { binding: 1, resource: part(CAMERAS, None)? },
+                BindGroupEntry { binding: 1, resource: part(CAMERAS, Some(120 * CAMERA_STRIDE as u64))? },
                 BindGroupEntry { binding: 2, resource: part(FIELDS, None)? },
                 BindGroupEntry { binding: 3, resource: part(PASSES, Some(PASS_BYTES))? },
                 BindGroupEntry { binding: 4, resource: BindingResource::Sampler(&self.samplers[0]) },

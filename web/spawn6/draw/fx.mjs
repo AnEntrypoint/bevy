@@ -1051,7 +1051,7 @@ export function moveEffects(dt) {
     if (effect.place !== null && effect.place !== desk.place) continue;
     const pace = desk.world.lot?.(effect.place)?.pace ?? 1;
     try { effect.move(dt * pace); } catch (error) { effect.fail(error); continue; }
-    if (effect.isDone && effect.plan && !effect.told) { effect.told = true; if (effect.its) desk.world.fxEnded?.(effect.row); else effect.drop(); }
+    if (effect.isDone && effect.plan && !effect.told) { effect.told = true; if (!effect.its) effect.drop(); }
   }
 }
 export function packEffects() {
