@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fetchAssets } from "./assets.mjs";
-import { judge, namesIn, page, wordsOf } from "./capabilities.mjs";
+import { judge, namesIn, page, usageOf, wordsOf } from "./capabilities.mjs";
 import { unread } from "./convert.mjs";
 import { Evaluator } from "./evaluate.mjs";
 import { accountOf } from "./lay.mjs";
@@ -85,6 +85,12 @@ test("a reference's names, a game's words and a runtime's give the state of a fe
   const [walks, swims] = judge({ areas, games: [{ name: "g", generation: 6, words: words("walk({ radius: 1 }).wallLeft") }], runtime: { 6: words("const walk = 1, radius = 2;"), 7: new Map() }, tests: { 6: words("walk()"), 7: new Map() } });
   assert.deepEqual([walks.state, walks.missing, walks.users[0].lacks, walks.witness, swims.state, swims.users], ["partly", ["wallLeft"], ["wallLeft"], ["a.js"], "missing", []]);
   assert.match(page([walks], [], []), /\| Walks \| 3 \| g \(3\) \| partly \| \*\*wallLeft\*\* \| a\.js \|/);
+});
+
+test("what a game uses is kept as the reference's own names and counts, never as the game's words", () => {
+  const areas = [{ generation: 6, area: "Walks", names: ["walk", "radius", "swim"] }, { generation: 7, area: "Old", names: ["secret"] }];
+  const said = [{ generation: 6, feature: "Walking", finds: "walk\\(", files: "\\.js$" }, { generation: 6, feature: "Unused", finds: "fly" }, { generation: 7, feature: "Old", finds: "walk" }];
+  assert.deepEqual(usageOf({ name: "g", generation: 6, files: [["a.js", "const secret = 1; walk({ radius: secret }); walk();"], ["b.yaml", "walk("]] }, areas, said), { name: "g", generation: 6, names: ["radius", "walk"], told: { Walking: 2 } });
 });
 
 test("files that import each other start in an order in which nothing is used too early", () => {

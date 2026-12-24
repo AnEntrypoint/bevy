@@ -510,6 +510,8 @@ test("the sun stands where the hour, its orbit and its bands put it, and passes 
   assert.equal(at({ sun: null }).body, null);
   near(hourOf({ cycle: { periodMs: 3000, bands: [[0, 1], [12, 2]] } }, 1000), 6, 1e-6);
   near(hourOf({ cycle: { periodMs: 3000, bands: [[0, 1], [12, 2]] } }, 2500), 18, 1e-6);
+  near(hourOf({ cycle: { lengthSeconds: 240, anchorHour: 6, anchorTick: 100 } }, 0, 0, 400), 7, 1e-6);
+  near(hourOf({ cycle: { lengthSeconds: 240, anchorHour: 6, anchorTick: 100 } }, 0, 0, 400, 1 / 60), 6.5, 1e-6);
   const sky = world.placeView("main").atmosphere;
   at({ cycle: { periodMs: 24000, epoch: world.now() - 7000 } });
   near(sky.timeOfDay, 7, 1e-6);

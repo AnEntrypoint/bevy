@@ -298,3 +298,35 @@ test("a list of pictures told of a change is laid again, and a colour stands for
     assert.deepEqual(laid[1], [128, 128, 255, 128]); assert.throws(() => gpu.writeBuffer([1, 2])); assert.deepEqual(faults, []);
   } finally { globalThis.createImageBitmap = before; }
 });
+
+test("a pass of the main camera into another picture is not the eye's own", () => {
+  draw.part("beyond.js", { textures: { beyondOne: { size: [8, 8], format: "rgba8unorm" }, eyesOne: { size: [8, 8], format: "rgba8unorm" } }, passes: [
+    { label: "beyond a door", shader: "tellsWhose", target: "beyondOne", camera: (main, view) => { view.at.y += 1; }, mainCamera: true },
+    { label: "the eye", shader: "tellsWhose", target: "eyesOne" }],
+    shader: "fn tellsWhose(p: Pixel) -> vec4f { if (isEye) { return vec4f(0.125); } if (isMainCamera) { return vec4f(0.375); } return vec4f(0.625); }" }, { game: true });
+  step(4); assert.deepEqual(faults, []); const texts = [...live[2].values()].map((p) => p.wgsl).filter((text) => /0\.(125|375|625)\b/.test(text));
+  assert.ok(texts.some((text) => text.includes("0.375") && !text.includes("0.125")), "no program of the view beyond"); assert.ok(texts.some((text) => text.includes("0.125")), "no program of the eye"); assert.equal(texts.length, 2);
+});
+
+test("more cameras than a shader can read are drawn, and the ones it reads come first", () => {
+  const many = (n) => ({ size: [4, 4, n], format: "rgba8unorm" }), one = world.spawn({ cube: true, at: [1, 2, 0, 0] }), all = (n) => [new Array(n).fill(one), (thing, view) => { view.at.y += 1; }];
+  draw.part("crowd.js", { textures: { crowdWide: many(100), crowdRead: many(40) }, passes: [{ label: "wide", shader: "crowds", target: "crowdWide", camera: all(100) }, { label: "read", shader: "crowds", target: "crowdRead", camera: all(40) }, { label: "reads", shader: "readsCrowd", target: "surface" }],
+    shader: "fn crowds(p: Pixel) -> vec4f { return vec4f(camera.at, 1.0); }\nfn readsCrowd(p: Pixel) -> vec4f { return vec4f(crowdRead_camera[3].at, 1.0) + crowdWide(p.uv, 0u); }" }, { game: true });
+  step(6); assert.deepEqual(faults, []); const of = (label) => desk.registry.passes.find((p) => p.label === label).cameras; assert.ok(of("read").first + 40 <= 120); assert.ok(of("wide").first >= of("read").first + 40); assert.equal(of("wide").layers, 100);
+  const slots = frames.at(-1).passes.map((w) => w[0]); assert.ok(Math.max(...slots) > 120, "the crowd is drawn: " + Math.max(...slots)); draw.part("crowd.js", {}, { game: true }); step(2);
+});
+
+test("a backdrop lies behind what already stands", () => {
+  draw.part("heaven.js", { textures: { heavenly: { size: 1, format: "rgba8unorm" }, heavenDeep: { size: 1, format: "depth32float" } }, passes: [{ label: "heaven", shader: "fragment", target: ["heavenly", "heavenDeep"] }], vertexCount: 3, pipeline: { depthWriteEnabled: false, depthCompare: "always" }, shader: "struct VertexOutput { @builtin(position) to: vec4f }\nfn vertex(v: VertexInput, k: Thing) -> VertexOutput { let on = vec2f(f32(v.vertexIndex / 2u), f32(v.vertexIndex % 2u)) * 4.0 - 1.0; return VertexOutput(vec4f(on, 0.625, 1.0)); }\nfn fragment(c: VertexOutput) -> vec4f { return vec4f(0.4375); }" }, { game: true });
+  step(4); assert.deepEqual(faults, []); const made = [...live[2].values()].filter((p) => p.wgsl.includes("0.4375")); assert.ok(made.length > 0);
+  for (const p of made) { assert.match(p.state, /^depth \S+ 0 less-equal/m); assert.match(p.wgsl, /place_\.z = o_\.place_\.w/); }
+});
+
+test("a spared pass that is still being made holds no other back", () => {
+  const run = (isSpared) => {
+    const name = isSpared ? "spareA" : "spareB", was = engine.draw_program_state, before = frames.length; let ran = 0; engine.draw_program_state = (id) => (live[2].get(id).wgsl.includes("0.8125") ? 0 : was(id));
+    draw.part(name + ".js", { buffers: { [name + "Rows"]: new Float32Array(16) }, passes: [{ label: "slowly", shader: name + "Slow", spared: isSpared, count: 4 }, { label: "goes", shader: name + "Goes", count: () => { ran++; return 4; } }], shader: `var<storage, read_write> ${name}Rows: array<vec4f>;\nfn ${name}Slow(i: u32) { ${name}Rows[i].x = 0.8125; }\nfn ${name}Goes(i: u32) { ${name}Rows[i].y = 1.0; }` }, { game: true });
+    step(4); const goes = desk.registry.passes.find((p) => p.shader === name + "Goes" || p.entry === name + "Goes").pass.ran === true; engine.draw_program_state = was; step(2); assert.ok(frames.length > before); return goes;
+  };
+  assert.equal(run(false), false); assert.equal(run(true), true); assert.deepEqual(faults, []);
+});

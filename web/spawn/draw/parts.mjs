@@ -1,6 +1,6 @@
 import { World, link, wordsOfLit, sampledAs, sizeOf } from "./link.mjs";
 import { parted, closes, isName } from "./text.mjs";
-import { CAMERAS } from "./prelude.mjs";
+import { CAMERAS, CAMERA_SLOTS } from "./prelude.mjs";
 
 const list = (v) => (Array.isArray(v) ? v : v === undefined || v === null ? [] : [v]);
 const SCREENS = new Set(["surface", "display"]);
@@ -90,6 +90,8 @@ export class Registry {
     this.measured = false;
   }
 
+  isLensRead(name) { const word = name + "_camera"; for (const f of this.files.values()) if (textsOf(f).some((text) => typeof text === "string" && text.includes(word))) return true; return false; }
+
   measure() {
     if (this.measured) return; this.measured = true;
     const w = this.world; w.table(); w.cameras.clear();
@@ -99,17 +101,16 @@ export class Registry {
       const size = t.size, three = Array.isArray(size) && size.length === 3;
       t.dimension = t.asked ?? (used.array.has(name) || (used.tapped.has(name) && !many.has(name)) ? "2d-array" : three || used.cubed.has(name) ? "3d" : "2d");
     }
-    let next = this.firstCamera;
-    for (const p of this.passes) {
-      if (p.pass.camera === undefined) continue;
+    let next = this.firstCamera; const isAsked = (p) => p.targets.some((t) => w.textures.has(t) && (this.isLensRead(t) || sampledAs(w.textures.get(t).format) === "depth")), viewed = this.passes.filter((p) => p.pass.camera !== undefined), asked = viewed.filter(isAsked);
+    for (const p of [...asked, ...viewed.filter((p) => !asked.includes(p))]) {
       const first = p.targets.find((t) => w.textures.has(t)); if (!first) continue;
       const several = Array.isArray(p.pass.camera), layers = several ? Math.max(1, this.layers.get(first) ?? layersOf(w.textures.get(first).size)) : 1;
       let range = p.targets.map((t) => w.cameras.get(t)).find(Boolean);
-      if (!range) { range = { first: next, layers }; next += layers; }
+      if (!range) { range = { first: next, layers }; next += layers; if (next > CAMERAS && isAsked(p)) throw new Error(p.file + ": the pass '" + p.label + "' and those before it ask for " + next + " cameras that shaders read, and " + CAMERAS + " can be read"); }
       for (const t of p.targets) if (w.textures.has(t)) { w.cameras.set(t, range); w.textures.get(t).tiled = several && w.textures.get(t).dimension === "2d"; }
       p.cameras = range;
     }
-    if (next > CAMERAS) throw new Error("the passes ask for " + next + " cameras and a frame holds " + CAMERAS);
+    if (next > CAMERA_SLOTS) throw new Error("the passes ask for " + next + " cameras and a frame holds " + CAMERA_SLOTS);
   }
 
   kindOf(p) {
@@ -157,8 +158,8 @@ export class Registry {
     const kind = this.kindOf(p), w = this.world, pass = p.pass;
     const targets = p.targets.filter((t) => !w.buffers.has(t)).map((t) => ({ name: t, format: SCREENS.has(t) ? "rgba8unorm" : (formats[t] ?? w.textures.get(t)?.format ?? missing(p, t)) }));
     const colours = targets.filter((t) => sampledAs(t.format) !== "depth"), eye = pass.camera === undefined || pass.mainCamera === true;
-    const base = { file: p.file, entry: p.entry, targets: colours, main: eye, depth: colours.length === 0 && targets.length > 0, filters32, encode: p.targets.some((t) => SCREENS.has(t)) && pass.encoded !== true };
-    if (kind === "compute") return { ...base, kind, main: true, target: p.targets.length === 1 && w.buffers.has(p.targets[0]) ? p.targets[0] : undefined, round: pass.round, targets: [] };
+    const base = { file: p.file, entry: p.entry, targets: colours, main: eye, eye: pass.camera === undefined, depth: colours.length === 0 && targets.length > 0, filters32, encode: p.targets.some((t) => SCREENS.has(t)) && pass.encoded !== true };
+    if (kind === "compute") return { ...base, kind, main: true, eye: true, target: p.targets.length === 1 && w.buffers.has(p.targets[0]) ? p.targets[0] : undefined, round: pass.round, targets: [] };
     if (kind === "screen") return { ...base, kind, solid: colours.some((t) => w.textures.get(t.name)?.dimension === "3d"), tiles: pass.tiles ? pass.awake : undefined, stored: pass.surfaces === true ? this.storedBy(p) : undefined };
     const e = part.exports, attributes = { ...(e.attributes ?? {}) };
     if (e.model !== undefined) Object.assign(attributes, { normal: "float32x3", uv: "float32x2", slot: "uint32", color: "float32x4", weights: "unorm8x4", joints: "uint16x4" });

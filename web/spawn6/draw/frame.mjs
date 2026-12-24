@@ -58,17 +58,18 @@ export function draw(dt, alpha) {
   budget.renew(desk.kit?.drawn === false ? 60 : grade.build);
   main.write();
   sizeShades(grade.shades);
+  fit();
   const many = light(main, desk.place, grade.cascades), sign = [moved.main, moved.shade, main.version, shared.gen, many, spotCount, desk.place, counts.built].join();
-  if (news || before.owed || before.main !== sign) {
+  const list = () => {
     begin();
     lists.main = look(main, { isFlat: main.isFlat, budget });
     for (let k = 0; k < many; k++) { const its = cascades[k]; its.small = k * 0.0004; lists.shades[k] = look(its, { variant: "shade", isFlat: true, budget }).shade; }
     for (let k = 0; k < spotCount; k++) lists.spots[k] = look(spots[k], { variant: "shade", budget }).shade;
     sendLines();
     before.owed = counts.owed; before.main = sign;
-  }
-  send();
-  freshen();
+  };
+  if (news || before.owed || before.main !== sign) list();
+  for (let turn = 0; turn < 3; turn++) { const { gen } = shared; send(); freshen(); if (shared.gen === gen) break; list(); }
   if (!engine.draw_begin(true)) return;
   if (roundStep) { let isDrawn = true; for (const stage of stages) if (stage.round) isDrawn = stage.round(slotOf) && isDrawn; if (isDrawn) gatherRound(slotOf); }
   run("compute");
@@ -80,7 +81,6 @@ export function draw(dt, alpha) {
     drawPass({ camera: its.slot, depth: { id: shared.shades.id, layer: k, clear: 1 }, items: items(lists.shades[k]) });
   }
   for (let k = 0; k < spotCount; k++) drawPass({ camera: spots[k].slot, depth: { id: shared.shades.id, layer: CASCADES + k, clear: 1 }, items: items(lists.spots[k]) });
-  fit();
   const solid = items(lists.main.solid), glass = items(lists.main.glass);
   run("solid", solid, main);
   drawPass({ camera: main.slot, colours: [{ id: target.hdr.id, clear: paint.clear }], depth: { id: target.depth.id, clear: 0 }, items: solid });

@@ -1,4 +1,4 @@
-export const CAMERA_WORDS = 116, CAMERA_STRIDE = 512, CAMERAS = 120, PASS_WORDS = 12;
+export const CAMERA_WORDS = 116, CAMERA_STRIDE = 512, CAMERAS = 120, CAMERA_SLOTS = 512, PASS_WORDS = 12;
 
 export const prelude = `
 struct Thing { at: u32 }

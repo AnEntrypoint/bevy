@@ -993,7 +993,7 @@ export class World {
   hourIn(place) {
     const at = place.data.atmosphere ?? {};
     if (isTurning(at)) this.noteRow();
-    return hourOf(at, this.now(), this.timeOf(place.id), this.tick) ?? undefined;
+    return hourOf(at, this.now(), this.timeOf(place.id), this.tick, this.tickSeconds) ?? undefined;
   }
 
   sunState(place) {
