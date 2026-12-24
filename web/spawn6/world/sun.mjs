@@ -1,11 +1,11 @@
 const RAD = Math.PI / 180;
 const wrap24 = (hour) => ((hour % 24) + 24) % 24;
 
-export function hourOf(at, now, seconds = 0, tick = 0) {
+export function hourOf(at, now, seconds = 0, tick = 0, tickSeconds = 1 / 30) {
   const { cycle } = at;
   if (!cycle) return at.timeOfDay ?? null;
   if (cycle.frozen !== undefined) return cycle.frozen;
-  if (cycle.lengthSeconds) { const past = cycle.anchorTick !== undefined ? (tick - cycle.anchorTick) / 60 : seconds; return wrap24((cycle.anchorHour ?? cycle.startTime ?? at.timeOfDay ?? 12) + (past / cycle.lengthSeconds) * 24); }
+  if (cycle.lengthSeconds) { const past = cycle.anchorTick !== undefined ? (tick - cycle.anchorTick) * tickSeconds : seconds; return wrap24((cycle.anchorHour ?? cycle.startTime ?? at.timeOfDay ?? 12) + (past / cycle.lengthSeconds) * 24); }
   if (!cycle.periodMs) return at.timeOfDay ?? null;
   let share = ((now - (cycle.epoch ?? 0)) / cycle.periodMs) % 1;
   if (share < 0) share++;

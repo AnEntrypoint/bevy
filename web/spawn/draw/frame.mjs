@@ -222,7 +222,7 @@ function plan(p, main, eye, screen, storing, budget) {
   say(p, its.isReady); return its.isReady ? step : null;
 }
 const making = new Set();
-function foretell(p, unit) { const made = unit?.next ?? unit?.now; if (made) { for (const row of made.rows) if (row.access === "read_write") making.add(row.buffer); } else if (!unit || unit.lost === "") making.add(p.file); }
+function foretell(p, unit) { if (p.pass.spared === true) return; const made = unit?.next ?? unit?.now; if (made) { for (const row of made.rows) if (row.access === "read_write") making.add(row.buffer); } else if (!unit || unit.lost === "") making.add(p.file); }
 const wroteAt = new Map(), keeps = new Map();
 const wiping = new Map();
 function wiped(into) {
@@ -394,7 +394,7 @@ export function draw(seconds, dt) {
     if (apart) { const [x, y, w, h] = placeOf(rects[i], surface); if (i === 0) { written.add(display.id + ":0"); drawPass({ colours: [{ id: display.id }], items: [] }); } blit(surface, display, x, y, w, h); } if (alike) flush();
   }
   desk.glassWide = css[0]; desk.glassHigh = css[1]; glassView(overGlass); { const steps = []; for (const p of passOrder) { let step = null; try { step = plan(p, mains[0], null, screen, storing, linking); } catch (error) { tell(error, p.file + " in the pass '" + p.label + "'"); } if (step) { steps.push(step); shown = true; } } desk.engine.draw_rows(); camera(FIXED.glass, overGlass); for (const step of steps) encode(step, screen); }
-  for (const p of desk.registry.passes) { const s = states.get(p.pass); if (s && s.isWhole === false) whole = false; }
+  for (const p of desk.registry.passes) { const s = states.get(p.pass); if (s && s.isWhole === false && p.pass.spared !== true) whole = false; }
   for (const [pipeline, ran] of running) marks(pipeline, ran);
   afterSee(); for (const take of desk.afterFrame.splice(0)) take(); desk.calls = flush(); dropLoose(); pointed(screen); remember(count, eyes);
   const isLate = seconds - begunAt > FIRST_WAIT; if (shown && (glass.drawn || (whole && desk.owed === 0) || isLate)) { desk.engine.draw_show(display.id); glass.drawn = true; }

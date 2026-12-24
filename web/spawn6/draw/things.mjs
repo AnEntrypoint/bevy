@@ -83,6 +83,8 @@ let lines = new Uint32Array(1024), made = 0;
 export const tally = { triangles: 0, instances: 0, draws: 0 };
 
 let far = new Float32Array(1024), farAt = new Uint32Array(1024), farSet = new Array(1024), farOrder = [];
+const farLevel = [];
+let levelAt = new Uint8Array(64);
 export function begin() { many = 0; made = 0; rounds++; used.clear(); tally.triangles = tally.instances = tally.draws = 0; if (!isOrdered) { ordered.sort((a, b) => a.order - b.order || a.id - b.id); isOrdered = true; } }
 
 export const used = new Set();
@@ -121,12 +123,23 @@ export function look(view, { variant = "main", isFlat = false, budget = null } =
     if (its.place !== null && its.place !== place) continue;
     if (isShade && !its.look.kind.shades) continue;
     const { blocks, count, mesh } = its, levels = mesh.levels, isDeep = !isShade && its.phase !== "solid", several = levels.length > 1;
-    let begun = many, held = null;
+    let begun = many, held = null, left = 0;
+    if (several && levelAt.length < count) levelAt = new Uint8Array(count * 2);
     const passes = several ? levels.length : 1;
     for (let turn = 0; turn < passes; turn++) {
       begun = many;
       for (let i = 0; i < count; i++) {
-        const block = blocks[i], b = 4 * block, flags = sp[b + 3];
+        const block = blocks[i], b = 4 * block;
+        if (turn) {
+          if (levelAt[i] !== turn) continue;
+          const from = sp[b], wide = sp[b + 1];
+          room(wide);
+          for (let k = 0; k < wide; k++) seen[many++] = from + k;
+          left--;
+          continue;
+        }
+        if (several) levelAt[i] = 0;
+        const flags = sp[b + 3];
         if (flags & HIDDEN || (isShade && !(flags & SHADES)) || !(layerOf[block] & layers)) continue;
         const x = s[b], y = s[b + 1], z = s[b + 2], r = s[b + 3];
         let away = 0;
@@ -138,17 +151,19 @@ export function look(view, { variant = "main", isFlat = false, budget = null } =
         const dx = x - eye[0], dy = y - eye[1], dz = z - eye[2];
         away = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (away + r < re[b] || away - r > re[b + 1] || (small > 0 && r < small * away)) continue;
-        if (several) { let level = 0; const at = Math.max(0, away - r) * detail; while (level < levels.length - 1 && at > levels[level].to) level++; if (level !== turn) continue; }
+        let level = 0;
+        if (several) { const at = Math.max(0, away - r) * detail; while (level < levels.length - 1 && at > levels[level].to) level++; if (level && !isDeep) { levelAt[i] = level; left++; continue; } }
         const from = sp[b], wide = sp[b + 1];
         if (isDeep) {
           if (glass === far.length) { const a = new Float32Array(glass * 2), c = new Uint32Array(glass * 2); a.set(far); c.set(farAt); far = a; farAt = c; }
-          far[glass] = view.isFlat ? dx * view.ahead[0] + dy * view.ahead[1] + dz * view.ahead[2] : away; farAt[glass] = block; farSet[glass] = its; farOrder[glass] = glass; glass++;
+          far[glass] = view.isFlat ? dx * view.ahead[0] + dy * view.ahead[1] + dz * view.ahead[2] : away; farAt[glass] = block; farSet[glass] = its; farLevel[glass] = level; farOrder[glass] = glass; glass++;
           continue;
         }
         room(wide);
         for (let k = 0; k < wide; k++) seen[many++] = from + k;
       }
       if (many > begun) { held ??= entryOf(its, variant, isFlat, budget); put(its, held, turn, begun, many - begun, isShade ? "shade" : "solid"); }
+      if (!left) break;
     }
   }
   items[out] = [first / 10, (made - first) / 10];
@@ -158,9 +173,9 @@ export function look(view, { variant = "main", isFlat = false, budget = null } =
     farOrder.sort((a, b) => farSet[a].order - farSet[b].order || far[b] - far[a]);
     let i = 0;
     while (i < glass) {
-      const its = farSet[farOrder[i]], begun = many;
-      while (i < glass && farSet[farOrder[i]] === its) { const b = 4 * farAt[farOrder[i++]], from = sp[b], wide = sp[b + 1]; room(wide); for (let k = 0; k < wide; k++) seen[many++] = from + k; }
-      put(its, entryOf(its, variant, isFlat, budget), 0, begun, many - begun, "glass");
+      const its = farSet[farOrder[i]], level = farLevel[farOrder[i]], begun = many;
+      while (i < glass && farSet[farOrder[i]] === its && farLevel[farOrder[i]] === level) { const b = 4 * farAt[farOrder[i++]], from = sp[b], wide = sp[b + 1]; room(wide); for (let k = 0; k < wide; k++) seen[many++] = from + k; }
+      put(its, entryOf(its, variant, isFlat, budget), level, begun, many - begun, "glass");
     }
   }
   items.glass = [start / 10, (made - start) / 10];

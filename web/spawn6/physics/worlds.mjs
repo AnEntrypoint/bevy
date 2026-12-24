@@ -88,7 +88,7 @@ export class PhysicsWorld {
     const engine = this.ready(), g = this.gravity, was = this.weight;
     if (g.x !== was[0] || g.y !== was[1] || g.z !== was[2]) { was[0] = g.x; was[1] = g.y; was[2] = g.z; engine.yard_gravity(this.yard, g.x, g.y, g.z); }
     const n = numbers(engine.yard_step(this.yard, dt, Math.max(1, Math.round(dt * 120))));
-    for (let i = 0, at = 2; i < n[0]; i++, at += RECORD) { const body = this.bodies.get(n[at]); if (body !== undefined) { body.read(n, at + 1); body.rest(n[at + 14] === 1); } }
+    for (let i = 0, at = 2; i < n[0]; i++, at += RECORD) { const body = this.bodies.get(n[at]); if (body !== undefined) { body.read(n, at + 1); body.rest(n[at + 14] === 1 && !body.walks); } }
   }
 
   save(into, bodies) {

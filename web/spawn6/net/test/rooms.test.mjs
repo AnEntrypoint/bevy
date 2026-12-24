@@ -280,9 +280,10 @@ test('a big world reaches a joiner while the game goes on, and costs little a fr
   };
   const { step } = host;
   host.step = () => {
-    const began = performance.now();
+    const began = process.cpuUsage();
     step();
-    spent += performance.now() - began;
+    const { user, system } = process.cpuUsage(began);
+    spent += (user + system) / 1000;
   };
   await table.run(5000);
   console.log(`300 movers: ${(spent / turn).toFixed(2)} ms a frame, ${Math.round(host.rooms.state().links[0].bytes / (table.time / 1000))} bytes a second`);

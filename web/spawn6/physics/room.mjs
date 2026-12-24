@@ -17,7 +17,7 @@ const samePose = (a, b) => { for (let k = 0; k < 7; k++) if (a[k] !== b[k]) retu
 class Entry {
   constructor(row, spec) {
     this.row = row; this.spec = spec; this.body = -1; this.host = null; this.guests = null; this.parts = []; this.pose = new Float64Array(7); this.rel = null; this.scale = [1, 1, 1];
-    this.pending = false; this.asleep = false; this.flags = 0; this.on = 0; this.normal = [0, 0, 0]; this.inside = null; this.ties = null; this.ragdoll = null; this.forced = false; this.wet = null; this.kind = 0; this.layer = 0; this.up = null; this.mass = null; this.runs = true; this.far = false; this.high = 1;
+    this.pending = false; this.asleep = false; this.flags = 0; this.on = 0; this.normal = [0, 0, 0]; this.inside = null; this.ties = null; this.ragdoll = null; this.forced = false; this.wet = null; this.kind = 0; this.layer = 0; this.up = null; this.mass = null; this.runs = true; this.far = false; this.high = 1; this.stand = { epoch: -1, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 };
   }
   get walks() { return this.kind === 3; }
 }
@@ -44,6 +44,7 @@ export class Room {
     this.ties = new Ties(this);
     this.told = new Map();
     this.ticks = 0;
+    this.landAt = 0;
     this.mode = this.world.modeOf?.(name) ?? "3d";
     for (const row of this.world.rows(name)) if (row.alive && row.parent === null) this.layTree(row);
     this.sprites = new Set();
@@ -216,6 +217,7 @@ export class Room {
     const w = (entry.wished ??= [NaN, 0, 0]);
     if (w[0] === x && w[1] === y && w[2] === z) return;
     w[0] = x; w[1] = y; w[2] = z;
+    entry.asleep = false;
     const n = numbers();
     n[0] = x; n[1] = y; n[2] = z; n[3] = n[4] = n[5] = 0;
     desk.engine.yard_speed(this.yard, entry.body);
@@ -328,7 +330,7 @@ export class Room {
       return;
     }
     const { engine } = desk, { pose } = entry, far = Math.hypot(POSE[0] - pose[0], POSE[1] - pose[1], POSE[2] - pose[2]);
-    if (entry.kind === 3 && far === 0) { numbers().set(POSE.subarray(3), 0); engine.yard_face(this.yard, entry.body); }
+    if (entry.kind === 3 && far === 0) { numbers().set(POSE.subarray(3), 0); engine.yard_face(this.yard, entry.body); pose.set(POSE); if (entry.leans) this.wish(entry); return; }
     else { numbers().set(POSE, 0); if (entry.kind === 1 && far < JUMP * this.world.tickSeconds) engine.yard_send(this.yard, entry.body); else engine.yard_place(this.yard, entry.body); }
     pose.set(POSE);
   }
@@ -392,23 +394,26 @@ export class Room {
     this.takeAsked();
     for (const entry of this.led) this.sync(entry.row);
     let central = null;
+    const isStirred = this.landAt !== land.epoch;
+    this.landAt = land.epoch;
     for (const entry of this.movers) {
       if (entry.runs !== (entry.row.runs !== false)) { this.dirty.add(entry.row); continue; }
       if (entry.kind < 2) continue;
       if (entry.row.kind === "player" && (central === null || entry.row.local)) central = entry;
-      if (entry.asleep) continue;
+      if (entry.asleep && !isStirred) continue;
       if (land.kind !== "off") {
-        const p = entry.pose, c = world.columns.velocity, o = entry.row.num * 3;
-        land.need(p[0], p[1], p[2], 1 + entry.high + Math.min(8, Math.hypot(c[o], c[o + 1], c[o + 2]) * dt * 2));
+        const p = entry.pose, c = world.columns.velocity, o = entry.row.num * 3, fast = Math.sqrt(c[o] * c[o] + c[o + 1] * c[o + 1] + c[o + 2] * c[o + 2]);
+        land.under(entry.stand, p[0], p[1], p[2], 1 + entry.high + Math.min(8, fast * dt * 2));
         if (land.wet || entry.wet !== null) this.waters(entry);
       }
+      if (entry.asleep) continue;
       if (entry.leans) this.wish(entry);
       if (entry.forced) this.force(entry);
     }
     if (this.dirty.size > 0) this.settle();
     for (const doll of this.ragdolls) for (const bone of doll.bones) if (bone.body >= 0 && land.kind !== "off") land.need(bone.pose[0], bone.pose[1], bone.pose[2], 1);
     if (central !== null && land.kind !== "off") land.ahead(central.pose[0], central.pose[1], central.pose[2], AROUND);
-    land.sweep(() => { for (const entry of this.movers) if (entry.asleep) land.need(entry.pose[0], entry.pose[1], entry.pose[2], 1 + entry.high); });
+    land.sweep(() => { for (const entry of this.movers) if (entry.kind >= 2) land.need(entry.pose[0], entry.pose[1], entry.pose[2], 1 + entry.high); });
     const count = engine.yard_step(this.yard, dt, Math.max(1, Math.round(dt * 120)));
     this.read(numbers(count));
     for (const doll of this.ragdolls) if (!doll.after(dt)) { this.ragdolls.delete(doll); if (doll.entry.ragdoll === doll) { doll.entry.ragdoll = null; if (doll.entry.row.alive) this.dirty.add(doll.entry.row); } }
@@ -425,7 +430,7 @@ export class Room {
       for (let k = 0; k < 7; k++) if (pose[k] !== n[at + 1 + k]) { pose[k] = n[at + 1 + k]; same = false; }
       if (!same) world.moved(row, pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6]);
       if (entry.kind === 2) { entry.asleep = n[at + 14] === 1; world.spun(row, n[at + 8], n[at + 9], n[at + 10], n[at + 11], n[at + 12], n[at + 13]); }
-      else if (entry.kind === 3) this.feel(entry, n[at + 15], n[at + 16], n[at + 17], n[at + 18], n[at + 19]);
+      else if (entry.kind === 3) { entry.asleep = n[at + 14] === 1; this.feel(entry, n[at + 15], n[at + 16], n[at + 17], n[at + 18], n[at + 19]); }
     }
     if (list === null) return;
     for (let at = 0; at < list.length; at += EVENT) this.event(list, at);

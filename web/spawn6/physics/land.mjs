@@ -16,6 +16,7 @@ export class Land {
     this.tick = 0;
     this.kind = "off";
     this.wet = false;
+    this.epoch = 0;
   }
 
   refresh() {
@@ -35,6 +36,7 @@ export class Land {
     }
     this.seen = changed.length;
     this.version = ground.version;
+    this.epoch += 1;
     const ready = ground.ready?.();
     this.cellsAt = ground.cells?.changed.length ?? 0;
     this.seenCells = ground.cells?.version;
@@ -48,6 +50,7 @@ export class Land {
     if (tile === undefined) return;
     if (tile.part > 0) { desk.engine.yard_part_drop(this.yard, tile.part); this.parts.delete(tile.part - 1); }
     this.tiles.delete(key);
+    this.epoch += 1;
   }
 
   forget({ minX, minZ, maxX, maxZ }) {
@@ -130,6 +133,13 @@ export class Land {
       if (this.kind === "voxel") for (let j = f(y - reach); j <= f(y + reach); j++) this.chunk(i, j, k);
       else this.tile(i, k);
     }
+  }
+
+  under(stand, x, y, z, reach) {
+    const { wide } = this, f = Math.floor, x0 = f((x - reach) / wide), x1 = f((x + reach) / wide), z0 = f((z - reach) / wide), z1 = f((z + reach) / wide), isVoxel = this.kind === "voxel", y0 = isVoxel ? f((y - reach) / wide) : 0, y1 = isVoxel ? f((y + reach) / wide) : 0;
+    if (stand.epoch === this.epoch && stand.x0 === x0 && stand.x1 === x1 && stand.z0 === z0 && stand.z1 === z1 && stand.y0 === y0 && stand.y1 === y1) return;
+    stand.epoch = this.epoch; stand.x0 = x0; stand.x1 = x1; stand.y0 = y0; stand.y1 = y1; stand.z0 = z0; stand.z1 = z1;
+    this.need(x, y, z, reach);
   }
 
   ahead(x, y, z, reach) {

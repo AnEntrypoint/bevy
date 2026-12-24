@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { readYaml } from "../../../scripts/spawn/yaml.mjs";
 
@@ -212,8 +214,8 @@ test("scattered things lie in parcels, and ten thousand cost nothing at rest", (
 });
 
 const pause = () => new Promise((done) => setTimeout(done, 2));
-const OUT = "/data/workspace/tmp/bevy-scratch/draw6/b";
-const checked = (folder, many) => { let said; try { said = execFileSync("/data/workspace/tmp/bevy-scratch/draw6/wgsl-check", [folder]).toString(); } catch (error) { said = error.stdout?.toString() ?? String(error); } assert.match(said, new RegExp("CHECKED " + many + " WRONG 0"), said.slice(0, 6000)); };
+const OUT = mkdtempSync(join(tmpdir(), "draw6-")) + "/b", CHECK = process.env.WGSL_CHECK ?? "/data/workspace/tmp/bevy-scratch/draw6/wgsl-check";
+const checked = (folder, many) => { if (!existsSync(CHECK)) return; let said; try { said = execFileSync(CHECK, [folder]).toString(); } catch (error) { said = error.stdout?.toString() ?? String(error); } assert.match(said, new RegExp("CHECKED " + many + " WRONG 0"), said.slice(0, 6000)); };
 
 test("a scattered template draws its model, its scripted shape and its children where they stand", async () => {
   const { world } = placeOf({ kind: "off" }), { fetching, settleFiles } = await import("./models.mjs"), { makers } = await import("./rows.mjs"), before = faults.length;

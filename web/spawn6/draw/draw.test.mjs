@@ -82,4 +82,12 @@ test("a view tells points and rays apart", () => {
   view.ray(0.55, 0.4, out); near([out[0] + out[3] * 5 / -out[5], out[1] + out[4] * 5 / -out[5]], [1, 1]);
 });
 
+test("a clipped body drops what lies beyond any plane, or beyond all of them", async () => {
+  const { dressOf } = await import("./dress.mjs"), mesh = new Mesh(quad()), planes = [{ normal: [0, 1, 0], constant: 1 }, { normal: [1, 0, 0], constant: 0 }];
+  const woven = (facts) => { const kind = dressOf({ color: "#fff", clippingPlanes: planes, ...facts }, { where: "a test", colours: false }).look.kind; assert.ok(kind.material.cuts); return [kind, weave(kind.material, mesh.layout, { targets: ["target rgba16float 15"], depth: "depth depth32float 1 greater-equal 0 0 0" })]; };
+  const [any, first] = woven({}), [every, second] = woven({ clipIntersection: true });
+  assert.notEqual(any, every);
+  for (const made of [first, second]) assert.match(JSON.stringify(made), /discard/);
+});
+
 export { counts, looks, rows, Budget, faults, layoutOf };
