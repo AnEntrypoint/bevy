@@ -28,7 +28,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: spawn
-          cache-on-failure: true
       - name: System libraries for Bevy
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
       - name: Tests

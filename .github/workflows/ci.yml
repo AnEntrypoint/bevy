@@ -107,8 +107,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: planet-tests
-          cache-on-failure: true
+          shared-key: planet-tests-whole
       - name: System libraries for Bevy
         run: sudo rm -f /etc/apt/sources.list.d/microsoft*.list; sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libx11-dev libxkbcommon-dev libwayland-dev
       - name: Build the planet, terrain, physics and vegetation tests

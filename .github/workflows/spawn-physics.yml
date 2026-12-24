@@ -35,7 +35,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: spawn-physics
-          cache-on-failure: true
           workspaces: tools/spawn-physics -> ../../target/spawn-physics
       - name: Tools
         run: |

@@ -48,7 +48,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: compile-${{ matrix.name }}
-          cache-on-failure: true
           workspaces: |
             .
             wasm-viewer
