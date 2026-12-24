@@ -564,8 +564,9 @@ const seedOf = (text) => { let h = 2166136261; for (let i = 0; i < text.length; 
 const programs = new Map(), plans = new Map();
 export const effects = new Set(), byId = new Map();
 export class Effect {
-  constructor({ script, params = {}, seed, id = "", row = null, its = null, place = null, position = null, attachTo = null, where: said = "an effect", order = null, sourceId = null }) {
-    Object.assign(this, { script, params, id, row, its, place, attachTo, where: said, order, sourceId, seed: typeof seed === "number" ? seed | 0 : seedOf(String(id)), time: 0, serial: 0, crowds: [], plan: null, isStopping: false, isPaused: false, isOff: false, isOver: false, driven: null, E: new Float64Array(FIXED), P: new Float64Array(0), M: new Matrix4(), pulses: [], pulseWides: {}, turn: 0, isNew: true, hidden: false, mask: 0xffffffff });
+  constructor({ script, params = {}, seed, id = "", row = null, its = null, place = null, position = null, attachTo = null, where: said = "an effect", order = null, sourceId = null, tags = null }) {
+    if (tags !== null && !(Array.isArray(tags) && tags.every((tag) => typeof tag === "string"))) throw new Error("an effect's tags are a list of words");
+    Object.assign(this, { script, params, id, row, its, place, attachTo, where: said, order, sourceId, tags: tags ?? [], seed: typeof seed === "number" ? seed | 0 : seedOf(String(id)), time: 0, serial: 0, crowds: [], plan: null, isStopping: false, isPaused: false, isOff: false, isOver: false, driven: null, E: new Float64Array(FIXED), P: new Float64Array(0), M: new Matrix4(), pulses: [], pulseWides: {}, turn: 0, isNew: true, hidden: false, mask: 0xffffffff });
     if (position) this.M.setPosition(position.x ?? position[0], position.y ?? position[1], position.z ?? position[2]);
     if (attachTo) { const on = desk.world.row(attachTo), m = on && shown[on.num]?.matrix; if (m) this.hang = new Matrix4().copy(bare(m, new Matrix4())).invert().multiply(this.M); }
     this.X = { paths: [], fields: [], floor: (x, z) => { const ground = this.ground(); return ground ? ground.heightAt(x, z) : -1e9; }, normal: (x, z) => this.ground()?.normalAt?.(x, z) ?? UPRIGHT };
@@ -798,9 +799,29 @@ export function sheetProgram(kind, way, isTested, isPixel) {
   return makeProgram([...BINDS, "bind 1 10 1 read", "bind 1 11 1 read", "bind 1 12 3 read", "bind 1 13 2 texture f32 2d-array", "target rgba16float 15 " + WAYS[way], "depth depth32float 0 " + (isTested ? "greater-equal" : "always") + " 0 0 0", "shape triangle-list 0 ccw none", "vertex vertex_", "fragment fragment_"].join("\n"), words, "particles");
 }
 
+export class Groups {
+  constructor() { this.list = []; this.now = null; }
+  find(program, a = 0, b = 0, c = 0, d = 0) {
+    const { behind, deep, gen } = shared, { list } = this;
+    let its = null;
+    for (let k = 0; k < list.length; k++) if (list[k].behind === behind.id && list[k].deep === deep.id) { its = list[k]; break; }
+    if (!its) {
+      if (list.length > 8) for (let k = list.length - 1; k >= 0; k--) if (desk.frame - list[k].seen > 600) { dropId("group", list[k].id); list.splice(k, 1); }
+      list.push((its = { behind: behind.id, deep: deep.id, id: 0, sign: new Float64Array(8), seen: 0 }));
+    }
+    const { sign } = its;
+    this.now = its; its.seen = desk.frame;
+    if (its.id && sign[0] === program.id && sign[1] === gen && sign[2] === behind.gen && sign[3] === deep.gen && sign[4] === a && sign[5] === b && sign[6] === c && sign[7] === d) return its.id;
+    sign[0] = 0; sign[1] = gen; sign[2] = behind.gen; sign[3] = deep.gen; sign[4] = a; sign[5] = b; sign[6] = c; sign[7] = d;
+    return 0;
+  }
+  make(program, rows) { const { now } = this; now.id = makeGroup(program, [...sceneRows(), ...rows], now.id || undefined); now.sign[0] = program.id; return now.id; }
+  drop() { for (const { id } of this.list) if (id) dropId("group", id); this.list.length = 0; this.now = null; }
+}
+
 const buckets = new Uint32Array(1025);
 class Batch {
-  constructor(key, kind, way, isTested, isPixel, texture, order) { Object.assign(this, { key, kind, way, isTested, isPixel, texture, order, wide: kind === "strip" ? KNOT : GRAIN, count: 0, joins: 0, room: 64, isSorted: false, idle: 0, group: 0, sign: -1, program: null, buffer: null, turns: null }); this.raw = new Float32Array(this.room * this.wide); this.far = new Float32Array(this.room); this.near = Infinity; this.last = -Infinity; this.list = new Uint32Array(this.room); }
+  constructor(key, kind, way, isTested, isPixel, texture, order) { Object.assign(this, { key, kind, way, isTested, isPixel, texture, order, wide: kind === "strip" ? KNOT : GRAIN, count: 0, joins: 0, room: 64, isSorted: false, idle: 0, groups: new Groups(), program: null, buffer: null, turns: null }); this.raw = new Float32Array(this.room * this.wide); this.far = new Float32Array(this.room); this.near = Infinity; this.last = -Infinity; this.list = new Uint32Array(this.room); }
   take(n = 1) { if (this.count + n > this.room) { while (this.count + n > this.room) this.room *= 2; const raw = new Float32Array(this.room * this.wide), far = new Float32Array(this.room); raw.set(this.raw); far.set(this.far); this.raw = raw; this.far = far; } const at = this.count; this.count += n; return at; }
   join(at) { if (this.joins === this.list.length) { const more = new Uint32Array(this.joins * 2); more.set(this.list); this.list = more; } this.list[this.joins++] = at; }
   sort() {
@@ -827,12 +848,11 @@ class Batch {
     if (!many || !this.texture?.id) return null;
     this.program ??= sheetProgram(this.kind, this.way, this.isTested, this.isPixel);
     if (!this.program.ready) return null;
-    const sign = shared.gen + this.buffer.gen + this.turns.gen + mannerBuffer.gen + this.texture.gen;
-    if (this.sign !== sign) { this.sign = sign; this.group = makeGroup(this.program, [...sceneRows(), bufferRow(10, this.buffer), bufferRow(11, this.turns), bufferRow(12, mannerBuffer), viewRow(13, this.texture, "2d-array")], this.group || undefined); }
-    return plain(this.program, this.group, 6, many);
+    const group = this.groups.find(this.program, this.buffer.gen, this.turns.gen, mannerBuffer.gen, this.texture.gen) || this.groups.make(this.program, [bufferRow(10, this.buffer), bufferRow(11, this.turns), bufferRow(12, mannerBuffer), viewRow(13, this.texture, "2d-array")]);
+    return plain(this.program, group, 6, many);
   }
   clear() { this.count = 0; this.joins = 0; this.near = Infinity; this.last = -Infinity; this.isSorted = false; }
-  drop() { this.buffer?.drop(); this.turns?.drop(); dropId("group", this.group); }
+  drop() { this.buffer?.drop(); this.turns?.drop(); this.groups.drop(); }
 }
 const batches = new Map();
 function batchFor(kind, way, isTested, isPixel, texture, order) { const key = [kind, way, isTested, isPixel, texture.id, order].join(); let its = batches.get(key); if (!its) batches.set(key, (its = new Batch(key, kind, way, isTested, isPixel, texture, order))); its.texture = texture; return its; }
@@ -1129,7 +1149,7 @@ class FxPart {
 }
 
 export const fxState = (its) => { const effect = its ? its.parts.get("fx")?.effect ?? byId.get(its.row.id) : null; return effect ? effect.state() : null; };
-export function startFx(event) { const { payload } = event, spot = payload.position ?? { x: 0, y: 0, z: 0 }; return new Effect({ script: payload.script, params: payload.params ?? {}, seed: payload.seed ?? event.id, id: event.id, place: event.place ?? event.placeId ?? desk.place, position: spot, attachTo: idOf(payload.attachTo) ?? null, where: "fx from " + (event.sourceId ?? "a script"), sourceId: event.sourceId, order: orderFrom(shown[desk.world.row?.(event.sourceId)?.num]) }); }
+export function startFx(event) { const { payload } = event, spot = payload.position ?? { x: 0, y: 0, z: 0 }; return new Effect({ script: payload.script, params: payload.params ?? {}, seed: payload.seed ?? event.id, id: event.id, place: event.place ?? event.placeId ?? desk.place, position: spot, attachTo: idOf(payload.attachTo) ?? null, tags: payload.tags ?? null, where: "fx from " + (event.sourceId ?? "a script"), sourceId: event.sourceId, order: orderFrom(shown[desk.world.row?.(event.sourceId)?.num]) }); }
 const ACTS = {
   fx(event) { if (!byId.has(event.id) && !desk.world.row?.(event.id)?.data?.fx) startFx(event); },
   stopFx(event) { const its = byId.get(idOf(event.payload.id)); if (its) its.stop(); },

@@ -28,6 +28,23 @@
 </div>
 <div id="spawn-shell"></div>
 <noscript>This game needs JavaScript. Turn it on for this page and load it again.</noscript>
-<script type="module" src="spawn6/page/start.mjs"></script>
+<script>
+function spawnLost() {
+  const at = document.getElementById('spawn-saying'), pauses = [1000, 2000, 4000, 8000, 15000];
+  let last = null;
+  try { last = Number(sessionStorage.getItem('spawn-again')); } catch { last = null; }
+  const gives = () => { at.innerHTML = 'The game did not load: check the connection. <button onclick=location.reload()>Try again</button>'; };
+  const asks = (turn) => {
+    if (turn === pauses.length || last === null || Date.now() - last < 60000) return gives();
+    return setTimeout(() => fetch(location.href, { cache: 'no-store' }).then((answer) => {
+      if (!answer.ok) throw new Error(answer.status);
+      sessionStorage.setItem('spawn-again', String(Date.now()));
+      location.reload();
+    }).catch(() => asks(turn + 1)), pauses[turn]);
+  };
+  asks(0);
+}
+</script>
+<script type="module" src="spawn6/page/start.mjs" onerror="spawnLost()"></script>
 </body>
 </html>

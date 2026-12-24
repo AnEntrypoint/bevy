@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { desk, Budget, faults } from "./desk.mjs";
 
 const drawn = [];
-desk.engine = { draw_program: () => undefined, draw_program_state: () => 1, draw_buffer() {}, draw_write() {}, draw_drop() {}, draw_texture: () => true, draw_write_texture() {}, draw_image(id, layer, source) { drawn.push(source); return true; }, draw_group: () => true, draw_batch() {}, draw_pass: () => true, draw_count: () => true, draw_copy() {}, draw_begin: () => true, draw_submit() {} };
+desk.engine = { draw_program: () => undefined, draw_program_state: () => 1, draw_buffer() {}, draw_write() {}, draw_drop() {}, draw_texture: () => true, draw_write_texture() {}, draw_image(id, layer, source) { drawn.push(source); return true; }, draw_group: () => true, draw_batch() {}, draw_pass: () => true, draw_count: () => true, draw_copy() {}, draw_begin: () => false, draw_submit() {} };
 desk.limits = { maxTextureDimension2D: 8192, maxTextureDimension3D: 2048 };
 desk.quality = "high"; desk.frame = 1; desk.wide = 200; desk.high = 100; desk.cssWide = 200; desk.cssHigh = 100; desk.place = "main"; desk.time = 1;
 globalThis.OffscreenCanvas = class { constructor(wide, high) { this.width = wide; this.height = high; } getContext() { const canvas = this, calls = (this.calls ??= []); return new Proxy({ canvas }, { get: (its, name) => its[name] ?? (name === "measureText" ? (text) => ({ width: 32 * text.length }) : name === "createLinearGradient" ? () => ({ addColorStop() {} }) : name === "getImageData" ? () => ({ data: new Uint8ClampedArray(4 * canvas.width * canvas.height) }) : (...given) => { calls.push([name, ...given]); }), set: (its, name, value) => { its[name] = value; return true; } }); } };

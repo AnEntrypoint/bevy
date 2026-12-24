@@ -27,6 +27,7 @@ const WALK_MS = 1500;
 const STEER_MS = 100;
 const STEER_WITHIN_MS = 25000;
 const MOVED_M = 0.5;
+const FALLS_M = 4;
 const SAME_PLACE_M = 0.35;
 const STOOD_M = 0.1;
 const RETURNS_NEAR_M = 2;
@@ -60,6 +61,7 @@ const pair = (text) => {
   if (numbers.length !== 2 || numbers.some(Number.isNaN)) throw new Error(text + ' is not x,z. ' + USAGE);
   return numbers;
 };
+const along = (a, b) => (a && b ? Math.hypot(a.x - b.x, a.z - b.z) : Infinity), fell = (a, b) => (a && b ? a.y - b.y : Infinity);
 const apart = (a, b) => (a && b ? Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) : Infinity);
 const round = (value) => (typeof value === 'number' ? Math.round(value * 100) / 100 : value);
 const place = (at) => (at ? [at.x, at.y, at.z].map(round).join(' ') : 'nowhere');
@@ -428,7 +430,7 @@ async function witness({ site, out, options }) {
     await pause(1000);
     const at = await until(async () => ({ here: await walker.ask('people'), there: await watcher.ask('people') }), ({ here, there }) => apart(here[me], there[me]) < SAME_PLACE_M, AGREES_WITHIN_MS);
     const { here, there } = at.last;
-    check(what, at.is && apart(before[me], there[me]) > MOVED_M && apart(before[other], there[other]) < STOOD_M + (walks === 'mover' ? 0 : SAME_PLACE_M), walker.name + ' went from ' + place(before[me]) + ' to ' + place(here[me]) + ' at home and ' + place(there[me]) + ' on the page of the ' + watcher.name + ', who stood at ' + place(before[other]) + ' and stands at ' + place(there[other]));
+    check(what, at.is && along(before[me], there[me]) > MOVED_M && fell(before[me], there[me]) < FALLS_M && apart(before[other], there[other]) < STOOD_M + (walks === 'mover' ? 0 : SAME_PLACE_M), walker.name + ' went from ' + place(before[me]) + ' to ' + place(here[me]) + ' at home and ' + place(there[me]) + ' on the page of the ' + watcher.name + ', who stood at ' + place(before[other]) + ' and stands at ' + place(there[other]));
   };
 
   try {

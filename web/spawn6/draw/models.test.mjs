@@ -295,6 +295,20 @@ test("a wisp is a small built figure", () => {
   its.alive = false; batch({ destroyed: [its] }); assert.deepEqual(faults, []);
 });
 
+test("a wisp opens its mouth, throws embers, wears its style and is told about words it does not know", async () => {
+  const { Wisp } = await import("./wisps.mjs"), its = row("singer", { wisp: { color: "#ffaa33", state: "weaving", mouth: 0 } });
+  frame();
+  const wisp = shownOf(its).parts.get("wisp");
+  assert.ok(wisp instanceof Wisp); assert.equal(wisp.size, 0.8); assert.equal(wisp.lips, "smile"); assert.ok(wisp.count > 60);
+  change(its, "wisp.mouth", 0.4); wisp.live(); assert.equal(wisp.lips, "small"); change(its, "wisp.mouth", 1); wisp.live(); assert.equal(wisp.lips, "tall");
+  let most = 0; for (let k = 0; k < 40; k++) { desk.time += 0.1; wisp.live(); most = Math.max(most, wisp.sparks); } assert.ok(most > 0, "embers rise");
+  change(its, "wisp.state", "sleeping"); wisp.live(); assert.equal(wisp.lips, "shut"); assert.equal(wisp.sparks, 0);
+  const tops = (style) => { change(its, "wisp", { state: "idle", burnStyle: style, seed: 4 }); const now = shownOf(its).parts.get("wisp"); now.live(); return Array.from(now.cells.subarray(0, 9 * now.count)).join(); }, seen = ["calm", "crackle", "pulse", "wave"].map(tops); assert.equal(new Set(seen).size, 4);
+  assert.equal(tops("calm"), seen[0], "a seed gives the same flame");
+  assert.deepEqual(faults, []); change(its, "wisp", { state: "burning" }); assert.match(faults.at(-1).message, /a wisp's state is unlit, idle/); faults.length = 0;
+  its.alive = false; batch({ destroyed: [its] });
+});
+
 const real = "/data/workspace/tmp/bevy-scratch/rigged/npc-skinned.glb";
 test("a person from a real file is read whole", { skip: !existsSync(real) }, async () => {
   stock["cdn/person.glb"] = new Uint8Array(readFileSync(real));

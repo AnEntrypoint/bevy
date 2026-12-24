@@ -9,6 +9,7 @@ import { analyse, parse } from "./ast.mjs";
 import { convert, readArguments, ROOT } from "./convert.mjs";
 import { Evaluator } from "./evaluate.mjs";
 import { Library } from "./library.mjs";
+import { startingCode } from "./lay.mjs";
 import { literal } from "./literal.mjs";
 import { AssetNames } from "./names.mjs";
 import { ask, keep, sha } from "./net.mjs";
@@ -25,11 +26,22 @@ test("the small fixture converts, and only parts of the page itself may lack", a
   const out = mkdtempSync(join(tmpdir(), "spawn-site-"));
   const { gaps } = await convert(join(ROOT, "scripts/spawn/fixtures/small"), out, { offline: true, "without-engine": true, library: join(ROOT, "scripts/spawn/fixtures/small") });
   assert.deepEqual(gaps.filter((g) => !g.path.startsWith("web/")), []);
-  for (const path of ["index.html", ".nojekyll", ".github/workflows/pages.yml", "README.md", "CONVERSION.md", "game/site.mjs", "game/media.mjs", "game/world.mjs", "game/world/block.js", "spawn/device/page.mjs"]) assert.ok(existsSync(join(out, path)), path);
+  for (const path of ["index.html", ".nojekyll", ".github/workflows/pages.yml", "README.md", "CONVERSION.md", "game/site.mjs", "game/load.mjs", "game/media.mjs", "game/world.mjs", "game/world/block.js", "spawn/device/page.mjs"]) assert.ok(existsSync(join(out, path)), path);
   const page = readFileSync(join(out, "index.html"), "utf8");
   assert.doesNotMatch(page, /\{\{|(?:src|href)="\//);
   for (const name of JSON.parse(readFileSync(join(out, "spawn-files.json"), "utf8"))) if (/^game\/.*\.m?js$/.test(name)) { const free = analyse(parse(readFileSync(join(out, name), "utf8"), name)).free; assert.deepEqual([...free.keys()].filter((k) => k.startsWith("$") || !(k in globalThis)), [], name); }
   rmSync(out, { recursive: true });
+});
+
+test("the page's table of sizes names what its modules load at the start and nothing that is asked for later", () => {
+  const files = new Map(Object.entries({
+    "index.html": '<link rel="stylesheet" href="spawn/device/page.css"><script type="module" src="spawn/device/page.mjs" onerror="x()"></script>',
+    "spawn/device/page.css": "", "spawn/device/page.mjs": 'import "./a.mjs"; const w = await import("../../game/world.mjs"); const s = () => import("../core/sql.mjs"); import("../engine/spawn.js"); "import x from \\"./no.mjs\\"";',
+    "spawn/device/a.mjs": 'export * from "../../vendor/kit/one.js"; export { b } from "./b.mjs";', "spawn/device/b.mjs": "export const b = 1;", "spawn/device/no.mjs": "", "spawn/core/sql.mjs": "",
+    "spawn/engine/spawn.js": "", "spawn/engine/spawn_bg.wasm": Buffer.alloc(9), "vendor/kit/one.js": "", "vendor/kit/two.js": "",
+    "game/world.mjs": 'export const all = () => import("./all.mjs"), load = { "late.js": () => import("./world/late.js") };', "game/all.mjs": 'import "./world/early.js";', "game/world/early.js": "", "game/world/late.js": "", "game/world/eager.js": "",
+  }));
+  assert.deepEqual(startingCode(files, ["game/world/eager.js", "game/world/not-a-script.yml"]), ["game/all.mjs", "game/world.mjs", "game/world/eager.js", "game/world/early.js", "index.html", "spawn/device/a.mjs", "spawn/device/b.mjs", "spawn/device/page.css", "spawn/device/page.mjs", "spawn/engine/spawn.js", "spawn/engine/spawn_bg.wasm", "vendor/kit/one.js"]);
 });
 
 test("a game's file stands in the place of the library's", () => {

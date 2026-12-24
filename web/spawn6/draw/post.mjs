@@ -12,6 +12,7 @@ import { watchers, shown } from "./rows.mjs";
 import { TSL, passes, sceneDepthAt, hearing } from "./nodes.mjs";
 import { main } from "./view.mjs";
 import { under } from "./water.mjs";
+import { fieldNodes } from "./fields.mjs";
 import { Things, begin, look as choose, send, sendLines, items as itemsOf, freshen, moved, UNCULLED } from "./things.mjs";
 import { Kind, Look as Wear } from "./materials.mjs";
 import { Painted } from "./painted.mjs";
@@ -247,7 +248,7 @@ class Look {
         return node;
       },
       target: (name, options) => { let its = look.targets.get(name); if (!its) look.targets.set(name, (its = new Target(look, name, options))); return its; },
-      pass: (into, fn) => look.pass(into, fn), device: deviceNow(), quality: desk.quality,
+      pass: (into, fn) => look.pass(into, fn), device: deviceNow(), quality: desk.quality, field: (name) => fieldNodes(name, () => pointAt(screenUV).xz),
     };
     Object.defineProperties(ctx, {
       velocity: { get: () => screenUV.sub(beforeAt(pointAt(screenUV), clipBefore)) },

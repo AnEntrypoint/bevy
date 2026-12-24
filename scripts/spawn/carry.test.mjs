@@ -8,7 +8,7 @@ import { fetchAssets } from "./assets.mjs";
 import { judge, namesIn, onlyNames, owe, page, usageOf, withShapes, wordsOf } from "./capabilities.mjs";
 import { unread } from "./convert.mjs";
 import { Evaluator } from "./evaluate.mjs";
-import { accountOf } from "./lay.mjs";
+import { accountOf, titleOf } from "./lay.mjs";
 import { Library } from "./library.mjs";
 import { startOrder } from "./order.mjs";
 import { plainPicture } from "./pictures.mjs";
@@ -21,6 +21,10 @@ import { World } from "./world.mjs";
 const temp = () => mkdtempSync(join(tmpdir(), "spawn-carry-"));
 const lay = (files) => { const root = temp(); for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); } return root; };
 const opened = (files) => { const root = lay(files), held = temp(), world = new World(root, Library.local(held)); return { world, evaluator: new Evaluator(world), done: () => { rmSync(root, { recursive: true }); rmSync(held, { recursive: true }); } }; };
+
+test("a game without a name of its own is called after the folder it is written to", () => {
+  assert.deepEqual(["/a/junkers", "/a/wild-walkers/", "/a/my_first game", "/"].map(titleOf), ["Junkers", "Wild Walkers", "My First Game", "Untitled"]);
+});
 
 test("whose a thing is and what is private are passed on, and a private thing of everyone is refused", () => {
   const g = opened({ "world.yml": "tools: [a]\n", "a.js": "", "hand.yml": "one:\n  per: player\ntwo:\n  per: [player, room]\n  private: true\nthree:\n  private: true\nfour:\n  per: [room]\n", "database.sql": "create table t (a);\n", "world.config.yaml": "name: N\nachievements:\n  first: {title: First}\nsell: {hat: 5}\n" });

@@ -10,7 +10,7 @@ import { turned, multiplied, eulerToQuat, quatToEuler } from "../world/turn.mjs"
 
 const KIND = { static: 0, kinematic: 1, dynamic: 2, character: 3 }, BLEND = { average: 0, min: 1, multiply: 2, max: 3 };
 const LOCK = { x: 8, y: 16, z: 32, rotX: 64, rotY: 128, rotZ: 256 }, SIDE = LOCK.z | LOCK.rotX | LOCK.rotY;
-const RECORD = 20, EVENT = 10, FAR = 500, JUMP = 100, RETRY = 15, AROUND = 40, WATER = 1000, FLOATS = 0.8;
+const RECORD = 20, EVENT = 10, FAR = 500, JUMP = 100, RETRY = 15, AROUND = 40, WATER = 1000, FLOATS = 0.8, SUNK = 0.1, CLEAR = 0.014, LOST = 60, REACH = 500, SAME = 1e-4;
 const POSE = new Float64Array(7), HOST = new Float64Array(7), SPOT = [0, 0, 0], RAD = Math.PI / 180;
 const back = (q) => [-q[0], -q[1], -q[2], q[3]];
 const moreThan = (a, b, k) => Math.abs(a - b) > k;
@@ -20,7 +20,7 @@ const samePose = (a, b) => { for (let k = 0; k < 7; k++) if (a[k] !== b[k]) retu
 class Entry {
   constructor(row, spec) {
     this.row = row; this.spec = spec; this.body = -1; this.host = null; this.guests = null; this.parts = []; this.pose = new Float64Array(7); this.rel = null; this.scale = [1, 1, 1];
-    this.pending = false; this.asleep = false; this.flags = 0; this.on = 0; this.normal = [0, 0, 0]; this.inside = null; this.ties = null; this.ragdoll = null; this.forced = false; this.wet = null; this.kind = 0; this.layer = 0; this.up = null; this.mass = null; this.runs = true; this.far = false; this.high = 1; this.stand = { epoch: -1, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 };
+    this.pending = false; this.asleep = false; this.flags = 0; this.on = 0; this.normal = [0, 0, 0]; this.inside = null; this.ties = null; this.ragdoll = null; this.forced = false; this.wet = null; this.kind = 0; this.layer = 0; this.up = null; this.mass = null; this.ask = null; this.did = [0, 0, 0]; this.stood = false; this.isHung = false; this.under = 0; this.runs = true; this.far = false; this.high = 1; this.stand = { epoch: -1, x0: 0, x1: 0, y0: 0, y1: 0, z0: 0, z1: 0 };
   }
   get walks() { return this.kind === 3; }
 }
@@ -98,6 +98,7 @@ export class Room {
     this.world.poseOf(row, POSE);
     const { engine } = desk, acts = kind === 2 && !entry.runs || kind === 3 && !entry.runs || entry.far && kind >= 2 ? 1 : kind;
     if (host === null) {
+      if (acts !== 3 || entry.kind !== 3) entry.ask = null;
       entry.kind = acts;
       if (entry.body < 0) {
         numbers().set(POSE, 0);
@@ -205,7 +206,7 @@ export class Room {
     world.moved(row, pose[0], pose[1], pose[2], ...q);
     numbers().set(q, 0);
     desk.engine.yard_face(this.yard, entry.body);
-    if (entry.wished) { const f = this.frame(entry), own = turned(back(f), 0, held[0], held[1], held[2], [0, 0, 0]); world.spun(row, own[0], own[1], own[2], 0, 0, 0); }
+    if (entry.wished) { const f = this.frame(entry), own = turned(back(f), 0, held[0], held[1], held[2], [0, 0, 0]); entry.ask = [own[0], own[1], own[2]]; world.spun(row, own[0], own[1], own[2], 0, 0, 0); }
   }
 
   frame(entry) {
@@ -213,9 +214,12 @@ export class Room {
     return multiplied(q, 3, level, 0, [0, 0, 0, 1], 0);
   }
 
+  takeAsk(entry) { const c = this.world.columns.velocity, o = entry.row.num * 3, a = (entry.ask ??= [0, 0, 0]); a[0] = c[o]; a[1] = c[o + 1]; a[2] = c[o + 2]; }
+
   wish(entry) {
-    const c = this.world.columns.velocity, o = entry.row.num * 3;
-    let x = c[o], y = c[o + 1], z = c[o + 2];
+    if (entry.ask === null) this.takeAsk(entry);
+    let [x, y, z] = entry.ask;
+    if (entry.isHung && y < 0) y = 0;
     if (entry.leans) { turned(this.frame(entry), 0, x, y, z, SPOT); x = SPOT[0]; y = SPOT[1]; z = SPOT[2]; }
     if (entry.wet !== null && !(entry.spec.density >= WATER)) {
       const short = entry.wet.level - entry.pose[1] - entry.high * FLOATS;
@@ -372,7 +376,7 @@ export class Room {
         if (entry === undefined || entry.row !== row) continue;
         if (how === 0) this.sync(row);
         else if (entry.host === null && entry.ragdoll === null) {
-          if (entry.kind === 3) this.wish(entry);
+          if (entry.kind === 3) { this.takeAsk(entry); this.wish(entry); if (entry.asleep) this.strode(entry); }
           else if (entry.kind > 0) { const c = this.world.columns, o = row.num * 3, n = numbers(); for (let k = 0; k < 3; k++) { n[k] = c.velocity[o + k]; n[3 + k] = c.spin[o + k]; } desk.engine.yard_speed(this.yard, entry.body); }
         }
       }
@@ -418,15 +422,20 @@ export class Room {
     const isStirred = this.landAt !== land.epoch;
     this.landAt = land.epoch;
     for (const entry of this.movers) {
-      if (entry.runs !== (entry.row.runs !== false)) { this.dirty.add(entry.row); continue; }
-      if (entry.kind < 2) continue;
+      const isMine = entry.row.runs !== false, turns = entry.runs !== isMine;
+      if (turns) this.dirty.add(entry.row);
+      if (entry.kind < 2 && !(turns && isMine)) continue;
       if (entry.row.kind === "player" && (central === null || entry.row.local)) central = entry;
       if (entry.asleep && !isStirred) continue;
       if (land.kind !== "off") {
         const p = entry.pose, c = world.columns.velocity, o = entry.row.num * 3, fast = Math.sqrt(c[o] * c[o] + c[o + 1] * c[o + 1] + c[o + 2] * c[o + 2]);
         land.under(entry.stand, p[0], p[1], p[2], 1 + entry.high + Math.min(8, fast * dt * 2));
+        if (turns) continue;
         if (land.wet || entry.wet !== null) this.waters(entry);
+        if (entry.kind === 3 && land.kind === "heightmap") this.raise(entry);
       }
+      if (turns) continue;
+      if (entry.kind === 3 && !entry.stood) this.hang(entry);
       if (entry.asleep) continue;
       if (entry.leans) this.wish(entry);
       if (entry.forced) this.force(entry);
@@ -440,6 +449,49 @@ export class Room {
     for (const doll of this.ragdolls) if (!doll.after(dt)) { this.ragdolls.delete(doll); if (doll.entry.ragdoll === doll) { doll.entry.ragdoll = null; if (doll.entry.row.alive) this.dirty.add(doll.entry.row); } }
   }
 
+  hang(entry) {
+    const isHung = this.kit.drawn === false && this.pending.size > 0 && !this.hasFloor(entry);
+    if (isHung === entry.isHung) return;
+    entry.isHung = isHung;
+    this.wish(entry);
+  }
+
+  hasFloor(entry) {
+    const { pose: p, up } = entry;
+    return this.asker === undefined || up === null || this.asker.cast([p[0] + up[0] / 2, p[1] + up[1] / 2, p[2] + up[2] / 2], [-up[0], -up[1], -up[2]], REACH, {}, entry.parts).length > 0;
+  }
+
+  raise(entry) {
+    if (entry.leans || entry.parts.length === 0 || entry.row.parent !== null) return;
+    const { pose } = entry, ground = this.land.heightAt(pose[0], pose[2]), deep = ground === null ? 0 : ground - pose[1];
+    if (deep <= SUNK) { entry.under = 0; return; }
+    if (deep >= entry.high) { entry.under = (entry.flags & 1) !== 0 ? 0 : entry.under + 1; if (entry.under < LOST) return; }
+    entry.under = 0;
+    pose[1] = ground + CLEAR;
+    numbers().set(pose, 0);
+    desk.engine.yard_place(this.yard, entry.body);
+    this.world.moved(entry.row, pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6]);
+  }
+
+  strides(entry, isOn, on, x, y, z) {
+    const { ask } = entry, c = this.world.columns.velocity, o = entry.row.num * 3;
+    if (ask === null) return;
+    if (entry.leans) { turned(back(this.frame(entry)), 0, x, y, z, SPOT); x = SPOT[0]; y = SPOT[1]; z = SPOT[2]; }
+    if (isOn) {
+      const owner = on === 0 ? undefined : this.partOwner[on - 1], under = owner?.host ?? owner;
+      if (under !== undefined && (under.kind !== 0 || owner.belts || owner.spec.surfaceVelocity !== undefined)) { x = ask[0]; z = ask[2]; }
+      if (ask[1] <= 0) y = 0;
+    }
+    if (!moreThan(x, ask[0], SAME)) x = ask[0]; else if (!moreThan(x, 0, SAME)) x = 0;
+    if (!moreThan(y, ask[1], SAME)) y = ask[1]; else if (!moreThan(y, 0, SAME)) y = 0;
+    if (!moreThan(z, ask[2], SAME)) z = ask[2]; else if (!moreThan(z, 0, SAME)) z = 0;
+    const { did } = entry;
+    did[0] = x; did[1] = y; did[2] = z;
+    if (c[o] !== x || c[o + 1] !== y || c[o + 2] !== z) this.strode(entry);
+  }
+
+  strode({ row, ask, did: [x, y, z] }) { this.world.strode(row, x, y, z, x === ask[0] && y === ask[1] && z === ask[2]); }
+
   read(n) {
     const { world } = this, bodies = n[0], events = n[1], told = 2 + bodies * RECORD, list = events > 0 ? n.slice(told, told + events * EVENT) : null;
     for (let i = 0, at = 2; i < bodies; i++, at += RECORD) {
@@ -447,11 +499,12 @@ export class Room {
       if (entry === undefined) continue;
       if (entry instanceof Ragdoll) { entry.read(body, n, at); continue; }
       const { row, pose } = entry;
+      if (entry.kind === 1 && !entry.runs) continue;
       let same = true;
       for (let k = 0; k < 7; k++) if (pose[k] !== n[at + 1 + k]) { pose[k] = n[at + 1 + k]; same = false; }
       if (!same) { world.moved(row, pose[0], pose[1], pose[2], pose[3], pose[4], pose[5], pose[6]); if (entry.kind === 1) { POSE.set(pose); this.tread(entry); } }
       if (entry.kind === 2) { entry.asleep = n[at + 14] === 1; world.spun(row, n[at + 8], n[at + 9], n[at + 10], n[at + 11], n[at + 12], n[at + 13]); }
-      else if (entry.kind === 3) { entry.asleep = n[at + 14] === 1; this.feel(entry, n[at + 15], n[at + 16], n[at + 17], n[at + 18], n[at + 19]); }
+      else if (entry.kind === 3) { entry.asleep = n[at + 14] === 1; if ((n[at + 15] & 1) !== 0) entry.stood = true; this.strides(entry, (n[at + 15] & 1) !== 0, n[at + 16], n[at + 8], n[at + 9], n[at + 10]); this.feel(entry, n[at + 15], n[at + 16], n[at + 17], n[at + 18], n[at + 19]); }
     }
     if (list === null) return;
     for (let at = 0; at < list.length; at += EVENT) this.event(list, at);

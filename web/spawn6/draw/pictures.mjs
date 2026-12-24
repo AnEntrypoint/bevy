@@ -91,12 +91,13 @@ export const owedPictures = () => waiting.length + shrinking.length + loading;
 
 export async function pictureLayers(names, { size = 1024, srgb = true, flip = true } = {}) {
   const side = Math.min(size, desk.quality === "low" ? 512 : size), texture = new Texture({ wide: side, high: side, layers: Math.max(2, names.length), mips: mipsOf(side, side), format: srgb ? "rgba8unorm-srgb" : "rgba8unorm" });
-  await Promise.all(names.map(async (name, layer) => {
+  loading++;
+  try { await Promise.all(names.map(async (name, layer) => {
     if (!name) return;
     const from = /\.m?js($|[?#])/.test(name) ? (await runTexture(name)).source : await bitmapOf(name, { flip: false });
     const fit = await createImageBitmap(from, { resizeWidth: side, resizeHeight: side, resizeQuality: "high", premultiplyAlpha: "none", imageOrientation: flip ? "flipY" : "from-image" });
     texture.paint(fit, layer); fit.close();
-  }));
+  })); } finally { loading--; }
   await new Promise((done) => shrinking.push([{ facts: { srgb }, land: done }, texture]));
   return texture;
 }

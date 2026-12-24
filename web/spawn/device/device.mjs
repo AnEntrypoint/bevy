@@ -139,7 +139,12 @@ export function begin(element) {
 }
 
 const MOST_BROKEN = 90;
-let shown = false, isOpen = false, broken = 0;
+const SLOW_PICTURE_MS = 1000;
+let shown = false, isOpen = false, broken = 0, preparingFrom = 0;
+function prepares(now) {
+  preparingFrom ||= now;
+  if (now - preparingFrom > SLOW_PICTURE_MS) loading.say("Preparing the picture");
+}
 function broke() {
   if ((broken += 1) === MOST_BROKEN) loading.fail("The game has stopped.");
 }
@@ -157,6 +162,6 @@ export function settle(isWhole = true) {
   if (isWhole) broken = 0; else broke();
   try { typing.settle(globalThis.performance.now()); } catch (error) { fault(error); }
   const whole = looksWhole(seconds, wired.now(), fault);
-  if (!shown && whole) { shown = true; loading.done(); requestAnimationFrame(measure); }
+  if (!shown && whole) { shown = true; loading.done(); requestAnimationFrame(measure); } else if (!shown && glass.making) prepares(globalThis.performance.now());
   return broken < MOST_BROKEN;
 }

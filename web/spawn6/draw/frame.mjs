@@ -90,7 +90,7 @@ export function draw(dt, alpha) {
   };
   if (news || before.owed || before.main !== sign) list();
   for (let turn = 0; turn < 3; turn++) { const { gen } = shared; send(); freshen(); if (shared.gen === gen) break; list(); }
-  if (!engine.draw_begin(true)) { desk.wide = full[0]; desk.high = full[1]; return; }
+  engine.draw_begin(true);
   if (roundStep) { let isDrawn = true; for (const stage of stages) if (stage.round) isDrawn = stage.round(slotOf) && isDrawn; if (isDrawn) gatherRound(slotOf); }
   runPasses(used, main.slot);
   run("compute");

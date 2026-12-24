@@ -4,6 +4,11 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
 #spawn-loading > div { padding: clamp(24px, 6vmin, 64px); max-width: 38rem; }
 #spawn-loading h1 { margin: 0 0 8px; font-size: clamp(26px, 6vmin, 48px); line-height: 1.1; text-wrap: balance; }
 #spawn-loading p { margin: 0 0 12px; text-wrap: pretty; }
+#spawn-coming { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-variant-numeric: tabular-nums; }
+#spawn-coming progress { appearance: none; -webkit-appearance: none; width: min(100%, 20rem); height: 4px; border: 0; border-radius: 2px; overflow: hidden; background: #ffffff33; }
+#spawn-coming progress::-webkit-progress-bar { background: transparent; }
+#spawn-coming progress::-webkit-progress-value { background: #f2f0ea; }
+#spawn-coming progress::-moz-progress-bar { background: #f2f0ea; }
 #spawn-loading[data-done] { opacity: 0; pointer-events: none; transition: opacity 0.35s; }
 #spawn-loading[data-failed] { background-image: none !important; align-items: center; justify-content: center; }
 #spawn-shell button, #spawn-loading button { font: inherit; color: inherit; background: #343942; border: 0; border-radius: 8px; min-height: 44px; padding: 0 18px; cursor: pointer; }

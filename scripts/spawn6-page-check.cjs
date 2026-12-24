@@ -17,7 +17,7 @@ const wav = (seconds, hertz) => {
   return its;
 };
 const DOT = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
-const MADE = { '/game/media/tone.wav': wav(0.4, 440), '/game/media/music-long.wav': wav(6, 220), '/game/media/dot.png': DOT };
+const MADE = { '/game/media/tone.wav': wav(0.4, 440), '/game/media/music-long.wav': wav(6, 220), '/game/media/dot.png': DOT, ...Object.fromEntries(['load', 'media', 'previews'].map((name) => ['/game/' + name + '.mjs', 'export default {};'])) };
 const page_ = fs.readFileSync(path.join(ROOT, 'web/spawn6/page/index.html'), 'utf8').replace(/{{title}}/g, 'Page check').replace(/{{description}}/g, 'a check').replace(/{{lang}}/g, 'en').replace(/{{cover}}/g, 'game/media/dot.png');
 const DOUBLED = new Set(['/spawn6/world/world.mjs', '/spawn6/draw/index.mjs', '/spawn6/physics/index.mjs', '/spawn6/net/index.mjs']);
 const fileOf = (name) => {

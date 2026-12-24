@@ -115,8 +115,27 @@ export function smaller(bytes, { kind, halve, normal }) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+const carriedAs = (path, bytes) => (/\.(m?js|json|wasm|html|css|svg|wgsl|txt)$/.test(path) ? gzipSync(bytes, { level: 6 }).length : bytes.length);
+export function loadOf({ code, media }, bytesOf, sizes = new Map()) {
+  const load = { engine: null, page: 0, code: {}, media: {} };
+  for (const path of new Set(code)) {
+    const said = bytesOf(path);
+    if (said === null) continue;
+    const bytes = Buffer.from(said), packed = carriedAs(path, bytes);
+    if (path.endsWith(".wasm")) load.engine = { at: path, packed, whole: bytes.length }; else if (/\.m?js$/.test(path)) load.code[path] = packed; else load.page += packed;
+  }
+  for (const path of new Set(media)) {
+    const said = sizes.has(path) ? null : bytesOf(path), size = sizes.get(path) ?? (said === null ? 0 : carriedAs(path, Buffer.from(said)));
+    if (size > 0) load.media[path] = size;
+  }
+  return load;
+}
+const sumOf = (sizes) => Object.values(sizes).reduce((sum, size) => sum + size, 0);
+export const loadSums = ({ engine, page, code, media }) => ({ code: page + (engine?.packed ?? 0) + sumOf(code), media: sumOf(media) });
+export const loadText = (load) => `export default ${JSON.stringify(load, null, 1)};\n`;
+
 export function weigh(root, { code, media }, sizes = new Map()) {
-  const carried = (path) => { if (sizes.has(path)) return sizes.get(path); const bytes = readFileSync(join(root, path)); return /\.(m?js|json|wasm|html|css|svg|wgsl|txt)$/.test(path) ? gzipSync(bytes, { level: 6 }).length : bytes.length; };
+  const carried = (path) => (sizes.has(path) ? sizes.get(path) : carriedAs(path, readFileSync(join(root, path))));
   const total = (paths) => [...new Set(paths)].reduce((sum, path) => sum + (sizes.has(path) || existsSync(join(root, path)) ? carried(path) : 0), 0);
   return { code: total(code), media: total(media) };
 }
@@ -238,7 +257,9 @@ export async function publish(root, about) {
   for (const at of moved.keys()) if (!laid.has(at)) rmSync(join(root, at), { force: true });
   const now = (at) => moved.get(at) ?? at, all = [...new Set([...Object.values({ ...media, ...added }), ...said.sets.flatMap((set) => Object.values(JSON.parse(readFileSync(join(root, set), "utf8")).maps ?? {}))].map(now))], first = [...new Set(said.first.media.map(now))];
   writeFileSync(join(root, "media.json"), JSON.stringify({ ...said, first: { ...said.first, media: first } }, null, 1) + "\n");
-  const start = weigh(root, { code: said.first.code, media: first.map((at) => previews[at]?.at ?? at) }), whole = weigh(root, { code: said.first.code, media: [...all, ...Object.values(previews).map((one) => one.at)] }), used = weigh(root, { code: [], media: first });
+  const load = loadOf({ code: said.first.code, media: first.map((at) => previews[at]?.at ?? at) }, (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path)) : null)), start = loadSums(load);
+  if (existsSync(join(root, "game/load.mjs"))) writeFileSync(join(root, "game/load.mjs"), loadText(load));
+  const whole = weigh(root, { code: said.first.code, media: [...all, ...Object.values(previews).map((one) => one.at)] }), used = weigh(root, { code: [], media: first });
   const text = `## Files fetched when this was published\n\n${lines.length} files, ${mb(bytesThen)} at their source, ${mb(bytesNow)} here.\n\nA player loads ${mb(start.code + start.media)} before the first frame: ${mb(start.code)} of code and engine (compressed) and ${mb(start.media)} of pictures and previews that files loaded at the start name. The full pictures behind those previews are ${mb(used.media)}. With every medium of the site it is ${mb(whole.code + whole.media)}.\n\n${lines.sort().join("\n")}\n`;
   console.log(text.split("\n")[4]);
   if (existsSync(join(root, "CONVERSION.md"))) appendFileSync(join(root, "CONVERSION.md"), `\n${text}`);

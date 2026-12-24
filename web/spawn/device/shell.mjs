@@ -93,8 +93,31 @@ export function open(name, ...more) {
   return null;
 }
 
+const LOADING = "Loading the game", BUILDING = "Building the world";
+let coming = null, saying = LOADING;
+const says = (text) => { const at = document.getElementById("spawn-saying"); if (at && at.textContent !== text) at.textContent = text; };
 export const loading = {
-  say(text) { const at = document.getElementById("spawn-saying"); if (at) at.textContent = text; },
+  say(text) { saying = text; if (coming === null) says(text); },
+  comes({ isWhole, share, line }) {
+    if (isWhole) {
+      if (coming === null) return;
+      coming.box.remove();
+      coming = null;
+      says(saying === LOADING ? BUILDING : saying);
+      return;
+    }
+    if (coming === null) {
+      const at = document.getElementById("spawn-saying");
+      if (!at) return;
+      const bar = el("progress", { max: 1, value: 0 }), words = el("span");
+      bar.setAttribute("aria-label", LOADING);
+      coming = { bar, words, box: el("div", { id: "spawn-coming" }, bar, words) };
+      says(LOADING);
+      at.after(coming.box);
+    }
+    if (share > coming.bar.value) coming.bar.value = share;
+    if (coming.words.textContent !== line) coming.words.textContent = line;
+  },
   done() { const at = document.getElementById("spawn-loading"); if (!at || at.dataset.done || at.dataset.failed) return; at.dataset.done = "1"; setTimeout(() => at.remove(), 400); if (button) button.hidden = false; },
   fail(title, text = "") {
     const at = document.getElementById("spawn-loading") ?? document.body.appendChild(el("div", { id: "spawn-loading" }));

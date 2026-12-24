@@ -13,6 +13,7 @@ export class Row {
     this.children = [];
     this.alive = true;
     this.told = false;
+    this.strode = false;
     this.laid = false;
     this.placed = false;
     this.local = false;

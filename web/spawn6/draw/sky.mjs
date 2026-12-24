@@ -77,10 +77,11 @@ fn dice(p: vec3f) -> vec4f { var q = fract(vec4f(p.xyzx) * vec4f(0.1031, 0.1030,
 fn spun(way: vec3f) -> vec3f { let a = sky.night.y; let c = cos(a); let s = sin(a); let axis = vec3f(0.0, 0.64, -0.768); return way * c + cross(axis, way) * s + axis * dot(axis, way) * (1.0 - c); }
 fn stars_at(way: vec3f, pixel: f32) -> vec3f {
   let to = spun(way); var sum = vec3f(0.0);
-  for (var layer = 0; layer < 3; layer++) {
-    let many = 34.0 * pow(1.9, f32(layer)); let p = to * many; let cell = floor(p); let d = dice(cell + f32(layer) * 71.0); if (d.w > sky.stars.x * 0.42) { continue; }
-    let star = normalize(cell + 0.3 + 0.4 * d.xyz); let size = pixel * (0.55 + 0.35 * sky.stars.z) * (1.0 + 0.8 * step(0.93, d.x)); let off = length(star - to); let glow = exp(-off * off / (size * size)); if (glow < 0.004) { continue; }
-    let blink = mix(1.0, 0.62 + 0.38 * sin(camera.eye.w * (2.0 + 5.0 * d.y) + d.z * 40.0), sky.stars.w); let hot = mix(vec3f(1.0, 0.84, 0.68), vec3f(0.72, 0.84, 1.0), d.z); let e = d.x * d.x * d.x; sum += hot * glow * blink * (0.22 + 1.9 * e) / f32(layer + 1);
+  for (var layer = 0; layer < 2; layer++) {
+    let many = 24.0 + 18.0 * f32(layer); let cell = floor(to * many); let d = dice(cell + f32(layer) * 71.0); if (d.w > sky.stars.x * 0.36) { continue; }
+    let power = 0.12 * pow(1.0 - 0.985 * d.x, -0.7); let star = normalize(cell + 0.2 + 0.6 * d.xyz); let size = pixel * (0.42 + 0.2 * sky.stars.z) * (1.0 + 0.25 * min(power, 2.0)); let reach = 2.35 * size; let off = length(star - to); if (off > reach) { continue; }
+    let seat = star * many - cell; let rim = min(reach * many, 0.3); if (any(seat < vec3f(rim)) || any(seat > vec3f(1.0 - rim))) { continue; }
+    let glow = exp(-off * off / (size * size)); let blink = mix(1.0, 0.62 + 0.38 * sin(camera.eye.w * (2.0 + 5.0 * d.y) + d.z * 40.0), sky.stars.w); let hot = mix(vec3f(1.0, 0.84, 0.68), vec3f(0.72, 0.84, 1.0), d.z); sum += hot * glow * blink * power;
   }
   if (sky.star_look.w > 0.0) { let n = normalize(vec3f(0.46, 0.33, -0.82)); let off = dot(to, n); let band = exp(-off * off * 16.0); if (band > 0.01) { let q = textureSampleLevel(noise_, smooth_repeat, to * 0.9, 0.0); let fine = textureSampleLevel(noise_, smooth_repeat, to * 3.1 + 0.37, 0.0); let lane = smoothstep(0.02, 0.2, abs(off + (q.g - 0.5) * 0.3)); let core = pow(max(dot(to, normalize(vec3f(0.8, 0.2, 0.53))), 0.0), 3.0); sum += mix(vec3f(0.36, 0.45, 0.72), vec3f(0.86, 0.66, 0.5), core * 0.7) * band * (0.25 + 0.75 * lane) * (0.25 + q.r * 0.9 + fine.g * 0.45) * (0.5 + core) * 0.075 * sky.star_look.w; } }
   return sum * sky.star_look.rgb * sky.stars.y;
@@ -116,7 +117,7 @@ fn reach_at(up: f32, y: f32) -> vec2f { let R = 6360000.0; if (up == 0.0) { retu
 @fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f {
   let size = pass_.a.x; let way = unocta(clamp((p.xy - 0.5) / (size - 1.0), vec2f(0.0), vec2f(1.0))); let eye = camera.eye.xyz; let base = sky.clouds.z; let top = base + sky.clouds.w; let R = 6360000.0; var from_ = vec2f(0.0); var to_ = vec2f(0.0);
   if (eye.y < base) { if (way.y < 0.0) { return vec4f(0.0); } from_ = reach_at(base - eye.y, way.y); to_ = reach_at(top - eye.y, way.y); } else if (eye.y > top) { from_ = reach_at(top - eye.y, way.y); to_ = reach_at(base - eye.y, way.y); if (from_.y == 0.0) { return vec4f(0.0); } if (to_.y == 0.0) { to_ = vec2f(from_.x + 30000.0, 1.0); } } else { from_ = vec2f(0.0, 1.0); to_ = reach_at(select(base, top, way.y >= 0.0) - eye.y, way.y); if (to_.y == 0.0) { to_ = vec2f(30000.0, 1.0); } }
-  if (from_.x > 70000.0) { return vec4f(0.0); } let far = min(to_.x, from_.x + 14000.0); let steps = i32(sky.drift.w); let step_ = (far - from_.x) / f32(steps); let jitter = fract(52.9829189 * fract(dot(p.xy, vec2f(0.06711056, 0.00583715))));
+  if (from_.x > 70000.0) { return vec4f(0.0); } let far = min(to_.x, from_.x + 14000.0); let steps = i32(sky.drift.w); let step_ = (far - from_.x) / f32(steps); let seat = vec2i(p.xy) % 3; let jitter = (f32((seat.x * 4 + seat.y * 12) % 9) + 0.5) / 9.0;
   let light = select(sky.moon.xyz, sky.sun.xyz, sky.facts.x > 0.5); let c = dot(way, light); let face = 0.62 * lobe(c, 0.62) * 0.5 + 0.5 * lobe(c, -0.22) * 0.8 + 0.12; var clear = 1.0; var sum = vec3f(0.0); var away = 0.0; var weight = 0.0; let inner = sky.clouds.w / 5.0;
   for (var i = 0; i < steps; i++) {
     let t = from_.x + (f32(i) + jitter) * step_; let q = eye + way * t + vec3f(0.0, t * t * (1.0 - way.y * way.y) / (2.0 * R), 0.0); let d = thick_at(q, true); if (d <= 0.0) { continue; }
@@ -125,6 +126,7 @@ fn reach_at(up: f32, y: f32) -> vec2f { let R = 6360000.0; if (up == 0.0) { retu
   }
   if (weight <= 0.0) { return vec4f(0.0); } let faint = exp(-pow(away / weight / 38000.0, 1.6)) * sky.clouds.x; let cover = 1.0 - clear; return vec4f(sum * sky.cloud_look.rgb * faint, cover * faint);
 }`;
+export const EVEN = COMMON + ATMOSPHERE.split("\nfn ")[0] + `\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let at = vec2i(p.xy); let last = vec2i(textureDimensions(clouds_old)) - 1; var sum = vec4f(0.0); for (var i = 0; i < 9; i++) { sum += textureLoad(clouds_old, clamp(at + vec2i(i % 3, i / 3) - 1, vec2i(0), last), 0); } return sum / 9.0; }`;
 export const SHADOW = COMMON + OCTA + ATMOSPHERE + CLOUD + `@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let at = pass_.a.xy + (p.xy / ${ENV_SIZE}.0 - 0.5) * pass_.a.z; var sum = 0.0; for (var i = 0; i < 6; i++) { sum += thick_at(vec3f(at.x, sky.clouds.z + sky.clouds.w * (f32(i) + 0.5) / 6.0, at.y), false); } return vec4f((1.0 - exp(-sum * sky.clouds.w * 0.0035)) * sky.clouds.x, 0.0, 0.0, 1.0); }`;
 export const NOISE = COMMON + `fn dice(p: vec3f) -> vec3f { var q = fract(p * vec3f(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.xxy + q.yxx) * q.zyx); }
 fn turned(p: vec3f, n: f32) -> vec3f { return ((p % vec3f(n)) + vec3f(n)) % vec3f(n); }
@@ -241,7 +243,7 @@ class Air {
   }
 }
 const airs = new Map(), drift = { metres: 0, x: 0, z: 0 };
-const maps = { old: null, fresh: null, next: null, noise: null, noised: 0, slice: 0, blend: 1, size: 0, full: true, isShaded: false, middle: [0, 0], moved: [0, 0], sweeps: 0, seen: "" };
+const maps = { old: null, fresh: null, next: null, rough: null, noise: null, noised: 0, slice: 0, blend: 1, size: 0, full: true, isShaded: false, middle: [0, 0], moved: [0, 0], sweeps: 0, seen: "" };
 const painting = { name: "", gpu: null, offs: [] };
 function stepPainting(its) {
   const { clouds } = its.at, name = clouds && clouds.enabled !== false ? clouds.texture ?? "" : "";
@@ -273,18 +275,20 @@ function stepClouds(its, dt) {
   drift.metres += now[L.blow] * dt; drift.x -= now[L.wind] * speed * dt * 2; drift.z -= now[L.wind + 1] * speed * dt * 2;
   if (!isOn) { maps.full = true; maps.isShaded = false; return; }
   const size = desk.quality === "low" ? 512 : desk.quality === "medium" ? 1024 : 1408;
-  if (maps.size !== size) { maps.size = size; for (const name of ["old", "fresh", "next"]) if (maps[name]) maps[name].make({ wide: size, high: size }); else maps[name] = new Texture({ wide: size, high: size, format: MAIN_FORMAT }); maps.full = true; }
+  if (maps.size !== size) { maps.size = size; for (const name of ["old", "fresh", "next", "rough"]) if (maps[name]) maps[name].make({ wide: size, high: size }); else maps[name] = new Texture({ wide: size, high: size, format: MAIN_FORMAT }); maps.full = true; }
 }
 function drawClouds(its) {
   if (!maps.size || !(its.now[48] > 0 || script?.usesClouds) || maps.noised < 64) return;
-  const program = programOf("clouds", STATES.plain, CLOUDS), shade = programOf("cloud shadow", STATES.plain, SHADOW);
-  if (!program.ready || !shade.ready) return;
+  const program = programOf("clouds", STATES.plain, CLOUDS), even = programOf("clouds made even", STATES.plain, EVEN), shade = programOf("cloud shadow", STATES.plain, SHADOW);
+  if (!program.ready || !even.ready || !shade.ready) return;
   const sign = Math.round(drift.x) + " " + Math.round(drift.z) + " " + Array.from(its.now.subarray(48, 55), (v) => v.toFixed(2)) + Array.from(its.now.subarray(64, 71), (v) => v.toFixed(2)) + Math.round(main.eye[1] / 20);
   if (maps.slice === 0) { if (!maps.full && maps.seen === sign && maps.blend >= 1) return; maps.seen = sign; maps.moved[0] = drift.x; maps.moved[1] = drift.z; its.send(true); }
-  const group = spareGroup(its, program), wide = maps.size, high = wide / SLICES, from = maps.full ? 0 : maps.slice, to = maps.full ? SLICES : maps.slice + 1;
-  drawPass({ camera: main.slot, own: slotOf([wide]), viewport: [0, 0, wide, wide], scissor: [0, from * high, wide, (to - from) * high], colours: [{ id: maps.next.id, load: true }], items: [plain(program, group)] });
-  maps.slice = to; maps.blend = maps.full ? 1 : to / SLICES;
-  if (to < SLICES) return;
+  const wide = maps.size, high = wide / SLICES, from = maps.full ? 0 : maps.slice, to = maps.full ? SLICES + 1 : maps.slice + 1, laid = Math.min(to, SLICES), first = Math.max(0, from - 1);
+  const strip = (into, made, group, start, end) => { if (end > start) drawPass({ camera: main.slot, own: slotOf([wide]), viewport: [0, 0, wide, wide], scissor: [0, start * high, wide, (end - start) * high], colours: [{ id: into.id, load: true }], items: [plain(made, group)] }); };
+  strip(maps.rough, program, spareGroup(its, program), from, laid);
+  strip(maps.next, even, spareGroup(its, even, maps.rough), first, to - 1);
+  maps.slice = to; maps.blend = maps.full ? 1 : to / (SLICES + 1);
+  if (to <= SLICES) return;
   const { old, fresh, next } = maps;
   maps.old = fresh; maps.fresh = next; maps.next = old; maps.slice = 0; maps.sweeps++;
   if (maps.full) { maps.full = false; maps.blend = 1; } else maps.blend = 0;
@@ -293,7 +297,7 @@ function drawClouds(its) {
   drawPass({ camera: main.slot, own: slotOf([maps.middle[0], maps.middle[1], SPAN]), colours: [{ id: shared.surround.id, layer: 1, mip: 0 }], items: [plain(shade, spareGroup(its, shade))] });
   maps.isShaded = true;
 }
-function spareGroup(its, program) { const painted = painting.gpu ?? shared.blank, key = "spare" + program.id + " " + painted.id, had = its.groups.get(key), gen = its.buffer.gen + maps.noise.gen + painted.gen; if (had?.gen === gen) return had.id; const id = makeGroup(program, [bufferRow(0, its.buffer), viewRow(1, shared.blank), viewRow(2, shared.blank), viewRow(3, maps.noise, "3d"), viewRow(4, painted)], had?.id); its.groups.set(key, { id, gen, program }); return id; }
+function spareGroup(its, program, read = shared.blank) { const painted = painting.gpu ?? shared.blank, key = "spare" + program.id + " " + painted.id, had = its.groups.get(key), gen = its.buffer.gen + maps.noise.gen + painted.gen + read.gen; if (had?.gen === gen) return had.id; const id = makeGroup(program, [bufferRow(0, its.buffer), viewRow(1, read), viewRow(2, shared.blank), viewRow(3, maps.noise, "3d"), viewRow(4, painted)], had?.id); its.groups.set(key, { id, gen, program }); return id; }
 function drawNoise() {
   const program = programOf("noise", STATES.noise, NOISE);
   if (!program.ready) return;
@@ -371,7 +375,7 @@ function chooseScript(its) {
 
 export async function install() {
   maps.noise = new Texture({ wide: 64, high: 64, layers: 64, solid: true });
-  for (const [name, state, words] of [["noise", STATES.noise, NOISE], ["dome", STATES.sky, SKY], ["surroundings", STATES.plain, AROUND], ["clouds", STATES.plain, CLOUDS], ["cloud shadow", STATES.plain, SHADOW]]) programOf(name, state, words);
+  for (const [name, state, words] of [["noise", STATES.noise, NOISE], ["dome", STATES.sky, SKY], ["surroundings", STATES.plain, AROUND], ["clouds", STATES.plain, CLOUDS], ["clouds made even", STATES.plain, EVEN], ["cloud shadow", STATES.plain, SHADOW]]) programOf(name, state, words);
   watchers.push((row, path) => { if (!path.startsWith("atmosphere") && path !== "terrain" && path !== "place") return; if (row.kind === "place") { const its = airs.get(row.id); if (its) its.isStale = true; } else if (row.kind === "player") for (const its of airs.values()) its.isStale = true; });
   return {
     enter(place) { const its = airOf(place); its.isStale = true; its.isNew = true; maps.full = true; maps.slice = 0; maps.isShaded = false; roundSeen.at = -9; roundSeen.place = null; },

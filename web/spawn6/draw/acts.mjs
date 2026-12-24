@@ -1,8 +1,8 @@
 import * as THREE from "./three.mjs";
-import { desk, tell, dropId } from "./desk.mjs";
-import { Buffer, makeProgram, makeGroup, bufferRow, viewRow, plain } from "./gpu.mjs";
+import { desk, tell } from "./desk.mjs";
+import { Buffer, makeProgram, bufferRow, viewRow, plain } from "./gpu.mjs";
 import { COMMON, SCENE, LIGHTS } from "./words.mjs";
-import { shared, Kind, Look, readColour } from "./materials.mjs";
+import { Kind, Look, readColour } from "./materials.mjs";
 import { Things, UNCULLED } from "./things.mjs";
 import { Mesh } from "./meshes.mjs";
 import { Painted } from "./painted.mjs";
@@ -12,7 +12,7 @@ import { shown } from "./rows.mjs";
 import { pictureOf } from "./pictures.mjs";
 import { scriptPicture } from "./sprites.mjs";
 import { Writer } from "./panels.mjs";
-import { isForMe, BINDS, sceneRows, OVER, tintColour, tintAlpha } from "./fx.mjs";
+import { isForMe, BINDS, Groups, OVER, tintColour, tintAlpha } from "./fx.mjs";
 
 const { TSL } = THREE, RAD = Math.PI / 180, TAU = 2 * Math.PI;
 const idOf = (given) => given?.id ?? given, three = (p, or = 0) => (p ? [p.x ?? p[0] ?? or, p.y ?? p[1] ?? or, p.z ?? p[2] ?? or] : [or, or, or]);
@@ -37,7 +37,7 @@ const stateOf = (extra, depth, cull) => [...BINDS, "bind 1 10 3 read", ...extra,
 export const SHADERS = { decal: [stateOf(["bind 1 11 2 texture f32 2d"], "always", "front"), [COMMON, SCENE, LIGHTS, DECALS].join("\n")], slash: [stateOf([], "greater-equal", "none"), [COMMON, SCENE, LIGHTS, SWINGS].join("\n")], shockwave: [stateOf([], "greater-equal", "none"), [COMMON, SCENE, LIGHTS, RINGS].join("\n")] };
 
 class Pile {
-  constructor(name, wide, corners) { this.name = name; this.wide = wide; this.corners = corners; this.raw = new Float32Array(16 * wide); this.count = 0; this.buffer = null; this.group = 0; this.sign = ""; }
+  constructor(name, wide, corners) { this.name = name; this.wide = wide; this.corners = corners; this.raw = new Float32Array(16 * wide); this.count = 0; this.buffer = null; this.groups = new Groups(); }
   clear() { this.count = 0; }
   take() { if ((this.count + 1) * this.wide > this.raw.length) { const more = new Float32Array(this.raw.length * 2); more.set(this.raw); this.raw = more; } return this.wide * this.count++; }
   item(picture = null) {
@@ -45,11 +45,10 @@ class Pile {
     const program = makeProgram(...SHADERS[this.name], this.name);
     this.buffer ??= new Buffer(this.raw.byteLength); this.buffer.room(this.raw.byteLength); this.buffer.write(0, this.raw.subarray(0, this.count * this.wide));
     if (!program.ready) return null;
-    const sign = shared.gen + "," + this.buffer.gen + "," + (picture?.gen ?? 0);
-    if (sign !== this.sign) { this.sign = sign; const rows = [...sceneRows(), bufferRow(10, this.buffer)]; if (picture) rows.push(viewRow(11, picture)); this.group = makeGroup(program, rows, this.group || undefined); }
-    return plain(program, this.group, this.corners, this.count);
+    const group = this.groups.find(program, this.buffer.gen, picture?.id ?? 0, picture?.gen ?? 0) || this.groups.make(program, picture ? [bufferRow(10, this.buffer), viewRow(11, picture)] : [bufferRow(10, this.buffer)]);
+    return plain(program, group, this.corners, this.count);
   }
-  drop() { this.buffer?.drop(); dropId("group", this.group); }
+  drop() { this.buffer?.drop(); this.groups.drop(); }
 }
 
 const turn = new Quaternion(), tilt = new Quaternion(), v = new Vector3(), w = new Vector3(), spareM = new Matrix4(), axisX = new Vector3(1, 0, 0), axisY = new Vector3(0, 1, 0), axisZ = new Vector3(0, 0, 1);

@@ -116,13 +116,45 @@ desk.world = {
   layPlace: (name) => lots.get(name), named: (id, place) => lots.get(place)?.rows.find((one) => one.id === id) ?? null, poseOf: (its, out) => { out.set(poses.get(its.id) ?? [0, 0, 0, 0, 0, 0, 1]); return out; }, scaleOf: () => ({ x: 1, y: 1, z: 1 }), travel: { spawnPoint: () => ({ feet: { x: 0, y: 0, z: 0 }, turn: null }) },
 };
 
+test("no star is cut off at the edge of its cell, and a dark sky shows thousands, not tens of thousands", () => {
+  const { SKY: words } = SKY, [, first, more] = /let many = ([\d.]+) \+ ([\d.]+) \* f32\(layer\)/.exec(words).map(Number), share = Number(/sky\.stars\.x \* ([\d.]+)/.exec(words)[1]), layers = Number(/layer < (\d+)/.exec(words)[1]);
+  const part = (v) => v - Math.floor(v), dice = (x, y, z) => { const q = [part(x * 0.1031), part(y * 0.103), part(z * 0.0973), part(x * 0.1099)], sum = q[0] * (q[3] + 33.33) + q[1] * (q[2] + 33.33) + q[2] * (q[0] + 33.33) + q[3] * (q[1] + 33.33), [a, b, c, d] = q.map((v) => part(v + sum)); return [part((a + b) * c), part((a + c) * d), part((b + c) * b), part((c + d) * a)]; };
+  let count = 0;
+  for (let layer = 0; layer < layers; layer++) {
+    const many = first + more * layer, end = Math.ceil(many) + 1, rim = Math.min(2.35 * 0.0012 * 0.62 * 1.5 * many, 0.3);
+    for (let x = -end; x < end; x++) for (let y = -end; y < end; y++) for (let z = -end; z < end; z++) {
+      const cell = [x, y, z], d = dice(...cell.map((v) => v + layer * 71));
+      if (d[3] > share) continue;
+      const star = cell.map((v, k) => v + 0.2 + 0.6 * d[k]), long = many / Math.hypot(...star), seat = star.map((v, k) => v * long - cell[k]);
+      if (seat.every((v) => v >= rim && v <= 1 - rim)) count++;
+    }
+  }
+  assert.ok(count > 5000 && count < 14000, "a whole sky holds " + count);
+  assert.match(words, /if \(any\(seat < vec3f\(rim\)\) \|\| any\(seat > vec3f\(1\.0 - rim\)\)\) \{ continue; \}/);
+});
+
+test("the clouds start at nine even offsets in every block of nine points, so their mean shows no pattern", () => {
+  const [, a, b, many] = /seat\.x \* (\d+) \+ seat\.y \* (\d+)\) % (\d+)/.exec(SKY.CLOUDS).map(Number);
+  for (let left = 0; left < 3; left++) for (let top = 0; top < 3; top++) { const seen = new Set(); for (let k = 0; k < 9; k++) seen.add((((left + (k % 3)) % 3) * a + ((top + Math.floor(k / 3)) % 3) * b) % many); assert.equal(seen.size, 9); }
+  assert.match(SKY.EVEN, /i < 9/); assert.doesNotMatch(SKY.CLOUDS, /52\.98/);
+});
+
+test("the picture opens when nothing is owed, waits while the ground still grows, and gives up only at a standstill", async () => {
+  const { Opening } = await import("./index.mjs"), calm = new Opening(0);
+  assert.deepEqual([calm.step(10, 1, 0, true), calm.step(20, 0, 0, false), calm.step(30, 0, 0, true), calm.step(40, 0, 0, true), calm.step(50, 0, 0, true)], [false, false, false, false, true]);
+  const slow = new Opening(0); let now = 0;
+  for (let turn = 0; now < 55000; now += 5000) assert.equal(slow.step(now, 1, turn++, true), false, "at " + now);
+  assert.equal(slow.step(60001, 1, 99, true), true);
+  const still = new Opening(0); still.step(0, 2, 5, true); assert.equal(still.step(9000, 2, 5, true), false); assert.equal(still.step(10001, 2, 5, true), true);
+});
+
 test("the sky stage draws its clouds, its surroundings and itself, and eases a change", async () => {
   desk.place = "yard";
   main.look(new Vector3(0, 2, 0), new Quaternion(), { fov: 60, near: 0.1, far: 500, wide: 800, high: 400 });
   const stage = await SKY.install({}), before = told();
   stage.enter("yard");
   for (let k = 0; k < 40; k++) { desk.frame++; desk.time += 0.05; stage.before(0.05, 1, new Budget(5)); settle(); stage.compute(); stage.round(); }
-  assert.ok(SKY.cloudMaps.sweeps > 0 && SKY.cloudMaps.isShaded && SKY.cloudMaps.noised === 64);
+  assert.ok(SKY.cloudMaps.sweeps > 0 && SKY.cloudMaps.isShaded && SKY.cloudMaps.noised === 64); assert.equal(new Set(["old", "fresh", "next", "rough"].map((name) => SKY.cloudMaps[name].id)).size, 4);
   const items = []; stage.solid(items); assert.equal(items.length, 1); assert.equal(stage.round(), true);
   near([WIND[0], WIND[1]], [0, -1]); assert.equal(SKY.weather.wet, 0.5); assert.ok(more[11] > 0.9 && sun.shadow === 1 && air.surround > 0);
   const was = sun.to[0]; PLACE.data.atmosphere = { ...PLACE.data.atmosphere, timeOfDay: 9 };

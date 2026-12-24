@@ -9,9 +9,10 @@ import { Painted } from "./painted.mjs";
 import { maker, where, watchers, shown as rowsShown } from "./rows.mjs";
 import { dressOf, makeSampled, isSee } from "./dress.mjs";
 import { inkOf, inkBend, flatInk, writeInk } from "./ink.mjs";
-import { media, rolls } from "./pictures.mjs";
+import { media } from "./pictures.mjs";
 import { readColour } from "./colour.mjs";
 import { kitOf, packedView, unpackView, unpackFaces, unpackPicture, PACKED_FACES, PACKED_VIEWS } from "../../spawn/draw/unpack.mjs";
+import { Wisp, burnWisps } from "./wisps.mjs";
 import { Skeleton, Clip, library, joined, undone, paceOf, nearest, warnOnce } from "./clips.mjs";
 import { Rig, rests, runRigs, sendBones, onChange, attach, settleChildren, tellModel, skinned, sizeOf, socket, bodyOf, skeleton, boneNames, morphNames, clipNames, clipLength, posed, onModel } from "./pose.mjs";
 
@@ -500,44 +501,6 @@ class ModelBody {
 }
 const feelsMoves = (rig) => rig.springs !== null || rig.skeleton.isHuman || rig.asks.size > 0;
 
-const SHAPES = { classic: [[0, 0.02], [0.12, 0.3], [0.3, 0.44], [0.5, 0.4], [0.72, 0.24], [0.88, 0.1], [1, 0]], slender: [[0, 0.02], [0.12, 0.2], [0.3, 0.29], [0.5, 0.27], [0.72, 0.17], [0.88, 0.07], [1, 0]] };
-function flameOf(shape, seed) {
-  const profile = SHAPES[shape === "twin" ? "slender" : shape] ?? SHAPES.classic, around = 20, roll = rolls(seed), lean = roll() * 6.28, positions = [], colours = [], glow = [], indices = [];
-  for (const side of shape === "twin" ? [-1, 1] : [0]) {
-    const from = positions.length / 3, high = side === 1 ? 0.78 : 1;
-    profile.forEach(([up, wide], k) => { for (let a = 0; a < around; a++) { const turn = (a / around) * Math.PI * 2, bend = up * up * 0.12; positions.push(side * 0.2 + Math.cos(turn) * wide * 0.5 * high + Math.cos(lean) * bend, up * high, Math.sin(turn) * wide * 0.5 * high + Math.sin(lean) * bend); colours.push(1, 1, 1, 1); const hot = 1.5 - 1.1 * up; glow.push(hot, hot, hot); if (k && a < around) { const b = (a + 1) % around, low = from + (k - 1) * around, top = from + k * around; indices.push(low + a, top + a, low + b, low + b, top + a, top + b); } } });
-  }
-  const flame = { positions: new Float32Array(positions), colours: new Float32Array(colours), indices: new Uint32Array(indices) }, eyes = [], round = [];
-  for (const side of [-1, 1]) { const from = eyes.length / 3; for (let i = 0; i <= 6; i++) for (let j = 0; j < 10; j++) { const a = (i / 6) * Math.PI, b = (j / 10) * Math.PI * 2; eyes.push(side * 0.085 + Math.sin(a) * Math.cos(b) * 0.032, Math.cos(a) * 0.055, Math.sin(a) * Math.sin(b) * 0.02); if (i < 6) { const c = (j + 1) % 10, low = from + 10 * i, next = low + 10; round.push(low + j, low + c, next + j, low + c, next + c, next + j); } } }
-  return { flame, eyes: { positions: new Float32Array(eyes), indices: new Uint32Array(round) } };
-}
-const wisps = new Set(), wispMeshes = new Map(), MOODS = { unlit: [0, 0.55, 0], idle: [1, 1, 1], weaving: [1.5, 1.08, 2.2], settling: [0.7, 0.9, 0.6], guttering: [0.45, 0.7, 3], sleeping: [0.3, 0.72, 0.35] }, BURNS = { calm: 1, crackle: 2.4, pulse: 1.4, wave: 0.8 }, body = new Matrix4(), face = new Matrix4();
-class Wisp {
-  constructor(shown, spec) { this.shown = shown; this.parts = null; this.read(spec); wisps.add(this); }
-  read(spec) {
-    this.spec = spec;
-    const key = (spec.shape ?? "classic") + "|" + (spec.seed ?? 0), [r, g, b] = readColour(spec.color ?? "#ffb35c"), at = where(this.shown.row, "wisp"), lit = (MOODS[spec.state ?? "idle"] ?? MOODS.idle)[0];
-    let meshes = wispMeshes.get(key);
-    if (!meshes) { const made = flameOf(spec.shape ?? "classic", spec.seed ?? 0); wispMeshes.set(key, (meshes = [new Mesh(made.flame), new Mesh(made.eyes)])); }
-    this.meshes = meshes;
-    const wants = [{ color: [r * 0.6, g * 0.6, b * 0.6], emissive: [r, g, b], emissiveIntensity: 2.2 * lit, roughness: 1 }, { color: "#171018", roughness: 0.25 }];
-    if (!this.parts) this.parts = wants.map((want) => { const things = new Things(1), dress = dressOf(want, { row: this.shown.row, where: at }); things.block(0, 0, 1); things.tint(0, 1, 1, 1); return { things, dress }; });
-    this.parts.forEach(({ things, dress }, k) => { dress.change("color", null, wants[k]); dress.wear(things, meshes[k], { place: this.shown.place }); });
-  }
-  sway(time) {
-    const { shown, spec } = this, [, tall, quick] = MOODS[spec.state ?? "idle"] ?? MOODS.idle, burn = BURNS[spec.burnStyle ?? "calm"] ?? 1, size = spec.size ?? 0.5, t = time * quick * burn + (spec.seed ?? 0) * 1.7, breath = tall * (1 + 0.05 * Math.sin(t * 2.6) + (spec.burnStyle === "crackle" ? 0.035 * Math.sin(t * 13.7) : 0)), wide = 1 / Math.sqrt(breath);
-    body.makeScale(size * wide, size * breath, size * wide); body.elements[4] = size * 0.07 * Math.sin(t * 1.3); body.premultiply(shown.matrix);
-    const blink = Math.sin(t * 0.9 + 4) > 0.985 ? 0.12 : 1, open = spec.state === "sleeping" || spec.expression === "sleepy" ? 0.18 : spec.expression === "happy" ? 0.55 : spec.expression === "curious" ? 1.2 : 1;
-    face.makeScale(size, size * open * blink, size); face.setPosition(size * 0.02 * Math.sin(t * 1.3), size * 0.4 * breath, -size * (spec.shape === "slender" || spec.shape === "twin" ? 0.13 : 0.2) * wide); face.premultiply(shown.matrix);
-    [body, face].forEach((matrix, k) => { const { things } = this.parts[k], e = matrix.elements, mid = shown.matrix.elements, scale = sizeOf(mid) * size; things.matrix(0, e); things.ball(0, mid[12] + mid[4] * size * 0.5, mid[13] + mid[5] * size * 0.5, mid[14] + mid[6] * size * 0.5, scale); });
-  }
-  place() { this.sway(desk.time); }
-  dress(shown) { this.parts.forEach(({ things }, k) => { shown.dressThings(things); if (k === 0) things.flag(SHADES, false); }); }
-  change() { this.read(this.shown.data.wisp); if (this.shown.isUp) { this.place(); this.dress(this.shown); } return true; }
-  box() { const size = this.spec.size ?? 0.5; return { min: [-size / 4, 0, -size / 4], max: [size / 4, size, size / 4] }; }
-  drop() { wisps.delete(this); for (const { things, dress } of this.parts) { things.drop(); dress.drop(); } }
-}
-
 export function install() {
   maker("model", (shown, spec) => new ModelBody(shown, spec), ["material", "layout"]);
   maker("wisp", (shown, spec) => new Wisp(shown, spec));
@@ -548,7 +511,7 @@ export function install() {
     before(dt, alpha, budget) {
       settleFiles(budget);
       runRigs(dt, budget);
-      for (const wisp of wisps) if (wisp.shown.isUp && !wisp.shown.isHidden) wisp.sway(desk.time);
+      burnWisps();
       sendBones();
     },
     compute() { shrinkAll(); },

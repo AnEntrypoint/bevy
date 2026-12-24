@@ -10,6 +10,7 @@ import { waterKind, noteSheet } from "./water.mjs";
 import { viewPicture, viewKind } from "./views.mjs";
 import { viewNode, portalNode, doorSpec, SEAT } from "./portals.mjs";
 import { terrainNodes } from "./ground.mjs";
+import { fieldNodes } from "./fields.mjs";
 import { writeInk } from "./ink.mjs";
 import { noting, storesNamed, fillStore } from "./compute.mjs";
 import { physicalOf, richLight, partsOf, lightOf, matcapOf, mapsOf } from "./shine.mjs";
@@ -155,7 +156,7 @@ export function scriptedKind(module, path, given, facts) {
   for (const its of list) { let fits = true; for (const [name, value] of its.book.reads) if (JSON.stringify(given[name]) !== value) { fits = false; break; } if (fits) return its; }
   const book = paramBook({ ...given }), device = deviceNow();
   let isGlass = false;
-  const ctx = { params: book.params, param: book.param, texture: book.texture, constants: given, device, quality: desk.quality, scatter: facts.scatter, fx: facts.fx, sprite: facts.spriteNodes, tile: facts.tile, get terrain() { return facts.terrain ?? terrainNodes(facts); }, get view() { isGlass = true; return facts.view ?? viewNode; }, get portal() { isGlass = true; return portalNode(); }, field: facts.field, attribute: facts.attribute ? attribute("attribute", "float") : float(0) };
+  const ctx = { params: book.params, param: book.param, texture: book.texture, constants: given, device, quality: desk.quality, scatter: facts.scatter, fx: facts.fx, sprite: facts.spriteNodes, tile: facts.tile, get terrain() { return facts.terrain ?? terrainNodes(facts); }, get view() { isGlass = true; return facts.view ?? viewNode; }, get portal() { isGlass = true; return portalNode(); }, field: facts.field ?? ((name) => fieldNodes(name)), attribute: facts.attribute ? attribute("attribute", "float") : float(0) };
   const make = module.material ?? module.default;
   if (typeof make !== "function") throw new Error(path + " exports no material(ctx)");
   const outer = TSL.getCurrentStack(), opening = TSL.stack();

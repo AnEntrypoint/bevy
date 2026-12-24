@@ -1,8 +1,8 @@
 import * as THREE from "./three.mjs";
-import { desk, tell } from "./desk.mjs";
+import { desk, tell, Budget } from "./desk.mjs";
 import { Texture } from "./gpu.mjs";
 import { Mesh } from "./meshes.mjs";
-import { Kind, Look, shared, looked } from "./materials.mjs";
+import { Kind, Look, looked } from "./materials.mjs";
 import { Things, HIDDEN, SHADES } from "./things.mjs";
 import { Painted } from "./painted.mjs";
 import { maker, where } from "./rows.mjs";
@@ -14,19 +14,23 @@ import { moduleOf, pictureLayers, media, runTexture, deviceNow } from "./picture
 import { lodsOf } from "./scripted.mjs";
 import { simplex2 } from "../builtin/noise.mjs";
 import { hashOf, mixed } from "../world/value.mjs";
-import { Field, LEVELS, STEP, REACH, BRICK, LOWEST, MOST_MATERIALS, COVER_LEVELS, tileWide, drifted, gridShape, selectTiles, readBrick, meshBrick, smoothBrick, shapesOf } from "./tiles.mjs";
+import { Field, LEVELS, STEP, REACH, BRICK, LOWEST, MOST_SHARED, COVER_LEVELS, STOREYS, STOREY_LEVELS, tileWide, drifted, gridShape, selectTiles, readBrick, meshBrick, smoothBrick, joinSlots, shapesOf } from "./tiles.mjs";
+import { pictures, seen, hang } from "./hung.mjs";
+import { stepFields, dropFields } from "./fields.mjs";
+import { GROW_AT, GROW_WIDE, growWords, Grown } from "./growth.mjs";
+import { Tilemap } from "./tilemap.mjs";
+import { Footing } from "./footing.mjs";
 
 const { TSL } = THREE;
 const { wgslFn, wgsl, attribute, varying, positionGeometry, normalGeometry, positionLocal, positionWorld, vec2, vec3, vec4, float } = TSL;
 const IDENTITY = new THREE.Matrix4().elements, PLAIN = [1, 1, 1], NO_DRIFT = { scale: 20, hue: 0, value: 0 }, DRIFT = { scale: 20, hue: 10, value: 0.12 };
-const EVERYWHERE = { minX: -Infinity, minZ: -Infinity, maxX: Infinity, maxZ: Infinity };
-const PRESSES = 8, MOST_COVERS = 16, TABLE = 4, COVER_ROW = 5, BLOCK_ROW = 25, MOST_BLOCKS = 128, SPOTS = 700;
+const NOWHERE = { x: 0, z: 0 }, EVERYWHERE = { minX: -Infinity, minZ: -Infinity, maxX: Infinity, maxZ: Infinity };
+const PRESSES = 8, TABLE = 4, COVER_ROW = 6, BLOCK_ROW = GROW_AT + GROW_WIDE, SPOTS = 700, MOST_NAMED = 1024, UNDERGROUND = 64, CAVE_REACH = 90, NEAR_TILES = 5, NEAR_BRICKS = 48, SOON = 60;
+const KEPT = { low: 64, medium: 160, high: 320, ultra: 512 };
+const layersNow = () => desk.limits?.maxTextureArrayLayers ?? 256;
+const weigh = (shape) => { let sum = 0; for (const its of [shape.positions, shape.normals, shape.uvs, shape.colours, shape.surface, shape.glow, shape.indices, ...Object.values(shape.extra ?? {}).map(({ data }) => data)]) sum += its?.byteLength ?? 0; return sum; };
 
-const held = (its, { loose = false } = {}) => { its.minFilter = its.magFilter = loose ? THREE.NearestFilter : THREE.LinearFilter; its.wrapS = its.wrapT = THREE.RepeatWrapping; its.colorSpace = THREE.NoColorSpace; if (loose) its.type = THREE.FloatType; return its; };
-const sheet = (options) => held(new THREE.DataArrayTexture(new Uint8Array(4), 1, 1, 1), options), page = () => held(new THREE.DataTexture(new Float32Array(4), 1, 1), { loose: true });
-export const pictures = { tall: sheet({ loose: true }), shares: sheet(), tint: sheet(), cover: sheet(), albedo: sheet(), normals: sheet(), roughs: sheet(), table: page(), covers: page(), blocks: page(), faces: sheet() };
-const seen = (name) => TSL.texture(pictures[name], vec2(0));
-const hang = (name, texture) => { pictures[name].userData.gpu = texture ?? undefined; shared.gen++; };
+export { pictures };
 
 const FIELD = wgsl(`fn field_level(p: vec2f) -> i32 { for (var k = 0; k < ${LEVELS}; k++) { let b = scene.more[k]; if (p.x >= b.x && p.y >= b.y && p.x <= b.z && p.y <= b.w) { return k; } } return -1; }
 fn field_cell(k: i32) -> f32 { return 0.5 * f32(1u << u32(k)); }
@@ -52,6 +56,7 @@ fn wind_lean(feet: vec2f, force: f32, size: f32, speed: f32) -> vec2f {
   return along * lean + vec2f(-along.y, along.x) * flutter;
 }
 `);
+const blockSway = wgslFn("fn block_sway(p: vec3<f32>) -> vec3<f32> { let lean = wind_lean(world_of(thing_at)[3].xz, bitcast<f32>(things[thing_at].facts.z), 1.0, 1.0); let long = length(lean); return p + vec3f(lean.x, 0.0, lean.y) * min(1.0, 1.0 / max(long, 1e-3)); }", [FIELD]);
 const inView = wgslFn("fn way_in_view(n: vec3<f32>) -> vec3<f32> { return (camera.view * vec4f(n, 0.0)).xyz; }");
 const heightNode = wgslFn("fn field_height(tall: texture_2d_array<f32>, p: vec2<f32>, other: f32) -> f32 { let k = field_level(p); if (k < 0) { return other; } let h = field_tall(tall, p, k); return select(h, other, h < -1e5); }", [FIELD]);
 const normalNode = wgslFn("fn field_normal(tall: texture_2d_array<f32>, p: vec2<f32>) -> vec3<f32> { return field_way(tall, p, field_level(p)); }", [FIELD]);
@@ -107,10 +112,17 @@ fn paint_ground(p: vec3f, up: vec3f, dx: vec3f, dy: vec3f, shares: texture_2d_ar
   paint_done = true;
   let k = max(field_level(p.xz), 0); let uv = field_uv(p.xz, k); let many = i32(textureDimensions(table).y); let groups = (many + 3) / 4; let n = normalize(up);
   var best = vec3i(-1); var most = vec3f(0.0);
-  for (var g = 0; g < groups; g++) {
+  if (many > ${MOST_SHARED}) {
+    let f = floor(p.xz / field_cell(k)); let i = vec2i(f); let s = p.xz / field_cell(k) - f; var names: array<i32, 12>; var sums: array<f32, 12>; var used = 0;
+    for (var t = 0; t < 4; t++) {
+      let o = vec2i(t & 1, t >> 1u); let at = (i + o) & vec2i(255); let which = textureLoad(shares, at, k * 2, 0) * 255.0; let weights = textureLoad(shares, at, k * 2 + 1, 0); let part = mix(1.0 - s.x, s.x, f32(o.x)) * mix(1.0 - s.y, s.y, f32(o.y)); let upper = i32(round(which.a));
+      for (var c = 0; c < 3; c++) { let w = weights[c] * part; if (w <= 0.0) { continue; } let m = i32(round(which[c])) + (((upper >> u32(2 * c)) & 3) << 8u); var seat = used; for (var j = 0; j < used; j++) { if (names[j] == m) { seat = j; } } if (seat == used) { names[seat] = m; sums[seat] = 0.0; used++; } sums[seat] += w; }
+    }
+    for (var j = 0; j < used; j++) { let v = sums[j]; let m = names[j]; if (v > most.x) { best = vec3i(m, best.xy); most = vec3f(v, most.xy); } else if (v > most.y) { best = vec3i(best.x, m, best.y); most = vec3f(most.x, v, most.y); } else if (v > most.z) { best.z = m; most.z = v; } }
+  } else { for (var g = 0; g < groups; g++) {
     let w = textureSampleLevel(shares, smooth_repeat, uv, k * groups + g, 0.0);
     for (var c = 0; c < 4; c++) { let v = w[c]; let m = g * 4 + c; if (v > most.x) { best = vec3i(m, best.xy); most = vec3f(v, most.xy); } else if (v > most.y) { best = vec3i(best.x, m, best.y); most = vec3f(most.x, v, most.y); } else if (v > most.z) { best.z = m; most.z = v; } }
-  }
+  } }
   let steep = 1.0 - smoothstep(0.7, 0.82, n.y); let isX = abs(n.x) > abs(n.z);
   let side = select(p.xy, p.zy, isX); let sx = select(dx.xy, dx.zy, isX); let sy = select(dy.xy, dy.zy, isX); let along = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), isX);
   var sum = 0.0; var colour = vec3f(0.0); var way = vec3f(0.0); var rough = 0.0; var metal = 0.0; var mean = vec3f(0.0); var whole = 0.0;
@@ -158,18 +170,18 @@ fn tuft_hash(a: i32, b: i32, c: i32, d: i32) -> vec4f { var v = vec4u(bitcast<u3
 fn tuft_lay(at: vec3f, n: vec3f, tuft: vec2f, bend: f32, own: f32, tall: texture_2d_array<f32>, tint: texture_2d_array<f32>, cover: texture_2d_array<f32>, table: texture_2d<f32>) {
   if (tuft_done) { return; }
   tuft_done = true;
-  let row = i32(things[thing_at].facts.z); let cell = vec2i(things[thing_at].tint.xy);
-  let a = textureLoad(table, vec2i(0, row), 0); let b = textureLoad(table, vec2i(1, row), 0); let c = textureLoad(table, vec2i(2, row), 0); let d = textureLoad(table, vec2i(3, row), 0); let e = textureLoad(table, vec2i(4, row), 0);
+  let row = i32(things[thing_at].facts.z); let cell = vec2i(things[thing_at].tint.xy); let storey = i32(things[thing_at].tint.z);
+  let a = textureLoad(table, vec2i(0, row), 0); let b = textureLoad(table, vec2i(1, row), 0); let c = textureLoad(table, vec2i(2, row), 0); let d = textureLoad(table, vec2i(3, row), 0); let e = textureLoad(table, vec2i(4, row), 0); let rest = textureLoad(table, vec2i(5, row), 0);
   let index = i32(tuft.x); let flags = u32(c.w); let seed = i32(e.y);
   let shift = tuft_hash(cell.x, cell.y, -1, seed); let r = tuft_hash(cell.x, cell.y, index, seed); let r2 = tuft_hash(cell.x, cell.y, index, seed + 7919);
   let spot = fract(vec2f(0.7548776662, 0.5698402910) * (tuft.x + 1.0) + shift.xy + (r.xy - 0.5) * e.z);
   let feet = (vec2f(cell) + spot) * a.y; let k = field_level(feet);
   tuft_feet = vec3f(feet.x, 0.0, feet.y); tuft_point = tuft_feet; tuft_way = vec3f(0.0, 1.0, 0.0); tuft_random = r.z; tuft_high = clamp(at.y / max(e.x, 1e-3), 0.0, 1.0); tuft_tint = vec3f(1.0); tuft_coat = vec4f(1.0);
-  if (k < 0 || k >= ${COVER_LEVELS}) { return; }
-  let high = field_tall(tall, feet, k); if (high < -1e5) { return; }
+  if (k < 0 || k >= select(${COVER_LEVELS}, ${STOREY_LEVELS}, storey > 0)) { return; }
+  var high = field_tall(tall, feet, k); if (storey > 0) { high = textureLoad(tall, vec2i(floor(feet / field_cell(k))) & vec2i(255), 3 + (storey - 1) * ${STOREY_LEVELS} + k, 0).r; } if (high < -1e5) { return; }
   tuft_feet.y = high; tuft_point = tuft_feet;
-  let uv = field_uv(feet, k); let channel = i32(a.x); let sheets = i32(textureNumLayers(cover)) / ${COVER_LEVELS};
-  let share = textureSampleLevel(cover, smooth_repeat, uv, k * sheets + channel / 4, 0.0)[channel % 4];
+  let uv = field_uv(feet, k); let channel = i32(a.x); let sheets = i32(rest.x); let lay = select(k, ${COVER_LEVELS} + (storey - 1) * ${STOREY_LEVELS} + k, storey > 0);
+  let share = textureSampleLevel(cover, smooth_repeat, uv, lay * sheets + channel / 4, 0.0)[channel % 4];
   if (share <= r.w) { return; }
   let eye = distance(tuft_feet, scene.more[7].xyz); let away = eye * camera.ahead.w; let near = a.z / max(away, 1e-3); let keep = min(1.0, near * near);
   var size = clamp((keep * 1.15 - tuft.y) / (0.15 * keep), 0.0, 1.0) * (1.0 - smoothstep(max(a.w - b.w, 0.0), a.w, eye));
@@ -192,8 +204,8 @@ fn tuft_lay(at: vec3f, n: vec3f, tuft: vec2f, bend: f32, own: f32, tall: texture
 `, [FIELD]);
 const TUFT_ARGS = "at: vec3<f32>, n: vec3<f32>, tuft: vec2<f32>, bend: f32, own: f32, tall: texture_2d_array<f32>, tint: texture_2d_array<f32>, cover: texture_2d_array<f32>, table: texture_2d<f32>";
 const tufted = (name, type, words) => wgslFn("fn " + name + "(" + TUFT_ARGS + ") -> " + type + " { tuft_lay(at, n, tuft, bend, own, tall, tint, cover, table); return " + words + "; }", [TUFT]);
-const TUFTS = { point: tufted("tuft_point_", "vec3<f32>", "tuft_point"), position: tufted("tuft_feet_", "vec3<f32>", "tuft_feet"), way: tufted("tuft_way_", "vec3<f32>", "tuft_way"), groundTint: tufted("tuft_tint_", "vec3<f32>", "tuft_tint"), random: tufted("tuft_random_", "f32", "tuft_random"), far: tufted("tuft_far_", "f32", "tuft_far"), heightFraction: tufted("tuft_high_", "f32", "tuft_high"), wind: tufted("tuft_wind_", "vec2<f32>", "tuft_wind"), coat: tufted("tuft_coat_", "vec4<f32>", "tuft_coat"), row: wgslFn("fn tuft_flags_(table: texture_2d<f32>) -> vec2<f32> { let row = i32(things[thing_at].facts.z); return vec2f(textureLoad(table, vec2i(2, row), 0).w, textureLoad(table, vec2i(1, row), 0).w); }") };
-const coated = wgslFn("fn tuft_coated(c: vec4<f32>, coat: vec4<f32>, ground: vec3<f32>, flags: vec2<f32>) -> vec4<f32> { var out = c.rgb; if ((u32(flags.x) & 4u) != 0u) { out = ground * clamp(dot(out, vec3f(0.3, 0.6, 0.1)) * 1.8, 0.35, 1.7); } let co = cos(coat.w); let si = sin(coat.w); let axis = vec3f(0.57735); out = out * co + cross(axis, out) * si + axis * dot(axis, out) * (1.0 - co); return vec4f(max(out * coat.rgb, vec3f(0.0)), c.a); }");
+const TUFTS = { point: tufted("tuft_point_", "vec3<f32>", "tuft_point"), position: tufted("tuft_feet_", "vec3<f32>", "tuft_feet"), way: tufted("tuft_way_", "vec3<f32>", "tuft_way"), groundTint: tufted("tuft_tint_", "vec3<f32>", "tuft_tint"), random: tufted("tuft_random_", "f32", "tuft_random"), far: tufted("tuft_far_", "f32", "tuft_far"), heightFraction: tufted("tuft_high_", "f32", "tuft_high"), wind: tufted("tuft_wind_", "vec2<f32>", "tuft_wind"), coat: tufted("tuft_coat_", "vec4<f32>", "tuft_coat"), row: wgslFn("fn tuft_flags_(table: texture_2d<f32>) -> vec2<f32> { let row = i32(things[thing_at].facts.z); return vec2f(textureLoad(table, vec2i(2, row), 0).w, textureLoad(table, vec2i(5, row), 0).z); }") };
+const coated = wgslFn("fn tuft_coated(c: vec4<f32>, coat: vec4<f32>, ground: vec3<f32>, flags: vec2<f32>) -> vec4<f32> { var out = c.rgb; if ((u32(flags.x) & 4u) != 0u) { out = ground * mix(1.0, clamp(dot(out, vec3f(0.3, 0.6, 0.1)) * 1.8, 0.35, 1.7), flags.y); } let co = cos(coat.w); let si = sin(coat.w); let axis = vec3f(0.57735); out = out * co + cross(axis, out) * si + axis * dot(axis, out) * (1.0 - co); return vec4f(max(out * coat.rgb, vec3f(0.0)), c.a); }");
 const tuftArgs = (at, own) => [at, normalGeometry, attribute("tuft", "vec2"), attribute("bend", "float"), float(own), seen("tall"), seen("tint"), seen("cover"), seen("covers")];
 export const coverNodes = (() => { let its = null; return () => { if (its) return its; its = { id: "cover" }; for (const name of ["random", "position", "groundTint", "heightFraction", "far", "wind"]) its[name] = varying(TUFTS[name](...tuftArgs(positionGeometry, 0))); return its; }; })();
 export function onCover(kind, isPlain) {
@@ -220,10 +232,10 @@ fn block_blob(p: vec2i, size: f32, s: i32) -> f32 { let q = vec2f(p) / max(size,
 fn block_walk(v: f32, up: f32, down: f32) -> f32 { return select(0.0, 1.0, v > 1.0 - up) - select(0.0, 1.0, v < down); }
 fn block_tone(u: vec2f, up: f32, m: i32, blocks: texture_2d<f32>) -> f32 {
   let a = textureLoad(blocks, vec2i(3, m), 0); let b = textureLoad(blocks, vec2i(4, m), 0); let c = textureLoad(blocks, vec2i(5, m), 0); let d = textureLoad(blocks, vec2i(6, m), 0); let e = textureLoad(blocks, vec2i(7, m), 0); let f = textureLoad(blocks, vec2i(8, m), 0); let g = textureLoad(blocks, vec2i(9, m), 0); let h = textureLoad(blocks, vec2i(10, m), 0);
-  let p = vec2i(floor(u / a.x)); var unit = vec2i(0); var isJoint = false;
+  let p = vec2i(floor(u / a.x)); var unit = vec2i(0); var isJoint = false; let extra = textureLoad(blocks, vec2i(24, m), 0);
   if (a.y == 1.0) {
     let row = i32(floor(f32(p.y) / a.z)); let slide = select(f32(row & 1) * b.x, floor(block_hash(vec2i(row, 0), 5) * a.w), b.x < 0.0); let x = f32(p.x) + slide; unit = vec2i(i32(floor(x / a.w)), row);
-    isJoint = b.y >= 0.0 && (f32(p.y) - f32(row) * a.z < 1.0 || x - f32(unit.x) * a.w < 1.0);
+    isJoint = b.y >= 0.0 && (f32(p.y) - f32(row) * a.z < 1.0 || (extra.y > 0.0 && x - f32(unit.x) * a.w < 1.0));
   } else if (a.y == 2.0) {
     let q = (vec2f(p) + 0.5) / a.z; let i = vec2i(floor(q)); var first = 9.0; var second = 9.0;
     for (var k = 0; k < 9; k++) { let o = i + vec2i(k % 3 - 1, k / 3 - 1); let far = distance(q, vec2f(o) + 0.5 + (vec2f(block_hash(o, 1), block_hash(o, 2)) - 0.5) * a.w); if (far < first) { second = first; first = far; unit = o; } else if (far < second) { second = far; } }
@@ -234,38 +246,53 @@ fn block_tone(u: vec2f, up: f32, m: i32, blocks: texture_2d<f32>) -> f32 {
   if (d.z + d.w > 0.0) { let long = select(vec2f(e.y, 1.0), vec2f(1.0, e.y), e.x > 0.5); tone += block_walk(block_hash(vec2i(floor(vec2f(p) / long)), 13), d.z, d.w); }
   if (f.x > 0.0) { tone += block_walk(block_blob(p, f.x, 17), f.y, f.z); }
   if (f.w > 0.0) { tone += block_walk(block_blob(p, f.w, 19), g.x, g.y); }
-  if (g.w > 0.0 && block_hash(p, 23) < g.w) { return g.z; }
+  for (var i = 0; i < i32(extra.z); i++) { let two = textureLoad(blocks, vec2i(25 + i / 2, m), 0); let one = select(two.xy, two.zw, (i & 1) == 1); if (block_hash(p, 23 + 2 * i) < one.y) { return one.x; } }
   tone += select(select(h.y, h.z, up < -0.5), h.x, up > 0.5);
   return clamp(tone, c.z, c.w);
 }
 fn block_paint(p: vec3f, up: vec3f, what: vec2f, dx: vec3f, dy: vec3f, size: f32, blocks: texture_2d<f32>, faces: texture_2d_array<f32>) {
   if (block_done) { return; }
   block_done = true;
-  let n = normalize(up); var m = i32(round(what.x)); let cap = i32(textureLoad(blocks, vec2i(24, m), 0).x); if (cap > 0 && n.y > 0.5) { m = cap; }
+  let n = normalize(up); var m = 2 * i32(round(what.x)); if (textureLoad(blocks, vec2i(24, m), 0).x > 0.0 && n.y > 0.5) { m += 1; }
   let a = textureLoad(blocks, vec2i(0, m), 0); let b = textureLoad(blocks, vec2i(1, m), 0); let c = textureLoad(blocks, vec2i(2, m), 0); let l = textureLoad(blocks, vec2i(11, m), 0); let flags = u32(b.w); let t = abs(n);
   var u = p.xy; var ux = dx.xy; var uy = dy.xy; if (t.y > t.x && t.y > t.z) { u = p.xz; ux = dx.xz; uy = dy.xz; } else if (t.x > t.z) { u = p.zy; ux = dx.zy; uy = dy.zy; }
   if (l.y != 0.0 || l.z != 0.0) { let run = camera.eye.w * 12.0; if (t.y > 0.5) { u -= l.yz * run; } else { u.y += length(l.yz) * run; } }
-  var colour = vec4f(a.rgb, b.z);
+  var colour = vec4f(a.rgb, b.z); var rough = b.x; var bump = vec3f(0.0);
   if ((flags & 1u) != 0u) { let tone = block_tone(u, n.y, m, blocks); colour = vec4f(textureLoad(blocks, vec2i(12 + clamp(i32(round(tone)), 0, i32(l.w) - 1), m), 0).rgb, b.z); }
-  else if (a.w >= 0.0) { colour *= textureSampleGrad(faces, smooth_repeat, u / size, i32(a.w), ux / size, uy / size); }
+  else if (a.w >= 0.0) {
+    let got = textureSampleGrad(faces, smooth_repeat, u / size, i32(a.w), ux / size, uy / size); colour *= got;
+    if ((flags & 8u) != 0u) {
+      let e = 1.0 / f32(textureDimensions(faces).x); let grey = vec3f(0.3, 0.6, 0.1); let lift = dot(got.rgb, grey); let x = dot(textureSampleGrad(faces, smooth_repeat, u / size + vec2f(e, 0.0), i32(a.w), ux / size, uy / size).rgb, grey); let y = dot(textureSampleGrad(faces, smooth_repeat, u / size + vec2f(0.0, e), i32(a.w), ux / size, uy / size).rgb, grey);
+      let isTop = t.y > t.x && t.y > t.z; let along = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), !isTop && t.x > t.z); let across = select(vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0), isTop); bump = (along * (lift - x) + across * (lift - y)) * 3.0; rough = clamp(b.x * (1.12 - 0.35 * lift), 0.05, 1.0);
+    }
+  }
   let h = textureLoad(blocks, vec2i(10, m), 0).w; if (h != 0.0) { let q = fract(u / size); if (min(min(q.x, 1.0 - q.x), min(q.y, 1.0 - q.y)) < l.x) { colour = vec4f(colour.rgb * (1.0 + h), colour.a); } }
-  block_way = n; if ((flags & 4u) != 0u && n.y > 0.5) { let s = camera.eye.w; block_way = normalize(n + vec3f(sin(p.x * 1.7 + s * 1.3) + sin(p.z * 3.1 - s * 1.9), 0.0, cos(p.z * 1.9 + s * 1.1) + sin(p.x * 2.7 + s * 2.1)) * 0.2 * c.w); }
-  block_colour = colour; block_facts = vec4f(b.x, b.y, mix(0.35, 1.0, clamp(what.y, 0.0, 1.0)), f32(flags)); block_glow = c.rgb * select(vec3f(1.0), colour.rgb, a.w >= 0.0 || (flags & 1u) != 0u);
+  block_way = normalize(n + bump); if ((flags & 4u) != 0u && n.y > 0.5) { let s = camera.eye.w; block_way = normalize(n + vec3f(sin(p.x * 1.7 + s * 1.3) + sin(p.z * 3.1 - s * 1.9), 0.0, cos(p.z * 1.9 + s * 1.1) + sin(p.x * 2.7 + s * 2.1)) * 0.2 * c.w); }
+  block_colour = colour; block_facts = vec4f(rough, b.y, mix(0.35, 1.0, clamp(what.y, 0.0, 1.0)), f32(flags)); block_glow = c.rgb * select(vec3f(1.0), colour.rgb, a.w >= 0.0 || (flags & 1u) != 0u);
 }
 `, [FIELD]);
 const blocked = (name, type, words) => wgslFn("fn " + name + "(p: vec3<f32>, up: vec3<f32>, what: vec2<f32>, size: f32, blocks: texture_2d<f32>, faces: texture_2d_array<f32>) -> " + type + " { let dx = dpdx(p); let dy = dpdy(p); block_paint(p, up, what, dx, dy, size, blocks, faces); return " + words + "; }", [BLOCK]);
 const BLOCKS = { colour: blocked("block_colour_", "vec4<f32>", "block_colour"), facts: blocked("block_facts_", "vec4<f32>", "block_facts"), glow: blocked("block_glow_", "vec3<f32>", "block_glow"), way: blocked("block_way_", "vec3<f32>", "block_way") };
-const SOLID = 0, CUT = 1, CLEAR = 2, OWN = 3;
+const SOLID = 0, CUT = 1, CLEAR = 2, SWAYING = 3, OWN = 8;
+export function onWind(kind) {
+  const m = kind.material;
+  if (m.isOnWind) return;
+  m.isOnWind = true;
+  const { setupPosition } = m, own = m.positionNode ?? null;
+  m.positionNode = blockSway(own ? vec3(own) : positionGeometry); m.sways = false;
+  m.setupPosition = function (builder) { if (builder.variant !== "shade") return setupPosition.call(this, builder); const moved = this.positionNode; this.positionNode = own; try { return setupPosition.call(this, builder); } finally { this.positionNode = moved; } };
+}
 const blockKinds = new Map();
 export function blockKind(slot) {
   let kind = blockKinds.get(slot);
   if (kind) return kind;
-  const m = new Painted(), args = [positionWorld, TSL.normalWorldGeometry, attribute("what", "vec2"), looked(4, 1), seen("blocks"), seen("faces")], colour = BLOCKS.colour(...args), facts = BLOCKS.facts(...args);
+  const m = new Painted(), form = slot % SWAYING, args = [positionWorld, TSL.normalWorldGeometry, attribute("what", "vec2"), looked(4, 1), seen("blocks"), seen("faces")], colour = BLOCKS.colour(...args), facts = BLOCKS.facts(...args);
   m.colorNode = colour.rgb; m.roughnessNode = facts.x; m.metalnessNode = facts.y; m.occlusionNode = facts.z; m.emissiveNode = BLOCKS.glow(...args); m.normalNode = inView(BLOCKS.way(...args));
-  if (slot !== SOLID) m.opacityNode = colour.a;
-  if (slot === CUT) { m.alphaTest = 0.5; m.cuts = true; m.side = THREE.DoubleSide; }
-  if (slot === CLEAR) m.transparent = true;
-  blockKinds.set(slot, (kind = new Kind("blocks " + slot, { material: m, phase: slot === CLEAR ? "glass" : "solid", blend: slot === CLEAR ? "normal" : "", where: "terrain" })));
+  if (form !== SOLID) m.opacityNode = colour.a;
+  if (form === CUT) { m.alphaTest = 0.5; m.cuts = true; m.side = THREE.DoubleSide; }
+  if (form === CLEAR) m.transparent = true;
+  if (slot >= SWAYING) onWind({ material: m });
+  blockKinds.set(slot, (kind = new Kind("blocks " + slot, { material: m, phase: form === CLEAR ? "glass" : "solid", blend: form === CLEAR ? "normal" : "", where: "terrain" })));
   return kind;
 }
 
@@ -290,37 +317,50 @@ function middlesNear({ clusters, radius, seed = 0 }, x, z, fn) {
 
 export class GroundSource {
   constructor(ground, place, news) {
-    this.ground = ground; this.place = place; this.news = news; this.list = []; this.items = []; this.isVoxel = ground.kind === "voxel"; this.first = this.isVoxel ? 0.5 : 0;
+    this.ground = ground; this.place = place; this.news = news; this.list = []; this.items = []; this.isVoxel = ground.kind === "voxel"; this.first = this.isVoxel ? 0.5 : 0; this.footing = null; this.firm = [];
     this.reread();
   }
   reread() {
     const { ground, place } = this, { terrain } = ground.place.data, own = listOf(terrain.materials);
     this.seed = typeof terrain.seed === "string" ? hashOf(terrain.seed) : (terrain.seed ?? 0) | 0;
-    if (!this.isVoxel && own.length > MOST_MATERIALS) tell(new Error("a heightmap draws " + MOST_MATERIALS + " materials, this one has " + own.length), lineOf(place, "terrain.materials"));
-    this.list = this.isVoxel ? own : own.slice(0, MOST_MATERIALS);
+    if (!this.isVoxel && own.length > MOST_NAMED) tell(new Error("a heightmap holds " + MOST_NAMED + " materials, this one has " + own.length), lineOf(place, "terrain.materials"));
+    this.list = this.isVoxel ? own : own.slice(0, MOST_NAMED); this.firm.length = 0;
+    const most = 4 * Math.floor(layersNow() / (COVER_LEVELS + (this.isVoxel ? STOREYS * STOREY_LEVELS : 0)));
     this.index = new Map(this.list.map((its, i) => [its.id, i]));
     this.facts = this.list.map((its) => { const name = its.albedo ?? its.texture, tint = readColour(its.tint ?? its.color ?? null), mean = name ? averageNow(name, this.news, lineOf(place, "terrain.materials." + its.id)) ?? [0.5, 0.5, 0.5] : PLAIN; return { colour: [0, 1, 2].map((c) => tint[c] * mean[c]), drift: { ...(its.macro ? DRIFT : this.isVoxel ? NO_DRIFT : DRIFT), ...its.macro } }; });
     const { decorations } = terrain, layers = decorations?.layers ?? {}, bindings = decorations?.bindings ?? {}, settings = decorations?.settings ?? {};
     this.settings = settings; this.items = [];
     if (decorations && settings.enabled !== false) for (const name in layers) {
       const layer = layers[name];
-      if (!layer) continue;
+      if (!layer || name.startsWith("scatter:")) continue;
       const bound = new Set(Object.keys(bindings).filter((id) => bindings[id]?.includes(name))), items = layer.items ?? [], whole = items.reduce((sum, its) => sum + (its.weight ?? 1), 0);
       if (!bound.size && !layer.paint) continue;
-      items.forEach((item, k) => { if (this.items.length >= MOST_COVERS) { tell(new Error("a place draws " + MOST_COVERS + " kinds of ground cover, '" + name + "' is past them"), lineOf(place, "terrain.decorations")); return; } this.items.push({ name, layer, item, bound, key: name + "." + k, density: ((layer.density ?? 1) * (item.weight ?? 1)) / whole }); });
+      items.forEach((item, k) => { if (this.items.length >= most) { tell(new Error("this device holds " + most + " kinds of ground cover, '" + name + "' is past them"), lineOf(place, "terrain.decorations")); return; } this.items.push({ name, layer, item, bound, key: name + "." + k, density: ((layer.density ?? 1) * (item.weight ?? 1)) / whole }); });
     }
     const marks = Object.values(terrain.marks ?? {});
     this.hasHoles = marks.some((mark) => mark?.kind === "hole");
     this.isEven = !this.isVoxel && !ground.ready().module?.materialAt && !ground.place.data.fields && !marks.some((mark) => mark && (mark.material || mark.edgeMaterial || mark.bedMaterial || mark.floorMaterial));
-    if (terrain.kind === "heightmap" && ground.ready().module?.paintOffsetAt) tell(new Error("paintOffsetAt is not read: the pictures of the ground lie by world metres"), terrain.generator);
+    const { module } = ground.ready(), offsetAt = this.isVoxel ? null : module?.paintOffsetAt;
+    this.painted = !offsetAt ? ground : Object.create(ground, { read: { value: (name, x, z) => {
+      if (name !== "terrain:natural-mask" && !name.startsWith("terrain:material:") && !name.startsWith("terrain:mat:")) return ground.read(name, x, z);
+      const { ctx } = ground;
+      ctx.x = x; ctx.z = z;
+      const by = offsetAt(ctx, x, z) ?? NOWHERE, dx = by.x ?? 0, dz = by.z ?? 0, long = Math.hypot(dx, dz), share = long > 2 ? 2 / long : 1;
+      return ground.read(name, x + dx * share, z + dz * share);
+    } } });
   }
+  get storeys() { return this.isVoxel && this.items.length && !this.ground.cells.slice ? STOREYS : 0; }
   get materials() { return this.isVoxel ? 1 : Math.max(1, this.list.length); }
   get covers() { return this.items.length; }
+  shareFor(its) {
+    const { budget, maxDistance = 200 } = this.settings, weightOf = ({ item, density }) => density * Math.min(item.maxDistance ?? maxDistance, maxDistance) ** 2;
+    return budget === undefined ? Infinity : (budget * weightOf(its)) / this.items.reduce((sum, one) => sum + weightOf(one), 0);
+  }
   get sign() { return [this.ground.kind, this.isVoxel ? 0 : this.materials, JSON.stringify(this.items.map((its) => [its.item, its.density, its.layer.material, its.name])), JSON.stringify(this.settings), JSON.stringify(this.ground.place.data.terrain.material ?? null), this.hasHoles, this.ground.place.data.terrain.meshing?.style, this.ground.place.data.terrain.cellSize].join("|"); }
 
   read(x, z, now, hasCovers) {
     const { ground, list, items } = this;
-    now.shares.fill(0); now.covers.fill(0); now.hole = false;
+    now.shares.fill(0); now.covers.fill(0); now.heights?.fill(LOWEST); now.hole = false;
     let h = ground.heightAt(x, z), most = -1;
     if (h === null) { now.hole = true; h = this.isVoxel ? LOWEST : ground.shaped(x, z); }
     now.height = h;
@@ -328,7 +368,8 @@ export class GroundSource {
     if (this.isVoxel) { most = this.index.get(ground.dominantAt(x, z)) ?? -1; now.shares[0] = 1; } else if (list.length) {
       let sum = 0;
       if (this.isEven) { now.shares[0] = 1; sum = 1; } else {
-        const weights = now.hole ? null : ground.materialAt(x, z);
+        ground.ready();
+        const weights = now.hole ? null : this.painted.materialAt(x, z);
         for (const id in weights) { const w = weights[id], m = this.index.get(id); if (m === undefined) { if (w > 0) tell(new Error("the ground asks for the material '" + id + "', which terrain.materials does not have"), lineOf(this.place, "terrain.materials")); continue; } if (w > 0) { now.shares[m] = w; sum += w; } }
       }
       let a = -1, b = -1, c = -1;
@@ -343,24 +384,40 @@ export class GroundSource {
     else if (!list.length) now.tint[0] = now.tint[1] = now.tint[2] = 0.5;
     else for (let m = 0; m < list.length; m++) { const w = now.shares[m]; if (w <= 0) continue; const { colour, drift } = this.facts[m]; drifted(colour, x, z, drift, this.seed, spare); for (let c = 0; c < 3; c++) now.tint[c] += spare[c] * w; }
     if (!hasCovers || now.hole || !items.length) return;
-    const id = most < 0 ? null : list[most].id;
+    this.grow(x, z, h, 0, most < 0 ? null : list[most].id, now);
+    if (now.heights?.length > 1) this.below(x, z, h, now);
+  }
+  below(x, z, top, now) {
+    const { cells } = this.ground, { size, palette } = cells, i = Math.floor(x / size), k = Math.floor(z / size), cx = Math.floor(i / 16), cz = Math.floor(k / 16), at = (k - 16 * cz) * 16 + i - 16 * cx, from = Math.round(top / size) - 2, end = Math.max(Math.ceil(cells.range.min / size), from - Math.ceil(UNDERGROUND / size));
+    let held = null, heldAt = NaN, isAir = false, n = 1;
+    for (let y = from; y >= end && n < now.heights.length; y--) {
+      const cy = Math.floor(y / 16);
+      if (cy !== heldAt) { held = cells.chunk(cx, cy, cz); heldAt = cy; }
+      const id = held[(y - 16 * cy) * 256 + at];
+      if (!id) { isAir = true; continue; }
+      if (isAir && (this.firm[id] ??= cells.isFirm(palette[id]) && cells.material(palette[id])?.countsAsTerrainSurface !== false)) { now.heights[n] = (y + 1) * size; this.grow(x, z, now.heights[n], n, palette[id], now); n++; }
+      isAir = false;
+    }
+  }
+  grow(x, z, h, storey, id, now) {
+    const { ground, items } = this;
     let last = null, share = 0, cleared = null, water;
     for (let k = 0; k < items.length; k++) {
       const { layer, bound, item } = items[k];
-      if (layer !== last) { last = layer; cleared ??= !this.isVoxel && ground.clearsScatter(x, z); share = this.shareOf(layer, bound.has(id) && !cleared, x, z, h); }
+      if (layer !== last) { last = layer; cleared ??= storey === 0 && ((!this.isVoxel && ground.clearsScatter(x, z)) || (this.footing?.has(x, z) ?? false)); share = this.shareOf(layer, bound.has(id) && !cleared, x, z, h, storey); }
       let own = share;
       if (own > 0 && (item.avoidWater || item.maxWaterDepth !== undefined)) { water ??= ground.waterAt(x, z) ?? -Infinity; if (water - h > (item.maxWaterDepth ?? 0)) own = 0; }
-      now.covers[k] = own;
+      now.covers[storey * items.length + k] = own;
     }
   }
-  shareOf(layer, isBound, x, z, h) {
+  shareOf(layer, isBound, x, z, h, storey = 0) {
     const { constraints, noise, cluster, paint } = layer, painted = paint ? Math.min(1, Math.max(0, this.ground.read(paint, x, z))) : 0;
     let share = layer.paintedOnly ? 0 : isBound ? 1 : 0;
     if (share > 0 && noise) { const at = noise.threshold ?? 0.5, n = simplex2({ x, z, frequency: 1 / (noise.scale ?? 10), seed: (noise.seed ?? 0) + this.seed }) * 0.5 + 0.5; share *= smooth((n - at + 0.08) / 0.16); }
     if (share > 0 && cluster) { let best = 0; const soft = Math.max(0.01, cluster.falloff ?? 0.5); middlesNear(cluster, x, z, (cx, cz) => { const d = Math.hypot(x - cx, z - cz) / cluster.radius; best = Math.max(best, 1 - smooth((d - 1 + soft) / soft)); }); share *= best; }
     share = Math.max(share, painted);
     if (share > 0 && constraints?.heightRange && (h < constraints.heightRange[0] || h > constraints.heightRange[1])) return 0;
-    if (share > 0 && constraints?.slopeRange) { const up = this.ground.normalAt(x, z, this.way)?.y ?? 1, [low, high] = constraints.slopeRange, slope = high <= 1 ? 1 - up : (Math.acos(Math.min(1, up)) * 180) / Math.PI; if (slope < low || slope > high) return 0; }
+    if (share > 0 && constraints?.slopeRange) { const up = storey ? 1 : this.ground.normalAt(x, z, this.way)?.y ?? 1, [low, high] = constraints.slopeRange, slope = high <= 1 ? 1 - up : (Math.acos(Math.min(1, up)) * 180) / Math.PI; if (slope < low || slope > high) return 0; }
     return share;
   }
   way = { x: 0, y: 1, z: 0 };
@@ -369,7 +426,23 @@ export class GroundSource {
 
 export const keepAt = (near, away) => Math.min(1, (near / Math.max(away, 1e-3)) ** 2);
 export const PREFIXES = [1, 0.42, 0.17, 0.07, 0.03, 0.012];
-export function tuftShape(shapes, many, near) {
+export function turnedShape(shape, yaw) {
+  const co = Math.cos(yaw), si = Math.sin(yaw), out = { ...shape };
+  for (const name of ["positions", "normals"]) if (shape[name]) { const from = shape[name], to = (out[name] = new Float32Array(from)); for (let i = 0; i < from.length; i += 3) { to[i] = from[i] * co + from[i + 2] * si; to[i + 2] = from[i + 2] * co - from[i] * si; } }
+  return out;
+}
+export const standing = (density, near, reach) => density * Math.PI * near * near * (1 + 2 * Math.log(Math.max(1, reach / near)));
+export function budgeted(density, near, reach, share) {
+  if (standing(density, near, reach) <= share) return [near, reach];
+  const least = Math.min(2, near);
+  if (density * Math.PI * least * least >= share) { const all = Math.sqrt(share / (density * Math.PI)); return [all, all]; }
+  if (standing(density, least, reach) > share) return [least, least * Math.exp((share / (density * Math.PI * least * least) - 1) / 2)];
+  let low = least, high = near;
+  for (let i = 0; i < 40; i++) { const middle = (low + high) / 2; if (standing(density, middle, reach) <= share) low = middle; else high = middle; }
+  return [low, reach];
+}
+export function tuftShape(shapes, many, near, isTurned = false) {
+  if (isTurned) shapes = Array.from({ length: Math.min(many, Math.max(24, shapes.length)) }, (_, n) => turnedShape(shapes[n % shapes.length], n * 2.399963));
   const wide = shapes.map((shape) => shape.positions.length / 3), tall = Math.max(1e-3, ...shapes.map((shape) => { let top = 0; for (let i = 1; i < shape.positions.length; i += 3) top = Math.max(top, shape.positions[i]); return top; }));
   const levels = [];
   PREFIXES.forEach((share, l) => {
@@ -404,10 +477,9 @@ export function cardShape({ uvRect, anchor = [0.5, 0], width = [1, 1], height = 
 }
 
 const SHARE = { low: 0.35, medium: 0.65, high: 1, ultra: 1.4 };
-const table = { covers: null, data: new Float32Array(64 * COVER_ROW * 4) };
 class Cover {
   constructor(site, its, k) {
-    this.site = site; this.its = its; this.k = k; this.rings = []; this.dress = null; this.isOver = false;
+    this.site = site; this.its = its; this.k = k; this.rings = []; this.dress = null; this.isOver = false; this.bytes = 0;
     const { item } = its, at = lineOf(site.place, "terrain.decorations.layers." + its.name);
     this.at = at;
     if (item.kind === "sprite") { let s = 1; this.make([...Array(8)].map(() => cardShape(item, () => (s = (s * 16807) % 2147483647) / 2147483647))); return; }
@@ -431,17 +503,19 @@ class Cover {
     if (!shapes.length) return;
     const tall = Math.max(...shapes.map((shape) => shape.positions.reduce((top, v, i) => (i % 3 === 1 ? Math.max(top, v) : top), 0.01))), most = Array.isArray(item.scale) ? Math.max(...item.scale) : item.scale ?? 1;
     const reach = Math.min(item.maxDistance ?? settings.maxDistance ?? 200, settings.maxDistance ?? 200, Math.max(12, tall * most * 460), tileWide(COVER_LEVELS - 1) * 6) * (desk.quality === "low" ? 0.6 : desk.quality === "medium" ? 0.8 : 1);
-    const near = Math.min(reach, Math.max(8, Math.sqrt((320000 * share) / (Math.max(density, 1e-4) * triangles * Math.PI)))), isOwn = shapes[0].isShaped === true;
+    const [near, limit] = budgeted(density, Math.min(reach, Math.max(8, Math.sqrt((320000 * share) / (Math.max(density, 1e-4) * triangles * Math.PI)))), reach, site.source.shareFor(its)), isOwn = shapes[0].isShaped === true;
     const spec = layer.material ?? (item.kind === "sprite" ? { texture: item.texture, alphaTest: item.alphaTest ?? 0.5, side: "double" } : { color: item.color ?? "#ffffff", side: "double" });
     this.dress = dressWith(spec, { where: this.at, scatter: coverNodes(), shows: "cover", colours: Boolean(shapes[0].colours), surface: Boolean(shapes[0].surface), glow: Boolean(shapes[0].glow), sways: false, ...(item.kind === "sprite" && layer.material ? { picture: "clamp", pictureName: item.texture } : {}) }, (kind) => onCover(kind, !layer.material));
     let size = density >= 16 ? 4 : density >= 2 ? 8 : 16, start = 0, base = density, from = near, using = shapes;
     const vertices = shapes[0].positions.length / 3;
     while (size > 2 && size * size * base * vertices > 90000) size /= 2;
-    for (let ring = 0; ring < 3 && start < reach; ring++) {
-      const many = Math.max(1, Math.round(size * size * base)), end = ring === 2 || from * 4 >= reach ? 0 : from * 4, far = end ? Math.min(reach, end) : reach, row = 3 * k + ring;
-      const mesh = new Mesh(tuftShape(using, many, from));
-      this.write(row, { size, near: from, reach, start, end, many, tall, isOwn, far: density / base });
+    for (let ring = 0; ring < 3 && start < limit; ring++) {
+      const many = Math.max(1, Math.round(size * size * base)), end = ring === 2 || from * 4 >= limit ? 0 : from * 4, far = end ? Math.min(limit, end) : limit, row = 3 * k + ring, sheet = tuftShape(using, many, from, Boolean(layer.material?.script) && item.randomRotation !== false);
+      const mesh = new Mesh(sheet);
+      this.bytes += sheet.reduce((sum, level) => sum + weigh(level), 0);
+      this.write(row, { size, near: from, reach: limit, start, end, many, tall, isOwn, far: density / base });
       this.rings.push(new Ring(this, { row, size, start: start * 0.8, far, mesh, high: tall * most * 1.5 }));
+      if (ring === 0) for (let storey = 1; storey <= site.source.storeys; storey++) this.rings.unshift(new Ring(this, { row, size, start: 0, far: Math.min(far, CAVE_REACH), mesh, high: tall * most * 1.5, storey }));
       if (!end) break;
       start = end; size *= 4; base /= 16; from *= 4; using = this.coarse ?? shapes;
     }
@@ -450,19 +524,19 @@ class Cover {
   write(row, { size, near, reach, start, end, many, tall, isOwn, far }) {
     const { item } = this.its, { settings } = this.site.source, wind = item.wind ?? {}, scale = Array.isArray(item.scale) ? item.scale : [item.scale ?? 1, item.scale ?? 1], jitter = item.colorJitter ?? {}, seed = hashOf(this.its.key) % 100000;
     const flags = (item.randomRotation !== false ? 1 : 0) | (item.up === "local" ? 2 : 0) | (item.useTerrainColor ? 4 : 0) | (isOwn ? 16 : 0);
-    table.data.set([this.k, size, near, reach, scale[0], scale[1], item.sink ?? 0, Math.min(reach, settings.fadeDistance ?? reach * 0.2), wind.force ?? 0, wind.scale ?? 1, wind.speed ?? 1, flags, ((jitter.hue ?? 0) * Math.PI) / 180, jitter.value ?? 0, start, end, tall, seed, Math.min(1, 1.2 / Math.sqrt(many)), 1 / far], row * COVER_ROW * 4);
-    table.isNews = true;
+    this.site.rows.set([this.k, size, near, reach, scale[0], scale[1], item.sink ?? 0, Math.min(reach, settings.fadeDistance ?? reach * 0.2), wind.force ?? 0, wind.scale ?? 1, wind.speed ?? 1, flags, ((jitter.hue ?? 0) * Math.PI) / 180, jitter.value ?? 0, start, end, tall, seed, Math.min(1, 1.2 / Math.sqrt(many)), 1 / far, Math.ceil(this.site.source.covers / 4), 0, item.terrainPatternStrength ?? 1, 0], row * COVER_ROW * 4);
+    this.site.isRowNews = true;
   }
   settle() { if (!this.owed) return; try { if (this.owed()) this.owed = null; } catch (error) { this.owed = null; tell(error, this.its.item.script); } }
   update(isAll) { for (const ring of this.rings) ring.update(isAll); }
   drop() { this.isOver = true; for (const ring of this.rings) ring.drop(); this.rings.length = 0; this.dress?.drop(); }
 }
 class Ring {
-  constructor(cover, { row, size, start, far, mesh, high }) {
-    Object.assign(this, { cover, size, start, far, mesh, high, half: Math.ceil(far / size) + 1, cx: NaN, cz: NaN, detail: 0 });
+  constructor(cover, { row, size, start, far, mesh, high, storey = 0 }) {
+    Object.assign(this, { cover, storey, size, start, far, mesh, high, half: Math.ceil(far / size) + 1, cx: NaN, cz: NaN, detail: 0 });
     this.side = 2 * this.half + 1; this.cells = new Int32Array(2 * this.side * this.side).fill(0x7fffffff); this.things = new Things(this.side * this.side);
     this.level = 0;
-    while (this.level < COVER_LEVELS - 1 && (tileWide(this.level) < size || tileWide(this.level) * 6 < far)) this.level++;
+    while (this.level < (storey ? STOREY_LEVELS : cover.site.field.covered) - 1 && (tileWide(this.level) < size || tileWide(this.level) * 6 < far)) this.level++;
     for (let n = 0; n < this.side * this.side; n++) { this.things.matrix(n, IDENTITY); this.things.fact(n, 2, row); this.things.block(n, n, 1); this.things.span(n, 1e9, 1e9); }
     cover.dress.wear(this.things, mesh, { place: cover.site.place });
     this.things.flag(SHADES, false);
@@ -475,16 +549,16 @@ class Ring {
     for (let z = cz - half; z <= cz + half; z++) for (let x = cx - half; x <= cx + half; x++) {
       const n = (((z % side) + side) % side) * side + (((x % side) + side) % side);
       if (!isAll && !isWide && cells[2 * n] === x && cells[2 * n + 1] === z) continue;
-      if (cells[2 * n] !== x || cells[2 * n + 1] !== z) { cells[2 * n] = x; cells[2 * n + 1] = z; things.tint(n, x, z, 0, 1); }
+      if (cells[2 * n] !== x || cells[2 * n + 1] !== z) { cells[2 * n] = x; cells[2 * n + 1] = z; things.tint(n, x, z, this.storey, 1); }
       const ix = Math.floor(((x + 0.5) * size) / wide), iz = Math.floor(((z + 0.5) * size) / wide);
-      if (!field.grows(this.level, ix, iz, this.cover.k) || !field.reaches(this.level, ix, iz, heights)) { things.span(n, 1e9, 1e9); continue; }
+      if (!field.grows(this.level, ix, iz, this.cover.k, this.storey) || !field.reaches(this.level, ix, iz, heights, this.storey)) { things.span(n, 1e9, 1e9); continue; }
       const low = heights[0] - 1, high = heights[1] + this.high;
       things.ball(n, (x + 0.5) * size, (low + high) / 2, (z + 0.5) * size, Math.hypot(size * 0.75, (high - low) / 2));
       things.span(n, this.start / main.detail, this.far / (this.far < this.cover.site.reachOf(this) ? main.detail : 1));
     }
     things.stir();
   }
-  drop() { this.things.drop(); this.mesh.drop(); }
+  drop() { this.things.drop(); if (!this.storey) this.mesh.drop(); }
 }
 const heights = [0, 0];
 
@@ -526,75 +600,93 @@ class Patches {
   drop() { this.isOver = true; this.things.drop(); this.mesh.drop(); this.dress?.drop(); this.look.drop(); }
 }
 
+const bits = new DataView(new ArrayBuffer(4)), bitsOf = (v) => { bits.setFloat32(0, v); return bits.getUint32(0); };
 const FACES = ["top", "side", "bottom"];
 export function blockWords(its, layer, cap, out, at) {
   const colour = readColour(its.color ?? (its.texture ? "#ffffff" : "#888888")), glow = readColour(its.emissive ?? [0, 0, 0]), power = its.emissive ? its.emissiveIntensity ?? 1 : 0, tones = its.tones ?? [], p = its.pattern ?? (tones.length ? { blobs: { size: 4, up: 0.3, down: 0.3 } } : {}), pair = (v, one, two = one) => (Array.isArray(v) ? v : v === undefined ? [one, two] : [v, v]);
-  const { blocks, cells, speck = {}, grain = {}, blobs = {}, drift = {}, edge = {} } = p, last = Math.max(0, tones.length - 1), base = pair(p.base, Math.floor(last / 2)), clamps = p.clamp ?? [0, last], joint = pair(p.joint, blocks || cells?.cracks ? 0 : -1), accent = p.accents?.[0] ?? {}, cell = 2 ** Math.round(Math.log2(Math.min(2, Math.max(1 / 64, p.cell ?? 0.0625)))), flow = p.flowDirection ?? [0, 1], speed = p.flowSpeed ?? 0;
-  const flags = (tones.length ? 1 : 0) | (its.cutout ? 2 : 0) | (its.liquidKind ? 4 : 0);
+  const { blocks, cells, speck = {}, grain = {}, blobs = {}, drift = {}, edge = {} } = p, last = Math.max(0, tones.length - 1), base = pair(p.base, Math.floor(last / 2)), clamps = p.clamp ?? [0, last], joint = pair(p.joint, blocks || cells?.cracks ? 0 : -1), cell = 2 ** Math.round(Math.log2(Math.min(2, Math.max(1 / 64, p.cell ?? 0.0625)))), flow = p.flowDirection ?? [0, 1], speed = p.flowSpeed ?? 0;
+  const flags = (tones.length ? 1 : 0) | (its.cutout ? 2 : 0) | (its.liquidKind ? 4 : 0) | (its.pbr && layer >= 0 ? 8 : 0), accents = (p.accents ?? []).slice(0, 8);
   out.fill(0, at, at + BLOCK_ROW * 4);
   out.set([
     colour[0], colour[1], colour[2], tones.length ? -1 : layer, its.roughness ?? 1, its.metalness ?? 0, its.opacity ?? 1, flags, glow[0] * power, glow[1] * power, glow[2] * power, its.waveIntensity ?? 0.15,
     cell, blocks ? 1 : cells ? 2 : 0, blocks ? blocks.course ?? 4 : cells?.size ?? 8, blocks ? blocks.run ?? 8 : cells?.radius ?? 1, blocks?.slide === "own" ? -1 : blocks?.slide ?? 0, joint[0], joint[1], Array.isArray(p.joint) ? p.joint[2] ?? 0.5 : 0,
     base[0], base[1], clamps[0], clamps[1], speck.up ?? 0, speck.down ?? 0, grain.up ?? 0, grain.down ?? 0, grain.axis === "y" ? 1 : 0, grain.length ?? 4, cells?.cracks?.[0] ?? 0, cells?.cracks?.[1] ?? 0,
-    blobs.up || blobs.down ? blobs.size ?? 4 : 0, blobs.up ?? 0, blobs.down ?? 0, drift.up || drift.down ? drift.size ?? 16 : 0, drift.up ?? 0, drift.down ?? 0, accent.tone ?? 0, accent.share ?? 0,
+    blobs.up || blobs.down ? blobs.size ?? 4 : 0, blobs.up ?? 0, blobs.down ?? 0, drift.up || drift.down ? drift.size ?? 16 : 0, drift.up ?? 0, drift.down ?? 0, 0, 0,
     ...FACES.map((name) => p.face?.[name] ?? 0), edge.strength ?? 0, edge.width ?? 0.06, flow[0] * speed, flow[1] * speed, tones.length,
   ], at);
   tones.slice(0, 12).forEach((tone, i) => { const [r, g, b] = readColour(tone); out.set([r, g, b, 1], at + (12 + i) * 4); });
-  out[at + 96] = cap;
+  out.set([cap ? 1 : 0, blocks?.joint === "both" ? 1 : 0, accents.length, 0, ...accents.flatMap(({ tone = 0, share = 0 }) => [tone, share])], at + 96);
 }
 
 class Bricks {
   constructor(site) {
     this.site = site; this.cells = site.ground.cells; this.columns = new Map(); this.jobs = []; this.now = null; this.list = []; this.x = NaN; this.z = NaN; this.isStirred = true; this.cursor = this.cells.changed.length; this.facts = [null]; this.known = 0; this.looks = new Map(); this.names = [];
-    this.table = new Texture({ wide: BLOCK_ROW, high: MOST_BLOCKS, format: "rgba32float" }); this.data = new Float32Array(BLOCK_ROW * 4 * MOST_BLOCKS); hang("blocks", this.table);
+    this.room = 32; this.data = new Float32Array(BLOCK_ROW * 4 * this.room); this.table = null; this.bytes = 0; this.across = 0;
     const { terrain } = site.ground.place.data, ranges = terrain.meshing?.lodRanges ?? terrain.lodRanges ?? [96, 288];
     this.ranges = ranges; this.top = ranges.length; this.isSmooth = terrain.meshing?.style === "smooth";
+    if (this.cells.slice) this.top = 0;
     this.learn(true);
   }
   wide(level) { return BRICK * this.cells.size * 2 ** level; }
   learn(isAll = false) {
-    const { cells, facts, data } = this, { palette } = cells, list = listOf(this.site.ground.place.data.terrain.materials);
-    if (isAll) { this.known = 0; for (const its of list) cells.idOf(its.id); this.names = list.map((its) => (its.tones?.length ? null : its.texture ?? null)); const { names } = this; if (names.some(Boolean)) pictureLayers(names, { size: 256 }).then((texture) => { if (this.isOver || names !== this.names) { texture.drop(); return; } this.faces?.drop(); this.faces = texture; hang("faces", texture); }, (error) => tell(error, lineOf(this.site.place, "terrain.materials"))); this.capAt = MOST_BLOCKS; }
+    const { cells, facts, site } = this, { palette } = cells, list = listOf(site.ground.place.data.terrain.materials), size = cells.size;
+    if (isAll) {
+      this.known = 0;
+      for (const its of list) cells.idOf(its.id);
+      const names = [...new Set(list.map((its) => (its.tones?.length ? null : its.texture ?? null)).filter(Boolean))], sign = names.join();
+      if (names.length > layersNow()) tell(new Error("this device holds " + layersNow() + " pictures of voxels, this ground has " + names.length), lineOf(site.place, "terrain.materials"));
+      if (sign !== this.faceSign) { this.faceSign = sign; this.names = names; if (names.length) pictureLayers(names.slice(0, layersNow()), { size: 256 }).then((texture) => { if (this.isOver || sign !== this.faceSign) { texture.drop(); return; } this.faces?.drop(); this.faces = texture; site.hang("faces", texture); }, (error) => tell(error, lineOf(site.place, "terrain.materials"))); }
+    }
     if (this.known === palette.length) return;
+    while (2 * palette.length > this.room) this.room *= 2;
+    if (this.data.length < BLOCK_ROW * 4 * this.room) { const more = new Float32Array(BLOCK_ROW * 4 * this.room); more.set(this.data); this.data = more; }
+    const { data } = this;
     for (let id = Math.max(1, this.known); id < palette.length; id++) {
-      const its = cells.material(palette[id]) ?? {}, isClear = !its.cutout && (its.transparent === true || (its.opacity ?? 1) < 1), own = its.material?.kind === "scripted";
-      if (id >= this.capAt - 1) { tell(new Error("a voxel ground draws " + MOST_BLOCKS + " materials"), lineOf(this.site.place, "terrain.materials")); facts[id] = facts[1]; continue; }
-      if (its.growth?.length) tell(new Error("the growth of the material '" + palette[id] + "' is not drawn"), lineOf(this.site.place, "terrain.materials." + palette[id]));
-      if (its.material && !own) tell(new Error("the material of a voxel is scripted, not '" + its.material.kind + "'"), lineOf(this.site.place, "terrain.materials." + palette[id]));
-      let cap = 0;
-      if (its.pattern?.cap) { cap = --this.capAt; blockWords({ ...its, ...its.pattern.cap, texture: undefined }, -1, 0, data, cap * BLOCK_ROW * 4); }
-      blockWords(its, its.texture ? list.findIndex((one) => one.id === palette[id]) : -1, cap, data, id * BLOCK_ROW * 4);
-      facts[id] = { slot: own ? OWN + id : its.cutout ? CUT : isClear ? CLEAR : SOLID, isClear: isClear || its.cutout === true, isCut: its.cutout === true, isLiquid: Boolean(its.liquidKind), inset: its.surfaceInset ?? 0, spec: its.material };
+      const its = cells.material(palette[id]) ?? {}, isSeen = !its.cutout && (its.transparent === true || (its.opacity ?? 1) < 1), own = its.material?.kind === "scripted" || Boolean(its.material?.script), force = its.wind?.force ?? 0, at = 2 * id * BLOCK_ROW * 4, line = lineOf(site.place, "terrain.materials." + palette[id]), script = its.blockBehavior?.script;
+      if (its.material && !own) tell(new Error("the material of a voxel is scripted, not '" + its.material.kind + "'"), line);
+      const cap = its.pattern?.cap;
+      if (cap) blockWords({ ...its, ...cap, pattern: cap.pattern, texture: undefined }, -1, 0, data, at + BLOCK_ROW * 4);
+      blockWords(its, its.texture ? this.names.indexOf(its.texture) : -1, cap ? 1 : 0, data, at);
+      let plan = null;
+      try { plan = growWords(its, size, data, at + GROW_AT * 4); } catch (error) { tell(error, line); }
+      if (script) { const from = moduleOf(script); from.ready.then(() => { if (!this.isOver && from.module?.geometry) tell(new Error("the shape a block's own geometry(state) answers is not described, '" + palette[id] + "' stands as a cube"), script); }, (error) => tell(error, script)); }
+      facts[id] = { slot: own ? OWN + id : (its.cutout ? CUT : isSeen ? CLEAR : SOLID) + (force > 0 ? SWAYING : 0), isClear: isSeen || its.cutout === true || force > 0, isCut: its.cutout === true, isLiquid: Boolean(its.liquidKind), inset: its.surfaceInset ?? 0, force, spec: its.material, colour: readColour(its.color ?? "#ffffff"), plan, growsOn: plan?.on ?? null };
     }
     this.known = palette.length;
+    if (this.table?.high !== this.room) { this.table?.drop(); this.table = new Texture({ wide: BLOCK_ROW, high: this.room, format: "rgba32float" }); site.hang("blocks", this.table); }
     this.table.write(data, { row: BLOCK_ROW * 16 });
   }
   wearing(slot) {
     let its = this.looks.get(slot);
     if (its) return its;
-    if (slot < OWN) { const look = new Look(blockKind(slot)); look.put(16, this.cells.size); its = { wear: (things, mesh, options) => things.wear(mesh, look, options), unwear() {}, drop: () => look.drop() }; }
-    else its = dressOf(this.facts[slot - OWN].spec, { where: this.facts[slot - OWN].spec.script });
+    const plain = (form) => { const look = new Look(blockKind(form)); look.put(16, this.cells.size); return look; };
+    if (slot < OWN) { const look = plain(slot); its = { wear: (things, mesh, options) => things.wear(mesh, look, options), unwear() {}, drop: () => look.drop() }; }
+    else { const { spec, force } = this.facts[slot - OWN], look = plain(force > 0 ? SWAYING : SOLID), dress = dressWith({ kind: "scripted", ...spec }, { where: spec.script, colours: true, sprite: force > 0 ? "sway" : undefined }, force > 0 ? onWind : () => {}); its = { wear(things, mesh, options) { if (!dress.look) things.wear(mesh, look, options); dress.wear(things, mesh, options); }, unwear: (things) => dress.unwear(things), drop() { dress.drop(); look.drop(); } }; }
     this.looks.set(slot, its);
     return its;
   }
   *build(column, only = null) {
     const { cells, isSmooth, facts } = this, { level, ix, iz } = column, step = 2 ** level, { min, max } = cells.range, tall = this.wide(level), size = cells.size * step;
-    const from = Math.floor(min / tall), to = Math.ceil(max / tall);
+    const { slice } = cells, from = slice?.axis === 1 ? Math.floor(slice.cell / BRICK) : Math.floor(min / tall), to = slice?.axis === 1 ? from + 1 : Math.ceil(max / tall);
     for (let iy = from; iy < to; iy++) {
       if (only && !only.has(iy)) continue;
       const brick = yield* readBrick(cells, ix, iy, iz, step);
       this.learn();
-      const shape = brick ? shapesOf(yield* (isSmooth ? smoothBrick : meshBrick)(brick, size, facts)) : null, old = column.bricks.get(iy);
+      const patches = new Map(), grown = level > 0 ? null : (id, way, x, y, z, dark) => { let list = patches.get(id); if (!list) patches.set(id, (list = [])); list.push([way, (ix * BRICK + x + (way === 0 ? 1 : 0)) * size, (iy * BRICK + y + (way === 2 ? 1 - facts[id].inset : 0)) * size, (iz * BRICK + z + (way === 4 ? 1 : 0)) * size, dark]); };
+      const slots = !brick ? null : isSmooth ? joinSlots(yield* smoothBrick(brick, size, facts), yield* meshBrick(brick, size, facts, { only: (its) => its.isClear })) : yield* meshBrick(brick, size, facts, { grown });
+      const shape = slots ? shapesOf(slots, [...slots.keys()].some((slot) => slot >= OWN) ? (id) => facts[id].colour : null) : null, old = column.bricks.get(iy);
       if (shape) {
-        const mesh = new Mesh(shape), things = shape.parts.map((part) => { const its = new Things(1); its.matrix(0, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, ix * tall, iy * tall, iz * tall, 1]); its.block(0, 0, 1); its.ball(0, ix * tall + mesh.centre[0], iy * tall + mesh.centre[1], iz * tall + mesh.centre[2], mesh.radius); its.flag(HIDDEN, !column.isShown); this.wearing(part.look).wear(its, mesh, { place: this.site.place, slot: part.look }); return its; });
-        column.bricks.set(iy, { mesh, things, slots: shape.parts.map((part) => part.look) });
+        const mesh = new Mesh(shape), things = shape.parts.map((part) => { const its = new Things(1); its.matrix(0, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, ix * tall, iy * tall, iz * tall, 1]); its.fact(0, 2, bitsOf(part.force)); its.block(0, 0, 1); its.ball(0, ix * tall + mesh.centre[0], iy * tall + mesh.centre[1], iz * tall + mesh.centre[2], mesh.radius + (part.force > 0 ? 1 : 0)); its.flag(HIDDEN, !column.isShown); this.wearing(part.look).wear(its, mesh, { place: this.site.place, slot: part.look }); return its; });
+        const growth = [...patches].map(([id, list]) => new Grown(list, { plan: facts[id].plan, row: 2 * id, size, place: this.site.place, isShown: column.isShown, hidden: HIDDEN })), bytes = weigh(shape);
+        this.bytes += bytes;
+        column.bricks.set(iy, { mesh, things, growth, bytes, slots: shape.parts.map((part) => part.look) });
       } else column.bricks.delete(iy);
       if (old) this.dropBrick(old);
       yield;
     }
     if (!column.isReady) { column.isReady = true; this.isStirred = true; }
   }
-  dropBrick({ mesh, things, slots }) { things.forEach((its, k) => { this.looks.get(slots[k])?.unwear(its); its.drop(); }); mesh.drop(); }
+  dropBrick({ mesh, things, slots, growth, bytes }) { this.bytes -= bytes; for (const its of growth) its.drop(); things.forEach((its, k) => { this.looks.get(slots[k])?.unwear(its); its.drop(); }); mesh.drop(); }
   ask(level, ix, iz) {
     const key = level + "," + ix + "," + iz;
     let its = this.columns.get(key);
@@ -623,15 +715,17 @@ class Bricks {
   }
   update(budget) {
     this.spoil();
+    const { slice, size } = this.cells;
+    if (slice) this.frameSlice(slice, size);
     const { eye } = main, far = Math.min(main.far, this.ranges.at(-1) * 4);
     if (this.isStirred || Math.hypot(eye[0] - this.x, eye[2] - this.z) > 4) {
       this.isStirred = false; this.x = eye[0]; this.z = eye[2];
-      selectTiles({ top: this.top, x: eye[0], z: eye[2], far, near: (level) => this.ranges[level], size: (level) => this.wide(level), usable: (level, ix, iz) => this.ask(level, ix, iz) }, this.list);
+      if (slice) this.selectSlice(slice); else selectTiles({ top: this.top, x: eye[0], z: eye[2], far, near: (level) => this.ranges[level], size: (level) => this.wide(level), usable: (level, ix, iz) => this.ask(level, ix, iz) }, this.list);
       const now = new Set();
       for (let i = 0; i < this.list.length; i += 3) now.add(this.list[i] + "," + this.list[i + 1] + "," + this.list[i + 2]);
       for (const [key, column] of this.columns) {
         const isShown = now.has(key);
-        if (isShown !== column.isShown) { column.isShown = isShown; for (const { things } of column.bricks.values()) for (const its of things) its.flag(HIDDEN, !isShown); }
+        if (isShown !== column.isShown) { column.isShown = isShown; for (const { things, growth } of column.bricks.values()) { for (const its of things) its.flag(HIDDEN, !isShown); for (const its of growth) its.flag(HIDDEN, !isShown); } }
         if (!isShown && column.frame < desk.frame - 600) { for (const brick of column.bricks.values()) this.dropBrick(brick); this.columns.delete(key); if (this.now?.column === column) this.now = null; this.jobs = this.jobs.filter((job) => job.column !== column); }
       }
       this.jobs.sort((a, b) => (b.column.isReady ? 1 : 0) - (a.column.isReady ? 1 : 0) || this.awayOf(a.column) - this.awayOf(b.column));
@@ -641,42 +735,75 @@ class Bricks {
       if (this.now.turn.next().done) this.now = null;
     }
   }
+  frameSlice(slice, size) {
+    const p = main.projection.elements, away = main.isFlat ? 1 : Math.max(1, Math.abs(main.eye[slice.axis] - slice.cell * size)), wide = away / Math.abs(p[0] || 1) + 8, tall = away / Math.abs(p[5] || 1) + 8;
+    if (wide > this.across || wide < this.across / 4) this.isStirred = true;
+    if (this.isStirred) { this.across = wide * 1.25; this.deep = tall * 1.25; }
+  }
+  selectSlice({ axis, cell }) {
+    const wide = this.wide(0), { eye } = main, low = (at, half) => Math.floor((at - half) / wide), z0 = axis === 2 ? Math.floor(cell / BRICK) : low(eye[2], this.deep), z1 = axis === 2 ? z0 : low(eye[2], -this.deep);
+    this.list.length = 0;
+    for (let iz = z0; iz <= z1; iz++) for (let ix = low(eye[0], this.across); ix <= low(eye[0], -this.across); ix++) if (this.ask(0, ix, iz)) this.list.push(0, ix, iz);
+  }
+  get isNear() { if (this.now === null && !this.jobs.length) return this.columns.size > 0; const near = (job) => job && !job.column.isReady && (this.cells.slice || this.awayOf(job.column) < NEAR_BRICKS); return this.columns.size > 0 && !near(this.now) && !this.jobs.some(near); }
   awayOf({ level, ix, iz }) { const wide = this.wide(level); return Math.hypot((ix + 0.5) * wide - main.eye[0], (iz + 0.5) * wide - main.eye[2]) - level * 24; }
   get owes() { return this.now !== null || this.jobs.length > 0; }
-  drop() { this.isOver = true; for (const column of this.columns.values()) for (const brick of column.bricks.values()) this.dropBrick(brick); this.columns.clear(); for (const its of this.looks.values()) its.drop(); this.looks.clear(); this.table.drop(); this.faces?.drop(); hang("blocks", null); hang("faces", null); }
+  drop() { this.isOver = true; for (const column of this.columns.values()) for (const brick of column.bricks.values()) this.dropBrick(brick); this.columns.clear(); for (const its of this.looks.values()) its.drop(); this.looks.clear(); this.table.drop(); this.faces?.drop(); this.site.hang("blocks", null); this.site.hang("faces", null); }
 }
 
 export class Site {
-  constructor(place) { this.place = place; this.ground = desk.world.ground(place); this.cursor = this.ground.changed.length; this.field = null; this.patches = null; this.bricks = null; this.covers = []; this.version = -1; this.pictureTurn = 0; this.lay(); }
+  constructor(place) { this.place = place; this.ground = desk.world.ground(place); this.cursor = this.ground.changed.length; this.field = null; this.patches = null; this.bricks = null; this.tilemap = null; this.footing = null; this.covers = []; this.version = -1; this.pictureTurn = 0; this.hung = new Map(); this.isAwake = true; this.isRowNews = false; this.hasStood = false; for (const name in pictures) hang(name, null); this.lay(); }
+  hang(name, texture) { if (texture) this.hung.set(name, texture); else this.hung.delete(name); if (this.isAwake) hang(name, texture); }
+  rest() { this.isAwake = false; this.hasStood = false; }
+  wake() { this.isAwake = true; this.isStirred = true; for (const name in pictures) hang(name, this.hung.get(name) ?? null); }
+  get bytes() { let sum = this.bricks?.bytes ?? 0; for (const texture of this.hung.values()) sum += texture.bytes ?? 0; for (const cover of this.covers) sum += cover.bytes; return sum; }
+  get isNear() { return this.hasStood ||= (!this.field || this.field.holdsAround(NEAR_TILES)) && (!this.bricks || this.bricks.isNear) && !this.tilemap?.owes; }
   lay() {
     const { ground, place } = this, { kind } = ground, terrain = ground.place.data.terrain ?? {};
     this.clear();
-    this.kind = kind;
-    if (kind === "off") { if (Object.keys(terrain.decorations?.layers ?? {}).length) tell(new Error("ground cover needs a heightmap or voxel ground: the beds of a mesh are not drawn"), lineOf(place, "terrain.decorations")); this.sign = "off"; return; }
-    if (kind !== "heightmap" && kind !== "voxel") { tell(new Error("a ground of the kind '" + kind + "' is not drawn"), lineOf(place, "terrain")); this.sign = kind; return; }
+    this.kind = kind; this.sign = kind;
+    if (kind !== "heightmap" && kind !== "voxel") {
+      const lost = Object.keys(terrain.decorations?.layers ?? {}).filter((name) => !name.startsWith("scatter:"));
+      if (lost.length) tell(new Error("the ground cover '" + lost.join("', '") + "' has nothing to grow on: the terrain is '" + kind + "'"), lineOf(place, "terrain.decorations"));
+      if (kind === "tilemap") this.tilemap = new Tilemap(this, (key) => lineOf(place, key), dressWith);
+      return;
+    }
     ground.ready();
     this.source = new GroundSource(ground, place, () => { this.isRecoloured = true; });
     this.sign = this.source.sign;
     if (kind === "voxel") { this.bricks = new Bricks(this); if (!this.source.covers && !asked) return; }
     this.source.levels = kind === "voxel" ? 3 : LEVELS;
     this.field = new Field(this.source);
-    hang("tall", this.field.tall); hang("shares", this.field.shares); hang("tint", this.field.tint); hang("cover", this.field.cover);
+    for (const name of ["tall", "shares", "tint", "cover"]) this.hang(name, this.field[name]);
     if (kind === "heightmap") { this.dressGround(); this.patches = new Patches(this); }
-    if (this.source.covers) { table.covers ??= new Texture({ wide: COVER_ROW, high: 3 * MOST_COVERS, format: "rgba32float" }); hang("covers", table.covers); this.covers = this.source.items.map((its, k) => new Cover(this, its, k)); }
+    const { items } = this.source;
+    if (!items.length) return;
+    this.rows = new Float32Array(3 * items.length * COVER_ROW * 4); this.rowSheet = new Texture({ wide: COVER_ROW, high: 3 * items.length, format: "rgba32float" }); this.hang("covers", this.rowSheet);
+    this.footing = this.source.footing = new Footing(place, (x, z) => ground.heightAt(x, z), (box) => this.field?.spoil(box));
+    this.covers = items.map((its, k) => new Cover(this, its, k));
   }
   dressGround() {
     const { list, facts } = this.source, many = Math.max(1, list.length), data = new Float32Array(TABLE * 4 * many), names = (key) => list.map((its) => its[key] ?? null), turn = ++this.pictureTurn, at = lineOf(this.place, "terrain.materials");
-    const bring = (slot, all, srgb) => { const sign = JSON.stringify(all); this.brought ??= {}; if (this.brought[slot] === sign) return; this.brought[slot] = sign; if (!all.some(Boolean)) return; pictureLayers(all, { size: 1024, srgb }).then((texture) => { if (this.isOver || this.brought[slot] !== sign) { texture.drop(); return; } this.sheets ??= {}; this.sheets[slot]?.drop(); this.sheets[slot] = texture; hang(slot, texture); this.write(); }, (error) => tell(error, at)); };
+    this.brought ??= {}; this.layersOf ??= {};
+    const bring = (slot, all, srgb) => {
+      const only = [...new Set(all.filter(Boolean))], sign = JSON.stringify(only);
+      if (this.brought[slot] === sign) return;
+      this.brought[slot] = sign;
+      if (!only.length) return;
+      if (only.length > layersNow()) tell(new Error("this device holds " + layersNow() + " pictures of the ground, this one has " + only.length), at);
+      const names = only.slice(0, layersNow());
+      pictureLayers(names, { size: names.length <= 16 ? 1024 : names.length <= 48 ? 512 : 256, srgb }).then((texture) => { if (this.isOver || this.brought[slot] !== sign) { texture.drop(); return; } this.sheets ??= {}; this.sheets[slot]?.drop(); this.sheets[slot] = texture; this.layersOf[slot] = new Map(names.map((name, layer) => [name, layer])); this.hang(slot, texture); this.write(); }, (error) => tell(error, at));
+    };
     this.write = () => {
       if (turn !== this.pictureTurn) return;
-      const has = (slot) => Boolean(this.sheets?.[slot]);
+      const layerOf = (slot, name) => (name && this.sheets?.[slot] ? this.layersOf[slot].get(name) ?? -1 : -1);
       list.forEach((its, m) => {
         const tint = readColour(its.tint ?? its.color ?? null), isPictured = Boolean(its.albedo), mean = facts[m].colour, flags = (isPictured && its.pbr !== false && !its.normal ? 1 : 0) | (its.antiTiling === "stochastic" ? 2 : 0) | (its.filter === "pixel" ? 4 : 0);
-        const rgb = isPictured && !has("albedo") ? mean : tint;
-        data.set([rgb[0], rgb[1], rgb[2], isPictured && has("albedo") ? m : -1, its.textureScale ?? 2.5, typeof its.roughness === "number" ? its.roughness : 1, its.metalness ?? 0, its.normalStrength ?? 1, mean[0], mean[1], mean[2], 1, its.normal && has("normals") ? m : -1, typeof its.roughness === "string" && has("roughs") ? m : -1, its.roughnessIntensity ?? 1, flags], m * TABLE * 4);
+        const layer = layerOf("albedo", its.albedo), rgb = isPictured && layer < 0 ? mean : tint;
+        data.set([rgb[0], rgb[1], rgb[2], layer, its.textureScale ?? 2.5, typeof its.roughness === "number" ? its.roughness : 1, its.metalness ?? 0, its.normalStrength ?? 1, mean[0], mean[1], mean[2], 1, layerOf("normals", its.normal), typeof its.roughness === "string" ? layerOf("roughs", its.roughness) : -1, its.roughnessIntensity ?? 1, flags], m * TABLE * 4);
       });
       if (!list.length) data.set([0.5, 0.5, 0.5, -1, 2.5, 1, 0, 1, 0.5, 0.5, 0.5, 1, -1, -1, 1, 0]);
-      if (!this.table || this.table.high !== many) { this.table?.drop(); this.table = new Texture({ wide: TABLE, high: many, format: "rgba32float" }); hang("table", this.table); }
+      if (!this.table || this.table.high !== many) { this.table?.drop(); this.table = new Texture({ wide: TABLE, high: many, format: "rgba32float" }); this.hang("table", this.table); }
       this.table.write(data, { row: TABLE * 16 });
     };
     bring("albedo", names("albedo"), true); bring("normals", names("normal"), false); bring("roughs", list.map((its) => (typeof its.roughness === "string" ? its.roughness : null)), false);
@@ -690,7 +817,9 @@ export class Site {
     this.cursor = changed.length;
     for (const box of boxes) if (box.minX === -Infinity) isAll = true;
     if (isAll) {
-      if (this.kind !== this.ground.kind || !this.source) { this.lay(); return; }
+      if (this.kind === this.ground.kind && this.tilemap) { this.ground.ready(); this.tilemap.read(); return; }
+      if (this.kind !== this.ground.kind || (this.kind !== "off" && !this.source)) { this.lay(); return; }
+      if (!this.source) return;
       this.ground.ready(); this.source.reread();
       if (this.source.sign !== this.sign) { this.lay(); return; }
       if (this.patches) { this.dressGround(); this.patches.wear(); }
@@ -702,9 +831,11 @@ export class Site {
     this.follow();
     if (this.isRecoloured) { this.isRecoloured = false; this.source.reread(); if (this.patches) this.dressGround(); this.field?.spoil(EVERYWHERE); }
     if (this.kind === "voxel" && !this.field && asked && this.bricks) { this.lay(); return; }
+    this.footing?.step(budget);
+    this.tilemap?.update(budget);
     this.bricks?.update(budget);
     const { field } = this;
-    if (!field) { for (let k = 0; k < LEVELS; k++) { more[4 * k] = more[4 * k + 1] = 1; more[4 * k + 2] = more[4 * k + 3] = 0; } more[31] = 0; return; }
+    if (!field) { for (let k = 0; k < LEVELS; k++) { more[4 * k] = more[4 * k + 1] = 1; more[4 * k + 2] = more[4 * k + 3] = 0; } more[28] = main.eye[0]; more[29] = main.eye[1]; more[30] = main.eye[2]; more[31] = 0; return; }
     field.aim(main.eye[0], main.eye[2]);
     field.step(budget);
     field.windows(more, 0);
@@ -714,23 +845,39 @@ export class Site {
     for (const cover of this.covers) { if (cover.owed && budget.has()) cover.settle(); cover.update(isAll || this.isStirred); }
     if (isAll) this.version = field.version;
     this.isStirred = false;
-    if (table.isNews && this.covers.length) { table.isNews = false; table.covers.write(table.data.subarray(0, 3 * MOST_COVERS * COVER_ROW * 4), { row: COVER_ROW * 16 }); }
+    if (this.isRowNews) { this.isRowNews = false; this.rowSheet.write(this.rows, { row: COVER_ROW * 16 }); }
   }
   reachOf(ring) { return ring.cover.rings.at(-1) === ring ? ring.far : Infinity; }
-  get owes() { return Boolean(this.field?.owes || this.bricks?.owes || this.covers.some((cover) => cover.owed)); }
+  get owes() { return Boolean(this.field?.owes || this.bricks?.owes || this.tilemap?.owes || this.covers.some((cover) => cover.owed)); }
   clear() {
     for (const cover of this.covers) cover.drop();
-    this.covers = []; this.patches?.drop(); this.bricks?.drop(); this.patches = this.bricks = null;
-    if (this.field) { this.field.drop(); this.field = null; for (const name of ["tall", "shares", "tint", "cover"]) hang(name, null); }
-    if (this.table) { this.table.drop(); this.table = null; hang("table", null); }
-    for (const slot in this.sheets ?? {}) { this.sheets[slot].drop(); hang(slot, null); }
+    this.covers = []; this.patches?.drop(); this.bricks?.drop(); this.tilemap?.drop(); this.patches = this.bricks = this.tilemap = this.footing = null; this.rowSheet?.drop(); this.rowSheet = null; this.isRowNews = false;
+    if (this.field) { this.field.drop(); this.field = null; }
+    for (const name of [...this.hung.keys()]) this.hang(name, null);
+    if (this.table) { this.table.drop(); this.table = null; }
+    for (const slot in this.sheets ?? {}) this.sheets[slot].drop();
     this.sheets = {}; this.brought = {}; this.source = null; this.pictureTurn++;
   }
   drop() { this.isOver = true; this.clear(); }
 }
 
 let site = null;
+const resting = [];
+export const restingSites = () => resting;
+function leave() {
+  if (!site) return;
+  site.rest(); resting.push(site); site = null;
+  let sum = resting.reduce((all, its) => all + its.bytes, 0);
+  while (resting.length && sum > (KEPT[desk.quality] ?? KEPT.high) * 1048576) { const old = resting.shift(); sum -= old.bytes; old.drop(); }
+}
+function arrive(place) {
+  const at = resting.findIndex((its) => its.place === place);
+  if (at >= 0) { const [its] = resting.splice(at, 1); if (its.ground === desk.world.ground(place)) { its.wake(); return its; } its.drop(); }
+  return new Site(place);
+}
 export const siteNow = () => site;
+export const owedGround = () => (!site || site.isOver ? 0 : (site.isNear ? 0 : 1) + site.covers.reduce((sum, cover) => sum + (cover.owed ? 1 : 0), 0));
+export const groundTurn = () => (site?.field?.version ?? 0) + (site?.bricks?.columns.size ?? 0);
 export const groundHeight = (x, z) => site?.field?.heightAt(x, z) ?? (site && site.kind !== "off" ? site.ground.heightAt(x, z) : null);
 
 class Press {
@@ -762,11 +909,12 @@ function gatherPresses() {
 
 export function install() {
   maker("press", (shown, spec) => new Press(shown, spec));
-  const enter = (place) => { site?.drop(); site = null; if (place) try { site = new Site(place); } catch (error) { tell(error, lineOf(place, "terrain")); } };
+  const enter = (place) => { leave(); if (place) try { site = arrive(place); } catch (error) { tell(error, lineOf(place, "terrain")); } };
   return {
     enter,
-    before(dt, alpha, budget) { if (!site) return; try { site.update(budget); gatherPresses(); } catch (error) { tell(error, lineOf(site.place, "terrain")); } },
-    end() { site?.drop(); site = null; },
+    before(dt, alpha, budget) { if (!site) return; const time = site.isNear ? budget : new Budget(SOON); try { site.update(time); gatherPresses(); stepFields(site.place, time); } catch (error) { tell(error, lineOf(site.place, "terrain")); } },
+    batch(batch) { site?.footing?.batch(batch); for (const its of resting) its.footing?.batch(batch); },
+    end() { site?.drop(); site = null; for (const its of resting.splice(0)) its.drop(); dropFields(); },
   };
 }
 export { WIND, where, positionLocal };

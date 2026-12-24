@@ -1,32 +1,56 @@
 import { execFileSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { extensionOf, fetchAssets } from "./assets.mjs";
+import { parse, walk } from "./ast.mjs";
 import { literal } from "./literal.mjs";
 import { sha } from "./net.mjs";
-import { weigh } from "./publish-media.mjs";
+import { loadOf, loadSums, loadText } from "./publish-media.mjs";
 import { reportText } from "./report.mjs";
 import { buildOf, ignoreList, publisher, readme, workflow, writeSite } from "./site.mjs";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-export function firstFiles({ files, media, cover, eager, out, names, lazy }) {
-  const early = new Set(eager), late = new Set(lazy.filter((path) => !early.has(path)).map(out)), shown = new Set(cover ? [cover] : []);
-  const code = [...files.keys()].filter((path) => path === "index.html" || (/^(game|spawn6?|shell|vendor)\//.test(path) && !path.startsWith("game/worker/") && !late.has(path)));
+const GLUE = "spawn/engine/spawn.js", ENGINE = "spawn/engine/spawn_bg.wasm", ASKED_LATE = /^(game\/world|shell|vendor)\/|^spawn\/core\/(sql|minds)\.mjs$/;
+export function startingCode(files, eager) {
+  const page = String(files.get("index.html") ?? ""), said = (rule) => [...page.matchAll(rule)].map(([, path]) => path), code = new Set(["index.html"]);
+  const queue = [...said(/<script type="module" src="([^"]+)"/g), ...eager];
+  for (const path of said(/<link rel="stylesheet" href="([^"]+)"/g)) if (files.has(path)) code.add(path);
+  while (queue.length) {
+    const path = queue.pop();
+    if (code.has(path) || !files.has(path) || !/\.m?js$/.test(path)) continue;
+    code.add(path);
+    const text = String(files.get(path)), program = parse(text, path), take = (source) => { if (typeof source?.value !== "string" || !/^\.\.?\//.test(source.value)) return null; return posix.normalize(posix.join(posix.dirname(path), source.value)); };
+    for (const s of program.body) { const to = take(s.source); if (to) queue.push(to); }
+    if (/\bimport\s*\(/.test(text)) walk(program, (n) => { if (n.type !== "ImportExpression") return; const to = take(n.source); if (to && !ASKED_LATE.test(to)) queue.push(to); });
+  }
+  if (code.has(GLUE) && files.has(ENGINE)) code.add(ENGINE);
+  return [...code].sort();
+}
+
+export function firstFiles({ files, media, cover, eager, out, names }) {
+  const early = new Set(eager), shown = new Set(cover ? [cover] : []);
   for (const [name, at] of names) if (early.has(at.path) && media[name] && /\.(png|jpe?g|webp|pbr\.json)$/.test(name)) { shown.add(media[name]); if (name.endsWith(".pbr.json")) for (const map of Object.values(JSON.parse(files.get(media[name]).toString()).maps ?? {})) shown.add(map); }
-  return { code: code.sort(), media: [...shown].sort() };
+  return { code: startingCode(files, eager.map(out)), media: [...shown].sort() };
 }
 
 
 const git = (game, ...words) => { try { return execFileSync("git", ["-C", game, ...words], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; } };
 export const originOf = (game) => { const url = git(game, "remote", "get-url", "origin").replace(/^https?:\/\/[^@/]*@/, "https://"); return url && `${url}\n${git(game, "rev-parse", "--show-prefix")}`; };
 
+export function titleOf(folder) {
+  const words = basename(resolve(folder)).split(/[-_.\s]+/).filter(Boolean);
+  return words.map((word) => word[0].toUpperCase() + word.slice(1)).join(" ") || "Untitled";
+}
+
 export function accountOf(game) {
   const name = git(game, "remote", "get-url", "origin").match(/\/@([^/]+)\//)?.[1];
   return name && name.length > 3 ? new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi") : null;
 }
 
-export async function laySite({ root, gameDir, outDir, said, say, game, world, page, engine, made, names, local, useOf, known, sidecars, maybe, gaps, isOwn, order, reached, out, worldText, index, hosts, notes, counts }) {
+export async function laySite({ root, gameDir, outDir, said, say, game, world, page, engine, made, names, local, useOf, known, sidecars, maybe, gaps, isOwn, order, out, worldText, index, hosts, notes, counts }) {
+  const id = said.id ?? sha(originOf(gameDir) || game.name).slice(0, 12);
+  if (game.name === "Untitled") game.name = titleOf(outDir);
   const remote = said.media === "remote", assets = await fetchAssets(names.found, { cache: join(root, "target/spawn-assets"), offline: Boolean(said.offline), remote, useOf, known, sidecars, maybe, say });
   const files = new Map([...page, ...engine, ...made, ...assets.files]), media = { ...assets.media };
   const own = (path) => { const bytes = world.bytes(path), to = `media/${sha(bytes).slice(0, 24)}${extensionOf(path)}`; files.set(to, bytes); media[path] = to; };
@@ -41,10 +65,11 @@ export async function laySite({ root, gameDir, outDir, said, say, game, world, p
   files.set("game/previews.mjs", `export default ${JSON.stringify(assets.previews, null, 1)};\n`);
   files.set("game/world.mjs", worldText({ media }));
   files.set("index.html", index(cover));
-  const id = said.id ?? sha(originOf(gameDir) || game.name).slice(0, 12), build = buildOf(files);
+  const build = buildOf(files);
   files.set("game/site.mjs", `import media from "./media.mjs";
 import previews from "./previews.mjs";
-export default { id: ${JSON.stringify(id)}, build: ${JSON.stringify(build)}, name: ${JSON.stringify(game.name)}, description: ${JSON.stringify(game.description)}, settings: ${literal(game.settings)}, media, previews };
+import load from "./load.mjs";
+export default { id: ${JSON.stringify(id)}, build: ${JSON.stringify(build)}, name: ${JSON.stringify(game.name)}, description: ${JSON.stringify(game.description)}, settings: ${literal(game.settings)}, media, previews, load };
 `);
   const maker = accountOf(gameDir);
   if (maker) {
@@ -56,15 +81,17 @@ export default { id: ${JSON.stringify(id)}, build: ${JSON.stringify(build)}, nam
   files.set(".nojekyll", "");
   files.set(".github/workflows/pages.yml", workflow(assets.later.length > 0));
   const later = assets.later.map((f) => { const name = f.names[0].replace(/(\.rig| \S+)$/, ""); return { ...f, ...(names.found.get(name) ?? names.found.get(name.replace(/\.pbr\.json$/, ""))) }; });
-  const first = firstFiles({ files, media, cover, eager: order, out, names: names.found, lazy: reached });
+  const first = firstFiles({ files, media, cover, eager: order, out, names: names.found }), sizes = new Map(later.filter((f) => f.bytes !== null).map((f) => [f.at, f.bytes]));
+  const load = loadOf({ ...first, media: first.media.map((at) => assets.previews[at]?.at ?? at) }, (path) => files.get(path) ?? null, sizes), sums = loadSums(load);
+  files.set("game/load.mjs", loadText(loadOf({ code: first.code, media: Object.keys(load.media) }, (path) => files.get(path) ?? null, new Map())));
   if (later.length) for (const [path, text] of publisher(root, { ...assets, first })) files.set(path, text);
   const ignored = ignoreList(assets.later);
   if (ignored) files.set(".gitignore", ignored);
   files.set("README.md", readme(game));
   if (said["without-engine"]) notes.push("Written without the engine: the page does not start.");
   files.set("CONVERSION.md", reportText({ game, gaps, hosts, missing, later, open: names.open.map((o) => ({ path: o.path, line: o.line, what: `\`${o.text.slice(0, 160).replace(/`/g, "'")}\`` })), notes, counts: { ...counts, "files in the site": files.size + 1, assets: Object.keys(media).length, build } }));
-  const wrote = writeSite(outDir, files), sizes = new Map(later.filter((f) => f.bytes !== null).map((f) => [f.at, f.bytes])), load = weigh(outDir, first, sizes);
-  say(`before the first frame a player loads ${mb(load.code)} of code and engine (compressed) and ${mb(load.media)} of pictures${later.length ? ", which publishing cuts to their previews" : ""}`);
+  const wrote = writeSite(outDir, files);
+  say(`before the first frame a player loads ${mb(sums.code)} of code and engine (compressed) and ${mb(sums.media)} of pictures${later.length ? ", which publishing cuts to their previews" : ""}`);
   say(`${files.size} files, ${wrote} written to ${outDir}`);
   if (later.length) say(`${later.length} files are fetched when the site is published`);
   return { gaps, missing, later, files, media };

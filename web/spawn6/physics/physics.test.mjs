@@ -66,7 +66,7 @@ test("a person walks, climbs a step, stops at a wall and knows the ground", { sk
   run(90);
   near(on("p").feetPosition.x, 7.15, 0.06);
   near(on("p").feetPosition.y, 0, 0.05);
-  assert.equal(on("p").velocity.x, 3);
+  assert.equal(on("p").velocity.x, 0);
   assert.deepEqual(faults, []);
 });
 
@@ -485,4 +485,69 @@ test("a shape without measures is as large as it is drawn", { skip }, async () =
   ]);
   const top = (x) => 10 - builtin.raycast(ctx, { x, y: 10, z: 0 }, { x: 0, y: -1, z: 0 }).distance;
   for (const [x, high] of [[0, 2], [5, 1], [5.9, 1], [15, 3], [20, 3], [21.9, 3]]) near(top(x), high, 0.02);
+});
+
+const flatLand = (heightAt = () => 0) => ({ place: { worldBounds: { bottom: false }, terrain: { kind: "heightmap", generator: "scripts/land.js" } }, scripts: { "scripts/land.js": { heightAt } } });
+const speedOf = (world, id) => { const o = world.row(id).num * 3; return [...world.columns.velocity.subarray(o, o + 3)]; };
+
+test("a walker's velocity reads what the body did: nothing down on the ground, nothing into a wall, so gravity does not add up", { skip }, async () => {
+  const wall = { id: "wall", primitive: { kind: "box", width: 1, height: 4, depth: 20 }, physics: "static", feetPosition: { x: 4, y: 0, z: 0 } };
+  const { run, on, world, faults } = await play([wall, person("p", 0, 0, 0)], flatLand());
+  const walk = (x) => { const v = on("p").velocity; on("p").velocity = { x, y: v.y - 24 / 30, z: 0 }; run(1); };
+  for (let k = 0; k < 60; k++) { walk(2); assert.equal(speedOf(world, "p")[1], 0); if (k < 30) assert.equal(speedOf(world, "p")[0], 2); }
+  for (let k = 0; k < 60; k++) walk(2);
+  assert.equal(speedOf(world, "p")[0], 0); near(on("p").feetPosition.y, 0, 0.03);
+  const { x } = on("p").feetPosition;
+  on("wall").feetPosition = { x: 4, y: 0, z: 40 }; walk(2); walk(2);
+  assert.ok(on("p").feetPosition.x > x + 0.05, "the same wish written anew moves the body when the wall is gone");
+  on("p").velocity = { x: 0, y: 8, z: 0 }; run(1); near(speedOf(world, "p")[1], 8, 1e-3); walk(0); near(speedOf(world, "p")[1], 8 - 0.8, 1e-3);
+  assert.deepEqual(faults, []);
+});
+
+test("a body run elsewhere is never moved by the physics of this page", { skip }, async () => {
+  const { run, world, ports } = await play([person("p", 0, 0, 0)], { ...flatLand(), runs: (row) => row.id !== "p" });
+  world.reassigned(null); run(2);
+  const moved = []; world.subscribe((batch) => { for (const row of batch.moved) if (row.id === "p" && !batch.remote) moved.push(row.id); });
+  world.moved(world.row("p"), 0.1, -0.25, 0, 0, 0.3826834, 0, 0.9238795); world.flush(true);
+  run(5);
+  assert.deepEqual(moved, []); assert.equal(world.columns.feet[world.row("p").num * 3 + 1], -0.25);
+  assert.equal(ports.physics.rooms.get("main").entries.get(world.row("p").num).kind, 1);
+});
+
+test("a walker taken over stands on ground no body has asked for yet, also when it was left inside it or far below", { skip }, async () => {
+  let mine = false;
+  const { run, on, world } = await play([person("p", 300, 0, 300, {}, {})], { ...flatLand(({ x }) => Math.sin(x / 20)), runs: (row) => mine || row.id !== "p" });
+  const ground = world.ground("main"), fall = () => { const v = on("p").velocity; on("p").velocity = { x: 0, y: v.y - 0.8, z: 0 }; run(1); }, high = () => on("p").feetPosition.y - ground.heightAt(300, 300);
+  world.reassigned(null); on("p").feetPosition = { x: 300, y: ground.heightAt(300, 300), z: 300 }; run(3);
+  mine = true; world.reassigned(null);
+  for (let k = 0; k < 10; k++) { fall(); near(high(), 0, 0.03, "tick " + k); }
+  for (const deep of [0.4, 0.73, 1.2]) { on("p").feetPosition = { x: 300, y: ground.heightAt(300, 300) - deep, z: 300 }; fall(); fall(); near(high(), 0, 0.06, "inside by " + deep); }
+  on("p").feetPosition = { x: 300, y: -50, z: 300 };
+  for (let k = 0; k < 20; k++) fall();
+  assert.ok(high() < -45, "a body put into the deep may be there for a while");
+  for (let k = 0; k < 60; k++) fall();
+  near(high(), 0, 0.03, "after falling for two seconds");
+});
+
+test("who stands in a cellar under the ground stays there", { skip }, async () => {
+  const { run, on } = await play([{ ...floor, id: "cellar", primitive: { kind: "box", width: 20, height: 1, depth: 20 }, feetPosition: { x: 0, y: -21, z: 0 } }, person("p", 0, -20, 0)], flatLand());
+  for (let k = 0; k < 150; k++) { on("p").velocity = { x: 0, y: on("p").velocity.y - 0.8, z: 0 }; run(1); }
+  near(on("p").feetPosition.y, -20, 0.03);
+});
+
+test("before the start picture is gone, who stands on a floor whose shape still loads waits for it", { skip }, async () => {
+  let isThere = false, tell = null;
+  const box = { positions: Float32Array.from([-9, -1, -9, 9, -1, -9, 9, 0, -9, -9, 0, -9, -9, -1, 9, 9, -1, 9, 9, 0, 9, -9, 0, 9]), indices: Uint32Array.from([0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 3, 6, 2, 3, 7, 6, 0, 1, 5, 0, 5, 4, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5]), key: "stage" };
+  const draw = { onModel(fn) { tell = fn; return () => {}; }, bounds: () => null, triangles: () => (isThere ? box : null) };
+  const { run, on, world, physics } = await play([{ id: "stage", model: "cdn/stage.glb", physics: { body: "static", collider: "mesh" }, feetPosition: { x: 0, y: 5, z: 0 } }, person("p", 0, 5, 0)], { draw });
+  physics.kit.drawn = false;
+  const fall = () => { on("p").velocity = { x: 0, y: on("p").velocity.y - 0.8, z: 0 }; run(1); };
+  for (let k = 0; k < 90; k++) fall();
+  near(on("p").feetPosition.y, 5, 0.03, "while the floor loads");
+  isThere = true; tell(world.row("stage"));
+  for (let k = 0; k < 30; k++) fall();
+  near(on("p").feetPosition.y, 5, 0.03, "on the floor");
+  on("stage").feetPosition = { x: 100, y: 5, z: 0 }; physics.kit.drawn = true;
+  for (let k = 0; k < 30; k++) fall();
+  assert.ok(on("p").feetPosition.y < 3, "without a floor and after the start it falls");
 });

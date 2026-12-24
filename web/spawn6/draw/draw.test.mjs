@@ -171,6 +171,12 @@ test("a lamp reads its cone in degrees, its aim by word or point, its reach from
 });
 
 const CHECK = process.env.WGSL_CHECK ?? "/data/workspace/tmp/bevy-scratch/draw6/wgsl-check";
+test("a billboard turns whole, about one axis or not at all", async () => {
+  const { billboarding, positionLocal } = await import("../builtin/tsl.mjs"), mesh = new Mesh(quad()), words = (flags) => { const m = new Painted(); m.vertexNode = billboarding({ position: positionLocal, ...flags }); const { words: made } = weave(m, mesh.layout, { targets: ["target rgba16float 15"], depth: "depth depth32float 1 greater-equal 0 0 0" }); shaders.push(made); return made; };
+  const all = [{ horizontal: true, vertical: true }, { horizontal: true, vertical: false }, { horizontal: false, vertical: true }, { horizontal: false, vertical: false }].map(words);
+  assert.equal(new Set(all).size, 4);
+});
+
 test("every shader of this part is sound", { skip: !existsSync(CHECK) }, async () => {
   const folder = await mkdtemp(join(tmpdir(), "draw-")), all = [...new Set(shaders)];
   assert.ok(all.some((one) => /@compute/.test(one)) && all.some((one) => /ink_pushed/.test(one)) && all.some((one) => /source_, vec2i/.test(one)));

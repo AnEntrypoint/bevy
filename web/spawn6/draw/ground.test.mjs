@@ -23,7 +23,7 @@ desk.limits = { maxTextureDimension2D: 8192, maxTextureDimension3D: 2048 };
 desk.site = { lines: {}, scripts: {} };
 const THREE = await import("./three.mjs"), { readyKinds, Look, Kind } = await import("./materials.mjs");
 readyKinds();
-const { Field, LEVELS, STEP, WIDE, REACH, BRICK, tileWide, cellAt, gridShape, selectTiles, readBrick, meshBrick, smoothBrick, shapesOf, byteOf, drifted } = await import("./tiles.mjs");
+const { Field, LEVELS, STEP, WIDE, REACH, BRICK, tileWide, cellAt, gridShape, selectTiles, readBrick, meshBrick, smoothBrick, joinSlots, shapesOf, byteOf, drifted, MOST_SHARED, storeyLayer } = await import("./tiles.mjs");
 const ground = await import("./ground.mjs"), scatter = await import("./scatter.mjs");
 const { Ground } = await import("../world/ground.mjs"), { scatterOf } = await import("../world/scatter.mjs");
 const { Mesh } = await import("./meshes.mjs"), { Things, begin, look, rows, tally } = await import("./things.mjs"), { main, Vector3, Quaternion, Matrix4 } = await import("./view.mjs"), { more } = await import("./light.mjs"), { dressOf } = await import("./dress.mjs");
@@ -262,6 +262,188 @@ for (const [root, script] of [["/data/workspace/game-25"], ["/data/workspace/gam
   site.drop();
 });
 
+const settle = (site, most = 4000) => { for (let n = 0; n < most && (n < 3 || site.owes); n++) { desk.frame++; site.update(long()); } };
+const quiet = (list) => list.filter(({ message }) => !/fetch|URL|not on this site|createImageBitmap|cdn/.test(message));
+
+test("a place left is kept and wakes whole, a new place gets sixty milliseconds until its near ring stands", async () => {
+  const one = placeOf(meadow(), meadowModules), two = placeOf(meadow(), meadowModules), grounds = { main: one.ground, cave: two.ground };
+  one.world.ground = (place) => grounds[place];
+  desk.world = one.world; desk.frame = 1; lookFrom(0, 3, 0);
+  const stage = ground.install({}), spent = { has: () => false, renew() {} };
+  stage.enter("main");
+  const first = ground.siteNow();
+  assert.equal(first.isNear, false);
+  for (let n = 0; n < 400 && !first.isNear; n++) { desk.frame++; stage.before(0.016, 1, spent); }
+  assert.equal(first.isNear, true, "the near ring stands without any time of the frame's own");
+  settle(first);
+  const { field } = first, { tall } = first.field;
+  assert.equal(ground.pictures.tall.userData.gpu, tall);
+  stage.enter("cave", "main");
+  assert.notEqual(ground.siteNow(), first); assert.notEqual(ground.pictures.tall.userData.gpu, tall); assert.deepEqual(ground.restingSites(), [first]); assert.ok(first.bytes > 1e6);
+  stage.enter("main", "cave");
+  assert.equal(ground.siteNow(), first); assert.equal(first.field, field); assert.equal(first.field.owes, false); assert.equal(ground.pictures.tall.userData.gpu, tall);
+  desk.frame++; stage.before(0.016, 1, spent); assert.equal(first.isNear, true);
+  const had = desk.quality; desk.quality = "low"; Object.defineProperty(first, "bytes", { get: () => 1e9 });
+  stage.enter("cave", "main"); assert.equal(first.isOver, true); assert.equal(ground.restingSites().includes(first), false);
+  desk.quality = had; stage.end(); assert.equal(ground.restingSites().length, 0); assert.equal(ground.siteNow(), null);
+});
+
+test("a ground wears hundreds of materials and dozens of covers", () => {
+  const ids = Array.from({ length: 300 }, (_, k) => "m" + k), { world, ground: own } = placeOf({ kind: "heightmap", generator: "g.js", materials: ids.map((id) => ({ id, tint: "#808080" })), decorations: { bindings: { m280: ["many"] }, layers: { many: { density: 1, items: Array.from({ length: 40 }, () => ({ kind: "sprite", texture: "/cdn/a.png" })) } } } }, { "g.js": { heightAt: () => 0, materialAt: () => ({ m280: 0.75, m3: 0.25 }) } }), before = faults.length;
+  desk.world = world; lookFrom(0, 3, 0);
+  const site = new ground.Site("main"), { field } = site;
+  assert.ok(ids.length > MOST_SHARED); assert.equal(field.isPicked, true); assert.equal(site.source.covers, 40); assert.equal(site.covers.length, 40);
+  field.source.read(1, 1, field.now, true); field.pick(0);
+  const [names, weights] = field.scratch.shares, upper = names[3], which = [0, 1].map((c) => names[c] + (((upper >> (2 * c)) & 3) << 8));
+  assert.deepEqual(which, [3, 280]); assert.deepEqual([...weights.slice(0, 2)], [64, 191]);
+  assert.equal(site.table.high, 300); assert.equal(site.rowSheet.high, 120);
+  site.drop();
+  assert.deepEqual(quiet(faults.slice(before)), []);
+});
+
+test("paintOffsetAt moves where painted ground is read, two metres at most", () => {
+  const modules = (by) => ({ "g.js": { heightAt: () => 0, materialAt: () => ({ grass: 1 }), paintOffsetAt: () => by } }), read = (by, x) => {
+    const { world, ground: own } = placeOf({ kind: "heightmap", generator: "g.js", materials: [{ id: "grass" }, { id: "dust" }] }, modules(by), { fields: { "terrain:material:dust": {}, "terrain:natural-mask": {} } });
+    own.read = (name, at) => (name.startsWith("terrain:mat") || name === "terrain:natural-mask" ? (at > 10 ? 1 : 0) : 0);
+    desk.world = world;
+    const source = new ground.GroundSource(own, "main", () => {}), now = { shares: new Float32Array(2), covers: new Float32Array(1), tint: [0, 0, 0] };
+    source.read(x, 0, now, false);
+    return [...now.shares];
+  };
+  assert.deepEqual(read({ x: 0, z: 0 }, 9), [1, 0]); assert.deepEqual(read({ x: 1.5, z: 0 }, 9), [0, 1]); assert.deepEqual(read({ x: 50, z: 0 }, 7.5), [1, 0]); assert.deepEqual(read({ x: 50, z: 0 }, 8.5), [0, 1]);
+});
+
+test("a budget of instances bounds a meadow", () => {
+  for (const [density, near, reach, share] of [[40, 16, 200, 20000], [40, 60, 200, 1e9], [200, 16, 200, 500], [500, 8, 100, 9000]]) { const [n, r] = ground.budgeted(density, near, reach, share); assert.ok(ground.standing(density, n, r) <= share * 1.001, [density, share, n, r].join()); assert.ok(n <= near && r <= reach + 1e-9 && n > 0 && r >= n); }
+  assert.deepEqual(ground.budgeted(40, 60, 200, 1e9), [60, 200]);
+  const terrain = meadow(); terrain.decorations.settings = { budget: 6000 };
+  const { world } = placeOf(terrain, meadowModules);
+  desk.world = world; lookFrom(0, 3, 0);
+  const site = new ground.Site("main"), shares = site.source.items.map((its) => site.source.shareFor(its));
+  assert.ok(Math.abs(shares.reduce((a, b) => a + b) - 6000) < 1e-6); const stands = site.covers.map((cover) => { const row = 3 * cover.k * 24; return ground.standing(cover.its.density, site.rows[row + 2], site.rows[row + 3]); });
+  assert.ok(stands.every((many, k) => many <= shares[k] * 1.001), stands.join()); assert.ok(site.rows[2] < 16, "the blades stand whole for " + site.rows[2] + " m");
+  site.drop();
+});
+
+test("nothing grows under a thing that stands on the ground", async () => {
+  const { shown } = await import("./rows.mjs"), { world } = placeOf(meadow(), meadowModules);
+  desk.world = world; lookFrom(0, 3, 0);
+  const site = new ground.Site("main"); settle(site);
+  const grown = (x, z) => { site.source.read(x, z, site.field.now, true); return site.field.now.covers[0]; }, y = hill(5, 5);
+  assert.equal(grown(5, 5), 1);
+  const solidBox = { positions: new Float32Array([3, y, 3, 7, y, 3, 7, y, 7, 3, y, 7]), indices: new Uint32Array([0, 2, 1, 0, 3, 2]) }, row = { num: 700, id: "deck", place: "main", kind: "object", alive: true, data: { physics: "static" } };
+  shown[700] = { row, isUp: true, isHidden: false, matrix: new Matrix4(), parts: new Map([["primitive", { triangles: () => solidBox }]]) };
+  site.footing.batch({ spawned: [row], destroyed: [], changed: [], moved: [] }); site.update(long());
+  assert.ok(site.field.owes || site.field.version > 0); settle(site);
+  assert.equal(grown(5, 5), 0); assert.equal(grown(12, 5), 1);
+  row.alive = false; site.footing.batch({ spawned: [], destroyed: [row], changed: [], moved: [] }); shown[700] = undefined; settle(site);
+  assert.equal(grown(5, 5), 1); assert.equal(site.footing.marks.size, 0);
+  site.drop();
+});
+
+test("a tilemap fills its window nearest first, follows edits and stands where its cells stand", () => {
+  const cells = { kind: "tilemap", generator: "t.js", tileset: "/cdn/tiles.png", tileSize: 2, tilesetColumns: 8, tilesetFrames: 2 }, { world, place, ground: own } = placeOf(cells, { "t.js": { tileAt: ({ x, y }) => (x === 3 && y === -2 ? 5 : y > 4 ? 1 : 0) } }, { mode: "2d-side" });
+  world.root = { data: {} }; world.modeOf = () => "2d-side"; desk.world = world; main.look(new Vector3(0, 0, 50), new Quaternion(), { fov: 60, near: 0.1, far: 1000, wide: 1600, high: 900 });
+  const before = faults.length, site = new ground.Site("main"), map = site.tilemap, puts = [];
+  const put = map.put.bind(map); map.put = (i, j, data) => { puts.push([i, j, data.slice()]); put(i, j, data); };
+  settle(site);
+  assert.equal(site.owes, false); assert.ok(map.wide >= 128); assert.equal(puts.length, (map.wide / 32) ** 2);
+  assert.ok(Math.abs(puts[0][0] + 0.5) <= 1 && Math.abs(puts[0][1] + 0.5) <= 1, puts[0].slice(0, 2).join());
+  const own_ = puts.find(([i, j]) => i === 0 && j === -1); assert.equal(own_[2][(32 - 2) * 32 + 3], 5);
+  assert.deepEqual([...map.facts.slice(0, 8)], [2, 0, 0, 1, 8, 8, 2, 12]);
+  puts.length = 0; place.data["~tiles"] = { "3,-2": 7 }; own.tiles.wrote("~tiles.3,-2"); settle(site);
+  assert.equal(puts.length, 1); assert.equal(puts[0][2][30 * 32 + 3], 7);
+  puts.length = 0; main.look(new Vector3(64, 0, 50), new Quaternion(), { fov: 60, near: 0.1, far: 1000, wide: 1600, high: 900 }); settle(site);
+  assert.ok(puts.length > 0 && puts.length <= 2 * (map.wide / 32) * 2, puts.length + " chunks for one step");
+  site.drop(); assert.equal(ground.pictures.ids.userData.gpu, undefined);
+  assert.deepEqual(quiet(faults.slice(before)), []);
+});
+
+test("rooms are laid as objects, so their ground says nothing", () => {
+  const { world } = placeOf({ kind: "3d-rooms", rooms: [] }), before = faults.length;
+  desk.world = world; const site = new ground.Site("main"); settle(site); assert.equal(site.kind, "3d-rooms"); assert.equal(site.owes, false); site.drop();
+  assert.deepEqual(faults.slice(before), []);
+});
+
+test("a field of the place is sampled wherever a material asks, on any ground", async () => {
+  const { fieldNodes, fieldOf, stepFields, owedFields, dropFields } = await import("./fields.mjs"), { world, ground: own } = placeOf({ kind: "off" });
+  own.read = (name, x, z) => (name === "snow" ? x * 0.1 + z : 0);
+  desk.world = world; lookFrom(0, 3, 0);
+  assert.ok(fieldNodes("snow").sampleWorld().isNode); assert.throws(() => fieldNodes(""), /name of a field/);
+  for (let n = 0; n < 60 && (n < 2 || owedFields()); n++) stepFields("main", long());
+  assert.equal(owedFields(), 0);
+  const { field } = fieldOf("snow"), its = field.levels[0]; assert.ok(Math.abs(its.heights[(10 & 255) * 256 + 20] - (10.25 * 0.1 + 5.25)) < 1e-5);
+  own.changed.push({ minX: 0, minZ: 0, maxX: 1, maxZ: 1 }); own.read = () => 9; stepFields("main", long()); while (owedFields()) stepFields("main", long());
+  assert.equal(field.levels[0].heights[256 + 1], 9); dropFields();
+});
+
+const voxels = (materials, materialAt, more = {}) => placeOf({ kind: "voxel", cellSize: 1, verticalRange: { min: -16, max: 32 }, generator: "v.js", materials, meshing: { lodRanges: [40, 80] }, ...more }, { "v.js": { materialAt } });
+test("a voxel ground holds any number of materials, wind, inset tops and growth", () => {
+  const materials = Object.fromEntries(Array.from({ length: 200 }, (_, k) => ["m" + k, { color: "#777777" }]));
+  Object.assign(materials, { turf: { tones: ["#113311", "#226622", "#44aa44"], growth: [{ on: "top", tones: ["#33aa33"], height: [1, 3], density: 0.4 }, { on: "side", density: 0.1, head: 1 }] }, leaf: { cutout: true, wind: { force: 0.2 } }, lake: { transparent: true, opacity: 0.6, liquidKind: "water", surfaceInset: 0.1 } });
+  const { world, ground: own } = voxels(materials, (ctx) => (ctx.y < 0 ? "m199" : ctx.y < 1 ? (ctx.x > 0 ? "turf" : "lake") : ctx.y < 2 && ctx.x > 4 && ctx.x < 6 && ctx.z > 4 && ctx.z < 6 ? "leaf" : "air")), before = faults.length;
+  desk.world = world; desk.place = "main"; lookFrom(0, 6, 0);
+  const site = new ground.Site("main"); settle(site);
+  const { bricks } = site, brick = bricks.columns.get("0,0,0").bricks.get(0), id = own.cells.idOf("turf");
+  assert.ok(bricks.room >= 2 * 203); assert.equal(ground.pictures.blocks.userData.gpu.high, bricks.room);
+  assert.deepEqual(brick.slots, [0, 4]); assert.equal(brick.growth.length, 1); assert.ok(brick.growth[0].count >= 32 * 32 - 1);
+  assert.equal(bricks.facts[id].plan.covers[0], 0.4); assert.equal(bricks.facts[own.cells.idOf("leaf")].force, 0.2);
+  assert.ok(bricks.bytes > 0); site.drop(); assert.equal(bricks.bytes, 0);
+  assert.deepEqual(faults.slice(before), []);
+});
+
+test("the look of a voxel keeps every accent, both joints, the cap and its own relief", () => {
+  const out = new Float32Array(4 * 91);
+  ground.blockWords({ texture: "/a.png", pbr: true }, 3, 0, out, 0); assert.equal(out[3], 3); assert.equal(out[7] & 8, 8);
+  ground.blockWords({ tones: ["#000", "#fff"], pattern: { blocks: { course: 3, run: 5, joint: "both" }, accents: [{ tone: 1, share: 0.1 }, { tone: 0, share: 0.2 }, { tone: 1, share: 0.3 }] } }, -1, 1, out, 0);
+  assert.deepEqual([...out.slice(96, 106)].map((v) => Math.round(v * 100) / 100), [1, 1, 3, 0, 1, 0.1, 0, 0.2, 1, 0.3]);
+});
+
+test("an inset block lowers its whole top, and a smooth ground still draws its water and leaves", () => {
+  const low = { ...solid, inset: 0.25 }, one = shapesOf(run(meshBrick(cubes((x, y, z) => x === 3 && y === 4 && z === 5), 1, [null, low]))), tops = [...one.positions].filter((v, i) => i % 3 === 1);
+  assert.equal(Math.max(...tops), 4.75); assert.equal(one.indices.length, 36);
+  const both = cubes((x, y) => (y < 4 ? 1 : y < 6 ? 2 : 0)), facts = [null, solid, { ...solid, slot: 2, isClear: true }], joined = shapesOf(joinSlots(run(smoothBrick(both, 1, facts)), run(meshBrick(both, 1, facts, { only: (its) => its.isClear }))));
+  assert.deepEqual(joined.parts.map((part) => part.look), [0, 2]);
+});
+
+test("a place seen from the side draws only the slice of its voxels", () => {
+  const { world, ground: own } = placeOf({ kind: "voxel", cellSize: 1, verticalRange: { min: -16, max: 32 }, generator: "v.js", materials: { stone: {} } }, { "v.js": { materialAt: (ctx) => (ctx.y < 0 ? "stone" : "air") } }, { mode: "2d-side" });
+  world.modeOf = () => "2d-side"; own.ready(); assert.equal(own.cells.slice.axis, 2); desk.world = world; desk.place = "main"; lookFrom(0, 0, 50);
+  const site = new ground.Site("main"); settle(site);
+  const columns = [...site.bricks.columns.values()].filter((column) => column.isShown);
+  assert.ok(columns.length > 1); assert.ok(columns.every((column) => column.level === 0 && column.iz === Math.floor(own.cells.slice.cell / BRICK)));
+  const { box } = columns[0].bricks.get(-1).mesh; assert.ok(box.max[2] - box.min[2] <= 1.001, "it is " + (box.max[2] - box.min[2]) + " m thick"); assert.equal(site.isNear, true);
+  site.drop();
+});
+
+test("the ground cover grows on the floors of caves too", () => {
+  const { world, ground: own } = voxels({ moss: { color: "#335533" } }, (ctx) => (ctx.y < 8 && !(ctx.y > 0 && ctx.y < 4) ? "moss" : "air"), { decorations: { bindings: { moss: ["tufts"] }, layers: { tufts: { density: 4, items: [{ kind: "sprite", texture: "/cdn/a.png" }] } } } });
+  desk.world = world; desk.place = "main"; lookFrom(0, 2, 0);
+  const site = new ground.Site("main"); settle(site);
+  const out = [0, 0]; assert.equal(site.field.reaches(0, 0, 0, out), true); assert.deepEqual(out, [8, 8]); assert.equal(site.field.reaches(0, 0, 0, out, 1), true); assert.deepEqual(out, [0, 0]);
+  assert.equal(site.field.grows(0, 0, 0, 0, 1), true); assert.equal(site.field.reaches(0, 0, 0, out, 2), false);
+  assert.equal(site.covers[0].rings.filter((ring) => ring.storey > 0).length, 2); assert.equal(storeyLayer(1, 2), 6);
+  site.drop();
+});
+
+test("things are scattered on the model named as their ground, as far as asked, with lights and signs of their own", async () => {
+  const { shown: rows_, makers, maker } = await import("./rows.mjs"), { MeshGround, bedOf, countOf } = await import("./beds.mjs"), { world, place } = placeOf({ kind: "off", decorations: { layers: { "scatter:bed": { material: { color: "#00ff00" }, maxDistance: 77 } } } });
+  const deck = { num: 800, id: "deck", place: "main", kind: "object", alive: true, data: {} }, roof = { positions: new Float32Array([-10, 5, -10, 10, 5, -10, 10, 5, 10, -10, 5, 10]), indices: new Uint32Array([0, 2, 1, 0, 3, 2]), version: 1 };
+  world.named = (id) => (id === "deck" ? deck : null); desk.world = world; desk.frame++; lookFrom(0, 8, 20);
+  rows_[800] = { row: deck, isUp: true, matrix: new Matrix4(), parts: new Map([["primitive", { triangles: () => roof }]]) };
+  const bed = new MeshGround("main", ["deck"], "x"); assert.equal(bed.heightAt(3, 4), 5); assert.equal(bed.heightAt(30, 4), null); assert.deepEqual(bed.normalAt(0, 0), { x: 0, y: 1, z: 0 });
+  rows_[800].matrix.makeTranslation(0, 2, 0); assert.equal(bed.follow(), true); assert.equal(bed.heightAt(3, 4), 7); assert.equal(bed.follow(), false);
+  assert.equal(countOf({ bounds: { shape: "field", field: "f", density: 0.01 } }, { read: (name, x) => (x > 0 ? 1 : 0) }, 0, 0), 200);
+  const kept = [], hadLight = makers.get("light"); maker("light", (its, spec) => { const part = { spec, place(at) { part.y = at.matrix.elements[13]; }, dress() {}, drop() { part.isGone = true; } }; kept.push(part); return part; });
+  const stage = scatter.install({}), row = { num: 801, id: "bed", place: "main", kind: "object", alive: true, data: {}, children: [] }, spec = { count: 12, surface: { mesh: "deck" }, bounds: { shape: "circle", radius: 5 }, templates: [{ primitive: { kind: "box", width: 1, height: 3, depth: 1 }, light: { kind: "point", intensity: 3 } }] };
+  row.data.scatter = spec;
+  assert.equal(bedOf(row, spec).maxDistance, 77); assert.deepEqual(bedOf(row, spec).templates[0].material, { color: "#00ff00" });
+  const host = { row, data: row.data, place: "main", matrix: new Matrix4(), mask: 1, isHidden: false, isUp: true }, part = makers.get("scatter")(host, spec); part.place(host);
+  for (let n = 0; n < 50 && (n < 3 || part.owes); n++) stage.before(0.016, 1, long());
+  assert.equal(part.count, 12); assert.equal(part.runs[0].far, 77); assert.equal(part.strays.length, 12); assert.equal(kept.length, 12); assert.ok(kept.every((its) => Math.abs(its.y - 7) < 1e-5));
+  part.drop(); assert.ok(kept.every((its) => its.isGone)); if (hadLight) maker("light", hadLight); else makers.delete("light"); rows_[800] = undefined;
+});
+
 test("every shader of the ground is good WGSL", () => {
   const out = OUT, { TSL } = THREE;
   rmSync(out, { recursive: true, force: true }); mkdirSync(out, { recursive: true });
@@ -274,8 +456,8 @@ test("every shader of the ground is good WGSL", () => {
   const facts = { scatter: ground.coverNodes(), shows: "cover", colours: true, sways: false }, plain = dressOf({ color: "#ffffff", side: "double" }, facts), card = dressOf({ texture: "/cdn/x.png", alphaTest: 0.5 }, facts);
   ground.onCover(plain.kind, true); ground.onCover(card.kind, true);
   put("cover-plain", plain.kind, sheet); put("cover-card", card.kind, sheet);
-  return import("./dress.mjs").then(({ scriptedKind }) => {
-    const { MeshStandardNodeMaterial, MeshBasicNodeMaterial } = THREE, { mix, vec3, vec2, hash, positionLocal, uv, vertexColor, positionWorld, cameraPosition } = TSL;
+  return Promise.all([import("./dress.mjs"), import("./growth.mjs"), import("./tilemap.mjs")]).then(([{ scriptedKind }, growth, tilemap]) => {
+    const extra = { growth, tilemap }, { MeshStandardNodeMaterial, MeshBasicNodeMaterial } = THREE, { mix, vec3, vec2, hash, positionLocal, uv, vertexColor, positionWorld, cameraPosition } = TSL;
     const grass = scriptedKind({ material(ctx) { const m = new MeshStandardNodeMaterial(), { groundTint, position, heightFraction: h, random, far, wind } = ctx.scatter; m.colorNode = mix(groundTint.mul(hash(position.x.floor())), vec3(random), h.pow(1.3)).mul(far.oneMinus()).add(wind.x); m.roughnessNode = mix(0.9, 0.4, h); m.emissiveNode = cameraPosition.sub(positionWorld).normalize().mul(0.01); return m; } }, "grass.js", {}, facts);
     ground.onCover(grass.kind, false); put("cover-scripted", grass.kind, sheet);
     const moved = scriptedKind({ material(ctx) { const m = new MeshStandardNodeMaterial(); m.positionNode = positionLocal.mul(2).add(vec3(ctx.scatter.random, 0, 0)); return m; } }, "moved.js", {}, facts);
@@ -287,7 +469,17 @@ test("every shader of the ground is good WGSL", () => {
     const tree = new Mesh(scatter.windy(blade, { force: 0.05 })), leaf = scriptedKind({ material(ctx) { const m = new MeshBasicNodeMaterial(), s = ctx.scatter, p = ctx.terrain.pressAt(s.position.xz); m.colorNode = s.groundTint.mul(s.random).mul(s.heightFraction).add(vec3(s.wind, 0)).add(vec3(p, 0)); m.positionNode = positionLocal.add(vec3(0, ctx.terrain.heightAt(positionWorld.xz), 0)); return m; } }, "leaf.js", {}, { colours: true, surface: true, sways: true, scatter: scatter.scatterNodes() });
     put("scatter", leaf.kind, tree);
     const cube = new Mesh(shapesOf(run(meshBrick(cubes((x, y) => y === 0), 1, [null, solid]))));
-    for (const slot of [0, 1, 2]) put("blocks-" + slot, ground.blockKind(slot), cube, slot === 2 ? ["main"] : ["main", "shade"]);
+    for (const slot of [0, 1, 2, 3, 4, 5]) put("blocks-" + slot, ground.blockKind(slot), cube, slot % 3 === 2 ? ["main"] : ["main", "shade"]);
+    const swaying = scriptedKind({ material() { return new MeshStandardNodeMaterial(); } }, "sway.js", {}, { colours: true, sprite: "sway" }), coloured = new Mesh(shapesOf(run(meshBrick(cubes((x, y) => y === 0), 1, [null, solid])), () => [1, 1, 1, 1]));
+    ground.onWind(swaying.kind); put("blocks-own", swaying.kind, coloured);
+    const { growKind, stackMesh, planOf } = extra.growth, { tileKind, tileNodes, onTiles } = extra.tilemap;
+    put("growth", growKind(), stackMesh(planOf({ tones: ["#000", "#fff"], growth: [{ on: "top", step: 0.5, head: 1, density: 0.5 }] }, 1)), ["main"]);
+    const tile = new Mesh({ positions: new Float32Array(9), normals: new Float32Array(9).fill(1), uvs: new Float32Array(6), indices: new Uint32Array([0, 1, 2]) });
+    put("tiles", tileKind(false), tile, ["main"]); put("tiles-lit", tileKind(true), tile, ["main"]);
+    const own = scriptedKind({ material(ctx) { const m = new MeshBasicNodeMaterial(); m.colorNode = vec3(ctx.tile.uv, ctx.tile.id).mul(ctx.tile.uvRect.z).add(uv().x); return m; } }, "tile.js", {}, { sprite: "tile", tile: tileNodes() });
+    onTiles(own.kind); put("tiles-own", own.kind, tile, ["main"]);
+    const snow = scriptedKind({ material(ctx) { const m = new MeshStandardNodeMaterial(); m.colorNode = vec3(ctx.field("snow").sampleWorld()).add(ctx.field("mud").sampleWorld(vec2(1, 2))); return m; } }, "snow.js", {}, {});
+    put("field", snow.kind, tile, ["main"]);
     checked(out, many);
   });
 });

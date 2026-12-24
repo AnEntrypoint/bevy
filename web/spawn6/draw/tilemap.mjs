@@ -122,7 +122,8 @@ export class Tilemap {
   }
   put(i, j, data) { const side = this.wide / CHUNK; this.ids.write(data, { x: (((i % side) + side) % side) * CHUNK, y: (((j % side) + side) % side) * CHUNK, wide: CHUNK, high: CHUNK, row: CHUNK * 4 }); }
   follow() {
-    const { changed } = this.tiles;
+    const { tiles } = this, { changed } = tiles;
+    if (tiles !== this.held) { this.held = tiles; this.cursor = changed.length; for (const its of this.seats) if (its?.isFull) { its.isFull = false; this.queue.push(its); } }
     for (; this.cursor < changed.length; this.cursor++) for (const its of this.seats) if (its?.isFull && (changed[this.cursor] === null || changed[this.cursor] === its.key)) { its.isFull = false; this.queue.push(its); }
   }
   update(budget) {

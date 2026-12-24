@@ -153,7 +153,7 @@ test("the published site fetches once, keeps it in its release, and never deploy
   });
   const lay = () => {
     const root = temp(), put = (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }, a = "media/" + "a".repeat(24) + ".png", b = "media/" + "b".repeat(24) + ".glb", c = "media/" + "c".repeat(24) + ".rig", set = "media/" + "d".repeat(24) + ".json", e = "media/" + "e".repeat(24) + ".png";
-    put(a, "stand-in"); put(set, JSON.stringify({ maps: { basecolor: a } })); put("index.html", `<img src="${a}">`); put("CONVERSION.md", "# C\n");
+    put(a, "stand-in"); put(set, JSON.stringify({ maps: { basecolor: a } })); put("index.html", `<img src="${a}">`); put("CONVERSION.md", "# C\n"); put("game/load.mjs", "export default {};\n");
     put("game/media.mjs", `export default ${JSON.stringify({ "cdn/a.png": a, "cdn/b.glb": b, "cdn/s.pbr.json": set, "cdn/e.png": e }, null, 1)};\n`);
     const from = (n) => `${door.at}/store/${n}`;
     put("media.json", JSON.stringify({ sets: [set], first: { code: ["index.html"], media: [a, set] }, files: [{ names: ["cdn/a.png"], at: a, from: from("a.png"), bytes: picture.length, kind: "data", halve: false }, { names: ["cdn/e.png"], at: e, from: from("e.png"), bytes: null, sha256: createHash("sha256").update(picture).digest("hex"), kind: "data", halve: false }, { names: ["cdn/b.glb"], at: b, from: from("b.glb"), bytes: null, kind: "file", halve: false }, { names: ["cdn/b.glb.rig"], at: c, from: from("b.glb.rig"), bytes: null, kind: "file", halve: false, optional: true }] }));
@@ -170,9 +170,11 @@ test("the published site fetches once, keeps it in its release, and never deploy
   assert.equal(assets.size, 5); assert.equal(counts.source, 4);
   const start = JSON.parse(readFileSync(join(one.root, "media.json"), "utf8")).first.media;
   assert.deepEqual(start, [media["cdn/a.png"], one.set]); for (const at of start) assert.ok(existsSync(join(one.root, at)), at);
+  const load = JSON.parse(readFileSync(join(one.root, "game/load.mjs"), "utf8").replace(/^export default |;\s*$/g, ""));
   const previews = (root) => JSON.parse(readFileSync(join(root, "game/previews.mjs"), "utf8").replace(/^export default |;\s*$/g, "")), shown = previews(one.root)[media["cdn/a.png"]];
   assert.deepEqual([Object.keys(previews(one.root)).length, shown.wide, shown.high], [1, 600, 400]);
   assert.ok(statSync(join(one.root, shown.at)).size < statSync(join(one.root, media["cdn/a.png"])).size / 3);
+  assert.deepEqual(Object.keys(load.media), [shown.at, one.set]); assert.equal(load.media[shown.at], statSync(join(one.root, shown.at)).size); assert.ok(load.page > 0);
   assert.match(readFileSync(join(one.root, "CONVERSION.md"), "utf8"), /before the first frame/);
   lost = true;
   const two = lay(), second = await run(two.root);

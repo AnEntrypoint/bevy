@@ -720,7 +720,8 @@ export class World {
 
   askVelocity(row, v) { if (this.quiet) return;
     const c = this.columns.velocity, o = row.num * 3, x = finite(v.x ?? 0, "velocity.x"), y = finite(v.y ?? 0, "velocity.y"), z = finite(v.z ?? 0, "velocity.z");
-    if (c[o] === x && c[o + 1] === y && c[o + 2] === z) return;
+    if (c[o] === x && c[o + 1] === y && c[o + 2] === z && row.strode !== true) return;
+    row.strode = false;
     c[o] = x; c[o + 1] = y; c[o + 2] = z;
     if (!row.runs && !this.applying) this.willMove(row);
     this.ask(row, 1);
@@ -1155,6 +1156,7 @@ export class World {
     this.placeTurn(row, qx, qy, qz, qw);
   }
   spun(row, vx, vy, vz, wx, wy, wz) { const c = this.columns, o = row.num * 3; c.velocity[o] = vx; c.velocity[o + 1] = vy; c.velocity[o + 2] = vz; c.spin[o] = wx; c.spin[o + 1] = wy; c.spin[o + 2] = wz; }
+  strode(row, x, y, z, isAsked) { const c = this.columns.velocity, o = row.num * 3; c[o] = x; c[o + 1] = y; c[o + 2] = z; row.strode = !isAsked; }
   touching(row, t) { row.touch = { grounded: t.grounded, ceiling: t.ceiling, wallLeft: t.wallLeft, wallRight: t.wallRight, normal: t.normal ? [...t.normal] : null, on: t.on ?? null }; const stamps = (row.stamps ??= new Map()), at = ++this.stamp; stamps.set("grounded", at); stamps.set("touching", at); stamps.set("groundNormal", at); }
 
   wants(row, hook) { for (const mount of row.mounts) if (mount.module?.[hook] !== undefined) return true; return false; }

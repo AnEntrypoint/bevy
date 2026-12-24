@@ -1,7 +1,7 @@
 import { Texture } from "./gpu.mjs";
 import { simplex2 } from "../builtin/noise.mjs";
 
-export const LEVELS = 7, WIDE = 256, STEP = 16, ACROSS = WIDE / STEP, CELL = 0.5, REACH = 36, COVER_LEVELS = 4, MOST_SHARED = 32, MOST_MATERIALS = 16, STOREYS = 2, STOREY_LEVELS = 2;
+export const LEVELS = 7, WIDE = 256, STEP = 16, ACROSS = WIDE / STEP, CELL = 0.5, REACH = 36, COVER_LEVELS = 4, MOST_SHARED = 32, STOREYS = 2, STOREY_LEVELS = 2;
 const LOWEST = -1e9, CHANNELS = 4, HALF = ACROSS / 2;
 export const cellAt = (level) => CELL * 2 ** level;
 export const tileWide = (level) => STEP * cellAt(level);
@@ -257,7 +257,7 @@ export function* meshBrick(brick, size, facts, { only = null, grown = null } = {
         mask[n] = 0;
         if (!id) continue;
         const its = facts[id];
-        if (its.isShaped || (only && !only(its))) continue;
+        if (only && !only(its)) continue;
         if (hides(over) && !(its.inset && way === 2) || (over === id && !its.isCut) || (its.isLiquid && facts[over]?.isLiquid)) continue;
         const front = here + out, ao = (s, t) => { const p = blocks(brick[front + s * du]) ? 1 : 0, q = blocks(brick[front + t * dv]) ? 1 : 0; return p && q ? 0 : 3 - p - q - (blocks(brick[front + s * du + t * dv]) ? 1 : 0); };
         const isLow = its.inset > 0 && way !== 3 && brick[here + above] !== id && !(its.isLiquid && facts[brick[here + above]]?.isLiquid), dark = its.isClear ? 255 : ao(-1, -1) | (ao(1, -1) << 2) | (ao(1, 1) << 4) | (ao(-1, 1) << 6);
