@@ -1,6 +1,6 @@
 import { newId, desk, dropId, tell, Budget, numberOf, isView } from "./desk.mjs";
 import { buffers, bufferOf, settleBuffers, settleListed, sentAt } from "./buffers.mjs";
-import { textures, textureOf, ownTexture, settleTextures, addTextures, dropLoose, buildMips, blit, widen, pack, heightAsked, pendingPictures, comings, orderComings } from "./textures.mjs";
+import { textures, textureOf, ownTexture, settleTextures, addTextures, dropLoose, buildMips, blit, widen, pack, heightAsked, pendingPictures, isComing, comings, orderComings } from "./textures.mjs";
 import { drawPass, drawList, drawCorners, wipe, makeGroup, settlePrograms, sweepPrograms, pendingPrograms } from "./programs.mjs";
 import { Unit, units, work, settleUnit, entryOf, hasLiveCount, counterOf, formatsNow, depthOf, isBackdrop } from "./units.mjs";
 import { parts, settleMeshes, afterSee, partsOf } from "./meshes.mjs";
@@ -196,6 +196,7 @@ function plan(p, main, eye, screen, storing, budget) {
   if (live.covered && glass.drawn && kind !== "compute" && !isDisplay && pass.camera === undefined) return say(p, false);
   const its = kind === "draw" ? drawingOf(p, storing, budget) : singleOf(p, budget); if (kind !== "draw" && !its.isReady) { if (kind === "compute") foretell(p, its.one); return say(p, false); }
   if (kind === "compute" && making.size > 0 && pass.ran !== true && (making.has(p.file) || its.one.now.rows.some((row) => making.has(row.buffer)))) { foretell(p, its.one); return say(p, false); }
+  if (its.isReady && lacks(p, its, kind)) { if (kind === "compute") foretell(p, its.one); return say(p, false); }
   const turns = its.isReady ? Math.max(0, Math.floor(numberOf(pass.times ?? 1, desk.detail) || 0)) : 1;
   if (turns === 0 || rests(p)) { return say(p, false); }
   const step = { p, s: its, kind, turns, into: null, views: null, count: 0, lists: null, keys: null };
@@ -220,6 +221,10 @@ function plan(p, main, eye, screen, storing, budget) {
   }
   if (its.isReady && pass.moving !== false) { for (const name of p.targets) wroteAt.set(name, desk.frame); for (const name of its.one?.now?.writes ?? []) wroteAt.set(name, desk.frame); for (const e of its.entries ?? []) for (const name of e.unit.now?.writes ?? []) wroteAt.set(name, desk.frame); }
   say(p, its.isReady); return its.isReady ? step : null;
+}
+function lacks(p, its, kind) {
+  if (p.pass.spared === true || (kind !== "compute" && typeof p.pass.times !== "function")) return false;
+  const misses = (unit, isWhole) => unit?.now?.reads.some((name) => isComing(name, isWhole)) === true; return kind === "draw" ? its.entries.some((e) => misses(e.unit, false)) : misses(its.one, true);
 }
 const making = new Set();
 function foretell(p, unit) { if (p.pass.spared === true) return; const made = unit?.next ?? unit?.now; if (made) { for (const row of made.rows) if (row.access === "read_write") making.add(row.buffer); } else if (!unit || unit.lost === "") making.add(p.file); }

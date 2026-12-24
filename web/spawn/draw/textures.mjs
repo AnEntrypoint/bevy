@@ -16,6 +16,11 @@ const canDraw = (format) => !NO_TARGET.test(format) && (format !== "rg11b10ufloa
 const mipsFor = (w, h) => 1 + Math.floor(Math.log2(Math.max(w, h, 1)));
 const flying = new Set();
 export const pendingPictures = () => flying.size;
+export function isComing(name, isWhole) {
+  const t = textures.get(name); if (!t?.id || t.own || !(isFile(t.asked) || (Array.isArray(t.asked) && t.asked.some(isFile)))) return false;
+  return Boolean(t.waiting) || (isWhole ? t.isFull !== true || t.mipDue || t.sizing > 0 : t.isFull !== true && !t.isLaid);
+}
+const sizes = (t, promise) => { t.sizing = (t.sizing ?? 0) + 1; return fly(promise.finally(() => t.sizing--)); };
 
 export function fly(promise) { const one = promise.finally(() => flying.delete(one)); flying.add(one); return one; }
 
@@ -170,13 +175,13 @@ function lay(t, list) {
   t.cut = cell ? { w, h, across } : null;
   if (!canDraw(t.format)) { tell(new Error("textures." + t.name + ": a picture cannot be copied into '" + t.format + "'"), t.path); return; }
   if (cell) for (let k = 0; k < d; k++) copy(t, k, list[0], (k % across) * w, Math.floor(k / across) * h, w, h);
-  else list.forEach((one, k) => { if (wideOf(one) === w && highOf(one) === h) copy(t, k, one, 0, 0, w, h); else if (wideOf(one) > 0) fly(createImageBitmap(one, { resizeWidth: w, resizeHeight: h, resizeQuality: "high", premultiplyAlpha: "none" }).then((sized) => { copy(t, k, sized, 0, 0, w, h); sized.close(); t.mipDue = true; })); });
+  else list.forEach((one, k) => { if (wideOf(one) === w && highOf(one) === h) copy(t, k, one, 0, 0, w, h); else if (wideOf(one) > 0) sizes(t, createImageBitmap(one, { resizeWidth: w, resizeHeight: h, resizeQuality: "high", premultiplyAlpha: "none" }).then((sized) => { copy(t, k, sized, 0, 0, w, h); sized.close(); t.mipDue = true; })); });
   t.mipDue = t.mips > 1;
 }
 function swapPicture(t, layer, full) {
   if (t.cut) { const { w, h, across } = t.cut; if (layer === 0) for (let k = 0; k < t.d; k++) copy(t, k, full, (k % across) * w, Math.floor(k / across) * h, w, h); }
   else if (full.width === t.w && full.height === t.h) copy(t, layer, full, 0, 0, t.w, t.h);
-  else { fly(createImageBitmap(full, { resizeWidth: t.w, resizeHeight: t.h, resizeQuality: /srgb/.test(t.format) ? "high" : "pixelated", premultiplyAlpha: "none" }).then((sized) => { if (textures.get(t.name) === t && t.id) { copy(t, layer, sized, 0, 0, t.w, t.h); t.mipDue = t.mips > 1; } sized.close(); })); }
+  else { sizes(t, createImageBitmap(full, { resizeWidth: t.w, resizeHeight: t.h, resizeQuality: /srgb/.test(t.format) ? "high" : "pixelated", premultiplyAlpha: "none" }).then((sized) => { if (textures.get(t.name) === t && t.id) { copy(t, layer, sized, 0, 0, t.w, t.h); t.mipDue = t.mips > 1; } sized.close(); })); }
   t.mipDue = t.mips > 1; full.close();
 }
 function copy(t, layer, from, x, y, w, h) { t.sent = desk.frame; if (w > 0 && h > 0 && !desk.engine.draw_image(t.id, layer, from, x, y, w, h)) tell(new Error("textures." + t.name + ": this source is no picture"), t.path); }

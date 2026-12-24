@@ -343,3 +343,22 @@ test("a library's pass through a camera that no part joins only clears its pictu
   say("lib/openings.js", "lonely"); assert.deepEqual(faults, []); assert.equal(desk.registry.kindOf(desk.registry.passes.find((p) => p.label === "lonely")), "draw");
   say("misnamed.js", "misnamed"); assert.equal(faults.length, 1); assert.match(faults[0], /names fn misnamedId/); faults.length = 0;
 });
+
+test("what is laid down once from a picture waits for the whole picture when the player starts where it is seen", async () => {
+  const { files } = await import("../device/device.mjs"), was = { ...files }, arrive = {}, before = globalThis.createImageBitmap, wait = () => new Promise((done) => setTimeout(done, 5));
+  globalThis.createImageBitmap = async (from, how) => ({ width: how?.resizeWidth ?? 512, height: how?.resizeHeight ?? 256, close() {} });
+  Object.assign(files, { url: (path) => path, preview: () => ({ path: "media/small.webp", wide: 512, high: 256 }), bytes: async () => new Uint8Array(4), full: (path) => new Promise((done) => { arrive[path] = (bytes) => done(bytes); }), nears() {} });
+  const mark = faults.length, taken = {}, due = {}, seat = (name, more = {}) => {
+    due[name] = 64; taken[name] = [];
+    draw.part(name + ".js", { textures: { [name + "Ink"]: { source: name + ".png", format: "rgba8unorm" } }, buffers: { [name + "Texels"]: () => 1024, [name + "After"]: () => 1024 }, passes: [
+      { label: name + " laid", shader: name + "Lays", count: () => { const n = due[name]; due[name] = 0; if (n > 0) taken[name].push(textures.get(name + "Ink").isFull === true); return n; }, ...more }],
+      shader: `var<storage, read_write> ${name}Texels: array<vec4f>;\nfn ${name}Lays(i: u32) { ${name}Texels[i] = textureSampleLevel(${name}Ink, nearestSampler, vec2f(f32(i) / 64.0, 0.5), 0.0); }` }, { game: true });
+  }, passOf = (name) => desk.registry.passes.find((p) => p.label === name + " laid").pass;
+  try {
+    seat("seated"); seat("spares", { spared: true }); seat("nowhere"); for (let i = 0; i < 12; i++) { step(1); await wait(); }
+    assert.deepEqual(faults.slice(mark), []); assert.deepEqual(taken.seated, [], "its count was spent before its picture was there"); assert.equal(due.seated, 64); assert.notEqual(passOf("seated").ran, true); assert.equal(taken.spares.length, 1);
+    for (const path of Object.keys(arrive)) arrive[path](path.includes("nowhere") ? null : new Uint8Array(9)); for (let i = 0; i < 12; i++) { step(1); await wait(); }
+    assert.deepEqual(taken.seated, [true]); assert.equal(due.seated, 0); assert.deepEqual(taken.nowhere, [true], "a picture that never comes holds its pass for good"); assert.equal(faults.length, mark + 1); assert.match(faults.at(-1), /nowhere\.png: no such picture/); faults.length = mark;
+    due.seated = 8; step(2); assert.equal(taken.seated.length, 2);
+  } finally { Object.assign(files, was); globalThis.createImageBitmap = before; for (const name of Object.keys(due)) draw.part(name + ".js", {}, { game: true }); step(2); }
+});
