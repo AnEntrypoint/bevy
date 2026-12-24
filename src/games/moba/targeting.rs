@@ -4,6 +4,7 @@ use jayzee_engine::combat::strike::{is_structure, strike_ready};
 use jayzee_engine::combat::targeting::can_target;
 use jayzee_engine::data::types::ACTION_USE_ABILITY;
 use jayzee_engine::native_hooks::sight_of;
+use jayzee_engine::near::each_within;
 use jayzee_engine::replay_commands::Command;
 use jayzee_engine::spell::{TARGET_UNIT, TARGET_UNIT_OR_POINT};
 use jayzee_engine::status::{self, disarmed, invulnerable, stunned, PHYSICAL_IMMUNE, TAUNT};
@@ -96,17 +97,12 @@ pub(crate) fn can_strike_pair(w: &EngineWorld, i: usize, j: usize) -> bool {
 }
 
 fn reach(w: &EngineWorld, unit: usize, range: i32) -> Vec<(usize, i64)> {
-    let r = i64::from(range.max(0));
-    let r2 = r * r;
-    let (ux, uy) = (i64::from(w.pos_x[unit]), i64::from(w.pos_y[unit]));
     let mut pairs = Vec::new();
-    for j in 0..w.n {
-        let (dx, dy) = (i64::from(w.pos_x[j]) - ux, i64::from(w.pos_y[j]) - uy);
-        let d2 = dx * dx + dy * dy;
-        if d2 <= r2 && can_target_pair(w, unit, j) {
+    each_within(w, w.pos_x[unit], w.pos_y[unit], range.max(0), |j, d2| {
+        if can_target_pair(w, unit, j) {
             pairs.push((j, d2));
         }
-    }
+    });
     pairs
 }
 

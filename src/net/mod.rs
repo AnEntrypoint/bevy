@@ -7,4 +7,5 @@ pub mod past;
 #[cfg(test)]
 mod room_tests;
 pub mod stale;
+mod standing;
 pub mod transport;

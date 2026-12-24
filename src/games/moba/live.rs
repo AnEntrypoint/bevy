@@ -19,6 +19,7 @@ impl MobaEngine {
         let mut rules = MobaRules { live: true, ..MobaRules::default() };
         rules.load(&mut world);
         trees::clear_lane_points(&mut world);
+        world.paths.keeps_ready_fields = true;
         Self { world, rules }
     }
 }

@@ -6,6 +6,7 @@ import { WireweaveTransport } from '../shell/net.mjs';
 import { knownHost, rememberHost } from '../shell/host-key.mjs';
 import { steady } from '../shell/steady-clock.mjs';
 import { stopFrames } from './background-clock.js';
+import { paceDrawing } from './gpu-pace.mjs';
 
 const params = new URLSearchParams(location.search);
 if (!params.get('relay') || !params.get('room')) {
@@ -92,6 +93,13 @@ const openLine = () => { line = transport.connect().catch(note); };
 const leaveRoom = () => transport.leave().catch(note);
 window.addEventListener('pagehide', leaveRoom);
 releaseOnLeave({ reopens: true, stop: stopFrames });
+let drawingRests = false;
+if (params.get('gpupace') !== '0') {
+  paceDrawing((rests) => {
+    drawingRests = rests;
+    applyRenderVisibility();
+  });
+}
 if (role !== 'host') openLine();
 const loaded = await loadGame({ onLost }).catch(async (error) => {
   await line;
@@ -114,7 +122,7 @@ if (game.invite) {
 }
 const applyRenderVisibility = () => {
   try {
-    setRenderHidden(document.hidden || new URLSearchParams(location.search).has('hidden-sim'));
+    setRenderHidden(drawingRests || document.hidden || new URLSearchParams(location.search).has('hidden-sim'));
   } catch (error) {
     game.errors.push(String(error && error.stack ? error.stack : error));
   }

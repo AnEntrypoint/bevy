@@ -6,6 +6,7 @@ use jayzee_engine::diplomacy::CONTROLLER_COMPUTER;
 use jayzee_engine::facing::{angle_of, FULL_TURN};
 use jayzee_engine::inventory::{self, INV_SLOTS, STASH_SLOTS};
 use jayzee_engine::native_hooks::{sight_of, visible_to};
+use jayzee_engine::near::living_within;
 use jayzee_engine::replay_commands::Command;
 use jayzee_engine::spell::{spell_type_valid, SPELL_KIND_MASK, STAT_COUNT, S_ARMOR, S_ARMOR_X100, TMOD_SLOTS};
 use jayzee_engine::status::{self, SLOW, SLOW_NONE, STATUS_NAMES};
@@ -263,7 +264,7 @@ impl Game<'_> {
     }
 
     fn note(&mut self, cmd: &Command) {
-        self.r.issued.push(cmd.encode());
+        self.r.note(cmd);
     }
 
     fn emit(&mut self, cmd: Command) -> bool {
@@ -329,8 +330,7 @@ impl Game<'_> {
 
     pub fn units_near(&self, x: i64, y: i64, radius: i64) -> Vec<usize> {
         let (Some((x, y)), Some(radius)) = (point(x, y), fit(radius)) else { return Vec::new() };
-        let reach = i64::from(radius) * i64::from(radius);
-        (0..self.w.n).filter(|&u| self.w.alive[u] != 0 && dist2(self.w.pos_x[u], self.w.pos_y[u], x, y) <= reach).collect()
+        living_within(self.w, x, y, radius)
     }
 
     pub fn within(&self, unit: usize, x: i64, y: i64, reach_milli: i64) -> bool {

@@ -11,6 +11,7 @@ const relayPort = Number(process.env.RELAY_PORT || 9891);
 const out = process.argv[2] || path.join(root, 'target', 'slow-rejoin');
 const playedMs = Number(process.env.REJOIN_AFTER_S || 120) * 1000;
 const limitMs = Number(process.env.REJOIN_LIMIT_S || 300) * 1000;
+const holdMs = Number(process.env.REJOIN_HOLD_S || 0) * 1000;
 const linkLimitMs = Number(process.env.RELINK_LIMIT_S || 1200) * 1000;
 const profileMs = Number(process.env.REJOIN_PROFILE_S || 0) * 1000;
 const hostRenderer = rendererOf('GAME_RENDERER', 'webgpu');
@@ -22,6 +23,7 @@ const NEAR_TICKS = 64;
 const TICKS_PER_MS = 16 / 1000;
 const NEAR_LOOKS = 2;
 const FRAME_ROWS = 5;
+const PROFILE_ROWS = 25;
 const results = [];
 const check = (name, ok) => {
   results.push(ok);
@@ -32,6 +34,13 @@ const frameMs = (rows) => {
   return first && last[8] > first[8] ? (last[0] - first[0]) / (last[8] - first[8]) : 0;
 };
 const nearTicks = (...pages) => Math.round(NEAR_TICKS + TICKS_PER_MS * pages.reduce((sum, rows) => sum + frameMs(rows), 0));
+const tellProfile = ({ nodes, samples, timeDeltas }) => {
+  const nameOf = new Map(nodes.map(({ id, callFrame }) => [id, callFrame.functionName || '(anonymous)']));
+  const own = new Map();
+  samples.forEach((id, at) => own.set(nameOf.get(id), (own.get(nameOf.get(id)) ?? 0) + timeDeltas[at]));
+  const whole = [...own.values()].reduce((sum, us) => sum + us, 0);
+  for (const [name, us] of [...own].sort((a, b) => b[1] - a[1]).slice(0, PROFILE_ROWS)) console.log('OWN ' + (us * 100 / whole).toFixed(1).padStart(5) + '% ' + name.slice(0, 140));
+};
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const observe = () => {
@@ -210,9 +219,17 @@ const linkOf = (page) => page.evaluate(() => window.__link);
         await client.send('Profiler.start');
         await sleep(profileMs);
         const { profile } = await client.send('Profiler.stop');
+        tellProfile(profile);
         fs.writeFileSync(path.join(out, 'joiner.cpuprofile'), JSON.stringify(profile));
       }
     }
+    const gaps = [];
+    for (const until = Date.now() + holdMs; Date.now() < until; ) {
+      await sleep(LOOK_MS);
+      const [hostTick, joinerTick] = await Promise.all([tickOf(host), tickOf(joiner)]);
+      gaps.push(hostTick - joinerTick);
+    }
+    if (gaps.length) console.log('HELD ' + JSON.stringify({ seconds: holdMs / 1000, median: [...gaps].sort((a, b) => a - b)[gaps.length >> 1], most: Math.max(...gaps), last: gaps.at(-1), gaps }));
     const state = await joiner.evaluate(() => ({ ...document.body.dataset, status: '', allUnits: '' }));
     const { opened, ...leaving } = await openingOf(joiner, began);
     console.log('RETURN ' + JSON.stringify({ seconds: (Date.now() - began) / 1000, leaving, linkedAfterOpening: linked && (linked - opened) / 1000, linkedAfter: linked && (linked - began) / 1000, playedSinceLink: linked && (Date.now() - linked) / 1000, firstTickSinceLink: linked && seen && (seen - linked) / 1000, left, tick: state.tick, checked: state.hashChecked, mismatches: state.hashMismatches, seat: state.localSeat, renderer: state.renderer }));
