@@ -8,9 +8,18 @@ on:
       build:
         description: A game build of the game-builds release, such as game-release-<commit>
         required: true
+      after_s:
+        description: Seconds of match before the joiner reloads
+        default: "120"
+      profile_s:
+        description: Seconds to profile the joiner while it catches up
+        default: "0"
+      renderer:
+        description: The renderer of both players before the reload
+        default: webgpu
 
 concurrency:
-  group: slow-rejoin-${{ github.ref }}
+  group: slow-rejoin-${{ github.ref }}-${{ inputs.build }}
   cancel-in-progress: true
 
 permissions:
@@ -32,6 +41,9 @@ jobs:
     env:
       CHROMIUM: /usr/bin/google-chrome
       GAME_PACK: ${{ matrix.pack }}
+      REJOIN_AFTER_S: ${{ inputs.after_s || '120' }}
+      REJOIN_PROFILE_S: ${{ inputs.profile_s || '0' }}
+      GAME_RENDERER: ${{ inputs.renderer || 'webgpu' }}
     steps:
       - uses: actions/checkout@v4
       - run: npm ci

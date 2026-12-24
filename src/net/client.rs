@@ -12,6 +12,7 @@ use super::transport::{Net, PeerChange};
 const HELLO_EVERY_MS: f64 = 2000.0;
 const STALL_MS: f64 = 10_000.0;
 const PART_STALL_MS: f64 = 60_000.0;
+const LAG_TICKS_MAX: u64 = 128;
 const STALL_TURNS: u32 = 3;
 const STALL_DOUBLINGS_MAX: u32 = 4;
 const ORDERS_PER_ASK: usize = 40;
@@ -367,6 +368,7 @@ impl ClientLink {
             net.send_frame_to(host, &Frame::Want { from: want.from, id: want.id, fresh: want.fresh });
             return;
         }
+        self.history_due |= self.want.is_none() && self.receiver.as_ref().is_some_and(|receiver| receiver.behind() > LAG_TICKS_MAX);
         if self.history_due || stalled || mends {
             let fresh = self.history_due || stalled || self.want.as_ref().is_some_and(|want| want.fresh);
             self.history_due = false;
