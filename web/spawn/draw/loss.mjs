@@ -13,8 +13,8 @@ export function onLoss({ reason, message }, page = globalThis) {
   loading.fail("The graphics of this device stopped: close other pages that draw much."); return "told";
 }
 
-export function watchLoss(Adapter = globalThis.GPUAdapter) {
+export function watchLoss(hears = () => {}, Adapter = globalThis.GPUAdapter) {
   if (isWatched || !Adapter?.prototype?.requestDevice) return; isWatched = true;
   const ask = Adapter.prototype.requestDevice;
-  Adapter.prototype.requestDevice = async function (...wanted) { const device = await ask.apply(this, wanted); device.lost.then((loss) => onLoss(loss)); return device; };
+  Adapter.prototype.requestDevice = async function (...wanted) { const device = await ask.apply(this, wanted); device.lost.then((loss) => onLoss(loss)); device.addEventListener?.("uncapturederror", (event) => hears(event.error)); return device; };
 }

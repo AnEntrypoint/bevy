@@ -325,7 +325,7 @@ class Program {
     const wraps = [];
     for (const i of now.names) {
       const name = list[i]; if (name === "") continue;
-      const fail = (why) => { throw new Error((item.file.path || "the drawing part's own words") + ":" + (item.line ?? 1) + ": " + item.kind + " " + item.name + ": " + why); };
+      const fail = (why, more) => { throw Object.assign(new Error((item.file.path || "the drawing part's own words") + ":" + (item.line ?? 1) + ": " + item.kind + " " + item.name + ": " + why), more); };
       let to = this.look(name, item.file);
       if (to && to.kind === "var" && /^(storage|uniform)/.test(to.space)) {
         if (!this.world.buffers.has(name)) fail("'" + name + "' is a buffer of no file (export const buffers)");
@@ -343,7 +343,7 @@ class Program {
       let text;
       if (to === undefined) {
         const s = this.special(name, item, list[i + 1]);
-        if (s === null) fail("'" + name + "' is a name nothing says");
+        if (s === null) fail("'" + name + "' is a name nothing says", { isUnsaid: true });
         if (s.item) to = s.item;
         else if (s.camera) {
           made.binds.add("cameras_"); const first = s.camera.first;

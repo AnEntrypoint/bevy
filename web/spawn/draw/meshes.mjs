@@ -1,4 +1,4 @@
-import { desk, newId, dropId, tell, joinPath, bytesOf, isView } from "./desk.mjs";
+import { desk, Budget, newId, dropId, tell, joinPath, bytesOf, isView } from "./desk.mjs";
 import { shapeOf, Bytes, read, place } from "./writer.mjs";
 import { Track } from "./track.mjs";
 import { modelOf, onModel, MODEL } from "./models.mjs";
@@ -7,7 +7,12 @@ import * as world from "../core/world.mjs";
 import { files } from "../device/device.mjs";
 
 export const MARK_MESH = 32;
-const USE = 4 | 8 | 32 | 128, EMPTY = 6, LONE = 7, KEEP_BYTES = 96 * 1048576, RINGS = 9, CHUNK = 32, NEAR = 2, SPARE_FORMS = 128;
+const USE = 4 | 8 | 32 | 128, EMPTY = 6, LONE = 7, MIB = 1048576, KEEP_BYTES = 96 * MIB, RINGS = 9, CHUNK = 32, NEAR = 2, SPARE_FORMS = 128, SPARE_BYTES = 32 * MIB, REST_MS = 1000, TRIM_FRAMES = 30, ASKED_FRAMES = 600, MANY = 4, FRESH_FRAMES = 16, READ_FRAMES = 600, TABLE_MS = 2000;
+const HOLDS = new Error("a table is on its way"), holding = new Set();
+function frees(f) { holding.delete(f); const levels = f.holds; f.holds = null; if (f.id && levels) for (const k of levels) order(f, k, true); }
+function holdsFor(f, level) { (f.holds ??= new Set()).add(level); if (holding.has(f)) return; holding.add(f); setTimeout(() => { if (holding.has(f)) frees(f); }, TABLE_MS + 20); }
+export const room = { most: 384 * MIB, held: 0, coarser: 0, trimmed: 0 };
+const shares = new Map(), shapeNames = new WeakMap(), restsSoon = new Set(), restsLater = new Set(); let lastShape = 0, lastBuild = 0, trimAt = 0;
 const TALL = 1, FORMLESS = 2, BLENDED = 4, HIDDEN = 8, OVERLAID = 16;
 export const parts = new Map(), forms = new Map();
 const byMesh = new Map(), byProp = new Map(), out = new Bytes();
@@ -64,9 +69,17 @@ function newForm(p, id = newId("form")) {
   forms.set(id, f); p.live.add(f); desk.forms++; desk.engine.draw_form(id, new Float32Array(f.reach), new Uint32Array(3 * f.levels.length), new Uint32Array(0)); return f;
 }
 function dropForm(f) {
+  holding.delete(f); f.holds = null;
   for (const l of f.levels) freeLevel(l); forms.delete(f.id); f.p.live.delete(f); if (f.leaf) f.leaf.entry = null; dropId("form", f.id); f.id = 0;
 }
-function freeLevel(l) { if (!l) return; if (l.buffer !== EMPTY) dropId("buffer", l.buffer); if (l.copies) dropId("buffer", l.copies); if (l.bytes) keptBytes -= l.bytes.length; }
+function freeLevel(l) { if (!l) return; if (l.copies) dropId("buffer", l.copies); if (l.stock) release(l.stock); else if (l.buffer !== EMPTY) dropId("buffer", l.buffer); }
+function release(s) { if (--s.uses > 0) return; if (s.buffer !== EMPTY) dropId("buffer", s.buffer); room.held -= s.size; if (s.bytes) { keptBytes -= s.bytes.length; s.bytes = null; } if (s.name !== null && shares.get(s.name) === s) shares.delete(s.name); }
+const alike = (a, b) => a.length === b.length && a.every((v, i) => Object.is(v, b[i]));
+function shareName(p, lod, list, key, everyLevel) {
+  if (p.kind !== "each" || !Array.isArray(list) || (typeof key !== "string" && typeof key !== "number")) return null;
+  const shape = p.e.attributes ?? p, isOwn = p.e.attributes === undefined || p.e.instanceAttributes !== undefined; let n = shapeNames.get(isOwn ? p : shape); if (!n) shapeNames.set(isOwn ? p : shape, (n = ++lastShape));
+  return n + (everyLevel ? "|" : "|" + lod + "|") + typeof key + key;
+}
 
 function childOf(p, mesh) {
   if (typeof mesh === "function") { const to = byMesh.get(mesh); if (to) return { to }; throw new Error("m.instance: that mesh is exported by no file: export it as mesh or <name>_mesh"); }
@@ -82,26 +95,32 @@ function looseModels() {
 }
 function modelForm(p, path) { p.byPath ??= new Map(); let f = p.byPath.get(path); if (!f || f.id === 0) { f = p.one && p.model === path ? p.one : newForm(p); f.path = path; p.byPath.set(path, f); } return f; }
 
+function waitsFor(p, name, made) { const one = p.tables?.get(name); if (!made.canHold || !one || one.is !== undefined || performance.now() - one.from >= TABLE_MS) return; made.isHeld = true; throw HOLDS; }
 function tableOf(p, name, f) {
   const table = p.e.tables; if (!table) throw new Error("m.table(" + JSON.stringify(name) + "): this file exports no tables");
   p.tables ??= new Map(); const had = p.tables.get(name); if (had !== undefined) { if (had.is === undefined) { f.waits = true; had.forms.add(f); } return had.is ?? null; }
   const is = table[name]; if (is === undefined || is === null) return null; if (isView(is) || is instanceof ArrayBuffer) return is;
-  const one = { is: undefined, forms: new Set([f]) }; p.tables.set(name, one); f.waits = true;
-  const comes = (got) => { one.is = got ?? null; for (const g of one.forms) if (g.id) for (let k = 0; k < g.levels.length; k++) if (g.levels[k]) order(g, k, true); one.forms.clear(); };
+  const one = { is: undefined, forms: new Set([f]), from: performance.now() }; p.tables.set(name, one); f.waits = true;
+  const comes = (got) => { one.is = got ?? null; for (const g of one.forms) if (g.id && ![...p.tables.values()].some((its) => its.is === undefined && its.forms.has(g))) { if (g.holds) frees(g); for (let k = 0; k < g.levels.length; k++) if (g.levels[k]) order(g, k, true); } one.forms.clear(); };
   Promise.resolve(typeof is === "function" ? is() : is).then((got) => (typeof got === "string" ? files.bytes(joinPath(p.file, got)) : got)).then(comes, (error) => { tell(error, p.file + ": tables." + name); comes(null); });
   return null;
 }
 
 const quaternion = new Float64Array(4);
 function run(p, fn, lod, of, f, level) {
-  const { shape } = p; out.top = 0; const made = { bytes: null, instances: [], solid: Infinity, kept: false, waits: false }, lists = new Map(), was = f?.keys[level];
+  const { shape } = p; out.top = 0; const made = { bytes: null, instances: [], solid: Infinity, kept: false, waits: false, isHeld: false, canHold: f?.id > 0 && !f.isChunk && f.users?.size === 0 }, lists = new Map(), was = f?.keys[level];
   if (f) f.waits = false;
   const vertex = (p.vertexOf ??= shape.make(out)), stride = shape.layout.stride;
   vertex.places ??= (array, from = 0, count = array.length / 3) => { const n = count > array.length / 3 ? Math.floor(count / 3) : count; out.need(n * stride); for (let i = 0, k = from; i < n; i++) vertex(array[k++], array[k++], array[k++]); };
   const m = {
     vertex, dye(r, g, b) { made.dye = [r, g, b]; }, within(meters) { made.within = meters; }, none() { made.none = true; }, drawn() { if (made.solid === Infinity) { made.solid = out.top / stride; for (const one of lists.values()) one.solid = one.copies.length / 10; made.drawnFrom = true; } },
-    table: (name) => tableOf(p, name, f ?? made),
-    same(...keys) { if (f && was && was.length === keys.length && was.every((k, i) => Object.is(k, keys[i])) && f.levels[level]) { made.kept = true; return true; } made.keys = keys; return false; },
+    table: (name) => tableOf(p, name, f ?? made), waits: (name) => waitsFor(p, name, made),
+    same(list, key, keysOfLevels) {
+      const now = Array.isArray(list) ? [...list, key] : [list, key]; if (f && was && f.levels[level] && alike(was, now)) { made.kept = true; made.keys = was; return true; }
+      made.keys = now; made.name = shareName(p, lod, list, key, typeof keysOfLevels === "function"); const had = f && made.name !== null ? shares.get(made.name) : undefined;
+      if (!had || !alike(had.keys, now) || (had.p !== p && had.instances.length > 0)) return false; made.stock = had; return true;
+    },
+    rests(fn, soon) { (soon ? restsSoon : restsLater).add(fn); return soon ? true : performance.now(); },
     instance(mesh, x, y, z, turn = 0, size = 1, ...given) {
       let one = lists.get(mesh); if (!one) { const child = childOf(p, mesh); lists.set(mesh, (one = { mesh, ...child, copies: [], seven: [], given: [] })); }
       if (typeof turn === "number") { quaternion[0] = quaternion[2] = 0; quaternion[1] = Math.sin(turn / 2); quaternion[3] = Math.cos(turn / 2); } else if (turn.length === 4) quaternion.set(turn); else memory.turnOf(quaternion, turn[0], turn[1], turn[2]);
@@ -110,9 +129,11 @@ function run(p, fn, lod, of, f, level) {
     },
   };
   const before = making; making = made; made.asks = [];
-  try { fn(m, lod, of); } catch (error) { made.fault = error; tell(error, p.path); } finally { making = before; }
+  try { fn(m, lod, of); } catch (error) { if (error !== HOLDS) { made.fault = error; if (!made.isHeld) tell(error, p.path); } } finally { making = before; }
+  if (made.isHeld) { made.waits = true; f.keys[level] = undefined; return made; }
   made.bytes = made.kept ? null : out.taken(); made.instances = [...lists.values()]; if (out.room > 1 << 25) out.lay(new ArrayBuffer(65536));
-  if (f) { made.waits = f.waits; f.keys[level] = made.keys; }
+  if (made.kept) made.bytes = null; else if (made.stock) { made.bytes = null; made.instances = made.stock.instances; made.solid = made.stock.solid; }
+  lastBuild = performance.now(); if (f) { made.waits = f.waits; f.keys[level] = made.waits || made.fault ? undefined : made.keys; }
   return made;
 }
 const NONE = [];
@@ -124,16 +145,15 @@ function build(f, level) {
   if (p.model !== null) return buildModel(f);
   let of = p.kind === "each" ? f.of : undefined; if (p.kind === "each" && world.rowOf(of) === 0) return;
   let made; if (p.kind === "each") p.track.begin(of); try { made = run(p, p.fn, level + 1, of, f, level); } finally { if (p.kind === "each") p.track.stop(); }
-  f.used = desk.frame; if (made.kept) return;
+  f.used = desk.frame; if (made.isHeld) { holdsFor(f, level); return; } if (made.kept) return;
   if (p.kind === "each") { const had = p.track.end(f); if (had && had !== f && had.id) for (const [row, g] of p.rows) if (g === had) give(p, row, f); }
   setLevel(f, level, made);
 }
 
 function setLevel(f, level, made, corner = null) {
   const { p } = f, stride = p.shape.layout.stride, bytes = made.bytes, was = f.levels[level], again = was !== null;
-  const reach = [0, 0, 0]; extents(reach, bytes, stride);
-  const l = { buffer: EMPTY, count: bytes.length / stride, bytes: null, solid: made.solid, instances: made.instances, copies: 0, placed: [], reach };
-  if (l.count > 0) { l.buffer = newId("buffer"); desk.engine.draw_buffer(l.buffer, bytes.length + (-bytes.length & 15), USE); desk.engine.draw_write(l.buffer, 0, bytes.length & 3 ? padded(bytes) : bytes); if (!corner) { l.bytes = bytes; keptBytes += bytes.length; } }
+  const s = made.stock ?? twinOf(f, level, made) ?? stockOf(p, made, corner, stride); s.uses++;
+  const l = { stock: s, buffer: s.buffer, count: s.count, get bytes() { return s.bytes; }, set bytes(to) { s.bytes = to; }, solid: s.solid, instances: s.instances, copies: 0, placed: [], reach: s.reach.slice() };
   f.levels[level] = l; layCopies(f, level, corner); freeLevel(was);
   f.made = true; f.version++; if (keptBytes > KEEP_BYTES) lightens();
   finishForm(f);
@@ -141,8 +161,21 @@ function setLevel(f, level, made, corner = null) {
   if (p.kind === "each") for (const [row, g] of p.rows) if (g === f) p.told.delete(row);
   if (p.kind !== "chunk") world.emit("meshed", p.fn, p.kind === "each" ? f.of : undefined, level + 1, again);
 }
+function twinOf(f, level, made) {
+  if (made.instances.length > 0) return null;
+  for (let k = 0; k < f.levels.length; k++) { const s = k === level ? undefined : f.levels[k]?.stock; if (s?.bytes && s.instances.length === 0 && s.solid === made.solid && s.bytes.length === made.bytes.length && isEqual(s.bytes, made.bytes)) return s; }
+  return null;
+}
+const isEqual = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false; return true; };
+function stockOf(p, made, corner, stride) {
+  const { bytes } = made, reach = [0, 0, 0]; extents(reach, bytes, stride);
+  const s = { p, buffer: EMPTY, count: bytes.length / stride, size: 0, bytes: null, solid: made.solid, instances: made.instances, reach, uses: 0, name: null, keys: null, born: desk.frame };
+  if (s.count > 0) { s.buffer = newId("buffer"); s.size = bytes.length + (-bytes.length & 15); room.held += s.size; desk.engine.draw_buffer(s.buffer, s.size, USE); desk.engine.draw_write(s.buffer, 0, bytes.length & 3 ? padded(bytes) : bytes); if (!corner) { s.bytes = bytes; keptBytes += bytes.length; } }
+  if (made.name && !made.waits && !made.fault) { s.name = made.name; s.keys = made.keys; shares.set(s.name, s); }
+  return s;
+}
 const padded = (bytes) => { const whole = new Uint8Array((bytes.length + 3) & ~3); whole.set(bytes); return whole; };
-function lightens() { for (const f of forms.values()) { if (keptBytes < KEEP_BYTES * 0.8) return; for (const l of f.levels) if (l?.bytes && l.bytes.length > 65536) { keptBytes -= l.bytes.length; l.bytes = null; } } }
+function lightens() { for (const f of forms.values()) { if (keptBytes < KEEP_BYTES * 0.8) return; for (const l of f.levels) if (l?.stock?.bytes && l.bytes.length > 65536) { keptBytes -= l.bytes.length; l.bytes = null; } } }
 
 function layCopies(f, level, corner) {
   const l = f.levels[level], rows = [], blocks = []; let size = 0; for (let k = 0; k < 3; k++) l.reach[k] = Math.max(l.reach[k], 0);
@@ -176,7 +209,7 @@ function compose(a, i, b, j) {
 }
 
 function finishForm(f) {
-  const reach = [1e-4, 1e-4, 1e-4]; for (const l of f.levels) if (l) for (let k = 0; k < 3; k++) reach[k] = Math.max(reach[k], l.reach[k]); f.reach = reach;
+  const reach = [1e-4, 1e-4, 1e-4]; for (const l of f.levels) if (l) for (let k = 0; k < 3; k++) reach[k] = Math.max(reach[k], l.reach[k]); f.reach = reach; const far = Math.hypot(...reach); if (far > 0.001) f.p.known = Math.max(f.p.known ?? 0, far);
   const levels = new Uint32Array(3 * f.levels.length); f.levels.forEach((l, k) => { if (l) levels.set([l.buffer, 0, l.count], 3 * k); });
   desk.forms++; desk.engine.draw_form(f.id, new Float32Array(reach), levels, new Uint32Array(f.levels.flatMap((l) => l?.placed.flat() ?? [])));
 }
@@ -213,6 +246,35 @@ function give(p, row, f) {
 function take(p, row) { const was = p.rows.get(row); p.rows.delete(row); p.told.delete(row); if (was) { was.rows--; desk.engine.draw_give(p.id, row, 0); } }
 
 const spot = new Float64Array(4);
+function levelOf(p, row) {
+  const last = p.lods.length; if (last === 0) return 0; const eyes = desk.eyes; if (eyes.length === 0) return 0; if (!memory.worldPlace(row, spot)) return last;
+  const size = memory.thingAt(row)?.size, reach = p.reach > 0 && p.reach < Infinity ? p.reach : (p.known ?? 1), long = reach * (size ? Math.max(size.x, size.y, size.z) : 1); let level = last;
+  for (const e of eyes) if (e.space === spot[0]) { const wide = (2 * long * e.scale) / Math.max(1e-3, Math.hypot(spot[1] - e.at[0], spot[2] - e.at[1], spot[3] - e.at[2]) - long); let k = 0; while (k < last && wide < p.lods[k]) k++; level = Math.min(level, k); }
+  return Math.min(last, level + room.coarser);
+}
+const isIdle = (f) => f.rows === 0 && f.users.size === 0 && !f.isChunk && f.p.kind === "each" && desk.frame - f.used > 120;
+const bytesIn = (f) => f.levels.reduce((sum, l) => sum + (l?.stock ? l.stock.size / l.stock.uses : 0), 0);
+function trim() {
+  const upTo = room.most * 0.85; room.trimmed++;
+  for (const f of [...forms.values()].filter(isIdle).sort((a, b) => a.used - b.used)) { if (room.held <= upTo) return; dropForm(f); }
+  const loose = [];
+  for (const p of parts.values()) if (p.kind === "each" && p.lods.length > 0) {
+    const needs = new Map(); for (const [row, f] of p.rows) needs.set(f, Math.min(needs.get(f) ?? p.lods.length, levelOf(p, row)));
+    for (const [f, need] of needs) { if (f.users.size > 0 || !f.levels.some((l, k) => l && k >= need)) continue; f.levels.forEach((l, k) => { if (l?.stock?.size > 0 && k < need && desk.frame - (f.asked?.[k] ?? -Infinity) > ASKED_FRAMES) loose.push({ f, k, over: need - k, size: l.stock.size }); }); }
+  }
+  loose.sort((a, b) => b.over - a.over || b.size - a.size);
+  for (const { f, k } of loose) { if (room.held <= upTo) return; freeLevel(f.levels[k]); f.levels[k] = null; f.keys[k] = undefined; finishForm(f); }
+  if (room.held <= room.most || room.coarser >= 4 || jobs.length > 0) return;
+  room.coarser++; for (const p of parts.values()) if (p.kind === "each" && p.lods.length > 0) for (const [row, f] of p.rows) { const k = levelOf(p, row); f.asked = null; if (!f.levels[k]) order(f, k); }
+}
+export function relieve() {
+  room.most = Math.max(48 * MIB, Math.min(room.most, room.held) / 2); if (room.coarser < 4) room.coarser++;
+  for (const f of [...forms.values()]) { if (!f.id) continue; if (isIdle(f)) { dropForm(f); continue; }
+    f.levels.forEach((l, k) => { if (!l?.stock || l.stock.buffer === EMPTY || desk.frame - l.stock.born > FRESH_FRAMES) return; if (l.stock.name !== null) { shares.delete(l.stock.name); l.stock.name = null; } if (f.isChunk) { f.p.chunks.renew(f); return; } freeLevel(l); f.levels[k] = null; f.keys[k] = undefined; finishForm(f); order(f, f.p.kind === "each" ? Math.min(f.p.lods.length, k + 1) : k); });
+  }
+  trimAt = 0;
+}
+function restAll(set) { const all = [...set]; set.clear(); for (const fn of all) try { fn(); } catch (error) { tell(error, "a mesh at rest"); } }
 function nears(p, budget) {
   if (p.dirty.size === 0) return true;
   const rows = [...p.dirty];
@@ -223,7 +285,7 @@ function nears(p, budget) {
     if (f === null || f.id === 0) {
       if (!budget.has()) return false;
       if (p.rows.has(row) && p.fn) world.emit("mesh", p.fn, thing);
-      f = newForm(p); f.of = thing; build(f, 0);
+      const level = levelOf(p, row), last = p.lods.length, isMany = p.dirty.size > MANY && level < last; f = newForm(p); f.of = thing; build(f, isMany ? last : level); if (isMany && !f.levels[level] && !f.holds?.has(level)) order(f, level);
     }
     p.dirty.delete(row); give(p, row, f);
   }
@@ -242,6 +304,9 @@ const shownPart = (p) => (p.shown ??= { property: p.property, mesh: p.fn ?? unde
 
 const versions = new Map();
 export function settleMeshes(budget) {
+  const from = performance.now(); try { settleAll(budget); } finally { desk.meshMs = performance.now() - from; }
+}
+function settleAll(budget) {
   const watched = new Map();
   for (const [prop, set] of byProp) if (set.size) watched.set(prop, [...set].filter((p) => p.kind === "each"));
   for (const p of parts.values()) if (p.kind === "each") { p.far ??= new Map(); for (const prop of p.track.props) { let list = watched.get(prop); if (!list) watched.set(prop, (list = [])); if (!list.includes(p)) list.push(p); } }
@@ -260,14 +325,18 @@ export function settleMeshes(budget) {
   }
   for (const [chunks, prop, row] of changed) chunks.changed(prop, row);
   for (const p of parts.values()) if (p.kind === "each") { if (p.track.isLoose && desk.frame % 8 === 0) for (const row of p.rows.keys()) p.dirty.add(row); nears(p, budget); }
+  const land = new Budget(Math.max(1, (budget.end - performance.now()) / 2)); for (const p of chunked) p.chunks.settle(land);
   while (jobs.length > 0 && budget.has()) { const job = jobs.pop(); ordered.delete(job.key); if (job.f.id * 16 + job.level === job.key) build(job.f, job.level); }
   while (asked.length > 0 && budget.has()) asked.shift()();
-  for (const p of chunked) p.chunks.settle(budget);
   if (drawnHearers.length) tellDrawn();
-  if (desk.frame % 120 === 0) sweep();
-  desk.owed = jobs.length + asked.length + [...parts.values()].reduce((n, p) => n + p.dirty.size + (p.chunks?.owed ?? 0), 0);
+  if (desk.frame % 120 === 0) sweep(); if (room.held > room.most && desk.frame - trimAt >= TRIM_FRAMES) { trimAt = desk.frame; trim(); }
+  desk.owed = jobs.length + asked.length + holding.size + [...parts.values()].reduce((n, p) => n + p.dirty.size + (p.chunks?.owed ?? 0), 0);
+  if (desk.owed === 0 && restsSoon.size > 0) restAll(restsSoon); if (restsLater.size > 0 && performance.now() - lastBuild > REST_MS) restAll(restsLater);
 }
-export function afterSee() { const list = desk.engine.draw_wanted(); for (let i = 0; i < list.length; i += 3) { const f = forms.get(list[i + 1]); if (f && !f.isChunk) order(f, Math.min(list[i + 2], f.levels.length - 1)); } }
+export function afterSee() {
+  const list = desk.engine.draw_wanted();
+  for (let i = 0; i < list.length; i += 3) { const f = forms.get(list[i + 1]); if (!f || f.isChunk) continue; const level = Math.min(list[i + 2] + (f.p.kind === "each" ? room.coarser : 0), f.levels.length - 1); (f.asked ??= [])[level] = desk.frame; if (!f.levels[level] && !f.holds?.has(level)) order(f, level); }
+}
 
 function kindOf(row) {
   const thing = memory.thingAt(row), now = thing ? partsOf(thing) : OF_NONE, was = rowKinds.get(row); if (was && was.is === now && was.thing === thing) return;
@@ -288,36 +357,45 @@ function tellDrawn() {
 function sweep() {
   for (const p of parts.values()) {
     if (p.kind !== "each") continue;
-    const idle = [...p.live].filter((f) => f.rows === 0 && f.users.size === 0 && !f.held && desk.frame - f.used > 120).sort((a, b) => a.used - b.used);
-    for (let k = 0; k < idle.length - SPARE_FORMS; k++) dropForm(idle[k]);
+    const idle = [...p.live].filter((f) => f.rows === 0 && f.users.size === 0 && desk.frame - f.used > 120).sort((a, b) => a.used - b.used);
+    let spare = idle.reduce((sum, f) => sum + bytesIn(f), 0); for (let k = 0; k < idle.length && (idle.length - k > SPARE_FORMS || spare > SPARE_BYTES); k++) { spare -= bytesIn(idle[k]); dropForm(idle[k]); }
   }
-  for (const [n, one] of numbers) { if (numbers.size <= 4096) break; numbers.delete(n); if (one.f) one.f.held = false; }
+  let kept = 0; const old = desk.frame - READ_FRAMES; for (const one of numbers.values()) kept += one.model ? 0 : one.bytes.length;
+  for (const [n, one] of numbers) { if (numbers.size <= 4096 && kept <= SPARE_BYTES) break; if (one.model || one.at > old) continue; kept -= one.bytes.length; numbers.delete(n); }
 }
 
 const asked = [];
-export function meshNumber(mesh, of, lod = 1) {
+export function meshNumber(mesh, of, lod) {
   return new Promise((done, fails) => asked.push(() => { try { numbered(mesh, of, lod, done); } catch (error) { tell(error, "gpu.mesh"); fails(error); } }));
 }
-const numberOf = (one) => { if (one.count === 0 && one.instances.length === 0) return 0; const n = ++lastNumber; numbers.set(n, one); return n; };
-function numbered(mesh, of, lod, done) {
-  let p, f = null; const isChunk = of !== null && typeof of === "object" && of !== undefined && typeof of.size === "number";
+const numberOf = (one) => { if (one.count === 0 && one.instances.length === 0) return 0; const n = ++lastNumber; one.at = desk.frame; numbers.set(n, one); return n; };
+const bares = new WeakMap();
+function bareOf(mesh) {
+  let p = bares.get(mesh); if (p) return p; let path = "gpu.mesh", e = {};
+  for (const its of world.world.modules.values()) if (Object.values(its.exports ?? {}).includes(mesh)) { path = its.path; e = its.exports; break; }
+  bares.set(mesh, (p = { path, file: path === "gpu.mesh" ? "" : path, shape: shapeOf(e.attributes, e.instanceAttributes), fn: mesh, e, kind: "bare", lods: [] })); return p;
+}
+function numbered(mesh, of, lod, done, turn = 0, own = null) {
+  const from = lod, again = () => void setTimeout(() => asked.push(() => numbered(mesh, of, from, done, turn + 1, f)), 100);
+  let p, f = own; const isChunk = of !== null && typeof of === "object" && of !== undefined && typeof of.size === "number";
   if (typeof mesh === "string") {
     if (/\.glb(\?|$)/.test(mesh)) { const model = modelOf(mesh); const is = () => done(model.is ? (model.number ??= numberOf({ shape: shapeOf(MODEL), bytes: model.is.bytes, count: model.is.count, solid: Infinity, instances: [], reach: model.is.reach, model: model.is })) : 0); return model.is === null ? void model.calls.push(is) : is(); }
     p = parts.get(mesh) ?? parts.get("lib/" + mesh) ?? parts.get(mesh + ".js"); if (!p?.fn) throw new Error('gpu.mesh("' + mesh + '"): no file of that path exports a mesh');
-  } else if (typeof mesh === "function") p = byMesh.get(mesh) ?? { path: "gpu.mesh", file: "", shape: shapeOf(), fn: mesh, e: {}, kind: "bare", lods: [] }; else return done(0);
+  } else if (typeof mesh === "function") p = byMesh.get(mesh) ?? bareOf(mesh); else return done(0);
+  const isAny = lod === undefined; if (isAny) lod = 1;
   if (isChunk || p.kind === "bare" || p.kind === "chunk") {
     const chunk = isChunk ? { ...of } : of; if (isChunk) chunk.given = world.emit("given", p.fn, chunk, lod, undefined);
-    const holder = { waits: false, keys: [], levels: [null] }, made = run(p, p.fn, lod, chunk, holder, 0); return done(numberOf(standing(p, made, null)));
+    const holder = { waits: false, keys: [], levels: [null] }, made = run(p, p.fn, lod, chunk, holder, 0); if (made.waits && turn < 100) return again(); return done(numberOf(standing(p, made, null)));
   }
   if (p.kind === "each") {
     if (world.rowOf(of) === 0) { if (!of) { const made = run(p, p.fn, lod, of, null, 0); return done(numberOf(standing(p, made, null))); } return done(0); }
-    f = p.track.find(of); if (f === null || f.id === 0) { f = newForm(p); f.of = of; build(f, 0); }
+    f = p.track.find(of) ?? p.rows.get(world.rowOf(of)) ?? own; if (f === null || f.id === 0) { f = newForm(p); f.of = of; build(f, isAny ? levelOf(p, world.rowOf(of)) : Math.min(Math.max(lod - 1, 0), p.lods.length)); }
   } else f = p.one;
-  f.held = true; f.used = desk.frame;
+  f.used = desk.frame; if (isAny) { const at = f.levels.findIndex(Boolean); lod = (at < 0 ? (p.kind === "each" ? levelOf(p, world.rowOf(of)) : 0) : at) + 1; }
   if (lod === 0 || lod > f.levels.length) { if (p.fn.length > 1 && lod !== 1 && lod === 0) { const made = run(p, p.fn, lod, p.kind === "each" ? of : undefined, null, 0); return done(numberOf(standing(p, made, null))); } lod = f.levels.length; }
-  if (!f.levels[lod - 1]) build(f, lod - 1); const l = f.levels[lod - 1]; if (!l) return done(0);
-  if (f.waits) return void setTimeout(() => asked.push(() => numbered(mesh, of, lod, done)), 100);
-  if (l.number && numbers.has(l.number)) return done(l.number);
+  if (!f.levels[lod - 1] && !f.holds?.has(lod - 1)) build(f, lod - 1); const l = f.levels[lod - 1]; if (!l) return f.holds ? again() : done(0);
+  if (f.waits) return again();
+  if (l.number && numbers.has(l.number)) { numbers.get(l.number).at = desk.frame; return done(l.number); }
   if (!l.bytes && l.count > 0) { const made = run(p, p.fn, lod, p.kind === "each" ? of : undefined, null, 0); l.bytes = made.bytes; keptBytes += made.bytes.length; }
   l.number = numberOf(standing(p, l, f)); done(l.number);
 }
@@ -335,6 +413,7 @@ const overlaps = (a, b) => a[0] === b[0] && a[1] <= b[4] && a[4] >= b[1] && a[2]
 class Chunks {
   constructor(p) { this.p = p; this.side = p.e.chunkSize ?? CHUNK; this.reach = NEAR * Math.max(1, Math.floor(p.e.lodBias ?? 1)); this.all = new Map(); this.asked = new Map(); this.boxes = new Map(); this.seeded = new Set(); this.owed = 0; this.laid = ""; this.due = []; this.turns = 0; this.at = null; }
   clear() { for (const c of this.all.values()) this.drop(c); this.all.clear(); }
+  renew(f) { for (const c of this.all.values()) if (c.f === f) { c.stale = true; if (c.holder) c.holder.keys = []; this.news = true; } }
   drop(c) { if (c.f) dropForm(c.f); world.emit("meshed", this.p.fn, c.of, undefined, false); }
 
   of(space, x, y, z, ring) {

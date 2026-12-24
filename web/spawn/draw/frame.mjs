@@ -1,9 +1,10 @@
 import { newId, desk, dropId, tell, Budget, numberOf, isView } from "./desk.mjs";
-import { buffers, bufferOf, settleBuffers, settleListed, sentAt } from "./buffers.mjs";
-import { textures, textureOf, ownTexture, settleTextures, addTextures, dropLoose, buildMips, blit, widen, pack, heightAsked, pendingPictures, isComing, comings, orderComings } from "./textures.mjs";
+import { buffers, bufferOf, settleBuffers, settleListed, sentAt, remakeBuffers } from "./buffers.mjs";
+import { textures, textureOf, ownTexture, settleTextures, addTextures, dropLoose, buildMips, blit, widen, pack, heightAsked, pendingPictures, isComing, comings, orderComings, pressTextures, remakeTextures } from "./textures.mjs";
 import { drawPass, drawList, drawCorners, wipe, makeGroup, settlePrograms, sweepPrograms, pendingPrograms } from "./programs.mjs";
 import { Unit, units, work, settleUnit, entryOf, hasLiveCount, counterOf, formatsNow, depthOf, isBackdrop } from "./units.mjs";
-import { parts, settleMeshes, afterSee, partsOf } from "./meshes.mjs";
+import { parts, settleMeshes, afterSee, partsOf, relieve } from "./meshes.mjs";
+import { settleShort } from "./short.mjs";
 import { settleModels } from "./models.mjs";
 import { View, FIXED, words, sendCameras, cameraWords, readThing, askView, glassView, eyeRect } from "./cameras.mjs";
 import * as memory from "../core/memory.mjs";
@@ -11,7 +12,7 @@ import * as world from "../core/world.mjs";
 import * as players from "../net/players.mjs";
 import { canvas, glass, picks } from "../device/device.mjs";
 
-const SLOTS = 512, SLOT_WORDS = 64, MOST_EYES = 4, FIRST_WAIT = 20, CLEAR = [0, 0, 0, 0];
+const SLOTS = 512, SLOT_WORDS = 64, MOST_EYES = 4, FIRST_WAIT_MS = 20000, CLEAR = [0, 0, 0, 0];
 const slotBytes = new ArrayBuffer(SLOTS * SLOT_WORDS * 4), slotU = new Uint32Array(slotBytes), slotF = new Float32Array(slotBytes), slotAll = new Uint8Array(slotBytes);
 let slotsUsed = 0, camerasUsed = new Set(), written = new Set(), me = -1, partsSeen = "", passOrder = [], orderKey = "", begunAt = 0, laidWas = 0, pickState = null;
 const states = new Map();
@@ -175,7 +176,7 @@ function viewsOf(p, s, main, into) {
   }
   const slots = [], isLayered = layered(into.first); let packed = null;
   const cutOf = (view) => { const [pw, ph] = view.pixels, sc = view.scissor ?? null; return sc ? [Math.round(sc[0] * pw), Math.round(sc[1] * ph), Math.max(1, Math.round(sc[2] * pw)), Math.max(1, Math.round(sc[3] * ph))] : [0, 0, pw, ph]; };
-  if (isTiled) { packed = pack(list.map((view) => { const c = cutOf(view); return [c[2], c[3]]; })); for (const t of [...into.colours, into.depth]) if (t?.said?.tiled) widen(t, packed.w, packed.h); into.w = into.first.w; into.h = into.first.h; }
+  if (isTiled) { packed = pack(list.map((view) => { if (view.isShut) return [0, 0]; const c = cutOf(view); return [c[2], c[3]]; })); for (const t of [...into.colours, into.depth]) if (t?.said?.tiled) widen(t, packed.w, packed.h); into.w = into.first.w; into.h = into.first.h; }
   list.forEach((view, i) => {
     const [pw, ph] = view.pixels, sc = view.scissor ?? null, cut = cutOf(view), [left, top] = packed ? packed.at[i] : [0, 0];
     if (sc) view.scissor = [cut[0] / pw, cut[1] / ph, cut[2] / pw, cut[3] / ph];
@@ -346,14 +347,18 @@ function pointed(screen) {
   if (!asked) pickState.busy = false; flush(); void screen;
 }
 
-const pace = { sum: 0, count: 0, lag: 0, calm: 0, hold: 480, busy: 0, held: 0, late: 0 };
+const pace = { floor: 0, sum: 0, count: 0, lag: 0, calm: 0, hold: 480, busy: 0, held: 0, late: 0 };
 const MOST_OPEN = 2, LONGEST_HOLD = 3, SOON = 1.5, GPU_SHARE = 0.7, STEPS = [1, 0.75, 0.5, 0.25];
 function govern(dt) {
   if (!glass.drawn || work.owed > 0 || document.visibilityState === "hidden" || !(dt > 0) || (dt > 0.24 && pace.held === 0)) return; if ((desk.owed ?? 0) + pendingPrograms() === 0) pace.busy = 0; else if (++pace.busy < 900) { pace.sum = pace.count = pace.lag = pace.late = 0; return; } pace.sum += dt; pace.lag += pace.held > 0 ? dt : desk.engine.draw_lag() / 1000; pace.late += pace.held; pace.count++; if (pace.count < 90 && !(pace.late > SOON / 2 && pace.sum > SOON)) return;
   const mean = pace.sum / pace.count, isGpu = pace.lag > pace.sum * GPU_SHARE || (desk.features.has("timestamp-query") && pace.lag > pace.count / 38), at = STEPS.indexOf(desk.detail); pace.sum = pace.count = pace.lag = pace.late = 0;
-  if (mean > 1 / 38 && isGpu && at < STEPS.length - 1) { desk.detail = STEPS[at + 1]; if (pace.calm > 0) pace.hold = Math.min(pace.hold * 2, 7200); pace.calm = 0; } else if (mean < 1 / 55 || (mean > 1 / 38 && !isGpu)) { pace.calm += 90; if (pace.calm >= pace.hold && at > 0) { desk.detail = STEPS[at - 1]; pace.calm = 1; } } else pace.calm = Math.min(pace.calm, 1);
+  if (mean > 1 / 38 && isGpu && at < STEPS.length - 1) { desk.detail = STEPS[at + 1]; if (pace.calm > 0) pace.hold = Math.min(pace.hold * 2, 7200); pace.calm = 0; } else if (mean < 1 / 55 || (mean > 1 / 38 && !isGpu)) { pace.calm += 90; if (pace.calm >= pace.hold && at > pace.floor) { desk.detail = STEPS[at - 1]; pace.calm = 1; } } else pace.calm = Math.min(pace.calm, 1);
 }
 
+const relief = {
+  relieve, press: pressTextures, remake(since) { remakeBuffers(since); remakeTextures(since); },
+  detail() { const at = STEPS.indexOf(desk.detail); pace.floor = Math.min(STEPS.length - 1, Math.max(at, 0) + 1); desk.detail = STEPS[pace.floor]; pace.calm = 0; },
+};
 const LAYERS = [1, 2, 4, 8, 16, 32, 64];
 function widenRange(p, count) {
   const { registry } = desk, name = p.targets.find((t) => registry.world.textures.has(t)); if (!name || count <= Math.max(1, registry.layers.get(name) ?? p.cameras?.layers ?? 1)) return false;
@@ -380,20 +385,20 @@ function orderOf(name) {
 }
 
 export function draw(seconds, dt) {
-  if (!desk.ready) return;
+  if (!desk.ready || !settleShort(relief)) return;
   if (glass.drawn && pace.held < LONGEST_HOLD && desk.engine.draw_open?.() > MOST_OPEN) { pace.held += dt; live.skipped++; return; }
   const since = dt + pace.held; dt = Math.min(since, Math.max(dt, 0.25));
-  desk.frame++; desk.seconds = seconds; desk.dt = dt; begunAt ||= seconds; me = players.me ? players.me.number : -1; work.owed = 0;
+  desk.frame++; desk.seconds = seconds; desk.dt = dt; begunAt ||= performance.now(); me = players.me ? players.me.number : -1; work.owed = 0;
   govern(since); pace.held = 0; catchUp(); const css = sizes(), eyes = findEyes(); live.mainCamera = eyes[0] ?? null; const count = Math.max(1, eyes.length);
   const budget = new Budget(glass.drawn ? 6 : 30), rects = Array.from({ length: count }, (_, i) => eyeRect(i, count)), alike = count > 1;
   desk.glassWide = css[0]; desk.glassHigh = css[1]; for (let i = 0; i < count; i++) lookOut(i, eyes[i] ?? null, css, rects[i]);
-  desk.eyes = mains.slice(0, count).filter((v) => !v.isShut).map((v) => ({ space: v.at.space, at: [v.at.x, v.at.y, v.at.z] })); desk.eye = desk.eyes[0] ?? null; const ahead = buffers.get("preload")?.given; desk.ahead = null;
+  desk.eyes = mains.slice(0, count).filter((v) => !v.isShut).map((v) => ({ space: v.at.space, at: [v.at.x, v.at.y, v.at.z], scale: v.see[7] })); desk.eye = desk.eyes[0] ?? null; const ahead = buffers.get("preload")?.given; desk.ahead = null;
   if (isView(ahead)) for (let i = 0; i + 3 < ahead.length && ahead[i] !== 0; i += 4) (desk.ahead ??= []).push({ space: ahead[i], at: [ahead[i + 1], ahead[i + 2], ahead[i + 3]], drawn: false });
   settlePrograms(); settleBuffers(); settleListed(); settleModels(budget); settleMeshes(budget); settleTextures();
   if (desk.engine.draw_fields()) desk.gen++;
-  desk.engine.draw_submit(); desk.engine.draw_begin(true); drawsBegun = 0; looked.length = 0; written.clear(); live.kept = 0;
+  desk.engine.draw_submit(); dropLoose(); desk.engine.draw_begin(true); drawsBegun = 0; looked.length = 0; written.clear(); live.kept = 0;
   const display = ownTexture("the display", desk.screenWide, desk.screenHigh, 1, "rgba8unorm"), apart = alike || desk.wide !== desk.screenWide || desk.high !== desk.screenHigh || desk.capturing === "bare", surface = apart ? ownTexture("the surface", desk.wide, desk.high, 1, "rgba8unorm") : display, screen = { display, surface };
-  running.clear(); making.clear(); order(); noteWrites(); const storing = stores(), linking = new Budget(glass.drawn ? 8 : 40); let shown = false, whole = true;
+  running.clear(); making.clear(); order(); noteWrites(); const storing = stores(), linking = new Budget(glass.drawn ? 8 : Math.max(40, Math.min(500, desk.meshMs))); let shown = false, whole = true;
   for (let i = 0; i < count; i++) {
     const main = mains[i], steps = []; if (i > 0) written.clear(), written.add(display.id + ":0"); desk.glassWide = css[0] * rects[i][2]; desk.glassHigh = css[1] * rects[i][3];
     for (const p of passOrder) { let step = null; try { step = plan(p, main, i, screen, storing, linking); } catch (error) { tell(error, p.file + " in the pass '" + p.label + "'"); } if (step) { steps.push(step); if (p.targets.includes("surface") || p.targets.includes("display")) shown = true; } }
@@ -404,7 +409,7 @@ export function draw(seconds, dt) {
   for (const p of desk.registry.passes) { const s = states.get(p.pass); if (s && s.isWhole === false && p.pass.spared !== true) whole = false; }
   for (const [pipeline, ran] of running) marks(pipeline, ran);
   afterSee(); for (const take of desk.afterFrame.splice(0)) take(); desk.calls = flush(); dropLoose(); pointed(screen); remember(count, eyes);
-  const isLate = seconds - begunAt > FIRST_WAIT; if (shown && (glass.drawn || (whole && desk.owed === 0) || isLate)) { desk.engine.draw_show(display.id); glass.drawn = true; }
+  const isLate = performance.now() - begunAt > FIRST_WAIT_MS; if (shown && (glass.drawn || (whole && desk.owed === 0) || isLate)) { desk.engine.draw_show(display.id); glass.drawn = true; }
   const owes = work.owed + pendingPrograms() + pendingPictures() + (desk.owed ?? 0); glass.making = owes > 0; glass.holding = false; if (pendingPictures() < laidWas) glass.laid++; laidWas = pendingPictures(); desk.most = Math.max(desk.most ?? 0, owes); glass.share = desk.most === 0 ? 1 : 1 - owes / desk.most; if (owes === 0) desk.most = 0;
   if (comings.size > 0 && desk.frame % 30 === 0) orderComings(orderOf);
   if (desk.frame % 600 === 0) sweepPrograms(new Set([...units].flatMap((u) => [u.now?.program, u.next?.program])));

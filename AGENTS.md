@@ -330,6 +330,17 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - Kaggle's headless Chrome often gives its first page no WebGPU adapter: `run-probe.cjs --adapter` tests only that, machine faults print `ENVIRONMENT` and exit 4, and `check.mjs` exits 3 for them and 1 only for a completed step that failed.
 - `node scripts/kaggle/game.mjs release:<commit>` plays the game build CI published to `game-builds` (`GAME_PLANET=0` without the planet); `check.mjs <commit> <build> <out> play` walks, digs, chops, burns and pushes in a room, alone and with a second page.
 
+## Converted Spawn games
+
+- `draw_begin` of the drawing engine answers whether this frame is timed, never whether to draw: a page that drew only on true showed 7 pictures a second.
+- A walker's velocity reads what its body did (0 on the ground, 0 into a wall); its last wish holds until the next write. Physics never moves a body that another page runs; without both a guest pushed the host into the ground.
+- A camera's scissor is in pixels of its own picture; zero width shuts that camera.
+- Meshes with the same `m.same` key are shared, coarse levels are built first, and meshes stay within 384 MB; unseen ones are given back.
+- A picture that cannot be had is asked for again after 5, 15, 45, 120, 300 and 600 s and when the page comes back online; nothing waits for it. A shortage of graphics memory first packs large pictures to a quarter and draws with less detail; after more than four the page shows one sentence until the player presses "Try again".
+- `game/load.mjs` holds the compressed size of every file needed before the first frame. The converter writes the sizes of the stand-ins in the folder, publishing those of the real files.
+- An offline conversion holds stand-ins: judge looks on the published site or on a conversion with a filled `target/spawn-assets`.
+- Two pages of one game need up to 2.8 GB of graphics memory (game-70), so one pair of pages runs at a time on the 6 GB card.
+
 ## Kaggle timing runs
 
 - Timed benchmarks and heavy builds run on Kaggle through `scripts/kaggle/run.mjs` (CLI at `/data/cache/bin/kaggle`, account heclgang). `node scripts/kaggle/run.mjs push <base> <new> <repeats>` renders `scripts/kaggle/kernel.py.tmpl` into `target/kaggle/kernel-<slug>`, pushes the private kernel `heclgang/bevy-dod-bench`, waits, and downloads `results.json`, `summary.json` and `summary.md` into `target/kaggle/<slug>-v<n>`; `node scripts/kaggle/run.mjs fetch <n>` only waits and downloads. `BEVY_KAGGLE_ARMS=name=commit,...` runs more than two arms, `BEVY_KAGGLE_BENCH_ARGS` replaces `bench-planet 1000000 120`, `BEVY_KAGGLE_KERNEL` picks another slug, `BEVY_KAGGLE_GPU=1` asks for a T4.

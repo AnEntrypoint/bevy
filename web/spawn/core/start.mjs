@@ -140,14 +140,16 @@ export function frame(ms) {
   rest();
   memory.settleLists();
   let isWhole = true;
+  let why = null;
   try {
     draw?.frame(seconds, dt);
   } catch (error) {
     isWhole = false;
+    why = error;
     say(error, 'the picture');
   }
   memory.hearEngine();
-  return device?.settle(isWhole) !== false;
+  return device?.settle(isWhole, why) !== false;
 }
 
 function playerChanged(number) {

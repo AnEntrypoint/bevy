@@ -67,15 +67,25 @@ const buildFor = (sha) => {
   return { state: runs.length && runs.every((entry) => entry.status === 'completed') ? 'failed' : 'waiting' };
 };
 
+const QUOTA_PAUSE_MS = 3 * 3600 * 1000;
+let pausedUntil = 0;
+const inOneLine = (text) => (text.split('\n').find((line) => /error|quota/i.test(line)) ?? text).replace(/\s+/g, ' ').trim().slice(0, 300);
+
 const check = (sha, build) => {
   const out = path.join(stateDir, sha.slice(0, 12));
   log('checking ' + sha + ' with the build of ' + build + ' on Kaggle');
   setStatus(sha, 'pending', 'drawing on a Kaggle T4');
   const began = Date.now();
   const checked = run(process.execPath, ['scripts/kaggle/check.mjs', sha, build, out], 4 * 3600 * 1000);
+  if (checked.status !== 0 && /quota of [\d.]+ hours reached/.test(checked.out)) {
+    pausedUntil = Date.now() + QUOTA_PAUSE_MS;
+    setStatus(sha, 'pending', 'waits for new Kaggle GPU hours');
+    log(sha + ' waits: the Kaggle GPU hours are used up');
+    return;
+  }
   const lines = checked.out.split('\n').filter((line) => / (PASS|FAIL) /.test(line));
   const failures = lines.filter((line) => line.includes(' FAIL '));
-  const result = { sha, build, at: new Date().toISOString(), minutes: Math.round((Date.now() - began) / 60000), result: checked.status === 0 ? 'pass' : failures.length ? 'fail' : 'error', lines: lines.length ? lines : [checked.out.trim().slice(-400)], out };
+  const result = { sha, build, at: new Date().toISOString(), minutes: Math.round((Date.now() - began) / 60000), result: checked.status === 0 ? 'pass' : failures.length ? 'fail' : 'error', lines: lines.length ? lines : [inOneLine(checked.out)], out };
   record(result);
   if (result.result === 'pass') {
     setStatus(sha, 'success', lines.length + ' browser checks passed on a Kaggle T4');
@@ -83,11 +93,12 @@ const check = (sha, build) => {
   } else {
     const reasons = failures.length ? failures : ['the check did not run: ' + result.lines[0]];
     setStatus(sha, failures.length ? 'failure' : 'error', reasons[0]);
-    reportFailure(sha, reasons, out);
+    if (failures.length) reportFailure(sha, reasons, out);
   }
 };
 
 const visit = () => {
+  if (Date.now() < pausedUntil) return;
   run('git', ['fetch', '-q', 'origin']);
   const tip = run('git', ['rev-parse', 'origin/main']).out.trim();
   const last = lastChecked();

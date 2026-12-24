@@ -40,7 +40,7 @@ function settle(b, isKept = false) {
   const size = Math.ceil(Math.max(is, b.least, 16) / 16) * 16;
   if (size > (desk.limits.maxBufferSize ?? Infinity)) { tell(new Error("buffers." + b.name + " asks " + size + " bytes and this device's buffers end at " + desk.limits.maxBufferSize), b.path); return; }
   if (!b.id || size !== b.size) {
-    b.id ||= newId("buffer"); b.size = size; desk.engine.draw_buffer(b.id, size, USAGE); b.gen = ++desk.gen; b.fresh = b.array !== null;
+    b.id ||= newId("buffer"); b.size = size; b.born = desk.frame; desk.engine.draw_buffer(b.id, size, USAGE); b.gen = ++desk.gen; b.fresh = b.array !== null;
     if (b.previous) { desk.engine.draw_buffer(b.previous.id, size, USAGE); b.previous.gen = b.gen; }
   }
   if (b.fresh) { b.fresh = false; if (!isKept) send(b, 0, b.array.byteLength); }
@@ -100,12 +100,13 @@ export function listOf(name, having) {
 }
 function fill(l) {
   const count = l.having.length; let at = 1, news = count !== l.count;
-  if (count + 1 > l.room) { l.room = Math.max(16, 2 * (count + 1)); const rows = new Uint32Array(l.room); rows.set(l.rows); l.rows = rows; desk.engine.draw_buffer(l.id, 4 * l.room, USAGE); l.gen = ++desk.gen; news = true; }
+  if (count + 1 > l.room) { l.room = Math.max(16, 2 * (count + 1)); const rows = new Uint32Array(l.room); rows.set(l.rows); l.rows = rows; desk.engine.draw_buffer(l.id, 4 * l.room, USAGE); l.born = desk.frame; l.gen = ++desk.gen; news = true; }
   l.rows[0] = l.count = count;
   for (const thing of l.having) { const row = world.rowOf(thing); if (l.rows[at] !== row) { l.rows[at] = row; news = true; } at++; }
   if (news) l.sent = desk.frame; if (news) desk.engine.draw_write(l.id, 0, bytesOf(l.rows).subarray(0, 4 * at));
 }
 export function settleListed() { for (const l of lists.values()) fill(l); }
 
+export function remakeBuffers(since) { for (const b of buffers.values()) if (b.id && b.born >= since) { b.size = 0; settle(b); } for (const l of lists.values()) if (l.room > 0 && l.born >= since) { l.room = 0; fill(l); } }
 export const sentAt = (name) => Math.max(buffers.get(name)?.sent ?? 0, lists.get(name)?.sent ?? 0);
 export function ownBuffer(bytes, size = bytes.byteLength) { const id = newId("buffer"); desk.engine.draw_buffer(id, Math.ceil(size / 16) * 16, USAGE); if (bytes) desk.engine.draw_write(id, 0, bytesOf(bytes)); return id; }

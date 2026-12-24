@@ -7,9 +7,10 @@ import { glass, picks } from "../device/device.mjs";
 import { desk, Budget } from "./desk.mjs";
 import { Registry } from "./parts.mjs";
 import { mend } from "./mend.mjs";
-import { comings, pack, textures } from "./textures.mjs";
+import { asksNow, comings, pack, textures } from "./textures.mjs";
 import { buffers } from "./buffers.mjs";
-import { parts } from "./meshes.mjs";
+import { forms, parts, relieve, room } from "./meshes.mjs";
+import { hearsShort, shorts } from "./short.mjs";
 import { CAMERA_STRIDE } from "./prelude.mjs";
 import { View, words, cameraWords } from "./cameras.mjs";
 import { capture, live as frameNow } from "./frame.mjs";
@@ -38,7 +39,7 @@ for (const name of ["draw_part", "draw_part_drop", "draw_part_lods", "draw_part_
 
 let cubesMade = 0;
 const cube = { schema: "bool", mesh(m) { cubesMade++; m.vertex(0, 0, 0); m.vertex(1, 0, 0); m.vertex(0, 1, 0); }, shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(tint(c.thing), 1.0); }" };
-const properties = Object.fromEntries(Object.entries({ at: "position", rotation: "rotation", size: "vec3f", color: "color", camera: "f32", player: "player", cube: "bool", wide: { n: "f32" }, sways: "bool", tree: { tall: "f32", by: "thing" } }).map(([name, schema]) => [name, { path: name + ".js", schema }]));
+const properties = Object.fromEntries(Object.entries({ at: "position", rotation: "rotation", size: "vec3f", color: "color", camera: "f32", player: "player", cube: "bool", wide: { n: "f32" }, sways: "bool", tree: { tall: "f32", by: "thing" }, wear: { cut: "f32", far: "f32" }, bulk: { pick: "f32" } }).map(([name, schema]) => [name, { path: name + ".js", schema }]));
 const load = { "cube.js": async () => { world.module("cube.js", cube, { game: true }); } };
 Budget.prototype.has = () => true;
 let clock = 0;
@@ -362,3 +363,79 @@ test("what is laid down once from a picture waits for the whole picture when the
     due.seated = 8; step(2); assert.equal(taken.seated.length, 2);
   } finally { Object.assign(files, was); globalThis.createImageBitmap = before; for (const name of Object.keys(due)) draw.part(name + ".js", {}, { game: true }); step(2); }
 });
+
+const refusing = async (act) => {
+  const { files } = await import("../device/device.mjs"), was = { ...files }, before = globalThis.createImageBitmap, wait = () => new Promise((done) => setTimeout(done, 5)), site = { isRefused: true, asked: [], open: 0 };
+  globalThis.createImageBitmap = async (from, how) => { if (from.closed) throw new Error("closed"); site.open++; return { width: how?.resizeWidth ?? from.width ?? 64, height: how?.resizeHeight ?? from.height ?? 32, data: from.data, close() { if (!this.closed) site.open--; this.closed = true; } }; };
+  const answers = async (path) => { site.asked.push(path); if (path.startsWith("small/")) return new Uint8Array(4); if (path.endsWith(".pbr.json")) return new TextEncoder().encode(JSON.stringify({ maps: { basecolor: "seen/" + path + ".color.png", normal: path + ".normal.png", roughness: path + ".rough.png" } })); if (site.isRefused) throw new Error(path + ": the site answered 403"); return new Uint8Array(9); };
+  Object.assign(files, { url: (path) => path, preview: (path) => (path.startsWith("seen/") ? { path: "small/" + path, wide: 512, high: 256 } : null), bytes: answers, full: answers, nears() {} });
+  const goes = async (n = 12) => { for (let i = 0; i < n; i++) { step(1); await wait(); } };
+  try { await act(site, goes); } finally { Object.assign(files, was); globalThis.createImageBitmap = before; }
+};
+
+test("a picture the site refuses leaves its preview or a plain layer, holds no pass, and is there once it can be had", () => refusing(async (site, goes) => {
+  const mark = faults.length; let ran = 0;
+  draw.part("refused.js", { textures: { refusedSeen: { source: "seen/a.png" }, refusedPlain: { source: "b.png" }, refusedNormal: { source: "c.png", format: "rgba8unorm" }, refusedMany: { source: ["d.png", "e.png"] } }, buffers: { refusedRows: new Float32Array(16) }, passes: [{ label: "refuses", shader: "refuses", count: () => { ran++; return 4; } }],
+    shader: "var<storage, read_write> refusedRows: array<vec4f>;\nfn refuses(i: u32) { let at = vec2f(0.5); refusedRows[i] = textureSampleLevel(refusedSeen, nearestSampler, at, 0.0) + textureSampleLevel(refusedPlain, nearestSampler, at, 0.0) + textureSampleLevel(refusedNormal, nearestSampler, at, 0.0) + textureSampleLevel(refusedMany, nearestSampler, at, 0u, 0.0); }" }, { game: true });
+  await goes(); const size = (name) => { const t = textures.get(name); return [t.w, t.h, t.d]; };
+  assert.ok(ran > 0, "the pass waits for pictures that do not come"); assert.deepEqual(["refusedSeen", "refusedPlain", "refusedMany"].map(size), [[512, 256, 1], [1, 1, 1], [1, 1, 2]]); assert.equal(faults.length, mark + 5); const asked = site.asked.length; await goes(); assert.equal(site.asked.length, asked, "it is asked for again at once");
+  asksNow(); await goes(); assert.equal(faults.length, mark + 5, "it is said again"); assert.ok(site.asked.length > asked);
+  site.isRefused = false; asksNow(); await goes(); assert.deepEqual(["refusedSeen", "refusedPlain", "refusedNormal", "refusedMany"].map(size), [[512, 256, 1], [64, 32, 1], [64, 32, 1], [64, 32, 2]]); assert.equal(faults.length, mark + 5); faults.length = mark; draw.part("refused.js", {}, { game: true }); step(2);
+}));
+
+test("a surface whose maps the site refuses is laid once from what is there, and again when they come", () => refusing(async (site, goes) => {
+  const mark = faults.length; draw.part("plated.js", { surfaces: { plated: "plates.pbr.json" }, textures: { platedOut: { size: [4, 4], format: "rgba8unorm" } }, passes: [{ label: "plates", target: "platedOut", shader: "fn plates(p: Pixel) -> vec4f { return textureSampleLevel(surfaces_color, repeatSampler, p.uv, plated, 0.0); }" }] }, { game: true });
+  await goes(30); assert.ok(desk.registry.surfaceList.some((s) => s.source === "plates.pbr.json")); const held = live[1].size; await goes(20); assert.equal(live[1].size, held, "a picture is made in every frame"); assert.equal(site.open, 0); assert.equal(faults.length, mark + 3); assert.match(faults.slice(mark).join(" "), /answered 403/);
+  const passes = () => frames.slice(-40).reduce((n, f) => n + f.passes.length, 0), still = passes(); await goes(40); assert.equal(passes(), still);
+  site.isRefused = false; let laid = 0; const { draw_image } = engine; engine.draw_image = (...all) => { laid++; return draw_image(...all); }; asksNow(); await goes(20); engine.draw_image = draw_image; assert.equal(laid, 3); assert.equal(site.open, 0); assert.equal(faults.length, mark + 3); faults.length = mark; draw.part("plated.js", {}, { game: true }); step(2);
+}));
+
+test("words that a file on its way may say are no fault until every file has come", () => {
+  const mark = faults.length, was = world.world.coming; world.world.coming = 1;
+  draw.part("early2.js", { textures: { early2_out: { size: [4, 4], format: "rgba8unorm" } }, passes: [{ label: "early2", target: "early2_out", shader: "fn early2(p: Pixel) -> vec4f { return vec4f(comesLater2(p.uv.x)); }" }] }, { game: true });
+  step(300); assert.equal(faults.length, mark); draw.part("late2.js", { shader: "fn comesLater2(x: f32) -> f32 { return x; }" }, { game: true }); world.world.coming = was; step(100); assert.equal(faults.length, mark); draw.part("early2.js", {}, { game: true }); step(2);
+});
+
+test("things that say the same key stand on one mesh, each at the level it needs, and a mesh asked for without a level makes none", async () => {
+  const built = [], wear = { schema: { cut: "f32", far: "f32" }, lods: [200, 40], mesh(m, lod, t) { const list = ["wear", t.wear.cut]; if (m.same([], list.join(), () => [1])) return; built.push(lod); for (let i = 0; i < 96; i++) m.vertex(i % 3, i % 5, 0.1 * lod); }, shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" };
+  draw.part("wear.js", wear, { game: true, property: "wear" }); world.module("wear.js", wear, { game: true }); const all = []; for (let i = 0; i < 6; i++) all.push(world.spawn({ wear: { cut: i % 2, far: i }, at: [1, i, 0, -400] }));
+  step(6); assert.deepEqual(faults, []); const p = parts.get("wear.js"), its = () => all.map((t) => p.rows.get(world.rowOf(t))); assert.ok(built.length <= 2, "built " + built); assert.ok(!built.includes(1), "a thing far away is built at the finest level");
+  const before = built.length, asked = gpu.mesh(wear.mesh, all[0]); step(2); assert.ok((await asked) > 0); assert.equal(built.length, before); const stocks = new Set(its().map((f) => f.levels.find(Boolean).stock)); assert.equal(stocks.size, 2);
+  for (const t of all) world.remove?.(t); step(2);
+});
+
+test("meshes over the limit go back to what is seen, and a device that runs short gets less detail, then one sentence", async () => {
+  const { loading } = await import("../device/shell.mjs"), was = loading.fail, shown = [], held = { most: room.most, coarser: room.coarser, detail: desk.detail }; loading.fail = (text) => shown.push(text);
+  const wide = { schema: { pick: "f32" }, lods: [300, 60], mesh(m, lod, t) { for (let i = 0; i < 3000 / lod; i++) m.vertex(i % 7, t.bulk.pick, 1 / lod); }, shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }; let now = 1e6;
+  try {
+    draw.part("bulk.js", wide, { game: true, property: "bulk" }); world.module("bulk.js", wide, { game: true }); const all = []; for (let i = 0; i < 8; i++) all.push(world.spawn({ bulk: { pick: i }, at: [1, i, 0, -30] })); step(8); assert.deepEqual(faults, []);
+    const full = room.held, sum = () => { const seen = new Set(); let n = 0; for (const f of forms.values()) for (const l of f.levels) if (l?.stock && !seen.has(l.stock)) { seen.add(l.stock); n += l.stock.size; } return n; }; assert.equal(full, sum()); assert.ok(full > 100000);
+    const mark = faults.length; assert.equal(hearsShort({ message: "a plain fault" }, now), false); assert.equal(hearsShort({ message: "Out of memory" }, now), true); step(1); assert.ok(desk.detail < held.detail || held.detail === 0.25); assert.equal(faults.length, mark + 1); assert.match(faults.at(-1), /graphics memory ran out/); step(12); assert.equal(room.held, sum()); assert.ok(room.coarser > held.coarser); assert.deepEqual(shown, []); faults.length = mark;
+    for (let i = 0; i < 4; i++) { hearsShort({ message: "[Invalid Buffer (unlabeled)] is invalid due to a previous error." }, (now += 11000)); step(8); } assert.deepEqual(shown, ["This device has too little graphics memory for this game: close other pages that draw much."]); assert.equal(desk.ready, false); const sent = frames.length; step(5); assert.equal(frames.length, sent, "it goes on sending broken work"); faults.length = mark;
+  } finally { loading.fail = was; desk.ready = true; Object.assign(room, { most: held.most, coarser: held.coarser }); desk.detail = held.detail; Object.assign(shorts, { count: 0, at: -Infinity, isDue: false, remakeAt: 0 }); }
+});
+
+test("a camera's scissor is said in pixels of its own picture, each camera keeps its own, and one without width is shut", () => {
+  const holes = [], CUT = [0, 0, 0, 0]; let cuts = [[10.5, 20, 100, 50], [0, 0, 0, 0], [600, 300, 999, 999]], mark = faults.length;
+  for (let i = 0; i < 3; i++) holes.push(i);
+  const things = holes.map((i) => world.spawn({ wide: { n: i }, at: [1, i, 0, 0] })), looks = (thing, view) => { const c = cuts[things.indexOf(thing)]; c.forEach((v, k) => { CUT[k] = v; }); view.scissor = CUT; };
+  draw.part("holes.js", { textures: { holed: { size: 1, format: "rgba8unorm" } }, passes: [{ label: "holed", target: "holed", camera: [things, looks], shader: "fn holed(p: Pixel) -> vec4f { return vec4f(p.uv, 0.0, 1.0); }" }] }, { game: true });
+  step(8); const t = textures.get("holed"), own = () => frames.at(-1).passes.filter((w) => w[20] === t.id).map((w) => w.slice(11, 15));
+  assert.deepEqual(faults.slice(mark), []); assert.deepEqual([t.w, t.h], [desk.wide, desk.high]); assert.deepEqual(own().map(([, , w, h]) => [w, h]).sort((a, b) => a[0] - b[0]), [[desk.wide - 600, desk.high - 300], [101, 50]].sort((a, b) => a[0] - b[0]));
+  cuts = cuts.map(() => [0, 0, desk.wide, desk.high]); step(3); const grown = t.w * t.h; assert.ok(grown >= 3 * desk.wide * desk.high && grown <= 6 * desk.wide * desk.high); const { gen } = t; step(20); assert.equal(t.gen, gen, "it is made again in every frame");
+  cuts = cuts.map(() => [0, 0, 8, 8]); step(1300); assert.deepEqual([t.w, t.h], [desk.wide, desk.high], "its room is never given back"); assert.deepEqual(faults.slice(mark), []); draw.part("holes.js", {}, { game: true }); step(2);
+});
+
+test("a device that runs short has its large pictures pressed, the largest first, each in its place, before the picture may stop", () => refusing(async (site, goes) => {
+  const { files } = await import("../device/device.mjs"), { pressTextures } = await import("./textures.mjs"), was = { Worker: globalThis.Worker, ImageDecoder: globalThis.ImageDecoder }, mark = faults.length, sent = [], sides = { "large.png": [1024, 1024], "larger.png": [2048, 1024], "little.png": [64, 64] };
+  const png = (path) => { const [w, h] = sides[path] ?? [64, 32], bytes = new Uint8Array(32), v = new DataView(bytes.buffer); bytes.set([0x89, 0x50]); v.setUint32(16, w); v.setUint32(20, h); return bytes; };
+  Object.assign(files, { full: async (path) => png(path), bytes: async (path) => png(path), preview: () => null }); globalThis.createImageBitmap = async (from) => { const at = from.arrayBuffer ? new DataView(await from.arrayBuffer()) : null; return { width: at ? at.getUint32(16) : 64, height: at ? at.getUint32(20) : 32, close() {} }; };
+  globalThis.ImageDecoder = class {}; globalThis.Worker = class { postMessage({ id, bytes }) { const v = new DataView(bytes.buffer), w = v.getUint32(16), h = v.getUint32(20); sent.push(w * h); setTimeout(() => this.onmessage({ data: { id, w, h, levels: [new Uint8Array(w * h)] } }), 1); } terminate() {} };
+  const held = { detail: desk.detail, count: shorts.count, at: shorts.at }, had = desk.features.has("texture-compression-bc"); desk.features.add("texture-compression-bc"); const draw_image = engine.draw_image;
+  try {
+    draw.part("heavy.js", { textures: { heavyA: { source: "large.png", format: "rgba8unorm" }, heavyB: { source: "larger.png", format: "rgba8unorm" }, heavyC: { source: "little.png", format: "rgba8unorm" }, heavyOut: { size: [4, 4], format: "rgba8unorm" } }, passes: [{ label: "heavy", target: "heavyOut", shader: "fn heavy(p: Pixel) -> vec4f { return textureLoad(heavyA, vec2i(p.px), 0) + textureLoad(heavyB, vec2i(p.px), 0) + textureLoad(heavyC, vec2i(p.px), 0); }" }] }, { game: true });
+    await goes(20); const formats = () => ["heavyA", "heavyB", "heavyC"].map((name) => live[1].get(textures.get(name).id).format), ids = () => ["heavyA", "heavyB"].map((name) => textures.get(name).id), before = ids(); assert.deepEqual(faults.slice(mark), []); assert.deepEqual(formats(), Array(3).fill("rgba8unorm")); assert.deepEqual(sent, []);
+    let now = 9e6; for (let i = 0; i < 6; i++) hearsShort({ message: "Out of memory" }, (now += 2000)); step(1); assert.equal(desk.ready, true, "it stops before it has tried"); await goes(30);
+    assert.deepEqual(sent.slice(0, 2), [2048 * 1024, 1024 * 1024]); assert.deepEqual(formats(), ["bc7-rgba-unorm", "bc7-rgba-unorm", "rgba8unorm"]); assert.deepEqual(ids(), before); assert.equal(pressTextures(), false); assert.deepEqual([textures.get("heavyB").w, textures.get("heavyB").h], [2048, 1024]);
+  } finally { faults.length = mark; Object.assign(globalThis, was); if (!had) desk.features.delete("texture-compression-bc"); desk.detail = held.detail; Object.assign(shorts, { count: 0, at: -Infinity, isDue: false, remakeAt: 0 }); engine.draw_image = draw_image; draw.part("heavy.js", {}, { game: true }); step(2); }
+}));

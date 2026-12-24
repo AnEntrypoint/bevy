@@ -132,7 +132,7 @@ export function begin(element) {
   w.addEventListener("pageshow", (event) => { if (event.persisted) soundSeen(true); });
   w.addEventListener("gamepadconnected", () => { padCount++; });
   try { padCount = Array.prototype.filter.call(w.navigator.getGamepads?.() ?? [], Boolean).length; } catch { padCount = 0; }
-  w.addEventListener("error", (event) => { if (event.error || event.message) { faultOf(event); event.preventDefault(); } });
+  w.addEventListener("error", (event) => { if (event.error || event.message) { why = event.error ?? event.message; faultOf(event); event.preventDefault(); } });
   w.addEventListener("unhandledrejection", (event) => { fault(event.reason); event.preventDefault(); });
   mountShell(() => hand.release(true));
   mount(element, covers);
@@ -145,8 +145,12 @@ function prepares(now) {
   preparingFrom ||= now;
   if (now - preparingFrom > SLOW_PICTURE_MS) loading.say("Preparing the picture");
 }
+let why = null;
 function broke() {
-  if ((broken += 1) === MOST_BROKEN) loading.fail("The game has stopped.");
+  if ((broken += 1) !== MOST_BROKEN) return;
+  const said = why instanceof Error ? (why.stack?.includes(why.message) ? why.stack : why.name + ": " + why.message + "\n" + (why.stack ?? "")) : String(why ?? "no error was caught");
+  globalThis.console.error("the game stops: " + MOST_BROKEN + " frames in a row did not end, the last one by " + said);
+  loading.fail("The game has stopped.");
 }
 function measured(now) {
   if (isOpen && now !== seconds) broke();
@@ -156,8 +160,9 @@ function measured(now) {
 }
 export function beat(now) { measured(now); hand.beat(now); }
 export function still(now) { measured(now); hand.still(now); }
-export function settle(isWhole = true) {
+export function settle(isWhole = true, error = null) {
   isOpen = false;
+  if (error !== null) why = error;
   if (broken >= MOST_BROKEN) return false;
   if (isWhole) broken = 0; else broke();
   try { typing.settle(globalThis.performance.now()); } catch (error) { fault(error); }

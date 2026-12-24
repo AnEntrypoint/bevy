@@ -13,7 +13,7 @@ const NONE = Object.freeze([]);
 const BUDGET_MS = 4;
 const FARTHEST_RIDE = 32;
 
-export const world = { given: null, onAsked: null, scopes: new Map(), files: new Map(), modules: new Map(), later: [], news: 0, fault: (error, where) => { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { where }); }, seconds: 0, ticking: false };
+export const world = { given: null, onAsked: null, scopes: new Map(), files: new Map(), modules: new Map(), later: [], coming: 0, cameAt: 0, news: 0, fault: (error, where) => { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { where }); }, seconds: 0, ticking: false };
 
 const isGame = (path) => world.modules.get(path)?.facts.game === true;
 
@@ -1001,10 +1001,14 @@ export function module(path, exports, facts = {}) {
 
 export function later(path, load) {
   const was = run.rule;
+  world.coming += 1;
   return Promise.resolve().then(load).then((exports) => {
     run.rule = was === 3 ? 2 : run.rule;
     world.news += 1;
     return exports;
+  }).finally(() => {
+    world.coming -= 1;
+    world.cameAt = performance.now();
   });
 }
 

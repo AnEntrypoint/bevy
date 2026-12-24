@@ -74,10 +74,10 @@ test("faults never reach the player's page", (t) => {
 
 test("90 broken frames in a row stop the game, 89 do not", (t) => {
   let now = 1;
-  const shown = [], was = loading.fail;
-  loading.fail = (text) => shown.push(text);
+  const shown = [], lines = hears(t), was = loading.fail;
+  loading.fail = (text) => { assert.match(lines.join("\n"), /90 frames in a row did not end.*Error: the picture broke\n\s+at /s); shown.push(text); };
   t.after(() => { loading.fail = was; });
-  const frame = (isWhole) => { device.still(now); device.beat(now); now += 1; return isWhole === null ? undefined : device.settle(isWhole); };
+  const why = new Error("the picture broke"), frame = (isWhole) => { device.still(now); device.beat(now); now += 1; return isWhole === null ? undefined : device.settle(isWhole, isWhole ? null : why); };
   for (let i = 0; i < 89; i++) assert.equal(frame(false), true);
   assert.equal(frame(true), true);
   for (let i = 0; i < 45; i++) frame(null);

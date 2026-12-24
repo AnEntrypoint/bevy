@@ -2,7 +2,7 @@ import * as world from "../core/world.mjs";
 
 export const desk = {
   engine: null, registry: null, limits: {}, features: new Set(), benchmark: NaN, detail: 1, frame: 0, seconds: 0, dt: 0, clock: 0,
-  wide: 0, high: 0, glassWide: 0, glassHigh: 0, screenWide: 0, screenHigh: 0, alpha: true, stirred: 0, forms: 0, density: 1, squares: false, dirty: true, gen: 1, eyes: [], eye: null, clear: [0, 0, 0], making: 0, afterFrame: [], capturing: null, formats: {}, formatsKey: "", version: -1, part: null, ready: false, bare: false,
+  wide: 0, high: 0, glassWide: 0, glassHigh: 0, screenWide: 0, screenHigh: 0, alpha: true, stirred: 0, forms: 0, meshMs: 0, density: 1, squares: false, dirty: true, gen: 1, eyes: [], eye: null, clear: [0, 0, 0], making: 0, afterFrame: [], capturing: null, formats: {}, formatsKey: "", version: -1, part: null, ready: false, bare: false,
 };
 
 const kinds = { buffer: [], texture: [], program: [], group: [], table: [], part: [], form: [] };

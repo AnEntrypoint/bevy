@@ -81,7 +81,13 @@ export function askView(view, main, fn, thing, room, where) {
   try { fn(thing ?? started, view); } catch (error) { tell(error, where); view.isShut = true; return view; }
   if (typeof view.at.space !== "number") view.at.space = 0;
   if (view.turn) { const c = Math.cos(view.turn), s = Math.sin(view.turn), x = main.at.x, z = main.at.z; view.at.x += x * c + z * s - x; view.at.z += z * c - x * s - z; view.rotation.y += view.turn; }
-  return view.settle();
+  view.settle(); if (view.scissor) view.scissor = shareOf(view.scissor, view.pixels); view.isShut ||= view.scissor !== null && !(view.scissor[2] > 0 && view.scissor[3] > 0);
+  return view;
+}
+function shareOf(cut, [wide, high]) {
+  const [x, y, w, h] = [0, 1, 2, 3].map((k) => cut[k] ?? cut["xyzw"[k]] ?? 0), edge = (v, most) => Math.min(most, Math.max(0, v));
+  const left = edge(Math.floor(x), wide), top = edge(Math.floor(y), high), right = edge(Math.ceil(x + w), wide), low = edge(Math.ceil(y + h), high);
+  return w > 0 && h > 0 ? [left / wide, top / high, Math.max(0, right - left) / wide, Math.max(0, low - top) / high] : [0, 0, 0, 0];
 }
 
 export function glassView(view) {
