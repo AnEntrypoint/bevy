@@ -10,6 +10,7 @@
 //! and executing their associated schedules. In this way, the schedule for each camera is a
 //! sub-schedule or sub-graph of the root render graph schedule.
 use core::fmt::{self, Display, Formatter};
+use core::sync::atomic::Ordering;
 
 use bevy_camera::{ClearColor, NormalizedRenderTarget};
 use bevy_ecs::{
@@ -30,7 +31,7 @@ use bevy_render::{
     },
     renderer::{CurrentView, PendingCommandBuffers, RenderDevice, RenderQueue},
     sync_world::MainEntity,
-    view::ExtractedWindow,
+    view::{ExtractedWindow, RENDER_HIDDEN},
 };
 
 /// Schedule label for the Core 3D rendering pipeline.
@@ -203,7 +204,8 @@ pub fn camera_driver(
                 if let Some(NormalizedRenderTarget::Window(window_ref)) = &target {
                     let window_entity = window_ref.entity();
 
-                    if let Ok(windows) = state.get(world)
+                    if !RENDER_HIDDEN.load(Ordering::Relaxed)
+                        && let Ok(windows) = state.get(world)
                         && windows
                             .iter()
                             .find(|(e, _)| *e == window_entity)
