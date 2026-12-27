@@ -107,12 +107,16 @@ impl Unit {
     }
 }
 
+pub const FULL_CIRCLE_DEG: u16 = 360;
+pub const DEFAULT_FACING_DEG: u16 = 270;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Placement {
     pub unit: usize,
     pub player: u8,
     pub x: i32,
     pub y: i32,
+    pub facing: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

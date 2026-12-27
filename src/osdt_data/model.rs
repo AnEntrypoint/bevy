@@ -178,6 +178,7 @@ pub struct SpawnRaw {
     pub y: i32,
     pub start: bool,
     pub team: Option<i32>,
+    pub facing: i32,
 }
 
 #[derive(Debug)]
