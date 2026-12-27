@@ -1,12 +1,14 @@
 import { loading } from '../../spawn/device/shell.mjs';
 import { setSite } from '../../spawn/device/site.mjs';
 import { bring, Lost, needs } from '../../spawn/device/progress.mjs';
+import { refusalOf } from '../../spawn/device/adapter.mjs';
 
 export let running = null;
 
 async function open() {
   loading.say('Loading the game');
-  if (navigator.gpu === undefined) throw Object.assign(new Error('this browser has no WebGPU'), { name: 'NoGraphics' });
+  const lacks = await refusalOf();
+  if (lacks !== null) return loading.fail(...lacks);
   await needs(['game/site.mjs', 'game/load.mjs', 'game/media.mjs', 'game/previews.mjs']);
   const { load, ...site } = (await import('../../game/site.mjs')).default;
   setSite(site);

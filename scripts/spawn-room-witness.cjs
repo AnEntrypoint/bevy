@@ -276,7 +276,9 @@ class Seat {
       if (why !== 'net::ERR_ABORTED') missing(request.url(), why);
     });
     this.page.on('crash', () => this.problems.push('the page crashed'));
-    await this.page.goto(address, { waitUntil: 'domcontentloaded', timeout: 120000 });
+    const target = new URL(address);
+    if (isSoftware) target.searchParams.set('software', '1');
+    await this.page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 120000 });
     await this.ready();
   }
 

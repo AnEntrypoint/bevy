@@ -72,7 +72,7 @@ const server = http.createServer((ask, answer) => {
     page.on('response', (its) => { if (its.status() >= 400) missing.add(its.status() + ' ' + new URL(its.url()).pathname); });
     if (stands.has('/spawn6/draw/index.mjs')) await page.addInitScript(() => { if (!navigator.gpu) Object.defineProperty(navigator, 'gpu', { value: {} }); });
     const began = Date.now();
-    await page.goto(address + '?relay=' + encodeURIComponent(process.env.RELAY || 'ws://127.0.0.1:9'));
+    await page.goto(address + '?relay=' + encodeURIComponent(process.env.RELAY || 'ws://127.0.0.1:9') + (icd ? '' : '&software=1'));
     const started = await page.evaluate(async (longest) => {
       const until = Date.now() + longest;
       for (;;) {

@@ -332,6 +332,8 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 
 ## Converted Spawn games
 - `junkers-live` (`scripts/spawn-live-check.cjs`) proves no picture on a GitHub runner: SwiftShader loses the device before the first one, and the run passes with a warning when every file is on the site and none was refused. A refusing relay is a warning while another relay answers. The published site differs from the files in `lanmower/junkers`: its pages workflow replaces the stand-ins and renames media, so a local look needs the site's own `site.mjs`, `media.mjs`, `previews.mjs`, `media.json` and the media they name.
+- A converted page draws on a software adapter only when its address has `software=1` (the CI checks add it): a plain Chromium here answered with SwiftShader, and the game took over 5 GB of memory on it. A lost graphics device is told and never reloads the page by itself. `web/spawn/draw/ceiling.mjs` destroys the device of a page that would hold over 3 GiB of textures and buffers; Junkers holds 1.75 GiB at 1920x960.
+- On 2026-12-27 at 14:33 the GPU process of the owner's Chrome 155 died of SIGFPE, an integer division by zero in `libvulkan_radeon.so` of Mesa 26.2.4 (`/var/crash/_opt_google_chrome_chrome.real.1000.crash`). Junkers in Chromium 156 with the same card and driver did not reproduce it.
 
 - `draw_begin` of the drawing engine answers whether this frame is timed, never whether to draw: a page that drew only on true showed 7 pictures a second.
 - A walker's velocity reads what its body did (0 on the ground, 0 into a wall); its last wish holds until the next write. Physics never moves a body that another page runs; without both a guest pushed the host into the ground.

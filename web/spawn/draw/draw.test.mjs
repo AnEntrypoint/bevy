@@ -241,13 +241,13 @@ test("a model packed by meshopt, draco or basis comes out as the plain one", asy
   await assert.rejects(unpackPicture(new Uint8Array(200), true, false)); desk.features.add("texture-compression-bc"); const packed = [...(await take("basis")).pictures.values()][0]; desk.features.delete("texture-compression-bc"); assert.equal(packed.format, "bc7-rgba-unorm-srgb"); assert.equal(packed.levels[0].length, 256 * 256);
 });
 
-test("a lost graphics device loads the page again once and is then told", async () => {
+test("a lost graphics device is told and the page does not load itself again", async () => {
   const { onLoss } = await import("./loss.mjs"), kept = new Map(), shown = []; let loads = 0;
   const page = { sessionStorage: { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) }, location: { reload() { loads++; } } };
   const { loading } = await import("../device/shell.mjs"), was = loading.fail; loading.fail = (title) => shown.push(title);
   try {
-    assert.equal(onLoss({ reason: "destroyed" }, page), "ended"); assert.equal(onLoss({ reason: "unknown", message: "reset" }, page), "reloaded"); assert.equal(onLoss({ reason: "unknown", message: "reset" }, page), "told");
-    assert.deepEqual([loads, shown.length], [1, 1]); assert.equal(onLoss({ reason: "unknown" }, { get sessionStorage() { throw new Error("blocked"); }, location: page.location }), "told"); assert.equal(loads, 1);
+    assert.equal(onLoss({ reason: "destroyed" }, page), "ended"); assert.equal(onLoss({ reason: "unknown", message: "reset" }, page), "told");
+    assert.deepEqual([loads, shown.length], [0, 1]); assert.equal(onLoss({ reason: "unknown" }, { get sessionStorage() { throw new Error("blocked"); }, location: page.location }), "told"); assert.equal(loads, 0);
   } finally { loading.fail = was; }
 });
 
