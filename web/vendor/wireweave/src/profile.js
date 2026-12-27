@@ -44,7 +44,7 @@ export class Profile extends EventTarget {
           if (best && best.created_at >= event.created_at) return;
           try { best = { created_at: event.created_at, profile: JSON.parse(event.content) }; } catch {}
         },
-        () => {
+        this.pool.eoseFromAll(() => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
@@ -54,14 +54,14 @@ export class Profile extends EventTarget {
             this._emit('updated', { pubkey, profile: best.profile });
           }
           resolve(best?.profile ?? cached?.profile ?? null);
-        });
+        }));
     });
   }
 
   subscribe(pubkey, onUpdate) {
-    if (this.subs.has(pubkey)) return this.subs.get(pubkey);
+    if (this.subs.has(pubkey)) { if (onUpdate) this.subs.get(pubkey).callbacks.add(onUpdate); return this.subs.get(pubkey).subId; }
     const subId = 'profile-sub-' + pubkey.slice(0, 16);
-    this.subs.set(pubkey, subId);
+    this.subs.set(pubkey, { subId, callbacks: new Set(onUpdate ? [onUpdate] : []) });
     this.pool.subscribe(subId,
       [{ kinds: [KIND_METADATA], authors: [pubkey] }],
       (event) => {
@@ -72,14 +72,17 @@ export class Profile extends EventTarget {
         try { profile = JSON.parse(event.content); } catch { return; }
         this.cache.set(pubkey, { profile, fetchedAt: Date.now(), eventCreatedAt: event.created_at });
         this._emit('updated', { pubkey, profile });
-        onUpdate?.(profile);
+        for (const cb of this.subs.get(pubkey)?.callbacks || []) cb(profile);
       });
     return subId;
   }
 
-  unsubscribe(pubkey) {
-    const subId = this.subs.get(pubkey);
-    if (subId) { this.pool.unsubscribe(subId); this.subs.delete(pubkey); }
+  unsubscribe(pubkey, onUpdate) {
+    const entry = this.subs.get(pubkey);
+    if (!entry) return;
+    if (onUpdate) { entry.callbacks.delete(onUpdate); if (entry.callbacks.size) return; }
+    this.pool.unsubscribe(entry.subId);
+    this.subs.delete(pubkey);
   }
 
   getCached(pubkey) { return this.cache.get(pubkey)?.profile ?? null; }

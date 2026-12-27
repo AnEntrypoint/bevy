@@ -20,6 +20,10 @@ const UP_LIMIT = 200000;
 const FAR_OFF_MS = 400;
 const HOME_TERM = 1;
 const PROVISIONAL_STEP = 1 / 1024;
+const PLACE_WITHIN_MS = 60000;
+const PLACE_EVERY_MS = 5000;
+const PLACE_GAIN_MS = 30;
+const UNRANKED_MS = 1e9;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -42,6 +46,10 @@ export class Session {
     this.hidden = false;
     this.heir = null;
     this.handedAt = -Infinity;
+    this.isPlaced = false;
+    this.placeUntil = null;
+    this.placeAt = -Infinity;
+    this.seenBetter = this.moveTo = null;
     this.shared = new Map();
     this.profile = { name: '', guest: true, person: undefined };
     this.trouble = null;
@@ -265,6 +273,7 @@ export class Session {
     const { replica } = this;
     const old = replica.up;
     this.hosting = false;
+    this.isPlaced = true;
     this.host = its.peer;
     this.wanted = null;
     this.line = [];
@@ -314,8 +323,10 @@ export class Session {
   }
 
   guestsInLine() {
-    const behind = (its) => Number(its.hello.number !== this.heir);
-    const guests = [...this.peers.values()].filter((its) => its.link).sort((a, b) => Number(a.hello.hidden) - Number(b.hello.hidden) || behind(a) - behind(b) || a.link.pace.rtt - b.link.pace.rtt);
+    const ranks = this.ranks();
+    const cost = (its) => (ranks.get(its.peer)?.worst ?? UNRANKED_MS) - (its.hello.number === this.heir ? PLACE_GAIN_MS : 0);
+    const unreached = (its) => ranks.get(its.peer)?.unreachable ?? 0;
+    const guests = [...this.peers.values()].filter((its) => its.link).sort((a, b) => Number(a.hello.hidden) - Number(b.hello.hidden) || unreached(a) - unreached(b) || cost(a) - cost(b) || a.link.pace.rtt - b.link.pace.rtt);
     this.heir = guests[0]?.hello.number ?? null;
     return guests;
   }
@@ -396,6 +407,7 @@ export class Session {
 
   takeOver(now, alone) {
     const { replica } = this;
+    this.isPlaced = true;
     this.hosting = true;
     this.host = this.wanted = null;
     this.lineAt = this.lostAt = Infinity;
@@ -434,7 +446,43 @@ export class Session {
     }
     if (this.wanted !== null) this.askAgain(now);
     if (this.hidden) this.handOver(now);
+    else if (this.isMoving(now)) this.handOver(now, this.moveTo);
     else this.replica.yielding = false;
+  }
+
+  ranks() {
+    return new Map((this.transport.hostRanking?.() ?? []).map((rank) => [rank.peer, rank]));
+  }
+
+  betterHost() {
+    const ranks = this.ranks();
+    let cost = ranks.get(0);
+    let best = null;
+    if (!cost) return null;
+    for (const its of this.peers.values()) {
+      const rank = ranks.get(its.peer);
+      if (!rank || !its.link?.ready || its.hello.hidden || its.hello.spectating) continue;
+      if (rank.unreachable > cost.unreachable) continue;
+      if (rank.unreachable === cost.unreachable && rank.worst > cost.worst - PLACE_GAIN_MS) continue;
+      [best, cost] = [its, rank];
+    }
+    return best;
+  }
+
+  isMoving(now) {
+    if (this.isPlaced || ![...this.peers.values()].some((its) => its.link?.ready)) return false;
+    this.placeUntil ??= now + PLACE_WITHIN_MS;
+    if (now >= this.placeUntil) {
+      this.isPlaced = true;
+      return false;
+    }
+    if (now >= this.placeAt) {
+      this.placeAt = now + PLACE_EVERY_MS;
+      const best = this.betterHost();
+      this.moveTo = best && best === this.seenBetter ? best : null;
+      this.seenBetter = best;
+    }
+    return this.moveTo !== null && this.peers.get(this.moveTo.peer) === this.moveTo;
   }
 
   askAgain(now) {
@@ -444,7 +492,7 @@ export class Session {
     else this.wanted = null;
   }
 
-  handOver(now) {
+  handOver(now, only = null) {
     if (now - this.handedAt < HANDOVER_EVERY_MS) return;
     const { replica } = this;
     if (!replica.yielding) {
@@ -454,7 +502,9 @@ export class Session {
       return;
     }
     const ready = [...this.peers.values()].filter((its) => its.link?.ready && !its.hello.hidden && !its.hello.spectating && its.link.queue.length < 32 && its.link.streams.length === 0 && its.link.heardSeq > 0 && its.link.isPast(its.link.yieldSeq ?? Infinity, this.yieldTick));
-    const [heir] = this.guestsInLine();
+    const [heir] = only ? [only] : this.guestsInLine();
+    if (only && !ready.includes(only)) return;
+    if (only) ready.splice(0, ready.length, only);
     ready.sort((a, b) => Number(a !== heir) - Number(b !== heir) || a.link.pace.rtt - b.link.pace.rtt);
     if (ready.length === 0) return;
     this.handedAt = now;

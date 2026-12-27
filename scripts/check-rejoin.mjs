@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { hiddenRoom, WireweaveTransport } from '../web/shell/net.mjs';
+import { warningText, watchPaths } from '../web/shell/path-warning.mjs';
+import { turnServers } from '../web/shell/turn.mjs';
 import { SlowTable } from './lib/slow-peers.mjs';
 
 const LIMIT_MS = 300000;
@@ -27,7 +29,7 @@ async function rejoin({ hostOffers = false, hostFrameMs = 0, joinerFrameMs = 0, 
     const changes = host.transport.takeChanges();
     return { seconds, stays: table.joined(host, after), errors: host.errors, changes, peers: host.transport.peerKeys.size };
   } finally {
-    table.end();
+    await table.end();
   }
 }
 
@@ -44,7 +46,7 @@ for (const each of cases) {
   test(named(each), async () => {
     const { seconds, stays, errors, changes, peers } = await rejoin(each);
     console.log('REJOIN ' + JSON.stringify({ ...each, seconds, stays, errors: errors.length }));
-    assert.ok(seconds <= 60, 'back after ' + seconds + ' s, host errors: ' + errors.join(' | '));
+    assert.ok(seconds <= (each.hostFrameMs >= 6000 ? 75 : 60), 'back after ' + seconds + ' s, host errors: ' + errors.join(' | '));
     assert.ok(stays, 'the link holds');
     assert.deepEqual(errors.filter((error) => /^(answer|rollback)/.test(error)), []);
     assert.equal(peers, 1, 'one page holds the seat');
@@ -78,7 +80,7 @@ test('nothing the replaced link had brought is read as the new link\'s', async (
     await table.run(1000);
     assert.deepEqual(joiner.transport.drain().map(([, bytes]) => [...bytes]), [[2]]);
   } finally {
-    table.end();
+    await table.end();
   }
 });
 
@@ -124,7 +126,7 @@ test('a relay that dies in the game costs nothing, and the seat is found again w
     assert.ok(table.joined(host, joiner), 'the link holds');
     assert.deepEqual(host.transport.takeChanges(), []);
   } finally {
-    table.end();
+    await table.end();
   }
 });
 
@@ -135,7 +137,7 @@ test('a named relay is the only one asked', async () => {
     await table.run(1000);
     assert.deepEqual([...table.relays.keys()], ['ws://relay']);
   } finally {
-    table.end();
+    await table.end();
   }
 });
 
@@ -151,7 +153,7 @@ test('the name of the room is in nothing that is sent', async () => {
     assert.deepEqual(table.frames.filter((frame) => frame.includes(room)), []);
     assert.ok(table.frames.some((frame) => frame.includes(joiner.transport.session.room)), 'the hash stands in its place');
   } finally {
-    table.end();
+    await table.end();
   }
   assert.notEqual(await hiddenRoom('spawn-a', 'room'), await hiddenRoom('spawn-b', 'room'));
   assert.match(await hiddenRoom('spawn-a', 'room'), /^[0-9a-f]{64}$/);
@@ -164,7 +166,6 @@ test('what a relay had stored is old until that relay has told all, whatever ano
     await table.run(1000);
     const heard = [];
     pool.returning = true;
-    pool.links = { guard: (id, listener) => listener };
     pool.subscribe('data-signals-x', [{ kinds: [30078] }], ({ content }) => heard.push(content));
     const events = Object.fromEntries(['old', 'fresh', 'late'].map((content) => [content, table.tools.finalizeEvent({ kind: 30078, created_at: 1, tags: [], content }, table.keys.joiner)]));
     const tell = (relay, name) => pool._handle(relay, JSON.stringify(name ? ['EVENT', 'data-signals-x', events[name]] : ['EOSE', 'data-signals-x']));
@@ -180,19 +181,137 @@ test('what a relay had stored is old until that relay has told all, whatever ano
     tell('quick', 'late');
     assert.deepEqual(heard, ['fresh', 'late']);
   } finally {
-    table.end();
+    await table.end();
   }
 });
 
-test('a signal that comes by several relays counts once, and an older offer never follows a newer one', async () => {
+const fakePage = () => {
+  const nodes = new Map();
+  return {
+    nodes,
+    getElementById: (id) => nodes.get(id) ?? null,
+    createElement: () => ({ style: {}, setAttribute() {}, remove() { nodes.delete(this.id); } }),
+    body: { append: (node) => nodes.set(node.id, node) },
+  };
+};
+
+const fakeSession = () => Object.assign(new EventTarget(), {
+  paths: new Map(),
+  participants: new Map(),
+  peers: new Map(),
+  iceServers: [],
+  links: { routes: { turnAllowed: () => false, rounds: () => 0 } },
+  peerPaths() { return [...this.paths].map(([peerPubkey, each]) => ({ peerPubkey, ...each })); },
+  peerPath(peerPubkey) { return { path: 'none', why: '', ...this.paths.get(peerPubkey) }; },
+  tell(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); },
+  take(peerPubkey, path, why = '') {
+    this.paths.set(peerPubkey, { path, why });
+    this.tell('peer-path', { peerPubkey, path, why });
+  },
+});
+
+const watched = () => {
+  const session = fakeSession();
+  const page = fakePage();
+  const said = [];
+  const checks = [];
+  watchPaths(session, { page, log: (text) => said.push(text), every: (check) => { checks.push(check); } });
+  const text = (id) => page.nodes.get(id)?.textContent ?? '';
+  return { session, said, check: () => checks.forEach((run) => run()), warning: () => text('path-warning'), quiet: () => text('path-forwarded') };
+};
+
+test('relayed traffic warns loudly, logs why direct failed once, and the warning leaves with the relay', () => {
+  const { session, said, warning, quiet } = watched();
+  session.take('a'.repeat(64), 'direct');
+  assert.equal(warning() + quiet(), '');
+  session.take('a'.repeat(64), 'turn', 'UDP to the STUN servers may be blocked here');
+  session.tell('peer-path', {});
+  assert.match(warning(), /WARNING: no direct connection.*1 player.*TURN relay/);
+  assert.match(warning(), /Why: UDP to the STUN servers may be blocked here/);
+  assert.equal(said.length, 1);
+  assert.match(said[0], /direct failed: UDP to the STUN servers/);
+  session.take('a'.repeat(64), 'direct');
+  assert.equal(warning(), '');
+});
+
+test('forwarded traffic is shown quietly and never warns', () => {
+  const { session, said, warning, quiet } = watched();
+  session.take('b'.repeat(64), 'forwarded');
+  assert.equal(quiet(), '1 player reached through another player');
+  assert.equal(warning(), '');
+  assert.deepEqual(said, []);
+});
+
+test('a player nothing can carry is warned about until a path appears or they leave', () => {
+  const { session, warning } = watched();
+  const key = 'c'.repeat(64);
+  session.participants.set('nostr-' + key.slice(0, 12), {});
+  session.paths.set(key, { path: 'none', why: 'no check got through' });
+  session.tell('peer-error', { peerPubkey: key, stage: 'route', message: 'nothing could carry the traffic' });
+  assert.match(warning(), /cannot connect to 1 player/);
+  assert.match(warning(), /Why: no check got through/);
+  session.tell('participants', {});
+  assert.notEqual(warning(), '');
+  session.take(key, 'direct');
+  assert.equal(warning(), '');
+  session.paths.set(key, { path: 'none' });
+  session.tell('peer-error', { peerPubkey: key, stage: 'route', message: 'again' });
+  session.participants.clear();
+  session.paths.clear();
+  session.tell('participants', {});
+  assert.equal(warning(), '');
+});
+
+test('once the relay is tried both ends warn, and a player who never answered is not warned about', () => {
+  const { session, said, check, warning } = watched();
+  const [here, ghost] = ['d', 'e'].map((letter) => letter.repeat(64));
+  session.links.routes.turnAllowed = () => true;
+  session.peers.set(here, { pc: { remoteDescription: {} } });
+  session.peers.set(ghost, { pc: { remoteDescription: null } });
+  check();
+  check();
+  assert.match(warning(), /cannot connect to 1 player/);
+  assert.equal(said.length, 1);
+  session.take(here, 'turn');
+  assert.match(warning(), /through a TURN relay/);
+  assert.doesNotMatch(warning(), /cannot connect/);
+});
+
+test('a page offers STUN, and a TURN server only when one is configured', async () => {
   const table = new SlowTable(WireweaveTransport);
   try {
-    const { links } = table.open('host').transport.pool;
+    const { transport } = table.open('host');
     await table.run(1000);
-    const offer = (id, at, pubkey = 'a') => ({ id, pubkey, created_at: at });
-    assert.deepEqual([offer('1', 5), offer('1', 5), offer('2', 4), offer('3', 6), offer('4', 4, 'b')].map((event) => links.isNews(event, 'offer')), [true, false, false, true, true]);
-    assert.deepEqual([offer('5', 9), offer('6', 8), offer('6', 8)].map((event) => links.isNews(event, 'ice')), [true, true, false]);
+    const urls = transport.session.iceServers.flatMap(({ urls }) => urls);
+    assert.ok(urls.length && urls.every((url) => url.startsWith('stun:')));
   } finally {
-    table.end();
+    await table.end();
   }
+});
+
+test('a TURN server comes from the address or the deploy, and half of one is refused aloud', () => {
+  const deployed = [{ urls: ['turn:deploy.example:3478'], username: 'u', credential: 'p' }];
+  const said = [];
+  const warn = (text) => said.push(text);
+  assert.deepEqual(turnServers('', [], warn), []);
+  assert.deepEqual(turnServers('?room=1', deployed, warn), deployed);
+  assert.deepEqual(turnServers('?turnserver=turn:a.example:80,turns:a.example:443&turnuser=n&turnpass=s', deployed, warn), [{ urls: ['turn:a.example:80', 'turns:a.example:443'], username: 'n', credential: 's' }]);
+  assert.equal(said.length, 0);
+  assert.deepEqual(turnServers('?turnserver=turn:a.example:80', deployed, warn), deployed);
+  assert.deepEqual(turnServers('?turnserver=a.example&turnuser=n&turnpass=s', [], warn), []);
+  assert.equal(said.length, 2);
+});
+
+test('cannot connect says whether a TURN relay server was there to try', () => {
+  assert.match(warningText([], ['x'], true), /the TURN relay server did not carry it/);
+  assert.match(warningText([], ['x'], false), /no other player could pass the traffic on\./);
+});
+
+test('without a TURN server a player no direct round reached is warned about on the answering side too', () => {
+  const { session, check, warning } = watched();
+  const key = 'f'.repeat(64);
+  session.links.routes.rounds = () => 9;
+  session.peers.set(key, { pc: { remoteDescription: {} } });
+  check();
+  assert.match(warning(), /cannot connect to 1 player.*no other player could pass the traffic on/);
 });

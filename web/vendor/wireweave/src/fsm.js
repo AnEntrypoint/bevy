@@ -1,4 +1,6 @@
-export const createFSM = (xstate) => {
+import * as machine from './machine.js';
+
+export const createFSM = (xstate = machine) => {
   if (!xstate?.createMachine) throw new Error('xstate required');
   return {
     voiceMachine: xstate.createMachine({
@@ -47,14 +49,6 @@ export const createFSM = (xstate) => {
         connected: { on: { disconnect: 'disconnecting', degrade: 'reconnecting' } },
         reconnecting: { on: { connected: 'connected', disconnect: 'disconnecting', fail: 'idle' } },
         disconnecting: { on: { done: 'idle' } }
-      }
-    }),
-    sfuMachine: xstate.createMachine({
-      initial: 'mesh',
-      states: {
-        mesh: { on: { elect: 'electing' } },
-        electing: { on: { elected: 'star', dissolve: 'mesh' } },
-        star: { on: { dissolve: 'mesh' } }
       }
     })
   };

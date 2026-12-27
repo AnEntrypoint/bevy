@@ -234,11 +234,16 @@ class Wire {
   takeChanges() { return this.changes.splice(0); }
   drain() { return this.inbox.splice(0); }
   leave() { this.page.table.leave(this, 100); }
+
+  hostRanking() {
+    const { table } = this.page;
+    return [this, ...this.pages.values()].filter((wire) => table.costs.has(wire.page)).map((wire) => ({ peer: wire === this ? 0 : this.idOf(wire), unreachable: 0, worst: table.costs.get(wire.page) }));
+  }
 }
 
 export class Table {
   constructor({ seed = 7, delay = 30, jitter = 5, loss = 0, rate = Infinity, meet = 500 } = {}) {
-    Object.assign(this, { delay, jitter, loss, rate, meet, time: 0, queue: [], order: 0, wires: new Set(), pages: [], random: random(seed), roads: new Map(), cut: () => false });
+    Object.assign(this, { delay, jitter, loss, rate, meet, time: 0, queue: [], order: 0, wires: new Set(), pages: [], random: random(seed), roads: new Map(), costs: new Map(), cut: () => false });
   }
 
   at(time, work) {

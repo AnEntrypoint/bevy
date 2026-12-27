@@ -1,9 +1,11 @@
 
 
 export class EphemeralRelay {
-  constructor({ WebSocketServer, verifyEvent = null, port = 0 } = {}) {
+  constructor({ WebSocketServer, verifyEvent = null, port = 0, negentropy = null } = {}) {
     if (!WebSocketServer) throw new Error('EphemeralRelay: WebSocketServer required (e.g. ws\'s WebSocketServer)');
     this.verifyEvent = verifyEvent;
+    this.negentropy = negentropy;
+    this._neg = new WeakMap();
     this.events = [];
     this.clients = new Map();
     this.wss = new WebSocketServer({ port });
@@ -23,6 +25,7 @@ export class EphemeralRelay {
       if (type === 'EVENT') this._handleEvent(ws, msg[1]);
       else if (type === 'REQ') this._handleReq(ws, msg[1], msg.slice(2));
       else if (type === 'CLOSE') this._handleClose(ws, msg[1]);
+      else if (type.startsWith('NEG-')) this._handleNeg(ws, msg);
     });
     ws.on('close', () => this.clients.delete(ws));
     ws.on('error', () => {});
@@ -50,9 +53,37 @@ export class EphemeralRelay {
   _handleReq(ws, subId, filters) {
     if (!subId) return;
     this.clients.get(ws)?.set(subId, filters);
-    const matched = this.events.filter((e) => this._matches(e, filters));
-    for (const e of matched) this._send(ws, ['EVENT', subId, e]);
+    for (const e of this._query(filters)) this._send(ws, ['EVENT', subId, e]);
     this._send(ws, ['EOSE', subId]);
+  }
+
+  // NIP-77, when given nostr-tools' nip77; without it a relay says it does not know the message.
+  _handleNeg(ws, [type, id, first, second]) {
+    if (!this.negentropy) { this._send(ws, ['NOTICE', 'unknown message type: ' + type]); return; }
+    if (!this._neg.has(ws)) this._neg.set(ws, new Map());
+    const open = this._neg.get(ws);
+    if (type === 'NEG-CLOSE') { open.delete(id); return; }
+    if (type === 'NEG-OPEN') {
+      const held = new this.negentropy.NegentropyStorageVector();
+      for (const e of this._query([first])) held.insert(e.created_at, e.id);
+      held.seal();
+      open.set(id, new this.negentropy.Negentropy(held));
+    }
+    const session = open.get(id);
+    if (!session) { this._send(ws, ['NEG-ERR', id, 'closed: unknown']); return; }
+    const answer = session.reconcile(type === 'NEG-OPEN' ? second : first, null, null);
+    this._send(ws, ['NEG-MSG', id, answer || '61']);
+  }
+
+  _query(filters) {
+    if (!Array.isArray(filters) || filters.length === 0) return [...this.events];
+    const picked = new Set();
+    for (const f of filters) {
+      let hits = this.events.filter((e) => this._matchesOne(e, f));
+      if (Number.isInteger(f.limit)) hits = [...hits].sort((a, b) => b.created_at - a.created_at).slice(0, f.limit);
+      for (const e of hits) picked.add(e);
+    }
+    return this.events.filter((e) => picked.has(e));
   }
 
   _handleClose(ws, subId) {
