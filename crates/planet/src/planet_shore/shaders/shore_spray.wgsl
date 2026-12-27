@@ -9,6 +9,11 @@ struct Droplet {
 @group(3) @binding(2) var<storage, read> spray: array<Droplet>;
 
 const PIXEL_SHARE: f32 = 0.0011;
+const MIST_MOST_SHARE: f32 = 0.05;
+const DROP_MOST_SHARE: f32 = 0.008;
+const STREAK_MOST_SHARE: f32 = 0.03;
+const CLOSE_FROM_M: f32 = 0.9;
+const CLOSE_FULL_M: f32 = 2.0;
 
 struct SprayOut {
   @builtin(position) clip: vec4<f32>,
@@ -44,14 +49,14 @@ fn spray_vertex(@location(0) position: vec3<f32>) -> SprayOut {
   let along = normalize(flowing + shore.up * 0.02 + shore.east * 0.001);
   let side = normalize(cross(along, facing));
   let grown = select(0.007 + 0.006 * drop.span, mix(0.07, 0.42, sqrt(age)), mist);
-  let radius = max(grown, away * PIXEL_SHARE);
-  let thinned = (grown / radius) * (grown / radius);
-  let streak = select(radius + length(flowing) * 0.012, radius * 1.15, mist);
+  let radius = clamp(grown, away * PIXEL_SHARE, away * select(DROP_MOST_SHARE, MIST_MOST_SHARE, mist));
+  let thinned = min((grown / radius) * (grown / radius), 1.0);
+  let streak = select(radius + min(length(flowing) * 0.012, away * STREAK_MOST_SHARE), radius * 1.15, mist);
   let world = centre + side * position.x * radius + along * position.y * streak;
   out.clip = view.clip_from_world * vec4<f32>(world, 1.0);
   out.corner = position.xy;
   let fade = smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.45, 1.0, age));
-  let close_by = smoothstep(0.25, 1.1, away);
+  let close_by = smoothstep(CLOSE_FROM_M, CLOSE_FULL_M, away);
   let rim = 1.0 - smoothstep(0.7, 0.94, reach);
   out.alpha = select(0.75 * thinned, 0.085 * shore.spray_gain, mist) * fade * close_by * rim * shore.strength;
   let through = pow(max(dot(-facing, water.sun_dir), 0.0), 6.0);

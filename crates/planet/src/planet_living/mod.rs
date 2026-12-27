@@ -79,6 +79,7 @@ const MIDDLE_M: f32 = 0.925;
 const REHEARSAL_MS: f64 = 4_000.0;
 const REHEARSAL_SCALE: f32 = 1e-4;
 const MISS_SAY_MS: f64 = 4_000.0;
+const MOST_LIFT_M: f64 = 30.0;
 const SHORE_MM: i32 = 44_000;
 const SHORE_HIGH_MM: i32 = 6_000;
 const SHORE_LOW_MM: i32 = -12_000;
@@ -94,6 +95,7 @@ pub struct PlanetLivingPlugin {
     pub name: String,
     pub seed: u64,
     pub lists_surroundings: bool,
+    pub lifted_mm: u32,
 }
 
 impl PlanetLivingPlugin {
@@ -106,7 +108,7 @@ impl PlanetLivingPlugin {
         };
         let playing = room.is_some() || query("play").as_deref() == Some("1");
         let seed = query("seed").and_then(|seed| seed.parse().ok()).unwrap_or(1337);
-        playing.then(|| PlanetLivingPlugin { role, name: query("name").unwrap_or_else(|| "walker".into()), seed, lists_surroundings: query("near").as_deref() == Some("1") })
+        playing.then(|| PlanetLivingPlugin { role, name: query("name").unwrap_or_else(|| "walker".into()), seed, lists_surroundings: query("near").as_deref() == Some("1"), lifted_mm: query("lift").and_then(|metres| metres.parse::<f64>().ok()).map_or(0, |metres| (metres.clamp(0.0, MOST_LIFT_M) * 1000.0) as u32) })
     }
 }
 
@@ -584,8 +586,8 @@ fn wade(time: Res<Time<Real>>, clock: Res<WorldClockNow>, mut living: ResMut<Liv
     }
 }
 
-fn aim_camera(living: Res<Living>, globe: Res<GlobeWorld>, origin: Res<FloatingOrigin>, mut commands: Commands, mut cameras: Query<(Entity, &mut Transform, &mut Projection, &mut Tonemapping, Has<OriginRelative>), With<Camera3d>>) {
-    let eye = living.stride.eye();
+fn aim_camera(asked: Res<Asked>, living: Res<Living>, globe: Res<GlobeWorld>, origin: Res<FloatingOrigin>, mut commands: Commands, mut cameras: Query<(Entity, &mut Transform, &mut Projection, &mut Tonemapping, Has<OriginRelative>), With<Camera3d>>) {
+    let eye = living.stride.eye().raised(f64::from(asked.0.lifted_mm));
     let forward = living.chart.gaze(eye, living.stride.yaw, living.stride.pitch);
     let up = living.chart.tangents(eye).up;
     let place = Transform::from_translation(origin.to_local(living.chart.world(eye))).looking_to(forward.as_vec3(), up.as_vec3());
@@ -916,6 +918,9 @@ mod tests {
         assert_eq!(asked(""), None);
         assert_eq!(asked("play=0&seed=7&role=host"), None);
         assert_eq!(asked("play=1&seed=7").map(|plugin| (plugin.role, plugin.seed)), Some((Role::Alone, 7)));
+        assert_eq!(asked("play=1").map(|plugin| plugin.lifted_mm), Some(0));
+        assert_eq!(asked("play=1&lift=2.5").map(|plugin| plugin.lifted_mm), Some(2_500));
+        assert_eq!(asked("play=1&lift=900").map(|plugin| plugin.lifted_mm), Some(30_000));
         assert_eq!(asked("room=reef").map(|plugin| plugin.role), Some(Role::Guest));
         assert_eq!(asked("room=reef&role=host").map(|plugin| plugin.role), Some(Role::Host));
     }

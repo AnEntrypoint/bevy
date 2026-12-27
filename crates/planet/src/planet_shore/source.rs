@@ -1,7 +1,7 @@
 use crate::planet_sky::air;
 use crate::planet_water::surface::{underside_text, water_shader};
 
-pub const FRAME_WGSL: &str = include_str!("shaders/shore_frame.wgsl");
+pub const FRAME_WGSL: &str = concat!(include_str!("../../../world/src/wgsl/surf.wgsl"), include_str!("shaders/shore_frame.wgsl"));
 pub const LOOK_WGSL: &str = include_str!("shaders/shore_look.wgsl");
 pub const CUT_WGSL: &str = include_str!("shaders/shore_cut.wgsl");
 pub const SHEET_WGSL: &str = include_str!("shaders/shore_sheet.wgsl");
@@ -39,9 +39,24 @@ pub const SPLICES: [(&str, &str); 10] = [
     ("clamp((length(slope_w) - 0.45) * 2.0, 0.0, 1.0)", "clamp((length(slope_w) - 0.45) * 2.0, 0.0, 1.0) * (1.0 - shored.weight)"),
     (
         "    let fog_w = t_hit / (t_hit + max(planet_r, 1.0));",
-        "    wcol = shore_foam(wcol, shored, n_o_l);\n    let fog_w = t_hit / (t_hit + max(planet_r, 1.0));",
+        "    wcol += shore_glint(refl_sun, n_o_l / max(dot(wn, sun), 0.001), shored);\n    wcol = shore_face(wcol, refr_col, sky_refl, wn, view_w, sun, shored);\n    wcol = shore_foam(wcol, shored, n_o_l);\n    let fog_w = t_hit / (t_hit + max(planet_r, 1.0));",
     ),
 ];
+
+const EARLIER_DRIVE: &str = "  let low = min(vec2<i32>(floor(at)), vec2<i32>(DRIVE_SIDE - 2));
+  let part = at - vec2<f32>(low);
+  let base = first + low.y * DRIVE_SIDE + low.x;
+  let bottom = mix(drive[base], drive[base + 1], part.x);
+  let top = mix(drive[base + DRIVE_SIDE], drive[base + DRIVE_SIDE + 1], part.x);
+  return mix(bottom, top, part.y);
+";
+
+pub fn earlier_sea(sim: &str) -> Result<String, String> {
+    let from = sim.find("  let middle = clamp(vec2<i32>(floor(at + 0.5))").ok_or("the drive grid is read in another way")?;
+    let to = from + sim[from..].find("}\n").ok_or("the drive grid is read in another way")?;
+    let read = [&sim[..from], EARLIER_DRIVE, &sim[to..]].concat();
+    replaced_once(&read, "0.16 * smoothstep(0.0, 1.0, water.w) *", "0.16 * water.w *")
+}
 
 #[derive(Clone, Debug)]
 pub struct ShoreSources {

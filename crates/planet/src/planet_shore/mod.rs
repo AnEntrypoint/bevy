@@ -1,5 +1,6 @@
 pub mod bed;
 pub mod chart;
+pub mod coast;
 pub mod gpu;
 pub mod material;
 pub mod pace;
@@ -11,6 +12,8 @@ pub mod window;
 
 #[cfg(test)]
 mod kernel_tests;
+#[cfg(test)]
+mod lip_tests;
 #[cfg(test)]
 mod render_tests;
 #[cfg(test)]
@@ -31,9 +34,26 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use material::fit_fields;
 use touch::{ShoreInbox, take_messages};
 use window::{ShoreGround, ShoreWindow, drive_window, show_window};
+
+static EARLIER_SEA: AtomicBool = AtomicBool::new(false);
+
+pub fn draws_the_earlier_sea() -> bool {
+    EARLIER_SEA.load(Ordering::Relaxed)
+}
+
+pub fn ask_for_the_earlier_sea(asked: bool) {
+    EARLIER_SEA.store(asked, Ordering::Relaxed);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_address() {
+    let search = web_sys::window().and_then(|window| window.location().search().ok()).unwrap_or_default();
+    ask_for_the_earlier_sea(search.trim_start_matches('?').split('&').any(|pair| pair == "surf=0"));
+}
 
 pub struct ShorePipelinePlugin {
     pub tier: ShoreTier,
@@ -41,7 +61,10 @@ pub struct ShorePipelinePlugin {
 
 impl Plugin for ShorePipelinePlugin {
     fn build(&self, app: &mut App) {
-        let sources = match source::sources(&source::far_text()) {
+        #[cfg(target_arch = "wasm32")]
+        read_address();
+        let wanted = source::sources(&source::far_text()).and_then(|sources| if draws_the_earlier_sea() { Ok(source::ShoreSources { sim: source::earlier_sea(&sources.sim)?, ..sources }) } else { Ok(sources) });
+        let sources = match wanted {
             Ok(sources) => sources,
             Err(reason) => {
                 error!("the shore water stays off: {reason}");
