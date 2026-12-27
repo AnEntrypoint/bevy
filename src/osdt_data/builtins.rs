@@ -6,6 +6,7 @@ use starlark::starlark_module;
 use starlark::values::{dict::UnpackDictEntries, list::UnpackList, none::NoneType};
 
 use crate::osdt_data::format::{
+    DEFAULT_FACING_DEG, FULL_CIRCLE_DEG,
     effect_params_valid, index_of, NAME_LIST_MAX, ACTIONS, ACTION_USE_ABILITY, CELL_MASK, CELL_RAMP, CLOAK_FLAGS, DAMAGE_RESPONSES,
     DAMAGE_TYPES, MAX_GRID_CELLS, MAX_PLAYERS, RESOURCE_KINDS, REQ_KINDS, SIZE_CATEGORIES,
     MAX_ROUTE_ID, MAX_ROUTE_POINTS, ITEM_COMPONENTS, ITEM_FLAG_CONSUMABLE, ITEM_FLAG_ENHANCEMENT, ITEM_FLAG_NEUTRAL, ITEM_FLAG_NO_BUY,
@@ -478,7 +479,18 @@ fn osdt_builtins(builder: &mut GlobalsBuilder) {
         Ok(NoneType)
     }
 
-    fn spawn(unit: &str, player: i32, x: i32, y: i32, eval: &mut Evaluator) -> anyhow::Result<NoneType> {
+    fn spawn(
+        unit: &str,
+        player: i32,
+        x: i32,
+        y: i32,
+        #[starlark(require = named)] facing: Option<i32>,
+        eval: &mut Evaluator,
+    ) -> anyhow::Result<NoneType> {
+        let facing = facing.unwrap_or(DEFAULT_FACING_DEG);
+        if !(0..FULL_CIRCLE_DEG).contains(&facing) {
+            bail!("spawn({unit:?}) facing {facing} is outside 0..{FULL_CIRCLE_DEG} degrees");
+        }
         if player != -1 && !(0..MAX_PLAYERS).contains(&player) {
             bail!("spawn({unit:?}) player {player} is outside -1 (neutral) or 0..{MAX_PLAYERS}");
         }
@@ -492,6 +504,7 @@ fn osdt_builtins(builder: &mut GlobalsBuilder) {
             player,
             x,
             y,
+            facing,
         });
         Ok(NoneType)
     }
@@ -518,6 +531,7 @@ fn osdt_builtins(builder: &mut GlobalsBuilder) {
             y,
             start: true,
             team,
+            facing: DEFAULT_FACING_DEG,
         });
         Ok(NoneType)
     }

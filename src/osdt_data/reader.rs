@@ -233,7 +233,10 @@ pub fn verify(image: &[u8]) -> Result<()> {
         let x = u32_at(image, at + 4)? as i64;
         let y = u32_at(image, at + 8)? as i64;
         let flags = u32_at(image, at + 12)?;
-        ensure!(flags & !(PLCE_FLAG_START | PLCE_FLAG_TEAM | PLCE_TEAM_MASK) == 0, "placement {i} sets reserved flags");
+        ensure!(flags & !(PLCE_FLAG_START | PLCE_FLAG_TEAM | PLCE_TEAM_MASK | PLCE_TURN_MASK) == 0, "placement {i} sets reserved flags");
+        let turn = (flags & PLCE_TURN_MASK) >> PLCE_TURN_SHIFT;
+        ensure!(turn < FULL_CIRCLE_DEG as u32, "placement {i} turns a full circle or more");
+        ensure!(turn == 0 || flags & PLCE_FLAG_START == 0, "placement {i} turns a start location");
         let team_bits = flags & PLCE_TEAM_MASK;
         ensure!(
             team_bits == 0 || (flags & PLCE_FLAG_START != 0 && flags & PLCE_FLAG_TEAM != 0),
