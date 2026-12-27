@@ -5,6 +5,7 @@ use anyhow::{anyhow, bail, Result};
 use crate::osdt_data::format::{
     move_cap_fits_grid, position_on_grid, CELL_BLOCKED, ACTION_USE_ABILITY, FILTER_MASK_BITS, CHANNEL_FLAG, CLOAK_MASK, MAX_PLAYERS,
     NEUTRAL_PLAYER, NO_ABILITY, NO_UNIT, NORMAL_GATE, MAX_NORMAL_GATE, PLCE_FLAG_START, PLCE_FLAG_TEAM, PLCE_TEAM_SHIFT, Q16_ONE,
+    DEFAULT_FACING_DEG, FULL_CIRCLE_DEG, PLCE_TURN_SHIFT,
     ITEM_COMPONENTS, ITEM_TAG_LIMIT, SKILL_RANKS, ULTIMATE_RANKS, STRUCTURE_SCAN_MAX_CELLS, TELEPORT_RING_MAX_POINTS,
     XP_CURVE_LEN,
 };
@@ -544,7 +545,8 @@ pub fn validate(collector: Collector) -> Result<Catalog> {
                 let index = unit_index
                     .get(name)
                     .ok_or_else(|| anyhow!("spawn names unknown unit {name:?}"))?;
-                (*index as u16, 0)
+                let turn = (raw.facing - DEFAULT_FACING_DEG).rem_euclid(FULL_CIRCLE_DEG) as u32;
+                (*index as u16, turn << PLCE_TURN_SHIFT)
             }
             None => {
                 if !started.insert(raw.player) {

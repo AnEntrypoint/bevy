@@ -1,6 +1,6 @@
 use super::grid::Grid;
 use super::data::reader::{Catalog, NameLists};
-use super::data::types::{Ability, Behaviour, Channel, DamageFactor, Econ, Effect, Item, Name, Placement, Prereq, Prop, Regen, Research, Skill, Start, Tune, Unit, UnitExt};
+use super::data::types::{DEFAULT_FACING_DEG, Ability, Behaviour, Channel, DamageFactor, Econ, Effect, Item, Name, Placement, Prereq, Prop, Regen, Research, Skill, Start, Tune, Unit, UnitExt};
 use super::spell::{AbilityExt, Mod, Scaled};
 use super::waypoints::Route;
 
@@ -287,11 +287,14 @@ pub fn catalog_bytes(cat: &Catalog, grid: &Grid) -> Vec<u8> {
     }
     c.len(cat.placements.len());
     for p in &cat.placements {
-        let Placement { unit, player, x, y } = *p;
+        let Placement { unit, player, x, y, facing } = *p;
         c.u64(unit as u64);
         c.u8(player);
         c.i32(x);
         c.i32(y);
+        if facing != DEFAULT_FACING_DEG {
+            c.u16(facing);
+        }
     }
     c.len(cat.regen.len());
     for r in &cat.regen {
