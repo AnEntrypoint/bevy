@@ -5,6 +5,7 @@ const { CHROMIUM, HEADLESS } = require('./lib/browser-window.cjs');
 const path = require('node:path');
 const { chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
 const { CHROME_ARGS, bounded, mirrorFrames } = require('./kaggle/browser.cjs');
+const { judgeRelays, watchRelays } = require('./lib/spawn-relays.cjs');
 
 const SOFTWARE_ARGS = ['--enable-unsafe-swiftshader', '--disable-gpu-watchdog', '--disable-hang-monitor', '--use-webgpu-adapter=swiftshader', '--autoplay-policy=no-user-gesture-required', '--mute-audio'];
 const VIEWPORT = { width: 640, height: 360 };
@@ -58,11 +59,12 @@ async function main() {
   const { files, missing, pictures } = await missingFiles(site);
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || CHROMIUM || '/usr/bin/google-chrome', headless: HEADLESS, args: [...CHROME_ARGS, ...SOFTWARE_ARGS] });
   const faults = [], bad = [], came = new Set();
-  let bytes = 0, seen = null, shot = null, adapter = null;
+  let bytes = 0, seen = null, shot = null, adapter = null, relays = null;
   try {
     const context = await browser.newContext({ viewport: VIEWPORT });
     await mirrorFrames(context);
     const page = await context.newPage();
+    relays = watchRelays(page);
     page.on('pageerror', (error) => faults.push('thrown ' + String(error.stack ?? error)));
     page.on('crash', () => faults.push('the page crashed'));
     page.on('console', (line) => { if (line.type() === 'error' && !HARMLESS.test(line.text())) faults.push('error ' + line.text()); });
@@ -105,17 +107,19 @@ async function main() {
   } finally {
     await bounded(browser.close(), 30000, 'closing').catch(() => null);
   }
+  const { faults: real, warnings } = judgeRelays(faults, relays ?? { asked: new Set(), answered: new Set() });
   const asked = [...pictures].filter(([, small]) => came.has(small)), swapped = asked.filter(([full]) => came.has(full));
-  const isLost = SOFTWARE.test(adapter ?? '') && !seen?.drawn && faults.some((said) => LOST.test(said)) && faults.every((said) => LOST.test(said) || /frame-mirror|^check .*screenshot/s.test(said));
-  if (!isLost && (!seen?.drawn || seen.making)) faults.push('no whole picture within ' + holdMs / 1000 + ' s');
-  if (seen?.coming) faults.push(seen.coming + ' full pictures had not come');
-  const isWhole = missing.length === 0 && bad.length === 0 && asked.length === swapped.length;
-  const ok = isWhole && faults.length === 0;
-  const result = { ok, address: site.href, seen, files, missing: missing.slice(0, LINES), refusedOrFailed: tally(bad), previewsShown: asked.length, fullPicturesCame: swapped.length - (seen?.coming ?? 0), softwareRendererLost: isLost, megabytes: Math.round(bytes / 1e5) / 10, shotBytes: shot?.length ?? 0, errors: tally(faults) };
+  const isLost = SOFTWARE.test(adapter ?? '') && !seen?.drawn && real.some((said) => LOST.test(said)) && real.every((said) => LOST.test(said) || /frame-mirror|^check .*screenshot/s.test(said));
+  if (!isLost && (!seen?.drawn || seen.making)) real.push('no whole picture within ' + holdMs / 1000 + ' s');
+  if (seen?.coming) real.push(seen.coming + ' full pictures had not come');
+  const isWhole = missing.length === 0 && bad.length === 0 && (isLost || asked.length === swapped.length);
+  const ok = isWhole && real.length === 0;
+  const result = { ok, address: site.href, seen, files, missing: missing.slice(0, LINES), refusedOrFailed: tally(bad), previewsShown: asked.length, fullPicturesCame: swapped.length - (seen?.coming ?? 0), softwareRendererLost: isLost, megabytes: Math.round(bytes / 1e5) / 10, shotBytes: shot?.length ?? 0, relaysAnswering: relays?.answered.size ?? 0, relaysAsked: relays?.asked.size ?? 0, warnings: tally(warnings), errors: tally(real) };
   fs.writeFileSync(path.join(out, 'live.json'), JSON.stringify(result, null, 1));
   console.log(JSON.stringify(result, null, 1));
+  for (const said of result.warnings) console.log('::warning::a relay refused, others answered: ' + said);
   if (isLost && isWhole) {
-    console.log('RESULT ENVIRONMENT every file came, but the software renderer of this machine was lost before the first picture');
+    console.log('RESULT ENVIRONMENT every file is on the site and none was refused, but the software renderer of this machine was lost before the first picture, so nothing about the picture was proved');
     return 4;
   }
   console.log('RESULT ' + (ok ? 'PASS' : 'FAIL'));
