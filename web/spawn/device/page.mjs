@@ -2,9 +2,9 @@ import "./canvases.mjs";
 import * as device from "./device.mjs";
 import { bring, Lost, needs } from "./progress.mjs";
 import { refusalOf } from "./adapter.mjs";
+import { notFetched } from "./again.mjs";
 
 const { setSite, begin, loading, fault } = device;
-const NOT_FETCHED = /^(Failed to fetch|Load failed|NetworkError|error loading dynamically|Importing a module script failed)/i;
 
 async function run() {
   const lacks = await refusalOf();
@@ -22,5 +22,5 @@ async function run() {
 }
 run().catch((error) => {
   fault(error);
-  loading.fail(error instanceof Lost || (error instanceof TypeError && NOT_FETCHED.test(error.message)) ? "The game did not load: check the connection." : "The game did not start.");
+  loading.fail(error instanceof Lost || notFetched(error) ? "The game did not load: check the connection." : "The game did not start.");
 });

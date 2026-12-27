@@ -353,6 +353,7 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - Spawn keeps `page.moment` clips on its servers. Here the screen is recorded from the call for its `after` seconds (3 to 30), one clip at a time, and the newest 8 stay in IndexedDB `spawn-moments:<id>` (menu, Moments). The `before` seconds are left out, because a rolling recorder would encode every frame. `page.breather`, `cross` and `back` must exist in `web/spawn/device/device.mjs`, or a game that calls them throws in the middle of its step.
 - An export named `job` is a job only in a property file (one with `schema`); elsewhere it is an ordinary function.
 - Two pages of one game need up to 2.8 GB of graphics memory (game-70), so one pair of pages runs at a time on the 6 GB card.
+- A file that did not come is asked again after the pauses of `web/spawn/device/again.mjs`, then the page says that the game, or a part of it, did not load: page modules (`needs`), lazy imports (`later`), imports in threads (`$again`), game files (`files`) and thread scripts. A thread whose script did not load fires `error` with no message and never ran, so `makeWorker` starts a new one and sends it what was posted; `device/started.mjs`, imported by every thread's stub, ends the need to keep those messages. Chromium 156 asks again for a failed import of the same address.
 
 ## Kaggle timing runs
 

@@ -1,4 +1,5 @@
 import * as memory from './memory.mjs';
+import { again } from '../device/again.mjs';
 import { Refusal } from './refusal.mjs';
 import { run } from './run.mjs';
 import { changedAt } from './world.mjs';
@@ -157,7 +158,7 @@ async function request(desk, thing) {
 
 async function tablesOf() {
   if (tables === null) {
-    const its = await import('./sql.mjs');
+    const its = await again(() => import('./sql.mjs'));
     tables ??= new its.Tables({ text: page.database, shelf: page.shelf ?? its.pageShelf(page.id), kit: page.kit ?? its.pageKit, fault: page.fault });
   }
   return tables;
@@ -237,14 +238,14 @@ async function prompt(desk, thing, grows) {
   if (asked.images?.length || asked.audio?.length) throw new Refusal('refused', `${desk.path}: the browser's own model is given words alone`);
   const output = Array.isArray(asked.output) ? asked.output : [asked.output];
   const words = { system: String(asked.system ?? ''), user: filled(desk, thing, asked.user ?? ''), conversation: asked.conversation === undefined ? null : filled(desk, thing, asked.conversation) };
-  return (await import('./minds.mjs')).prompt(words, output, (name) => desk.prop.entries.get(name), grows);
+  return (await again(() => import('./minds.mjs'))).prompt(words, output, (name) => desk.prop.entries.get(name), grows);
 }
 
 async function odds(desk, thing) {
   const facts = {};
   const outs = new Set(Object.entries(desk.job.odds).flatMap(([field, { type, criteria }]) => (type === 'choice' ? Object.keys(criteria) : [field])));
   for (const name of desk.prop.entries.keys()) if (!outs.has(name) && name !== 'done' && name !== 'error') facts[name] = plainOf(thing[desk.name][name]);
-  return (await import('./minds.mjs')).odds(desk.job.odds, facts);
+  return (await again(() => import('./minds.mjs'))).odds(desk.job.odds, facts);
 }
 
 const away = (what) => (desk) => { throw new Refusal('lost', `${desk.path}: ${what} is on Spawn's server, and this copy has none`); };
@@ -257,7 +258,7 @@ const WORK = {
   check: (desk, thing) => ({ checked: filled(desk, thing, desk.job.check) }),
   forget: async (desk, thing) => {
     const name = filled(desk, thing, desk.job.forget);
-    (await import('./minds.mjs')).forget(name);
+    (await again(() => import('./minds.mjs'))).forget(name);
     return {};
   },
   rooms: (desk) => {

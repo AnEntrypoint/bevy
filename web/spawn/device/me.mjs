@@ -1,4 +1,5 @@
 import { site, siteUrl } from "./site.mjs";
+import { again } from "./again.mjs";
 
 const SLOT = "spawn-player";
 const hexes = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -55,7 +56,7 @@ export const volumes = () => ({ all: kept.volume ?? 1, music: kept.music ?? 1, v
 export const touches = () => kept.haptics ?? true;
 
 let dice = null;
-export const canRoll = () => (dice ??= import(siteUrl("game/world/avatar/dice.js")).then((m) => (typeof m.roll === "function" ? m.roll : null), () => null));
+export const canRoll = () => (dice ??= again(() => import(siteUrl("game/world/avatar/dice.js"))).then((m) => (typeof m.roll === "function" ? m.roll : null), () => null));
 export async function newLook() {
   const roll = await canRoll();
   if (roll === null) return false;

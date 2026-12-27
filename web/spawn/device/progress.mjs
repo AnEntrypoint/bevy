@@ -1,8 +1,9 @@
 import { siteUrl } from "./site.mjs";
 import { loading } from "./shell.mjs";
 import { asks } from "./lasting.mjs";
+import { PAUSES } from "./again.mjs";
 
-const PAUSES = [1000, 2000, 4000, 8000, 15000, 15000], STALLED_MS = 45000, LOOK_MS = 5000, TENTH = 1e5, ABREAST = 4, AGAIN_AFTER_MS = 60000;
+const STALLED_MS = 45000, LOOK_MS = 5000, TENTH = 1e5, ABREAST = 4, AGAIN_AFTER_MS = 60000;
 const GLUE = "spawn/engine/spawn.js", AGAIN = "spawn-again", HELD = "spawn-held:";
 
 export class Lost extends Error {}

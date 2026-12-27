@@ -1,4 +1,5 @@
 import { brings } from "../device/lasting.mjs";
+import { again } from "../device/again.mjs";
 
 const PLACES = { draco: "../../vendor/gltf/draco.wasm", basis: "../../vendor/gltf/basis.wasm" };
 const BC7 = 6, RGBA = 13;
@@ -6,9 +7,9 @@ export const reads = { async bytes(url) { const { answer, bytes } = await brings
 
 const once = (make) => { let held = null; return () => (held ??= make().catch((error) => { held = null; throw error; })); };
 const binary = (name) => reads.bytes(new URL(PLACES[name], import.meta.url));
-const meshoptOf = once(async () => { const { MeshoptDecoder } = await import("../../vendor/gltf/meshopt.mjs"); await MeshoptDecoder.ready; return MeshoptDecoder; });
-const dracoOf = once(async () => { const [{ default: make }, wasmBinary] = await Promise.all([import("../../vendor/gltf/draco.mjs"), binary("draco")]); return make({ wasmBinary }); });
-const basisOf = once(async () => { const [{ default: make }, wasmBinary] = await Promise.all([import("../../vendor/gltf/basis.mjs"), binary("basis")]), kit = await make({ wasmBinary }); kit.initializeBasis(); return kit; });
+const meshoptOf = once(async () => { const { MeshoptDecoder } = await again(() => import("../../vendor/gltf/meshopt.mjs")); await MeshoptDecoder.ready; return MeshoptDecoder; });
+const dracoOf = once(async () => { const [{ default: make }, wasmBinary] = await Promise.all([again(() => import("../../vendor/gltf/draco.mjs")), binary("draco")]); return make({ wasmBinary }); });
+const basisOf = once(async () => { const [{ default: make }, wasmBinary] = await Promise.all([again(() => import("../../vendor/gltf/basis.mjs")), binary("basis")]), kit = await make({ wasmBinary }); kit.initializeBasis(); return kit; });
 
 export const PACKED_VIEWS = ["EXT_meshopt_compression", "KHR_meshopt_compression"], PACKED_FACES = "KHR_draco_mesh_compression";
 export const packedView = (view) => { for (const name of PACKED_VIEWS) if (view.extensions?.[name]) return view.extensions[name]; return null; };

@@ -89,6 +89,13 @@ test("a step called with nothing runs for the time of the tick", async () => {
   g.done();
 });
 
+test("a thread asks again for a file that did not come, and says when its files are all here", async () => {
+  const g = await made(base('export function step() { new Worker("thread.js"); }\n', { "thread.js": 'onmessage = () => import("./late.js");\n', "late.js": "export const late = 1;\n" }), { "device/device.mjs": "export class Worker {}\n" });
+  assert.match(g.got.files.get("game/worker/thread.js"), /import\{again as \$again\}from"\.\.\/\.\.\/spawn\/device\/again\.mjs";onmessage = \(\) => \$again\(\(\)=>import\("\.\/late\.js"\)\);/);
+  assert.match(g.text("thread.js"), /canvases\.mjs";\nimport"[^"]*spawn\/device\/started\.mjs";\nimport"[^"]*worker\/thread\.js";/);
+  g.done();
+});
+
 test("weak keys take things on the page, and stay the browser's in a thread", async () => {
   const weak = Object.fromEntries(["WeakMap", "WeakSet", "WeakRef"].map((name) => [name, "core/weak.mjs"]));
   const g = await made(base('export const kept = new WeakMap();\nexport const own = (WeakSet) => new WeakSet();\nexport function step() { new Worker("thread.js"); }\n', { "thread.js": "const seen = new WeakMap();\nonmessage = (e) => seen.set(e, 1);\n" }), { "device/device.mjs": "export class Worker {}\n", "core/weak.mjs": "export class WeakMap extends Map {}\nexport class WeakSet extends Set {}\nexport class WeakRef {}\n" }, { ...contract.names, ...weak });

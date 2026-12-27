@@ -356,14 +356,16 @@ export function pageModule(options) { return new Page(options).write(); }
 
 export function threadModule({ world, path, names, out, report, provider }) {
   const m = world.module(path), edits = new Edits(m.text), used = new Set();
+  let asksLate = false;
   stripComments(edits, m.comments, m.text);
   for (const [name, nodes] of m.scopes.free) if (names[name]) used.add(name);
   walk(m.ast, (n) => {
+    if (provider && n.type === "ImportExpression" && world.origin(path) !== "ours") { asksLate = true; edits.at(n.start, "$again(()=>"); edits.at(n.end, ")", 0); }
     if ((n.type === "ImportDeclaration" || n.type === "ExportNamedDeclaration" || n.type === "ExportAllDeclaration" || n.type === "ImportExpression") && n.source) {
       const own = n.source.type === "Literal" && n.source.value.startsWith("spawn/") && world.origin(path) === "ours", to = n.source.type !== "Literal" ? null : own ? n.source.value : world.resolve(n.source.value, path);
       if (own) edits.replace(n.source.start, n.source.end, JSON.stringify(relative(out(path), to)));
       else if (to) edits.replace(n.source.start, n.source.end, JSON.stringify(relative(out(path), out(to)))); else report.push({ path, line: n.loc.start.line, what: n.source.type === "Literal" ? `import from "${n.source.value}": no such file` : "import() of a name that is made as it runs, in a thread" });
     }
   });
-  return (used.size ? `import{${[...used].sort().join(",")}}from${JSON.stringify(relative(out(path), `spawn/${provider}`))};` : "") + edits.done();
+  return (used.size ? `import{${[...used].sort().join(",")}}from${JSON.stringify(relative(out(path), `spawn/${provider}`))};` : "") + (asksLate ? `import{again as $again}from${JSON.stringify(relative(out(path), "spawn/device/again.mjs"))};` : "") + edits.done();
 }

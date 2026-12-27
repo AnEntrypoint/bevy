@@ -2,6 +2,7 @@ import { site } from "./site.mjs";
 import { own, setOwn, isFixed, volumes, touches, canRoll, newLook, heard, saved } from "./me.mjs";
 import { setLevels } from "./sound.mjs";
 import { fault, faults } from "./faults.mjs";
+import { losses } from "./again.mjs";
 import { glass } from "./glass.mjs";
 import { makeMoments, shelfOf } from "./moments.mjs";
 
@@ -153,7 +154,19 @@ export const loading = {
   },
 };
 
+let toldLost = false;
+export function lostPart() {
+  const at = document.getElementById("spawn-loading");
+  if (at && !at.dataset.done) return loading.fail("The game did not load: check the connection.");
+  if (root === null || toldLost) return;
+  toldLost = true;
+  const note = el("div", { id: "spawn-lost" }, el("p", { textContent: "A part of the game did not load: check the connection." }), el("button", { type: "button", textContent: "Try again", onclick: () => location.reload() }));
+  note.setAttribute("role", "alert");
+  root.append(note);
+}
+
 export function mountShell(opened) {
+  losses.tell = lostPart;
   onOpen = opened;
   root = document.getElementById(ID) ?? document.body.appendChild(el("div", { id: ID }));
   button = el("button", { type: "button", id: "spawn-menu", hidden: true, onclick: openMenu });

@@ -11,7 +11,7 @@ const escaped = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCod
 
 const isShipped = (name) => !/(^|\/)(test|fixtures)\//.test(name) && !/\.(test|check)\.mjs$/.test(name) && !/(^|\/)contract\.mjs$/.test(name) && !/\.(md|map)$/.test(name);
 const SEVEN = (web) => [...listFiles(join(web, "spawn")).filter((name) => !/(^|\/)(engine|lib)\//.test(name) && isShipped(name) && name !== "device/index.html").map((name) => `spawn/${name}`), ...["net", "peer-links", "seat-key", "steady-clock"].map((name) => `shell/${name}.mjs`)];
-export const SIX = (web) => [...listFiles(join(web, "spawn6")).filter((name) => isShipped(name) && name !== "page/index.html").map((name) => `spawn6/${name}`), ...["shell.mjs", "me.mjs", "site.mjs", "sound.mjs", "store.mjs", "natives.mjs", "page.css"].map((name) => `spawn/device/${name}`)];
+export const SIX = (web) => [...listFiles(join(web, "spawn6")).filter((name) => isShipped(name) && name !== "page/index.html").map((name) => `spawn6/${name}`), ...["shell.mjs", "me.mjs", "site.mjs", "sound.mjs", "store.mjs", "natives.mjs", "again.mjs", "page.css"].map((name) => `spawn/device/${name}`)];
 
 export function pageFiles(root, lacks = [], { seeds = SEVEN, without = [] } = {}) {
   const web = join(root, "web"), out = new Map(), queue = [];

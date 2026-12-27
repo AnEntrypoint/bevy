@@ -1,4 +1,5 @@
 import { Refusal } from './refusal.mjs';
+import { again } from '../device/again.mjs';
 
 const APPLIED = 'CREATE TABLE IF NOT EXISTS spawn_applied (n INTEGER PRIMARY KEY, statement TEXT NOT NULL)';
 const SAVE_AFTER_MS = 1000;
@@ -43,9 +44,14 @@ export function statementsOf(text) {
 }
 
 export async function pageKit() {
-  const [{ default: make }, answer] = await Promise.all([import('../../vendor/sqlite/sql.mjs'), fetch(new URL('../../vendor/sqlite/sql.wasm', import.meta.url))]);
-  if (!answer.ok) throw new Error(`sql.wasm: ${answer.status}`);
-  return make({ wasmBinary: await answer.arrayBuffer() });
+  const at = new URL('../../vendor/sqlite/sql.wasm', import.meta.url);
+  const wasm = async () => {
+    const answer = await fetch(at);
+    if (!answer.ok) throw new TypeError(`Failed to fetch ${at}: ${answer.status}`);
+    return answer.arrayBuffer();
+  };
+  const [{ default: make }, wasmBinary] = await Promise.all([again(() => import('../../vendor/sqlite/sql.mjs')), again(wasm)]);
+  return make({ wasmBinary });
 }
 
 const settled = (request) => new Promise((done, fail) => {

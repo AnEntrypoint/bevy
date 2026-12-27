@@ -1,3 +1,4 @@
+import { PAUSES, clock, losses } from "./again.mjs";
 import { site, mediaUrl, placeOf, previewOf, isLate, inSite } from "./site.mjs";
 import { formOf, formed } from "./forms.mjs";
 import { asker, missing } from "./faults.mjs";
@@ -47,7 +48,7 @@ export const storage = {
   },
 };
 
-const ABREAST = 8, FULL_ABREAST = 2, TRIES = 3, WHOLE_IN_MEMORY = 248 * 1024 * 1024;
+const ABREAST = 8, FULL_ABREAST = 2, WHOLE_IN_MEMORY = 248 * 1024 * 1024;
 const waiting = [], fulls = [], lates = [], orders = new Map(), flying = new Map(), LATE_AFTER_MS = 3000;
 let running = 0, fullsRunning = 0, count = 0, lull = null, isLatePulling = false;
 const isIdle = () => running === 0 && fullsRunning === 0 && waiting.length === 0 && fulls.length === 0 && !isLatePulling;
@@ -87,8 +88,8 @@ function ranged(answer, bytes, [low, high]) {
 }
 async function fetches({ url, path, range }) {
   let last = null;
-  for (let turn = 0; turn < TRIES; turn++) {
-    if (turn !== 0) await new Promise((r) => setTimeout(r, 400 * turn * turn));
+  for (let turn = 0; turn <= PAUSES.length; turn++) {
+    if (turn !== 0) await clock.pause(PAUSES[turn - 1]);
     try {
       const { answer, bytes } = await bringsWhole(url, range === null ? undefined : { headers: { range: "bytes=" + range[0] + "-" + range[1] } });
       if (answer.status === 404 || answer.status === 410 || answer.status === 204 || answer.status === 416) return null;
@@ -97,6 +98,7 @@ async function fetches({ url, path, range }) {
       last = new Error(path + ": the site answered " + answer.status);
     } catch (error) { last = error; }
   }
+  losses.tell(path);
   throw last;
 }
 const inLane = (url) => fulls.findIndex((job) => job.url === url);

@@ -1,6 +1,7 @@
 import { engine } from './engine.mjs';
 import { CELL } from './layout.mjs';
 import * as memory from './memory.mjs';
+import { again } from '../device/again.mjs';
 import { MARK, MASK, props, byName, state, things, views, SIDE } from './memory.mjs';
 import { run, top } from './run.mjs';
 
@@ -1002,7 +1003,7 @@ export function module(path, exports, facts = {}) {
 export function later(path, load) {
   const was = run.rule;
   world.coming += 1;
-  return Promise.resolve().then(load).then((exports) => {
+  return again(load, path).then((exports) => {
     run.rule = was === 3 ? 2 : run.rule;
     world.news += 1;
     return exports;
