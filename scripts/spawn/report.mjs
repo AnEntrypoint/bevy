@@ -4,13 +4,15 @@ import { staticName } from "./rules.mjs";
 
 const JOBS = { playerState: "saves made before Spawn 7", savi: "a message to Spawn's agent", voice: "a model's voice" };
 const FILES = { upload: "uploads to Spawn's store", save: "saving a file of the game", list: "the list of a folder on Spawn's server", source: "the lines that made a thing" };
-const PAGE = { cross: "travel to another game", back: "travel back to another game", moment: "clips kept by Spawn" };
+const PAGE = { cross: "travel to another game", back: "travel back to another game" };
+
+const isProperty = (module) => module.exports.names.has("schema");
 
 export function hostUses(world, paths, evaluator) {
   const out = [], add = (path, line, what) => out.push({ path, line, what, origin: world.origin(path) });
   for (const path of paths) {
     if (world.origin(path) === "ours") continue;
-    const m = world.module(path), job = m.exports.names.get("job");
+    const m = world.module(path), job = isProperty(m) ? m.exports.names.get("job") : undefined;
     if (job) { const v = evaluator.try(() => evaluator.exported(path, "job")).value, line = (job.node ?? job.declarator)?.loc?.start.line ?? 1, kinds = v && typeof v === "object" ? Object.keys(v).filter((k) => k in JOBS) : []; for (const k of kinds) add(path, line, JOBS[k]); if (!v || typeof v !== "object") add(path, line, "a job that is made as it runs"); }
     walk(m.ast, (n) => {
       if (n.type !== "CallExpression") return;
@@ -59,4 +61,4 @@ ${gaps.length ? `${gaps.length} thing${gaps.length === 1 ? "" : "s"} the game us
     + section("Counts", Object.entries(counts).map(([k, v]) => `- ${k}: ${v}`).join("\n"));
 }
 
-export const wantsSql = (world, paths, evaluator) => world.files.has("database.sql") || paths.some((path) => { if (world.origin(path) === "ours" || !world.module(path).exports.names.has("job")) return false; const { value } = evaluator.try(() => evaluator.exported(path, "job")); return !value || typeof value !== "object" || "sql" in value; });
+export const wantsSql = (world, paths, evaluator) => world.files.has("database.sql") || paths.some((path) => { if (world.origin(path) === "ours" || !isProperty(world.module(path)) || !world.module(path).exports.names.has("job")) return false; const { value } = evaluator.try(() => evaluator.exported(path, "job")); return !value || typeof value !== "object" || "sql" in value; });

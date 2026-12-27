@@ -2,6 +2,8 @@ import { site } from "./site.mjs";
 import { own, setOwn, isFixed, volumes, touches, canRoll, newLook, heard, saved } from "./me.mjs";
 import { setLevels } from "./sound.mjs";
 import { fault, faults } from "./faults.mjs";
+import { glass } from "./glass.mjs";
+import { makeMoments, shelfOf } from "./moments.mjs";
 
 export { fault, faults };
 
@@ -38,8 +40,29 @@ function show(title, ...content) {
   panel.replaceChildren(el("header", {}, el("h1", { textContent: title }), el("button", { type: "button", textContent: "Close", onclick: () => panel.close() })), ...content);
   if (!panel.open) panel.showModal();
 }
+let moments = null;
+const clips = () => (moments ??= makeMoments({ source: () => glass.element, shelf: shelfOf(() => "spawn-moments:" + site.id) }));
+export const moment = (title, before, after) => clips().record(title, before, after);
+const fileOf = ({ title, clip }) => new File([clip], (title.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "moment") + (clip.type.includes("mp4") ? ".mp4" : ".webm"), { type: clip.type });
+async function shares(data) {
+  if (!navigator.canShare?.(data)) return false;
+  try { await navigator.share(data); return true; } catch (error) { return error.name === "AbortError"; }
+}
+const urls = [];
+function openMoments() {
+  for (const url of urls.splice(0)) URL.revokeObjectURL(url);
+  const rows = clips().list().reverse().map((kept) => {
+    const file = fileOf(kept), url = URL.createObjectURL(file);
+    urls.push(url);
+    const save = el("a", { href: url, download: file.name, textContent: "Save" });
+    const send = navigator.canShare?.({ files: [file] }) ? [action("Share", () => shares({ files: [file], title: kept.title }))] : [];
+    return el("figure", {}, el("video", { src: url, controls: true, playsInline: true, preload: "metadata" }), el("figcaption", {}, el("span", { textContent: kept.title }), save, ...send));
+  });
+  show("Moments", ...rows);
+}
+
 export function openMenu() {
-  const rows = [action("Settings", openSettings), ...extras.map((x) => action(x.label, x.fn)), action("Share this game", () => share())];
+  const rows = [action("Settings", openSettings), ...(clips().list().length > 0 ? [action("Moments", openMoments)] : []), ...extras.map((x) => action(x.label, x.fn)), action("Share this game", () => share())];
   if (document.documentElement.requestFullscreen) rows.push(action(document.fullscreenElement ? "Leave full screen" : "Full screen", fullscreen));
   show(site.name || "Menu", el("nav", {}, ...rows));
 }
@@ -71,12 +94,14 @@ export async function openSettings() {
 }
 
 export async function share(title = "") {
+  const kept = title ? moments?.find(title) : undefined;
+  if (kept && await shares({ files: [fileOf(kept)], title: kept.title, text: location.href })) return;
   const url = location.href, data = { title: site.name, text: title || undefined, url };
   if (navigator.share && matchMedia("(pointer: coarse)").matches) { try { await navigator.share(data); return; } catch (error) { if (error.name === "AbortError") return; } }
   try { await navigator.clipboard.writeText(url); toast("The link is copied."); } catch { toast("Copy the address of this page to share the game."); }
 }
 
-const away = () => toast("This copy of the game runs without Spawn, so that is not here.");
+export const away = () => toast("This copy of the game runs without Spawn, so that is not here.");
 export const opens = new Map([
   ["spawn:settings", openSettings],
   ["spawn:avatar", async () => { if (await newLook()) toast("You have a new look."); else openSettings(); }],
@@ -140,5 +165,6 @@ export function mountShell(opened) {
   panel.addEventListener("click", (event) => { if (event.target === panel) panel.close(); });
   root.append(button, notes, panel);
   setLevels(volumes());
+  clips();
   heard(() => setLevels(volumes()));
 }

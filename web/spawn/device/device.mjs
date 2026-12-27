@@ -7,7 +7,7 @@ import { storage, files, setFiled } from "./store.mjs";
 import { AudioContext, Audio, wakeSound, soundSeen, makeHaptic } from "./sound.mjs";
 import { own, touches } from "./me.mjs";
 import { faultOf } from "./faults.mjs";
-import { open, opens, menu, fault, faults, inShell, covers, mountShell, loading, toast, fullscreen, share } from "./shell.mjs";
+import { open, opens, menu, fault, faults, inShell, covers, mountShell, loading, toast, fullscreen, share, moment, away } from "./shell.mjs";
 
 export { FontFace, canvas, glass, pendings, storage, files, AudioContext, Audio, open, opens, menu, fault, faults, own, toast, fullscreen, share, loading };
 export { setSite } from "./site.mjs";
@@ -46,7 +46,10 @@ let seconds = 0;
 export const page = Object.assign(hand.page, {
   keys: null, said: 0, lowMemory: false, online: false, invited: false,
   query: inPage ? Object.fromEntries(new URLSearchParams(location.search)) : {},
-  moment() { return null; },
+  moment,
+  breather() { return null; },
+  cross() { away(); return null; },
+  back() { away(); return null; },
   used() {},
   counts() {},
   seen: false, sees: false, from: null, ways: [], brought: [],

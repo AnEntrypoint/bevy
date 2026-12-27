@@ -350,6 +350,8 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - Publishing makes previews from the laid pictures: a sheet (not halved) gets as large a preview as the budget of 6 MB of pictures before the first frame allows (`FIRST_PICTURES`, checked by `spawn-live-check.cjs`), at most an eighth of its pixels and at least 256 long; picking keeps the opaque texel of a block a quarter covered, so thin parts stay. Pictures up to 500 kB load whole. A table over 1 MB has no preview and is late (`files.late`): one at a time after 3 s in which nothing else was asked, and it holds neither the loading screen nor the pictures beside it. Full pictures come by size times distance, those behind the eye last.
 - Mole wells and their mirrors are timed and random (`signal.js`), so two views of one place at different times differ there.
 - A game's `id` (its saves and rooms) comes from the folder's git remote, else from its name. Convert a copy without `.git` with `--id` set to the published `game/site.mjs` id.
+- Spawn keeps `page.moment` clips on its servers. Here the screen is recorded from the call for its `after` seconds (3 to 30), one clip at a time, and the newest 8 stay in IndexedDB `spawn-moments:<id>` (menu, Moments). The `before` seconds are left out, because a rolling recorder would encode every frame. `page.breather`, `cross` and `back` must exist in `web/spawn/device/device.mjs`, or a game that calls them throws in the middle of its step.
+- An export named `job` is a job only in a property file (one with `schema`); elsewhere it is an ordinary function.
 - Two pages of one game need up to 2.8 GB of graphics memory (game-70), so one pair of pages runs at a time on the 6 GB card.
 
 ## Kaggle timing runs

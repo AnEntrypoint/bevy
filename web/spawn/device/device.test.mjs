@@ -357,6 +357,13 @@ test("a decoded sound tells its peak, its loudest stretch and its mean", async (
   assert.deepEqual([empty.peak, empty.loudest, empty.mean, empty.first], [0, 0, 0, 0]);
 });
 
+test("what a game may call on page is there, also where nothing can answer it", () => {
+  assert.equal(device.page.moment("x", 1, 2), null);
+  assert.equal(device.page.breather(10), null);
+  assert.equal(typeof device.page.cross, "function");
+  assert.equal(typeof device.page.back, "function");
+});
+
 test("the faces of the page are told to a thread, each as the same row", async (t) => {
   const set = new Set();
   globalThis.FontFace = class { constructor(family) { this.family = family; this.status = "unloaded"; } };
