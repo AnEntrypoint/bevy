@@ -1,0 +1,48 @@
+name: pages
+
+on:
+  workflow_run:
+    workflows: [game-release]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: [.github/workflows/pages.yml, scripts/assemble-game-site.mjs]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the released game bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download game-preview --repo "$GITHUB_REPOSITORY" --pattern game-bundle.tar.gz --dir "$RUNNER_TEMP"
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/game-preview" --jq '.assets[] | select(.name == "game-bundle.tar.gz") | .digest')
+          echo "${digest#sha256:}  $RUNNER_TEMP/game-bundle.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/bundle"
+          tar -xzf "$RUNNER_TEMP/game-bundle.tar.gz" -C "$RUNNER_TEMP/bundle"
+      - name: Assemble the site without the planet
+        run: node scripts/assemble-game-site.mjs "$RUNNER_TEMP/bundle" _site
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
