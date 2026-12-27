@@ -331,6 +331,7 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - `node scripts/kaggle/game.mjs release:<commit>` plays the game build CI published to `game-builds` (`GAME_PLANET=0` without the planet); `check.mjs <commit> <build> <out> play` walks, digs, chops, burns and pushes in a room, alone and with a second page.
 
 ## Converted Spawn games
+- `junkers-live` (`scripts/spawn-live-check.cjs`) proves no picture on a GitHub runner: SwiftShader loses the device before the first one, and the run passes with a warning when every file is on the site and none was refused. A refusing relay is a warning while another relay answers. The published site differs from the files in `lanmower/junkers`: its pages workflow replaces the stand-ins and renames media, so a local look needs the site's own `site.mjs`, `media.mjs`, `previews.mjs`, `media.json` and the media they name.
 
 - `draw_begin` of the drawing engine answers whether this frame is timed, never whether to draw: a page that drew only on true showed 7 pictures a second.
 - A walker's velocity reads what its body did (0 on the ground, 0 into a wall); its last wish holds until the next write. Physics never moves a body that another page runs; without both a guest pushed the host into the ground.

@@ -31,7 +31,7 @@ jobs:
         run: |
           code=0
           node scripts/spawn-live-check.cjs "$ADDRESS" "$RUNNER_TEMP/live" || code=$?
-          if [ "$code" = 4 ]; then echo "::warning::every file came, but this machine could not draw the game"; code=0; fi
+          if [ "$code" = 4 ]; then echo "::warning::every file is on the site, but this machine could not draw the game: nothing about the picture was proved"; code=0; fi
           exit "$code"
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
