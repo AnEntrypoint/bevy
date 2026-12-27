@@ -273,6 +273,33 @@ test("a preview is known by the picture's name and by its site path, and counts 
   assert.equal(files.preview("cdn/a.png"), null);
 });
 
+test("a large picture without a preview comes alone, once nothing else has been asked for a while", async (t) => {
+  setSite({ id: "t", media: {}, previews: { "late.webp": { late: true, bytes: 9 } } });
+  t.after(() => setSite({}));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const asked = [], open = new Map(), { files } = device;
+  t.mock.method(globalThis, "fetch", (url) => new Promise((done) => { const name = url.split("/").at(-1); asked.push(name); open.set(name, () => done(new Response(Uint8Array.of(1, 2)))); }));
+  const settles = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); }, ends = async (name) => { open.get(name)(); await settles(); };
+  assert.deepEqual([files.isLate("late.webp"), files.isLate("other"), files.preview("late.webp")], [true, false, null]);
+  const last = files.late("late.webp"), next = files.late("later");
+  t.mock.timers.tick(2000);
+  const first = files.bytes("first");
+  assert.deepEqual(asked.splice(0), ["first"]);
+  t.mock.timers.tick(5000);
+  await ends("first");
+  t.mock.timers.tick(2900);
+  assert.deepEqual(asked, []);
+  t.mock.timers.tick(100);
+  await settles();
+  assert.deepEqual(asked.splice(0), ["late.webp"]);
+  await ends("late.webp");
+  t.mock.timers.tick(3000);
+  await settles();
+  assert.deepEqual(asked.splice(0), ["later"]);
+  await ends("later");
+  await Promise.all([first, last, next]);
+});
+
 test("full pictures come two at a time, nearest first, after what the game waits for", async (t) => {
   setSite({ id: "t", media: { "cdn/c.png": "media/c.webp" } });
   t.after(() => setSite({}));

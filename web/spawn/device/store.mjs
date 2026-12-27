@@ -1,4 +1,4 @@
-import { site, mediaUrl, placeOf, previewOf, inSite } from "./site.mjs";
+import { site, mediaUrl, placeOf, previewOf, isLate, inSite } from "./site.mjs";
 import { formOf, formed } from "./forms.mjs";
 import { asker, missing } from "./faults.mjs";
 import { brings as bringsWhole } from "./lasting.mjs";
@@ -48,8 +48,20 @@ export const storage = {
 };
 
 const ABREAST = 8, FULL_ABREAST = 2, TRIES = 3, WHOLE_IN_MEMORY = 248 * 1024 * 1024;
-const waiting = [], fulls = [], orders = new Map(), flying = new Map();
-let running = 0, fullsRunning = 0, count = 0;
+const waiting = [], fulls = [], lates = [], orders = new Map(), flying = new Map(), LATE_AFTER_MS = 3000;
+let running = 0, fullsRunning = 0, count = 0, lull = null, isLatePulling = false;
+const isIdle = () => running === 0 && fullsRunning === 0 && waiting.length === 0 && fulls.length === 0 && !isLatePulling;
+function pullsLate() {
+  if (!isIdle()) { clearTimeout(lull); lull = null; return; }
+  if (lull !== null || lates.length === 0) return;
+  lull = setTimeout(() => {
+    lull = null;
+    if (!isIdle() || lates.length === 0) return;
+    const job = takes(lates, fullOrderOf);
+    isLatePulling = true;
+    fetches(job).then(job.done, job.fails).finally(() => { isLatePulling = false; next(); });
+  }, LATE_AFTER_MS);
+}
 const orderOf = (job) => orders.get(job.url) ?? 0, fullOrderOf = (job) => job.order;
 function takes(list, orderIn) {
   let best = 0;
@@ -67,6 +79,7 @@ function next() {
     fullsRunning++;
     fetches(job).then(job.done, job.fails).finally(() => { fullsRunning--; next(); });
   }
+  pullsLate();
 }
 function ranged(answer, bytes, [low, high]) {
   if (answer.status === 206) return Object.assign(bytes, { total: Number(/\/(\d+)$/.exec(answer.headers.get("content-range") ?? "")?.[1] ?? NaN) });
@@ -87,16 +100,17 @@ async function fetches({ url, path, range }) {
   throw last;
 }
 const inLane = (url) => fulls.findIndex((job) => job.url === url);
-function asks({ url, name: path, range }, order) {
+function asks({ url, name: path, range }, order, list = order === undefined ? waiting : fulls) {
   const had = flying.get(url);
   if (had) {
     had.shared = true;
-    const at = inLane(url);
-    if (at >= 0 && order === undefined) { waiting.push(...fulls.splice(at, 1)); next(); }
-    else if (at >= 0) fulls[at].order = Math.min(fulls[at].order, order);
+    const at = inLane(url), behind = lates.findIndex((job) => job.url === url);
+    if (behind >= 0 && list !== lates) { list.push({ ...lates.splice(behind, 1)[0], order }); next(); }
+    else if (at >= 0 && order === undefined) { waiting.push(...fulls.splice(at, 1)); next(); }
+    else if (at >= 0 && list === fulls) fulls[at].order = Math.min(fulls[at].order, order);
     return had;
   }
-  const is = new Promise((done, fails) => { (order === undefined ? waiting : fulls).push({ url, path, range, done, fails, order, n: count++ }); });
+  const is = new Promise((done, fails) => { list.push({ url, path, range, done, fails, order, n: count++ }); });
   flying.set(url, is);
   const over = () => flying.delete(url);
   is.then(over, over);
@@ -132,10 +146,10 @@ function whereOf(path) {
   if (of === null || of.missing) return { ...whole, range: null };
   return { ...of, url: of.url + "#" + cut[2] + "_" + cut[3], range: [Number(cut[2]), Number(cut[3])] };
 }
-async function brings(place, order) {
+async function brings(place, order, list) {
   const { name, query, missing } = place;
   if (missing) return null;
-  const form = query === "" ? null : formOf(query), ask = asks(place, order), is = await ask;
+  const form = query === "" ? null : formOf(query), ask = asks(place, order, list), is = await ask;
   if (is === null) return null;
   if (form !== null) return formed(name, is, form);
   if (ask.shared !== true) return is;
@@ -153,6 +167,8 @@ export const files = {
     return is;
   },
   full: async (path, order = 0) => brings(whereOf(path), order),
+  late: async (path, order = 0) => brings(whereOf(path), order, lates),
+  isLate,
   preview: previewOf,
   nears(path, order = -1) {
     const { url, missing } = whereOf(path), at = inLane(url);

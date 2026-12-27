@@ -14,7 +14,7 @@ const tidy = (path) => path.replace(/^(\.?\/)+/, "");
 export const siteUrl = (path) => new URL(path, root).href;
 let storedOf = null, storedIn = null;
 const isStored = (path) => {
-  if (storedOf !== site) { storedOf = site; storedIn = new Set([...Object.values(site.media), ...Object.keys(site.previews), ...Object.values(site.previews).map((p) => p.at)]); }
+  if (storedOf !== site) { storedOf = site; storedIn = new Set([...Object.values(site.media), ...Object.keys(site.previews), ...Object.values(site.previews).flatMap((p) => p.at ?? [])]); }
   return storedIn.has(path);
 };
 export function placeOf(path) {
@@ -30,8 +30,9 @@ export const mediaUrl = (path) => placeOf(path).url;
 export function previewOf(path) {
   if (String(path).includes("?")) return null;
   const { name } = placeOf(path), is = site.previews[site.media[name] ?? name];
-  return is === undefined ? null : { path: is.at, wide: is.wide, high: is.high, ...(is.cells ? { cells: true } : {}) };
+  return is === undefined || is.at === undefined ? null : { path: is.at, wide: is.wide, high: is.high, ...(is.cells ? { cells: true } : {}), ...(is.bytes ? { bytes: is.bytes } : {}) };
 }
+export const isLate = (path) => { const { name } = placeOf(path); return site.previews[site.media[name] ?? name]?.late === true; };
 export const inSite = (path) => site.media[placeOf(path).name] !== undefined;
 export function codeUrl(path) {
   path = String(path);

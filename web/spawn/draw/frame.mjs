@@ -403,11 +403,16 @@ function catchUp() {
 }
 function writeFours() { const list = new Int32Array(1024); desk.registry.surfaceList.slice(0, 1024).forEach((s, run) => { list[run] = s.layer; }); desk.engine.draw_write(4, 0, new Uint8Array(list.buffer)); }
 
+const AHEAD = 0.5, ALL_ROUND_M = 3, BEHIND_TIMES = 8, BEHIND_M = 50;
+function farOf(eye, x, y, z) {
+  const far = Math.hypot(x, y, z), isSeen = far < ALL_ROUND_M || x * eye.forward[0] + y * eye.forward[1] + z * eye.forward[2] > AHEAD * far;
+  return isSeen ? far : BEHIND_M + BEHIND_TIMES * far;
+}
 function orderOf(name) {
   let order = 1e6; const eyes = desk.eyes ?? [], seen = new Set();
   for (const { now, part } of units) {
     if (!now?.reads.includes(name)) continue; if (!part) return 0; if (seen.has(part)) continue; seen.add(part); if (!part.prop) { order = Math.min(order, 1); continue; }
-    memory.eachRow(part.prop, (row) => { const at = memory.thingAt(row)?.at; if (!at) return; for (const eye of eyes) if (eye.space === at.space) order = Math.min(order, Math.hypot(at.x - eye.at[0], at.y - eye.at[1], at.z - eye.at[2])); });
+    memory.eachRow(part.prop, (row) => { const at = memory.thingAt(row)?.at; if (!at) return; for (const eye of eyes) if (eye.space === at.space) order = Math.min(order, farOf(eye, at.x - eye.at[0], at.y - eye.at[1], at.z - eye.at[2])); });
   }
   return order;
 }
@@ -420,7 +425,7 @@ export function draw(seconds, dt) {
   govern(since); pace.held = 0; catchUp(); const css = sizes(), eyes = findEyes(); live.mainCamera = eyes[0] ?? null; const count = Math.max(1, eyes.length);
   const budget = new Budget(glass.drawn ? 6 : 30), rects = Array.from({ length: count }, (_, i) => eyeRect(i, count)), alike = count > 1;
   desk.glassWide = css[0]; desk.glassHigh = css[1]; for (let i = 0; i < count; i++) lookOut(i, eyes[i] ?? null, css, rects[i]);
-  desk.eyes = mains.slice(0, count).filter((v) => !v.isShut).map((v) => ({ space: v.at.space, at: [v.at.x, v.at.y, v.at.z], scale: v.see[7] })); desk.eye = desk.eyes[0] ?? null; const ahead = buffers.get("preload")?.given; desk.ahead = null;
+  desk.eyes = mains.slice(0, count).filter((v) => !v.isShut).map((v) => ({ space: v.at.space, at: [v.at.x, v.at.y, v.at.z], forward: [...v.forward], scale: v.see[7] })); desk.eye = desk.eyes[0] ?? null; const ahead = buffers.get("preload")?.given; desk.ahead = null;
   if (isView(ahead)) for (let i = 0; i + 3 < ahead.length && ahead[i] !== 0; i += 4) (desk.ahead ??= []).push({ space: ahead[i], at: [ahead[i + 1], ahead[i + 2], ahead[i + 3]], drawn: false });
   settlePrograms(); settleBuffers(); settleListed(); settleModels(budget); settleMeshes(budget); settleTextures();
   if (desk.engine.draw_fields()) desk.gen++;

@@ -290,6 +290,20 @@ test("a picture whose size a shader asks for shows its preview in its own size, 
   } finally { Object.assign(files, was); globalThis.createImageBitmap = before; }
 });
 
+test("a large table without a preview holds nothing: what is beside it shows, the loading screen does not wait, and it lands when it comes", async () => {
+  const { files } = await import("../device/device.mjs"), was = { ...files }, arrive = {}, before = globalThis.createImageBitmap, wait = () => new Promise((done) => setTimeout(done, 5));
+  globalThis.createImageBitmap = async (from, how) => ({ width: how?.resizeWidth ?? 512, height: how?.resizeHeight ?? 256, close() {} });
+  const held = (path) => new Promise((done) => { arrive[path] = () => done(new Uint8Array(9)); });
+  Object.assign(files, { url: (path) => path, preview: (path) => (path.endsWith("late.png") ? null : { path: "media/" + path.split("/").at(-1) + ".small", wide: 512, high: 256, bytes: 9 }), isLate: (path) => path.endsWith("late.png"), bytes: async () => new Uint8Array(4), full: held, late: held, nears() {} });
+  try {
+    draw.part("behind.js", { textures: { behindSeen: { source: "seen.png" }, behindTable: { source: "late.png" } }, passes: [{ label: "behind", shader: "behind", target: "surface" }], shader: "fn behind(p: Pixel) -> vec4f { if (textureDimensions(behindTable, 0).x != 512u) { return behindSeen(p.uv); } return behindSeen(p.uv) + behindTable(p.uv) + vec4f(vec2f(textureDimensions(behindSeen, 0)), 0.0, 0.0); }" }, { game: true });
+    const turns = async (count) => { for (let i = 0; i < count; i++) { step(1); await wait(); } }, comes = (name) => arrive[Object.keys(arrive).find((path) => path.includes(name))]();
+    await turns(20); assert.deepEqual([textures.get("behindSeen").w, textures.get("behindTable").w], [512, 1]);
+    comes("seen.png"); await turns(6); assert.equal(comings.size, 0); assert.equal(glass.making, false);
+    comes("late.png"); await turns(6); assert.equal(textures.get("behindTable").w, 512); assert.equal(textures.get("behindTable").isFull, true); assert.deepEqual(faults, []);
+  } finally { Object.assign(files, was); globalThis.createImageBitmap = before; draw.part("behind.js", {}, { game: true }); step(2); }
+});
+
 test("the passes of one file keep their order when another file reads one and writes for the other", () => {
   const seen = [], pass = (shader) => ({ shader, count: () => { seen.push(shader); return 4; } });
   draw.part("ordered.js", { buffers: { orderA: new Float32Array(16), orderTag: new Float32Array(16) }, passes: [pass("ordersOne"), pass("ordersTwo")], shader: "var<storage, read_write> orderA: array<vec4f>;\nvar<storage, read_write> orderTag: array<vec4f>;\nfn ordersOne(i: u32) { orderA[i] = orderB[i]; }\nfn ordersTwo(i: u32) { orderTag[i].x = 1.0; }" }, { game: true });

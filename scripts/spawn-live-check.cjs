@@ -39,7 +39,7 @@ async function missingFiles(site) {
   };
   const table = async (rel) => JSON.parse(/^\s*export default\s*([\s\S]*?);?\s*$/.exec(await text(rel))[1]);
   const [media, previews, plan] = [await table('game/media.mjs'), await table('game/previews.mjs'), JSON.parse(await text('media.json'))];
-  const files = [...new Set([...plan.first.code, ...Object.values(media), ...Object.keys(previews), ...Object.values(previews).map((one) => one.at)])];
+  const files = [...new Set([...plan.first.code, ...Object.values(media), ...Object.keys(previews), ...Object.values(previews).flatMap((one) => one.at ?? [])])];
   const missing = [], waiting = [...files];
   await Promise.all(Array.from({ length: HEADS_ABREAST }, async () => {
     for (let rel = waiting.shift(); rel !== undefined; rel = waiting.shift()) {
@@ -51,15 +51,17 @@ async function missingFiles(site) {
       if (status !== 200) missing.push(status + ' ' + rel);
     }
   }));
-  const pictures = new Map(Object.entries(previews).filter(([full, small]) => full !== small.at).map(([full, small]) => [new URL(full, site).href, new URL(small.at, site).href]));
-  return { files: files.length, missing, pictures };
+  const pictures = new Map(Object.entries(previews).filter(([full, small]) => small.at !== undefined && full !== small.at).map(([full, small]) => [new URL(full, site).href, new URL(small.at, site).href]));
+  const { FIRST_PICTURES, isPicture } = await import('./spawn/publish-media.mjs'), load = await table('game/load.mjs');
+  const firstPictures = Object.entries(load.media).reduce((sum, [rel, size]) => sum + (isPicture(rel) ? size : 0), 0);
+  return { files: files.length, missing, pictures, firstPictures, isOverBudget: firstPictures > FIRST_PICTURES };
 }
 
 async function main() {
   if (!/^https:/.test(address ?? '') || !out) throw new Error('usage: spawn-live-check.cjs <https address> <out folder>');
   fs.mkdirSync(out, { recursive: true });
   const site = new URL(/\/$|\.html$/.test(new URL(address).pathname) ? address : address + '/');
-  const { files, missing, pictures } = await missingFiles(site);
+  const { files, missing, pictures, firstPictures, isOverBudget } = await missingFiles(site);
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || CHROMIUM || '/usr/bin/google-chrome', headless: HEADLESS, args: [...CHROME_ARGS, ...SOFTWARE_ARGS] });
   const faults = [], bad = [], came = new Set();
   let bytes = 0, loads = 0, graphics = 0, seen = null, shot = null, adapter = null, relays = null, blank = [];
@@ -130,11 +132,12 @@ async function main() {
   if (!isLost && (!seen?.drawn || seen.making)) real.push('no whole picture within ' + holdMs / 1000 + ' s');
   if (blank.length) real.push(blank.length + ' pictures showed nothing while only their previews were let through: ' + blank.slice(0, LINES).join(', '));
   if (seen?.coming) real.push(seen.coming + ' full pictures had not come');
+  if (isOverBudget) real.push('the pictures loaded before the first frame are ' + Math.round(firstPictures / 1e5) / 10 + ' MB, over the budget');
   if (loads > 1) real.push('the page loaded itself again ' + (loads - 1) + ' times');
   if (graphics > MOST_GRAPHICS_MB) real.push('the page held ' + graphics + ' MB of graphics memory, over ' + MOST_GRAPHICS_MB);
   const isWhole = missing.length === 0 && bad.length === 0 && (isLost || asked.length === swapped.length);
   const ok = isWhole && real.length === 0;
-  const result = { ok, address: site.href, seen, files, missing: missing.slice(0, LINES), refusedOrFailed: tally(bad), previewsShown: asked.length, fullPicturesCame: swapped.length - (seen?.coming ?? 0), softwareRendererLost: isLost, megabytes: Math.round(bytes / 1e5) / 10, graphicsMegabytes: graphics, shotBytes: shot?.length ?? 0, relaysAnswering: relays?.answered.size ?? 0, relaysAsked: relays?.asked.size ?? 0, warnings: tally(warnings), errors: tally(real) };
+  const result = { ok, address: site.href, seen, files, missing: missing.slice(0, LINES), refusedOrFailed: tally(bad), previewsShown: asked.length, fullPicturesCame: swapped.length - (seen?.coming ?? 0), softwareRendererLost: isLost, megabytes: Math.round(bytes / 1e5) / 10, graphicsMegabytes: graphics, shotBytes: shot?.length ?? 0, firstPictureMegabytes: Math.round(firstPictures / 1e5) / 10, relaysAnswering: relays?.answered.size ?? 0, relaysAsked: relays?.asked.size ?? 0, warnings: tally(warnings), errors: tally(real) };
   fs.writeFileSync(path.join(out, 'live.json'), JSON.stringify(result, null, 1));
   console.log(JSON.stringify(result, null, 1));
   for (const said of result.warnings) console.log('::warning::a relay refused, others answered: ' + said);

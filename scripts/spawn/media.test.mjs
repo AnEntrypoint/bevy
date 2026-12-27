@@ -13,7 +13,7 @@ import { Evaluator } from "./evaluate.mjs";
 import { Library } from "./library.mjs";
 import { Shelf, ask, each, keep, measure, rateOf, setLimits, sha } from "./net.mjs";
 import { SHOWN, pictureUses, plainPicture, shapeReads, standIn, standsIn } from "./pictures.mjs";
-import { isFaithful, kindOf, looksSame, shrink, smaller } from "./publish-media.mjs";
+import { isFaithful, kindOf, looksSame, shrink, FIRST_PICTURES, previewsOf, rungOf, smaller } from "./publish-media.mjs";
 import { ignoreList } from "./site.mjs";
 import { World } from "./world.mjs";
 
@@ -134,7 +134,7 @@ const png = (w, h, at) => { const raw = Buffer.alloc(h * (1 + w * 4)); for (let 
 test("pictures get smaller by their use, and data keep every bit", { skip: !tools && "cwebp is not here" }, () => {
   const soft = png(2400, 1200, (x, y) => { const grain = (Math.imul(x * 7919 + y * 104729, 1664525) >>> 16) % 7, light = 110 + 60 * Math.sin(x / 90) * Math.cos(y / 70) + grain; return [light + 20, light, light - 30, 255]; });
   const half = smaller(soft, { kind: "colour", halve: true }), dataHalf = smaller(soft, { kind: "data", halve: true, normal: true }), full = smaller(soft, { kind: "colour", halve: false }), data = smaller(soft, { kind: "data", halve: false });
-  assert.equal(half.size, "2400x1200to1200x600"); assert.equal(full.size, "2400x1200"); assert.equal(data.how, "exact"); assert.deepEqual([dataHalf.how, dataHalf.size], ["exact", "2400x1200to1200x600"]); assert.ok(data.preview.length < 200000 && kindOf(data.preview) === ".webp"); assert.match(full.how, /^q9/);
+  assert.equal(half.size, "2400x1200to1200x600"); assert.equal(full.size, "2400x1200"); assert.equal(data.how, "exact"); assert.deepEqual([dataHalf.how, dataHalf.size], ["exact", "2400x1200to1200x600"]); assert.match(full.how, /^q9/);
   assert.ok(half.bytes.length < full.bytes.length && full.bytes.length < data.bytes.length && data.bytes.length < soft.length);
   const holes = png(64, 64, (x, y) => [x * 4, y * 4, (x * y) & 255, (x + y) & 1 ? 0 : 200]), kept = smaller(holes, { kind: "data", halve: false }), dir = temp();
   if (kept.how === "exact") { writeFileSync(join(dir, "a.webp"), kept.bytes); execFileSync(process.env.DWEBP ?? "dwebp", ["-quiet", "-pam", join(dir, "a.webp"), "-o", join(dir, "a.pam")]); const pam = readFileSync(join(dir, "a.pam")), at = pam.indexOf("ENDHDR\n") + 7; for (let y = 0; y < 64; y++) for (let x = 0; x < 64; x++) assert.deepEqual([...pam.subarray(at + (y * 64 + x) * 4, at + (y * 64 + x) * 4 + 4)], [x * 4, y * 4, (x * y) & 255, (x + y) & 1 ? 0 : 200]); }
@@ -142,6 +142,21 @@ test("pictures get smaller by their use, and data keep every bit", { skip: !tool
   rmSync(dir, { recursive: true });
   const flat = { width: 1, height: 1, depth: 4, pixels: Buffer.from([1, 2, 3, 4]) };
   assert.ok(looksSame(flat, flat)); assert.ok(!looksSame(flat, { ...flat, pixels: Buffer.from([1, 2, 3, 5]) })); assert.ok(!looksSame(flat, { ...flat, pixels: Buffer.from([90, 2, 3, 4]) }));
+});
+
+test("large pictures get previews by their area that keep thin parts, a large table is late, and previews fit the budget", { skip: !tools && "cwebp is not here" }, () => {
+  const sheet = png(1200, 2400, (x, y) => (x % 160 >= 70 && x % 160 < 90 ? [200, 150, 90, 255] : [0, 0, 0, 0])), grain = noise(1200 * 2400 * 3, 7), filler = png(1200, 2400, (x, y) => { const at = (y * 1200 + x) * 3; return x % 160 >= 70 && x % 160 < 90 ? [grain[at], grain[at + 1], grain[at + 2], 255] : [0, 0, 0, 0]; });
+  assert.equal(previewsOf(sheet, { kind: "data", halve: false }), null);
+  const made = previewsOf(filler, { kind: "data", halve: false }), sizes = made.rungs.map((rung) => rung.length);
+  assert.deepEqual([made.wide, made.high], [1200, 2400]); assert.ok(sizes[0] > sizes[2] && sizes[2] > sizes[3] && sizes[3] > sizes[5], String(sizes));
+  assert.deepEqual(previewsOf(png(600, 600, (x, y) => { const at = (y * 600 + x) * 3; return [grain[at], grain[at + 1], grain[at + 2], 255]; }), { kind: "data", halve: false }), { late: true });
+  assert.equal(rungOf([made], 0, 1e9), 0); assert.equal(rungOf([made], 100, 100 + sizes[2]), 2); assert.equal(rungOf([made], 1e9), sizes.length - 1); assert.ok(FIRST_PICTURES > 1e6);
+});
+
+test("shrinking by picking keeps a thin opaque part that the middle of its block misses", () => {
+  const line = { width: 8, height: 4, depth: 4, pixels: Buffer.alloc(8 * 4 * 4) };
+  for (let y = 0; y < 4; y++) line.pixels.set([9, 8, 7, 255], (y * 8 + 1) * 4);
+  assert.deepEqual([...shrink(line, 2, 1, "pick").pixels], [9, 8, 7, 255, 0, 0, 0, 0]);
 });
 
 test("a preview that says other numbers than the picture it stands for is not faithful", () => {
@@ -162,12 +177,12 @@ test("data are averaged as plain numbers, normals keep their length, and colours
 });
 
 test("the published site fetches once, keeps it in its release, and never deploys with a hole", { skip: !tools && "cwebp is not here" }, async () => {
-  const grain = noise(600 * 400 * 4, 5), picture = png(600, 400, (x, y) => [grain[(y * 600 + x) * 4] & 31, grain[(y * 600 + x) * 4 + 1] & 31, grain[(y * 600 + x) * 4 + 2] & 31, 255]), model = standIn("a.glb").bytes, assets = new Map(), counts = { source: 0 };
+  const grain = noise(900 * 600 * 4, 5), picture = png(900, 600, (x, y) => [grain[(y * 900 + x) * 4] & 31, grain[(y * 900 + x) * 4 + 1] & 31, grain[(y * 900 + x) * 4 + 2] & 31, 255]), mixed = noise(700 * 700 * 3, 11), table = png(700, 700, (x, y) => { const at = (y * 700 + x) * 3; return [mixed[at], mixed[at + 1], mixed[at + 2], 255]; }), model = standIn("a.glb").bytes, assets = new Map(), counts = { source: 0 };
   let release = null, next = 1, lost = false, damaged = false;
   const door = await serve((request, answer) => {
     const url = new URL(request.url, "http://x"), json = (status, value) => { answer.writeHead(status, { "content-type": "application/json" }); answer.end(JSON.stringify(value)); }, body = [];
     request.on("data", (d) => body.push(d)).on("end", () => {
-      if (url.pathname.startsWith("/store/")) { counts.source++; if (url.pathname.endsWith(".rig")) { answer.writeHead(204); answer.end(); } else if (lost) { answer.writeHead(404); answer.end(); } else { answer.writeHead(200); answer.end(url.pathname.endsWith(".glb") ? model : picture); } return; }
+      if (url.pathname.startsWith("/store/")) { counts.source++; if (url.pathname.endsWith(".rig")) { answer.writeHead(204); answer.end(); } else if (lost) { answer.writeHead(404); answer.end(); } else { answer.writeHead(200); answer.end(url.pathname.endsWith(".glb") ? model : url.pathname.endsWith("table.png") ? table : picture); } return; }
       assert.equal(request.headers.authorization, "Bearer t0ken");
       if (url.pathname === "/api/repos/o/r/releases/tags/media") return release ? json(200, release) : json(404, {});
       if (url.pathname === "/api/repos/o/r/releases" && request.method === "POST") { release = { id: 5, upload_url: `${door.at}/upload{?name,label}` }; return json(201, release); }
@@ -183,7 +198,9 @@ test("the published site fetches once, keeps it in its release, and never deploy
     put(a, "stand-in"); put(set, JSON.stringify({ maps: { basecolor: a } })); put("index.html", `<img src="${a}">`); put("CONVERSION.md", "# C\n"); put("game/load.mjs", "export default {};\n");
     put("game/media.mjs", `export default ${JSON.stringify({ "cdn/a.png": a, "cdn/b.glb": b, "cdn/s.pbr.json": set, "cdn/e.png": e }, null, 1)};\n`);
     const from = (n) => `${door.at}/store/${n}`;
-    put("media.json", JSON.stringify({ sets: [set], first: { code: ["index.html"], media: [a, set] }, files: [{ names: ["cdn/a.png"], at: a, from: from("a.png"), bytes: picture.length, kind: "data", halve: false }, { names: ["cdn/e.png"], at: e, from: from("e.png"), bytes: null, sha256: createHash("sha256").update(picture).digest("hex"), kind: "data", halve: false }, { names: ["cdn/b.glb"], at: b, from: from("b.glb"), bytes: null, kind: "file", halve: false }, { names: ["cdn/b.glb.rig"], at: c, from: from("b.glb.rig"), bytes: null, kind: "file", halve: false, optional: true }] }));
+    const t = "media/" + "f".repeat(24) + ".png";
+    put(t, "stand-in");
+    put("media.json", JSON.stringify({ sets: [set], first: { code: ["index.html"], media: [a, set, t] }, files: [{ names: ["cdn/t.png"], at: t, from: from("table.png"), bytes: null, kind: "data", halve: false }, { names: ["cdn/a.png"], at: a, from: from("a.png"), bytes: picture.length, kind: "data", halve: false }, { names: ["cdn/e.png"], at: e, from: from("e.png"), bytes: null, sha256: createHash("sha256").update(picture).digest("hex"), kind: "data", halve: false }, { names: ["cdn/b.glb"], at: b, from: from("b.glb"), bytes: null, kind: "file", halve: false }, { names: ["cdn/b.glb.rig"], at: c, from: from("b.glb.rig"), bytes: null, kind: "file", halve: false, optional: true }] }));
     return { root, a, set };
   };
   const run = (root) => new Promise((ok) => execFile(process.execPath, [join(ROOT, "scripts/spawn/publish-media.mjs"), root], { env: { ...process.env, GITHUB_API_URL: `${door.at}/api`, GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "t0ken", MEDIA_PAUSE_MS: "10", GITHUB_STEP_SUMMARY: "" } }, (error, out, err) => ok({ code: error?.code ?? 0, out: out + err })));
@@ -196,12 +213,13 @@ test("the published site fetches once, keeps it in its release, and never deploy
   assert.ok(readFileSync(join(one.root, "index.html"), "utf8").includes(media["cdn/a.png"]) && readFileSync(join(one.root, set), "utf8").includes(media["cdn/a.png"]));
   assert.ok(set !== one.set && !existsSync(join(one.root, one.set)));
   assert.match(readFileSync(join(one.root, "CONVERSION.md"), "utf8"), /lossless WebP/);
-  assert.equal(assets.size, 5); assert.equal(counts.source, 4);
+  assert.equal(assets.size, 4); assert.equal(counts.source, 5);
   const start = JSON.parse(readFileSync(join(one.root, "media.json"), "utf8")).first.media;
-  assert.deepEqual(start, [media["cdn/a.png"], set]); for (const at of start) assert.ok(existsSync(join(one.root, at)), at);
+  assert.equal(start.length, 3); assert.deepEqual(start.slice(0, 2), [media["cdn/a.png"], set]); for (const at of start) assert.ok(existsSync(join(one.root, at)), at);
   const load = JSON.parse(readFileSync(join(one.root, "game/load.mjs"), "utf8").replace(/^export default |;\s*$/g, ""));
   const previews = (root) => JSON.parse(readFileSync(join(root, "game/previews.mjs"), "utf8").replace(/^export default |;\s*$/g, "")), shown = previews(one.root)[media["cdn/a.png"]];
-  assert.deepEqual([Object.keys(previews(one.root)).length, shown.wide, shown.high], [1, 600, 400]);
+  assert.deepEqual([Object.keys(previews(one.root)).length, shown.wide, shown.high], [2, 900, 600]);
+  assert.deepEqual(previews(one.root)[start[2]], { late: true, bytes: statSync(join(one.root, start[2])).size });
   assert.ok(statSync(join(one.root, shown.at)).size < statSync(join(one.root, media["cdn/a.png"])).size / 3);
   assert.deepEqual(Object.keys(load.media), [shown.at, set]); assert.equal(load.media[shown.at], statSync(join(one.root, shown.at)).size); assert.ok(load.page > 0);
   assert.match(readFileSync(join(one.root, "CONVERSION.md"), "utf8"), /before the first frame/);
