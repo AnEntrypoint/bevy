@@ -16,6 +16,8 @@ const PLACE_START: u32 = 1;
 const PLACE_TEAM: u32 = 2;
 const PLACE_TEAM_SHIFT: u32 = 8;
 const PLACE_TEAM_MASK: u32 = 0xFF << PLACE_TEAM_SHIFT;
+const PLACE_TURN_SHIFT: u32 = 16;
+const PLACE_TURN_MASK: u32 = 0x1FF << PLACE_TURN_SHIFT;
 const LIMT_COUNT: usize = 1;
 const EFFECT_MOVE: u16 = 2;
 const RESOURCE_KINDS: u8 = 3;
@@ -619,8 +621,12 @@ pub fn parse(bytes: &[u8]) -> Result<(Catalog, Grid), LoadError> {
         let x = pr.i32("placement x")?;
         let y = pr.i32("placement y")?;
         let flags = pr.u32("placement flags")?;
-        if flags & !(PLACE_START | PLACE_TEAM | PLACE_TEAM_MASK) != 0 {
-            return Err(LoadError::Range("placement flags outside the start and team bits"));
+        if flags & !(PLACE_START | PLACE_TEAM | PLACE_TEAM_MASK | PLACE_TURN_MASK) != 0 {
+            return Err(LoadError::Range("placement flags outside the start, team and facing bits"));
+        }
+        let turn = ((flags & PLACE_TURN_MASK) >> PLACE_TURN_SHIFT) as u16;
+        if turn >= FULL_CIRCLE_DEG || (turn != 0 && flags & PLACE_START != 0) {
+            return Err(LoadError::Range("placement facing"));
         }
         if x < 0 || y < 0 || x as i64 >= w as i64 * CELL_MILLI as i64 || y as i64 >= h as i64 * CELL_MILLI as i64 {
             return Err(LoadError::Range("placement outside the grid"));
@@ -648,7 +654,8 @@ pub fn parse(bytes: &[u8]) -> Result<(Catalog, Grid), LoadError> {
             return Err(LoadError::Range("placement unit or player"));
         }
         let owner = if player == NO_INDEX { NEUTRAL_PLAYER } else { player as u8 };
-        placements.push(Placement { unit, player: owner, x, y });
+        let facing = (DEFAULT_FACING_DEG + turn) % FULL_CIRCLE_DEG;
+        placements.push(Placement { unit, player: owner, x, y, facing });
     }
 
     let (ro, rc) = body(7);

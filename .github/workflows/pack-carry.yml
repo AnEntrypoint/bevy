@@ -36,6 +36,8 @@ jobs:
           mkdir -p out old
           for pack in moba bota; do
             dir=testdata/$pack
+            target/debug/bevy-jayzee mapgen "data/osd/$pack" "$dir/$pack.osdt"
+            cp "$dir/$pack.osdt" "out/$pack.osdt"
             for name in $pack.osdt attr_rules.txt $pack-mod-hosted.replay; do git show "FETCH_HEAD:$dir/$name" > "old/$pack-$name"; done
             target/debug/bevy-jayzee pack-carry "old/$pack-$pack.osdt" "old/$pack-attr_rules.txt" "old/$pack-$pack-mod-hosted.replay" "$dir/$pack.osdt" "$dir/attr_rules.txt" "out/$pack-mod-hosted.replay"
           done

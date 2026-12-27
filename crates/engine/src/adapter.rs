@@ -2,6 +2,7 @@ use super::api_units::shown_health;
 use super::bots::Bots;
 use super::fixed;
 use super::data::reader;
+use super::data::types::{DEFAULT_FACING_DEG, FULL_CIRCLE_DEG};
 use super::world::EngineWorld;
 use crate::seam::{bot_orders_from, Engine, Order, PlayerId, SceneUnit, Terrain, UnitView};
 
@@ -119,7 +120,7 @@ impl Engine for EngineWorld {
                 id: i as u32,
                 x: self.pos_x[i] as f32 / fixed::ONE as f32,
                 y: self.pos_y[i] as f32 / fixed::ONE as f32,
-                heading: (self.turn_step[i] != 0).then(|| self.heading[i] as f32 / super::facing::FULL_TURN as f32 * std::f32::consts::TAU),
+                heading: self.shown_heading(i),
                 owner: self.player[i],
                 hp,
                 hp_max,
@@ -144,6 +145,39 @@ impl Engine for EngineWorld {
 
     fn bot_orders(&mut self, bots: &mut Bots, ticks: u32) -> Vec<Order> {
         bot_orders_from(self, bots, ticks)
+    }
+}
+
+impl EngineWorld {
+    fn shown_heading(&self, i: usize) -> Option<f32> {
+        if crate::combat::strike::is_structure(self, i) {
+            let facing = self.cat.placements.get(i).map_or(DEFAULT_FACING_DEG, |p| p.facing);
+            return Some(f32::from((FULL_CIRCLE_DEG - facing) % FULL_CIRCLE_DEG).to_radians());
+        }
+        (self.turn_step[i] != 0).then(|| self.heading[i] as f32 / super::facing::FULL_TURN as f32 * std::f32::consts::TAU)
+    }
+}
+
+#[cfg(test)]
+mod structure_facing {
+    use super::load_native;
+    use crate::seam::Engine;
+
+    const MOBA: &[u8] = include_bytes!("../../../testdata/moba/moba.osdt");
+    const MOBA_RULES: &str = include_str!("../../../testdata/moba/attr_rules.txt");
+
+    #[test]
+    fn placed_buildings_report_the_facing_of_the_map() {
+        let w = load_native(MOBA, MOBA_RULES, 1024).expect("the moba image loads");
+        let units = Engine::scene_units(&w);
+        let degrees_at = |x: f32, y: f32| {
+            let unit = units.iter().find(|u| (u.x - x).abs() < 0.1 && (u.y - y).abs() < 0.1).expect("a building stands there");
+            unit.heading.expect("a building has a heading").to_degrees().round() as i32
+        };
+        assert_eq!(degrees_at(67.5, 138.5), 270, "the top lane tower faces north");
+        assert_eq!(degrees_at(139.5, 191.5), 315, "the middle lane tower faces north east");
+        assert_eq!(degrees_at(245.0, 86.156), 140, "the frozen throne faces 220");
+        assert_eq!(degrees_at(76.0, 257.0), 90, "a building without a facing faces south");
     }
 }
 
