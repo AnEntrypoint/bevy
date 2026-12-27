@@ -1,3 +1,4 @@
+import '../../spawn/device/canvases.mjs';
 import { loading } from '../../spawn/device/shell.mjs';
 import { setSite } from '../../spawn/device/site.mjs';
 import { bring, Lost, needs } from '../../spawn/device/progress.mjs';

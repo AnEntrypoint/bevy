@@ -1,3 +1,4 @@
+import "./canvases.mjs";
 import * as device from "./device.mjs";
 import { bring, Lost, needs } from "./progress.mjs";
 import { refusalOf } from "./adapter.mjs";
