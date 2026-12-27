@@ -28,6 +28,7 @@ default = ["planet"]
 planet = ["gpu"]
 gpu = ["bevy/webgpu", "dep:jayzee-planet", "dep:wgpu"]
 gl = ["bevy/webgl2"]
+replay-cost = []
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }

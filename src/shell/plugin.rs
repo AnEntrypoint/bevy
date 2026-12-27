@@ -44,6 +44,7 @@ const LOBBY_REPEAT_EVERY: u32 = 120;
 const CLAIM_RESEND_EVERY: u32 = 30;
 const FOLLOW_BUDGET: Duration = Duration::from_millis(8);
 const CATCH_UP_BUDGET: Duration = Duration::from_millis(40);
+const RESTING_CATCH_UP_BUDGET: Duration = Duration::from_millis(54);
 
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct Incarnation(pub u64);
@@ -279,8 +280,9 @@ fn keep_real_time_between_slow_frames(time: Option<ResMut<Time<Virtual>>>) {
     }
 }
 
-fn catch_up_budget(frame: Duration) -> Duration {
-    CATCH_UP_BUDGET.mul_f64(frame.div_duration_f64(LONGEST_CATCH_UP).max(1.0))
+fn catch_up_budget(frame: Duration, picture_rests: bool) -> Duration {
+    let budget = if picture_rests { RESTING_CATCH_UP_BUDGET } else { CATCH_UP_BUDGET };
+    budget.mul_f64(frame.div_duration_f64(LONGEST_CATCH_UP).max(1.0))
 }
 
 pub struct ShellPlugin;
@@ -585,7 +587,7 @@ pub(crate) fn match_tick(
         link.begin(u64::from(engine.0.tick_number()));
         let Some(follow) = link.follow() else { return };
         let began = Instant::now();
-        let budget = if follow.behind() > BULK_TICKS || follow.is_mending() { catch_up_budget(time.delta()) } else { FOLLOW_BUDGET };
+        let budget = if follow.behind() > BULK_TICKS || follow.is_mending() { catch_up_budget(time.delta(), super::catch_up::is_far(follow.behind())) } else { FOLLOW_BUDGET };
         let mut remake = || {
             let mut fresh = (maker.as_ref()?.0)()?;
             lobby.open_engine(fresh.as_mut()).ok();
@@ -690,8 +692,10 @@ mod tests {
     fn a_page_keeps_the_same_share_of_its_time_for_the_past_however_long_its_frames_are() {
         for seconds in [0.02, 1.0, 5.0, 12.0, 90.0] {
             let ticks = f64::min(seconds, LONGEST_CATCH_UP.as_secs_f64()) * TICKS_PER_SECOND;
-            let share = catch_up_budget(Duration::from_secs_f64(seconds)).as_secs_f64() * ticks / seconds;
-            assert!((share - 0.64).abs() < 0.001, "{share} of a frame of {seconds} s");
+            for (picture_rests, wanted) in [(false, 0.64), (true, 0.864)] {
+                let share = catch_up_budget(Duration::from_secs_f64(seconds), picture_rests).as_secs_f64() * ticks / seconds;
+                assert!((share - wanted).abs() < 0.001, "{share} of a frame of {seconds} s");
+            }
         }
     }
 

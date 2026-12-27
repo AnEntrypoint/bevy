@@ -1,11 +1,20 @@
 import { site } from './site.mjs';
+import { compileWhole, importAgain, LostLine } from './whole-wasm.mjs';
 
+const glue = (name, load) => (again) => (again ? import(new URL(name + again, import.meta.url).href) : load());
 const BUILDS = {
-  webgpu: () => import('./bevy-game-wasm.js'),
-  bare: () => import('./bevy-game-bare.js'),
-  webgl2: () => import('./bevy-game-gl.js'),
+  webgpu: glue('./bevy-game-wasm.js', () => import('./bevy-game-wasm.js')),
+  bare: glue('./bevy-game-bare.js', () => import('./bevy-game-bare.js')),
+  webgl2: glue('./bevy-game-gl.js', () => import('./bevy-game-gl.js')),
 };
-const compileGame = async (get = (address) => globalThis.fetch(address)) => WebAssembly.compileStreaming(get(new URL('./bevy-game-wasm_bg.wasm', import.meta.url).href));
+const WASM = { webgpu: 'bevy-game-wasm_bg.wasm', bare: 'bevy-game-bare_bg.wasm', webgl2: 'bevy-game-gl_bg.wasm' };
+
+const sizesFrom = (get) => async () => {
+  const answer = await get(new URL('./sizes.json', import.meta.url).href, { cache: 'no-cache' }).catch(() => null);
+  return answer?.ok ? answer.json().catch(() => ({})) : {};
+};
+
+const compileBuild = (name, { get, retryMs }) => compileWhole(new URL('./' + WASM[name], import.meta.url).href, { get, retryMs, sizes: sizesFrom(get) });
 const ANSWER_MS = 10000;
 const ASKED_ANSWER_MS = 60000;
 export const GAMES = { moba: 'MOBA', bota: 'BOTA' };
@@ -177,9 +186,9 @@ async function loadPack(game, pack, files, get, retryMs) {
   }
 }
 
-async function open(build, compile = async () => null) {
-  const [game, module] = await Promise.all([build(), compile().catch(() => null)]);
-  await (module ? game.default({ module_or_path: module }) : game.default());
+async function open(name, { builds, compile, get, retryMs }) {
+  const [game, module] = await Promise.all([importAgain(builds[name], { retryMs }), compile(name, { get, retryMs })]);
+  await game.default({ module_or_path: module });
   return { game, module };
 }
 
@@ -204,7 +213,7 @@ export async function loadGame({
   Adapter = globalThis.GPUAdapter,
   report = globalThis.document.body.dataset,
   builds = BUILDS,
-  compile = compileGame,
+  compile = compileBuild,
   get = (address, options) => globalThis.fetch(address, options),
   retryMs = PACK_RETRY_MS,
   planet = allowsPlanet(),
@@ -227,15 +236,17 @@ export async function loadGame({
   files.catch(() => {});
   if (query.get('labels') === '1') globalThis.__keepGpuLabels = true;
   let reason = asked === 'webgl2' ? 'the address asks for WebGL2' : await whyNoWebGpu(gpu, asked === 'webgpu');
-  let game = null;
-  let module = null;
-  if (reason === null) {
+  const again = [['Try again', gameAddress(href, pack)]];
+  const openWhole = async (name) => {
     try {
-      ({ game, module } = await (planet ? open(builds.webgpu, compile) : open(builds.bare)));
+      return await open(name, { builds, compile, get, retryMs });
     } catch (error) {
-      reason = 'the WebGPU build did not load: ' + words(error);
+      if (error instanceof LostLine || name === 'webgl2') throw fail('The game did not load: ' + words(error) + '.', again);
+      reason = 'the browser refuses the WebGPU build: ' + words(error);
+      return {};
     }
-  }
+  };
+  let { game = null, module = null } = reason === null ? await openWhole(planet ? 'webgpu' : 'bare') : {};
   const renderer = game ? 'webgpu' : 'webgl2';
   if (game && Adapter) {
     watchDevices(Adapter, (message) => {
@@ -243,11 +254,11 @@ export async function loadGame({
       onLost(message);
     });
   }
-  if (!game) ({ game } = await open(builds.webgl2));
+  if (!game) ({ game } = await openWhole('webgl2'));
   try {
     await loadPack(game, pack, files, get, retryMs);
   } catch (error) {
-    throw fail(GAMES[pack] + ' did not load: ' + words(error) + '.', [['Try again', gameAddress(href, pack)]]);
+    throw fail(GAMES[pack] + ' did not load: ' + words(error) + '.', again);
   }
   report.game = pack;
   report.renderer = renderer;

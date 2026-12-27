@@ -265,6 +265,7 @@ pub struct Pool {
     pub round: usize,
     pub tick_no: u32,
     pub budget: usize,
+    pub keeps_ready_fields: bool,
 }
 
 impl Pool {
@@ -283,6 +284,7 @@ impl Pool {
             round: 0,
             tick_no: 0,
             budget: DEFAULT_TICK_BUDGET,
+            keeps_ready_fields: false,
         }
     }
 
@@ -295,11 +297,7 @@ impl Pool {
         let held = (0..self.owner.len()).find(|&i| self.owner[i] >= 0 && self.can_serve(g, i, (gx, gy), to));
         if let Some(i) = held {
             self.seen[i] = self.tick_no;
-            let stale = match &self.fields[i] {
-                Some(f) => !f.is_ready() || self.age[i] >= REBUILD_CADENCE,
-                None => true,
-            };
-            if stale {
+            if self.is_stale(i) {
                 self.dirty[i] = true;
             }
             return i;
@@ -318,6 +316,11 @@ impl Pool {
             }
         }
         i
+    }
+
+    fn is_stale(&self, slot: usize) -> bool {
+        let ready = self.fields[slot].as_ref().is_some_and(Field::is_ready);
+        !ready || (self.age[slot] >= REBUILD_CADENCE && !self.keeps_ready_fields)
     }
 
     pub fn field(&self, slot: usize) -> &Field {
@@ -358,7 +361,7 @@ impl Pool {
                 continue;
             }
             self.age[i] = self.age[i].wrapping_add(1);
-            if self.age[i] >= REBUILD_CADENCE {
+            if self.age[i] >= REBUILD_CADENCE && self.is_stale(i) {
                 self.dirty[i] = true;
             }
         }
@@ -505,4 +508,48 @@ pub fn pool_bytes(p: &Pool) -> Vec<u8> {
         }
     }
     w
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn walled() -> Grid {
+        let mut grid = Grid::open(40, 40);
+        (0..35).for_each(|y| grid.flags[y * 40 + 20] = SOLID);
+        grid
+    }
+
+    #[test]
+    fn a_field_that_is_kept_leads_as_one_that_is_built_again_and_costs_nothing() {
+        let grid = walled();
+        let mut built = Pool::new(40, 40, 2);
+        let mut kept = built.clone();
+        kept.keeps_ready_fields = true;
+        let mut idle = 0;
+        for tick in 0..3 * REBUILD_CADENCE {
+            let slots = [&mut built, &mut kept].map(|pool| pool.request(&grid, 1, 30, 5));
+            assert_eq!(slots, [0, 0]);
+            let spent = [&mut built, &mut kept].map(|pool| pool.tick(&grid));
+            assert_eq!(spent[1] > 0, tick == 0);
+            idle += u32::from(spent[0] == 0);
+            assert!((0..40).all(|y| (0..40).all(|x| built.field(0).dir(x, y) == kept.field(0).dir(x, y))));
+        }
+        assert!(idle < 3 * REBUILD_CADENCE - 1, "the other pool builds its field again");
+    }
+
+    #[test]
+    fn a_kept_field_is_built_again_when_the_ground_changes() {
+        let mut grid = walled();
+        let mut pool = Pool::new(40, 40, 2);
+        pool.keeps_ready_fields = true;
+        pool.request(&grid, 1, 30, 5);
+        pool.tick(&grid);
+        assert_ne!(pool.field(0).dir(19, 5), Some((1, 0)));
+        grid.flags[5 * 40 + 20] = 0;
+        pool.invalidate();
+        pool.request(&grid, 1, 30, 5);
+        pool.tick(&grid);
+        assert_eq!(pool.field(0).dir(19, 5), Some((1, 0)));
+    }
 }

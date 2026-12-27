@@ -155,8 +155,14 @@ pub struct MobaRules {
 }
 
 impl MobaRules {
+    pub fn note(&mut self, cmd: &Command) {
+        if !self.live {
+            self.issued.push(cmd.encode());
+        }
+    }
+
     pub fn emit(&mut self, w: &mut EngineWorld, cmd: Command) {
-        self.issued.push(cmd.encode());
+        self.note(&cmd);
         cmd.apply(w);
     }
 

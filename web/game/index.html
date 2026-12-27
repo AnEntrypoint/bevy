@@ -21,10 +21,12 @@ html,body{margin:0;background:#06090f;height:100%}canvas{display:block;width:100
 <script type="module">
 import { hostPlanet, loadGame, releaseOnLeave, webgl2Address } from './renderer.mjs';
 import { offerOnline } from './host-room.mjs';
+import { paceDrawing } from './gpu-pace.mjs';
 releaseOnLeave();
 const loaded = await loadGame({ onLost: () => location.replace(webgl2Address(location.href)) });
 const { game, pack } = loaded;
 offerOnline(location.href, pack);
+if (new URLSearchParams(location.search).get('gpupace') !== '0') paceDrawing((rests) => game.set_render_hidden(rests));
 const openPlanet = await hostPlanet(loaded);
 try {
   game.start();

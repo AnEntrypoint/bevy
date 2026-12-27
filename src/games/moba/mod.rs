@@ -73,6 +73,8 @@ pub mod questlog;
 pub mod recap;
 pub mod redirect;
 pub mod reduction;
+#[cfg(test)]
+mod replay_cost;
 pub mod respawn;
 pub mod respawn_terms;
 pub mod revival;

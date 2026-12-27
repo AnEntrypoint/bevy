@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { copyInvite } from '../web/game/invite.mjs';
 import fs from 'node:fs';
-import { boot, countFetches, Downloads, gameLinks, showCatchingUp } from '../web/game/boot.mjs';
+import { boot, countedName, countFetches, Downloads, gameLinks, showCatchingUp } from '../web/game/boot.mjs';
+import { compileWhole, LostLine } from '../web/game/whole-wasm.mjs';
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
+import path from 'node:path';
 import { GAMES_RECT, hostAddress, hostChoices, offerOnline, ONLINE_RECT, onlineAddress } from '../web/game/host-room.mjs';
 import { claimSlot } from '../web/shell/seat-key.mjs';
 import zlib from 'node:zlib';
@@ -30,7 +34,7 @@ const page = ({ search = '', ...extra } = {}) => {
   };
   const tell = (message, links = []) => told.push([message, links]);
   const report = {};
-  return { loaded, asked, packs, told, started, report, options: { compile: async () => 'module', href: PAGE + search, get, tell, retryMs: 0, gpu: gpuOf(adapterOf()), Adapter: undefined, report, builds: { webgpu: build('webgpu'), bare: build('bare'), webgl2: build('webgl2') }, ...extra } };
+  return { loaded, asked, packs, told, started, report, options: { compile: async (name) => name + ' module', href: PAGE + search, get, tell, retryMs: 0, gpu: gpuOf(adapterOf()), Adapter: undefined, report, builds: { webgpu: build('webgpu'), bare: build('bare'), webgl2: build('webgl2') }, ...extra } };
 };
 
 test('a working WebGPU device loads the WebGPU build and nothing else', async () => {
@@ -101,12 +105,93 @@ test('a software adapter is used only when the address asks for WebGPU', async (
   }
 });
 
-test('a WebGPU build that does not load is replaced by the WebGL2 build', async () => {
+test('a WebGPU build the browser refuses is replaced by the WebGL2 build', async () => {
   const { loaded, report, options } = page();
-  options.builds.webgpu = async () => ({ default: async () => { throw new Error('404'); } });
+  options.builds.webgpu = async () => ({ default: async () => { throw new WebAssembly.CompileError('no simd'); } });
   assert.equal((await loadGame(options)).renderer, 'webgl2');
   assert.deepEqual(loaded, ['webgl2']);
-  assert.match(report.rendererReason, /404/);
+  assert.match(report.rendererReason, /no simd/);
+});
+
+test('a WebGPU build that is lost on the way is asked for again and never becomes WebGL2', async () => {
+  const { loaded, told, options } = page();
+  const { webgpu } = options.builds;
+  const asked = [];
+  options.builds.webgpu = async (again) => {
+    asked.push(again);
+    if (asked.length < 3) throw new TypeError('Failed to fetch dynamically imported module');
+    return webgpu();
+  };
+  assert.equal((await loadGame(options)).renderer, 'webgpu');
+  assert.deepEqual([asked, loaded, told], [['', '?again=1', '?again=2'], ['webgpu'], []]);
+  const gone = page({ compile: async () => { throw new LostLine('the line was cut'); } });
+  await assert.rejects(loadGame(gone.options), /did not load: the line was cut/);
+  assert.deepEqual([gone.loaded, gone.told.map(([, links]) => links)], [['webgpu'], [[['Try again', gameAddress(PAGE, 'moba')]]]]);
+});
+
+const WHOLE = Uint8Array.from({ length: 1000 }, (_, at) => (at * 7) % 251);
+const WASM_ADDRESS = 'https://game.test/game/bevy-game-bare_bg.wasm';
+const cutAfter = (bytes, length) => new ReadableStream({
+  async pull(stream) {
+    if (this.sent) await settle();
+    if (this.sent) return stream.error(new TypeError('network error'));
+    this.sent = true;
+    stream.enqueue(bytes.slice(0, length));
+  },
+});
+
+const cuttingSite = (cuts, { bytes = () => WHOLE, ranges = true, sizes = { 'bevy-game-bare_bg.wasm': [1000, 250] } } = {}) => {
+  const [asked, pauses] = [[], []];
+  const get = async (address, { headers: { Range } = {}, cache } = {}) => {
+    const from = ranges && Range ? Number(/^bytes=(\d+)-$/.exec(Range)[1]) : 0;
+    asked.push(Range ? 'from ' + /\d+/.exec(Range)[0] : cache);
+    const [cut, file] = [cuts[asked.length - 1], bytes(asked.length)];
+    if (cut === 'offline') throw new TypeError('Failed to fetch');
+    const rest = file.slice(from);
+    const partial = ranges && Range;
+    const about = { etag: partial ? '"' + file[1] + '"' : 'W/"' + file[1] + '"', ...(partial && { 'content-range': 'bytes ' + from + '-999/1000' }) };
+    return new Response(cut === undefined ? rest : cutAfter(rest, cut), { status: partial ? 206 : 200, headers: about });
+  };
+  const read = async (answer) => new Uint8Array(await (await answer).arrayBuffer());
+  const compile = async (got) => { if (got.length !== 1000 || got[0] !== WHOLE[0]) throw new WebAssembly.CompileError('not this build'); return 'compiled'; };
+  return { asked, pauses, options: { get, sizes: async () => sizes, retryMs: 1, pause: async (ms) => { pauses.push(ms); }, streaming: async (answer) => compile(await read(answer)), compile } };
+};
+
+test('a cut build goes on from where it was cut when little is missing, and starts over once while much is', async () => {
+  const late = cuttingSite([800, 100]);
+  assert.equal(await compileWhole(WASM_ADDRESS, late.options), 'compiled');
+  assert.deepEqual(late.asked, ['default', 'from 800', 'from 900']);
+  const early = cuttingSite([300, 300, 300]);
+  assert.equal(await compileWhole(WASM_ADDRESS, early.options), 'compiled');
+  assert.deepEqual(early.asked, ['default', 'default', 'from 300', 'from 600']);
+  const unlisted = cuttingSite([300], { sizes: {} });
+  assert.equal(await compileWhole(WASM_ADDRESS, unlisted.options), 'compiled');
+  assert.deepEqual(unlisted.asked, ['default', 'from 300']);
+});
+
+test('a line that stays dead is given up after growing pauses, one that gains a little each time is not', async () => {
+  const dead = cuttingSite(Array(20).fill('offline'));
+  await assert.rejects(compileWhole(WASM_ADDRESS, dead.options), LostLine);
+  assert.deepEqual([dead.asked.length, dead.pauses], [8, [1, 2, 4, 8, 16, 32, 64]]);
+  const creeping = cuttingSite([800, ...Array(19).fill(10)]);
+  assert.equal(await compileWhole(WASM_ADDRESS, creeping.options), 'compiled');
+  const stuck = cuttingSite(Array(40).fill(300), { ranges: false });
+  await assert.rejects(compileWhole(WASM_ADDRESS, stuck.options), LostLine);
+  const empty = cuttingSite([800, ...Array(40).fill(0)]);
+  await assert.rejects(compileWhole(WASM_ADDRESS, empty.options), LostLine);
+});
+
+test('a build that changed on the site is not glued to the old one, and a damaged one is fetched past the cache', async () => {
+  const changed = WHOLE.slice();
+  changed[1] = 99;
+  const site = cuttingSite([900], { bytes: (ask) => (ask === 1 ? WHOLE : changed) });
+  assert.equal(await compileWhole(WASM_ADDRESS, site.options), 'compiled');
+  assert.deepEqual(site.asked, ['default', 'from 900', 'default']);
+  const damaged = cuttingSite([], { bytes: (ask) => (ask < 3 ? new Uint8Array(1000).fill(9) : WHOLE) });
+  assert.equal(await compileWhole(WASM_ADDRESS, damaged.options), 'compiled');
+  assert.deepEqual(damaged.asked, ['default', 'reload', 'reload']);
+  const wrong = cuttingSite([], { bytes: () => new Uint8Array(1000).fill(9) });
+  await assert.rejects(compileWhole(WASM_ADDRESS, wrong.options), WebAssembly.CompileError);
 });
 
 test('an adapter request that never answers ends in the WebGL2 build', async () => {
@@ -232,7 +317,7 @@ test('the page buttons cover no control of the lobby and not each other', () => 
   assert.ok(!covers(GAMES_RECT, ONLINE_RECT));
 });
 
-const SIZES = { 'bevy-game-wasm_bg.wasm': [60e6, 18e6], 'bevy-game-gl_bg.wasm': [50e6, 15e6], 'bota.osdt': [1e6, 4e5] };
+const SIZES = { 'bevy-game-bare_bg.wasm': [60e6, 18e6], 'bevy-game-wasm_bg.wasm': [60e6, 18e6], 'bevy-game-gl_bg.wasm': [50e6, 15e6], 'bota/bota.osdt': [1e6, 4e5], 'bota/attr_rules.txt': [2e5, 1e5] };
 const sentAs = (fields) => new Headers(fields);
 
 test('the progress counts what crosses the wire, whether the site packs its files or not', () => {
@@ -243,7 +328,7 @@ test('the progress counts what crosses the wire, whether the site packs its file
   assert.equal(downloads.line(), '30.0 MB downloaded', 'without the sizes file there is no total');
   downloads.sizes = SIZES;
   assert.equal(downloads.line(), '9.0 of 18.0 MB downloaded');
-  const pack = downloads.begin('bota.osdt', sentAs({ 'content-length': '1000000' }));
+  const pack = downloads.begin('bota/bota.osdt', sentAs({ 'content-length': '1000000' }));
   pack.add(5e5);
   assert.equal(downloads.line(), '9.5 of 19.0 MB downloaded');
   wasm.add(30e6);
@@ -255,12 +340,71 @@ test('the progress counts what crosses the wire, whether the site packs its file
 
 test('the total counts the files to come, and the other build once it is the one that loads', () => {
   const downloads = new Downloads(SIZES);
-  for (const name of ['bevy-game-wasm_bg.wasm', 'bota.osdt', 'unknown.osdt']) downloads.expect(name);
+  for (const name of ['bevy-game-wasm_bg.wasm', 'bota/bota.osdt', 'bota/unknown.osdt']) downloads.expect(name);
   assert.equal(downloads.line(), '0.0 of 18.4 MB downloaded');
   downloads.begin('bevy-game-gl_bg.wasm', sentAs({ 'content-encoding': 'gzip', 'content-length': '15000000' }));
   assert.equal(downloads.total, 15.4e6);
   downloads.expect('bevy-game-wasm_bg.wasm');
   assert.equal(downloads.total, 15.4e6);
+});
+
+test('a build that goes on after a cut counts what it already got, and a packed answer without a length is still measured', () => {
+  const downloads = new Downloads(SIZES);
+  const name = 'bevy-game-gl_bg.wasm';
+  const packed = { 'content-encoding': 'gzip' };
+  downloads.begin(name, sentAs(packed)).add(40e6);
+  assert.equal(downloads.line(), '12.0 of 15.0 MB downloaded');
+  const rest = downloads.begin(name, sentAs({ 'content-length': '10000000' }), 206);
+  assert.equal(downloads.line(), '12.0 of 22.0 MB downloaded');
+  rest.add(10e6);
+  rest.end();
+  assert.deepEqual([downloads.done, downloads.over], [22e6, true]);
+  downloads.begin(name, sentAs(packed));
+  assert.equal(downloads.line(), '0.0 of 15.0 MB downloaded');
+});
+
+test('the sizes file of a build names every file the page counts, as it travels', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'game-sizes-'));
+  try {
+    const { asked, options } = page();
+    const { get } = options;
+    const addresses = [];
+    options.get = (address, how) => { addresses.push(address); return get(address, how); };
+    for (const game of ['moba', 'bota']) await loadGame({ ...options, href: PAGE + '?game=' + game });
+    assert.equal(asked.length, 4);
+    for (const name of ['wasm', 'bare', 'gl']) addresses.push('https://game.test/game/bevy-game-' + name + '_bg.wasm');
+    const bytes = Buffer.from('the same words again and again. '.repeat(200));
+    for (const address of addresses) {
+      const file = path.join(dir, address.slice(address.indexOf(address.includes('/packs/') ? 'packs/' : 'bevy-game-')));
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, bytes);
+    }
+    execFileSync(process.execPath, [new URL('./game-sizes.mjs', import.meta.url).pathname, dir]);
+    const sizes = JSON.parse(fs.readFileSync(path.join(dir, 'sizes.json'), 'utf8'));
+    assert.deepEqual(Object.keys(sizes).sort(), addresses.map(countedName).sort());
+    for (const size of Object.values(sizes)) assert.deepEqual(size, [bytes.length, zlib.gzipSync(bytes, { level: 6 }).length]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a file the browser held once and threw away is counted as it comes, not called downloaded', async () => {
+  const storage = { getItem: () => '"a"', setItem: () => {} };
+  const downloads = new Downloads(SIZES);
+  let send;
+  const body = new ReadableStream({ start(stream) { send = stream; } });
+  const scope = { fetch: async (_, { cache } = {}) => {
+    if (cache === 'only-if-cached') throw new TypeError('Failed to fetch');
+    return new Response(body, { headers: { etag: '"a"' } });
+  } };
+  countFetches(scope, downloads, () => {}, storage);
+  await scope.fetch(WASM_ADDRESS);
+  send.enqueue(new Uint8Array(3e6));
+  await settle();
+  assert.equal(downloads.line(), '3.0 of 60.0 MB downloaded');
+  send.close();
+  await settle();
+  assert.equal(downloads.line(), 'Downloaded. Starting the game');
 });
 
 test('the page still gets the answer it asked for, and a file the browser holds is not read twice', async () => {
@@ -269,7 +413,8 @@ test('the page still gets the answer it asked for, and a file the browser holds 
   const load = async () => {
     const answers = [];
     const downloads = new Downloads();
-    const scope = { fetch: async () => {
+    const scope = { fetch: async (_, { cache } = {}) => {
+      if (cache === 'only-if-cached') return new Response('held', { headers: { etag: '"a"' } });
       const answer = new Response(new Uint8Array(3000), { headers: { etag: '"a"', 'content-length': '3000' } });
       const clone = answer.clone.bind(answer);
       answers.push(answer);
@@ -283,7 +428,7 @@ test('the page still gets the answer it asked for, and a file the browser holds 
     assert.equal((await got.arrayBuffer()).byteLength, 3000);
     await scope.fetch('https://game.test/game/assets/axe.glb');
     await settle();
-    assert.deepEqual([downloads.files.size, downloads.over, downloads.done], [1, true, 3000]);
+    assert.deepEqual([downloads.files.size, downloads.over], [1, true]);
     return answers.map(({ copies }) => copies);
   };
   assert.deepEqual([await load(), await load()], [[1, 0], [0, 0]]);
@@ -306,7 +451,7 @@ test('the first paint shows the progress and the choice of the game, and the lob
   const Observer = class { constructor(told) { changed = told; } observe() {} disconnect() {} };
   const scope = { location: { href: 'https://game.test/game/index.html?game=bota&planet=0' }, navigator: { gpu: {} }, fetch: async () => new Response(JSON.stringify(SIZES)) };
   await boot({ page: { body, createElement: element, getElementById: (id) => ({ boot: box, 'boot-bar': bar, 'boot-line': line, 'boot-games': games })[id] }, scope, Observer });
-  assert.equal(line.textContent, '0.0 of 18.4 MB downloaded');
+  assert.equal(line.textContent, '0.0 of 18.5 MB downloaded');
   assert.deepEqual(links.map(({ textContent, held }) => [textContent, held['aria-current']]), [['MOBA', undefined], ['BOTA', 'page']]);
   assert.equal(gameLinks(scope.location.href)[0].address, 'https://game.test/game/index.html?game=moba&planet=0');
   changed();
@@ -444,7 +589,7 @@ test('a page loads the files of its own game and of no other', async () => {
 
 test('the WebGL2 build that replaces a broken WebGPU build gets the same game', async () => {
   const { packs, options } = page({ search: '?game=bota' });
-  options.builds.webgpu = async () => { throw new Error('404'); };
+  options.builds.webgpu = async () => ({ default: async () => { throw new WebAssembly.LinkError('no such import'); } });
   await loadGame(options);
   assert.deepEqual(packs, [['webgl2', 'bota', IMAGE, 'rules']]);
 });
@@ -487,17 +632,13 @@ test('files the build refuses are reported in the words of the build', async () 
   assert.match(told[0][0], /do not belong/);
 });
 
-test('the WebGPU build is compiled once and its module is handed on; WebGL2 loads as it always did', async () => {
+test('each build is compiled once from its own file, and the module of the WebGPU build is handed on', async () => {
   const drawn = page();
-  assert.equal((await loadGame(drawn.options)).module, 'module');
-  assert.deepEqual(drawn.started, [['webgpu', { module_or_path: 'module' }]]);
-  const failing = page();
-  failing.options.compile = async () => { throw new Error('no streaming'); };
-  assert.equal((await loadGame(failing.options)).module, null);
-  assert.deepEqual(failing.started, [['webgpu', undefined]]);
+  assert.equal((await loadGame(drawn.options)).module, 'webgpu module');
+  assert.deepEqual(drawn.started, [['webgpu', { module_or_path: 'webgpu module' }]]);
   const plain = page({ search: '?renderer=webgl2' });
   assert.equal((await loadGame(plain.options)).module, null);
-  assert.deepEqual(plain.started, [['webgl2', undefined]]);
+  assert.deepEqual(plain.started, [['webgl2', { module_or_path: 'webgl2 module' }]]);
 });
 
 test('only a WebGPU page that wants the planet loads its host', async () => {
@@ -517,9 +658,9 @@ test('only a WebGPU page that wants the planet loads its host', async () => {
 
 test('a site without the planet loads the build that has none, whatever the address asks', async () => {
   for (const search of ['', '?planet=1', '?planet=1&renderer=webgpu&workers=4']) {
-    const { loaded, started, options } = page({ search, planet: false, compile: async () => assert.fail('the full build was compiled') });
+    const { loaded, started, options } = page({ search, planet: false });
     const held = await loadGame(options);
-    assert.deepEqual([loaded, started, held.renderer, held.planet], [['bare'], [['bare', undefined]], 'webgpu', false]);
+    assert.deepEqual([loaded, started, held.renderer, held.planet], [['bare'], [['bare', { module_or_path: 'bare module' }]], 'webgpu', false]);
     await (await hostPlanet({ ...held, game: { planet_playable: () => true }, href: PAGE + search, load: async () => assert.fail('the planet was loaded'), told: {} }))();
   }
   const old = page({ planet: false, search: '?planet=1&renderer=webgl2' });
