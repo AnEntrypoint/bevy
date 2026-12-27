@@ -1,3 +1,4 @@
+import { again } from '../device/again.mjs';
 import { bind, hasAuthority, runs } from './authority.mjs';
 import { randomId } from './bytes.mjs';
 import { Keeper, Shelf } from './keep.mjs';
@@ -46,7 +47,7 @@ export const pageBrowser = () => ({
   again: () => globalThis.location.reload(),
   clock: () => performance.now(),
   claim: async (seat) => {
-    const { claimSlot } = await import('../../shell/seat-key.mjs');
+    const { claimSlot } = await again(() => import('../../shell/seat-key.mjs'), 'shell/seat-key.mjs');
     if (!globalThis.navigator?.locks) return 0;
     const slot = await claimSlot(seat, globalThis.sessionStorage);
     if (slot !== null) globalThis.sessionStorage.setItem(seat, String(slot));
