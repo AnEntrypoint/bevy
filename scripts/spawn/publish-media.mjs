@@ -6,7 +6,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-const RULES = "2", TAG = "media", SIDE = 2048, WEBP_SIDE = 16383, CLOSE_DB = 40, FAR_STEPS = 24, FAR_SHARE = 0.0005, PREVIEW_FROM = 300000, PREVIEW_SIDE = 256;
+const RULES = "2", TAG = "media", SIDE = 2048, WEBP_SIDE = 16383, CLOSE_DB = 40, FAR_STEPS = 24, FAR_SHARE = 0.0005, PREVIEW_FROM = 300000, PREVIEW_SIDE = 256, PREVIEW_STEPS = 32, PREVIEW_SHARE = 0.5;
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const rest = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const TYPES = { ".webp": "image/webp", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".glb": "model/gltf-binary" };
@@ -80,6 +80,18 @@ export function shrink({ width, height, depth, pixels }, w, h, how) {
   }
   return { width: w, height: h, depth, pixels: out };
 }
+export function isFaithful(full, small) {
+  const { width, height, depth } = full, wide = small.width, high = small.height;
+  let near = 0, seen = 0;
+  for (let y = 0; y < height; y += 3) for (let x = 0; x < width; x += 3) {
+    const a = (y * width + x) * depth, b = (Math.floor((y * high) / height) * wide + Math.floor((x * wide) / width)) * depth;
+    let worst = 0;
+    for (let c = 0; c < depth; c++) worst = Math.max(worst, Math.abs(full.pixels[a + c] - small.pixels[b + c]));
+    seen++; if (worst <= PREVIEW_STEPS) near++;
+  }
+  return near >= seen * PREVIEW_SHARE;
+}
+
 const writePam = ({ width, height, depth, pixels }) => Buffer.concat([Buffer.from(`P7\nWIDTH ${width}\nHEIGHT ${height}\nDEPTH ${depth}\nMAXVAL 255\nTUPLTYPE ${depth === 4 ? "RGB_ALPHA" : "RGB"}\nENDHDR\n`), pixels]);
 
 export function smaller(bytes, { kind, halve, normal }) {
@@ -108,8 +120,11 @@ export function smaller(bytes, { kind, halve, normal }) {
     let preview = null;
     if (best.bytes.length > PREVIEW_FROM && Math.max(w, h) > PREVIEW_SIDE) {
       const share = PREVIEW_SIDE / Math.max(w, h);
-      writeFileSync(at("small.pam"), writePam(shrink(whole, Math.max(1, Math.round(w * share)), Math.max(1, Math.round(h * share)), halve ? way : "pick")));
-      preview = encode("small.pam", "small.webp", ...(kind === "colour" ? ["-q", "80", "-m", "6", "-alpha_q", "100"] : ["-lossless", "-z", "6"]));
+      const small = shrink(whole, Math.max(1, Math.round(w * share)), Math.max(1, Math.round(h * share)), halve ? way : "pick");
+      if (halve || isFaithful(whole, small)) {
+        writeFileSync(at("small.pam"), writePam(small));
+        preview = encode("small.pam", "small.webp", ...(kind === "colour" ? ["-q", "80", "-m", "6", "-alpha_q", "100"] : ["-lossless", "-z", "6"]));
+      }
     }
     return { ...best, size, preview };
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -226,7 +241,7 @@ export async function publish(root, about) {
   said.sets = [...sets].sort(); said.first.media = [...usedFirst];
   let bytesThen = 0, bytesNow = 0;
   const work = async () => { for (let one; (one = waiting.shift()); ) {
-    const key = sha(JSON.stringify([RULES, one.from, one.bytes, one.sha256 ?? "", one.kind, one.halve, one.normal ?? false, ...(one.kind === "colour" && !one.halve ? ["cells"] : [])])).slice(0, 32), own = extname(one.at);
+    const key = sha(JSON.stringify([RULES, one.from, one.bytes, one.sha256 ?? "", one.kind, one.halve, one.normal ?? false, ...(one.kind === "colour" && !one.halve ? ["cells"] : []), ...(one.halve ? [] : ["faithful"])])).slice(0, 32), own = extname(one.at);
     try {
       let made = await kept.take(key), extension = made?.extension;
       if (made?.how.endsWith("-small")) { const small = await kept.take(`${key}-small`); if (small) made = { ...made, how: made.how.slice(0, -6), preview: small.bytes }; else made = null; }

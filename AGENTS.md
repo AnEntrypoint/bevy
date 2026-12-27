@@ -345,6 +345,7 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - `spawn-room-witness.cjs` measures each converted game on one page after the room part (`--speed=after|only|off`, `--speed-gpu`, default AMD), and `spawn-room-runs.cjs --base=<dir>` writes `docs/SPAWN_SPEED.md`. Runs on different GPUs or with a host load over 8 are never compared.
 - Without `?relay=` or a site relay, converted games use wireweave's default relays. A returning seat treats a relay's events as old until that relay has told its stored ones. Every page of `web/shell/net.mjs` gives wireweave a hash of namespace and room name, so a build from before 2026-12-24 cannot meet a later one.
 - An offline conversion holds stand-ins: judge looks on the published site or on a conversion with a filled `target/spawn-assets`.
+- A picture with a preview shows it at once, also when a shader asks its size; only a sized picture without a preview waits for those beside it. Before, the walker's legs and the ground stayed unseen until 200 MB of full pictures had come. A table of numbers (not halved, under half its texels within 32 steps at preview size) gets no preview, because wrong numbers draw wrong things. `spawn-live-check.cjs` holds the full pictures back and fails when a picture with a preview shows nothing.
 - Two pages of one game need up to 2.8 GB of graphics memory (game-70), so one pair of pages runs at a time on the 6 GB card.
 
 ## Kaggle timing runs

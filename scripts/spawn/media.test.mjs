@@ -13,7 +13,7 @@ import { Evaluator } from "./evaluate.mjs";
 import { Library } from "./library.mjs";
 import { Shelf, ask, each, keep, measure, rateOf, setLimits, sha } from "./net.mjs";
 import { SHOWN, pictureUses, plainPicture, shapeReads, standIn, standsIn } from "./pictures.mjs";
-import { kindOf, looksSame, shrink, smaller } from "./publish-media.mjs";
+import { isFaithful, kindOf, looksSame, shrink, smaller } from "./publish-media.mjs";
 import { ignoreList } from "./site.mjs";
 import { World } from "./world.mjs";
 
@@ -144,6 +144,13 @@ test("pictures get smaller by their use, and data keep every bit", { skip: !tool
   assert.ok(looksSame(flat, flat)); assert.ok(!looksSame(flat, { ...flat, pixels: Buffer.from([1, 2, 3, 5]) })); assert.ok(!looksSame(flat, { ...flat, pixels: Buffer.from([90, 2, 3, 4]) }));
 });
 
+test("a preview that says other numbers than the picture it stands for is not faithful", () => {
+  const picture = (value) => ({ width: 64, height: 64, depth: 4, pixels: Buffer.from(Array.from({ length: 64 * 64 }, (_, i) => [value(i % 64, i >> 6), 0, 0, 255]).flat()) });
+  const cells = picture((x, y) => (((x >> 4) + (y >> 4)) & 1) * 255), table = picture((x, y) => (x * 97 + y * 57) & 255);
+  assert.ok(isFaithful(cells, shrink(cells, 8, 8, "pick")));
+  assert.ok(!isFaithful(table, shrink(table, 8, 8, "pick")));
+});
+
 test("data are averaged as plain numbers, normals keep their length, and colours do not bleed from empty pixels", () => {
   const flat = (depth, ...pixels) => ({ width: 2, height: 1, depth, pixels: Buffer.from(pixels) }), one = (p, how) => [...shrink(p, 1, 1, how).pixels];
   assert.deepEqual(one(flat(4, 0, 100, 200, 0, 100, 200, 0, 255), "plain"), [50, 150, 100, 128]);
@@ -155,7 +162,7 @@ test("data are averaged as plain numbers, normals keep their length, and colours
 });
 
 test("the published site fetches once, keeps it in its release, and never deploys with a hole", { skip: !tools && "cwebp is not here" }, async () => {
-  const grain = noise(600 * 400 * 4, 5), picture = png(600, 400, (x, y) => [grain[(y * 600 + x) * 4], y & 255, grain[(y * 600 + x) * 4 + 2], 255]), model = standIn("a.glb").bytes, assets = new Map(), counts = { source: 0 };
+  const grain = noise(600 * 400 * 4, 5), picture = png(600, 400, (x, y) => [grain[(y * 600 + x) * 4] & 31, grain[(y * 600 + x) * 4 + 1] & 31, grain[(y * 600 + x) * 4 + 2] & 31, 255]), model = standIn("a.glb").bytes, assets = new Map(), counts = { source: 0 };
   let release = null, next = 1, lost = false, damaged = false;
   const door = await serve((request, answer) => {
     const url = new URL(request.url, "http://x"), json = (status, value) => { answer.writeHead(status, { "content-type": "application/json" }); answer.end(JSON.stringify(value)); }, body = [];

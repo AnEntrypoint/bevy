@@ -70,6 +70,7 @@ async function wholeOf(path, small, sized, name) {
     full.close(); return await decoded(whole, path, sized);
   } finally { comings.delete(coming); }
 }
+export const blankPictures = () => [...textures.values()].filter((t) => t.id && !t.own && t.w <= 1 && t.h <= 1 && [t.said.source].flat().some((one) => typeof one === "string" && isFile(one) && isPreviewed(joinPath(t.path, one)))).map((t) => t.name);
 export function orderComings(orderOf) { for (const one of comings.keys()) { const order = one.name === null ? 1 : orderOf(one.name); if (order !== one.order) { one.order = order; files.nears(one.path, order); } } }
 
 const isAlike = (a, b) => { if (a.dimension !== b.dimension) return false; if (a.given === b.given) return true; for (const k of new Set([...Object.keys(a.given), ...Object.keys(b.given)])) if (a.given[k] !== b.given[k]) return false; return true; };
@@ -153,7 +154,7 @@ function arrive(t, put) {
   shed(t); const hidden = { ...t, id: 0, copy: null, mipGroups: undefined }; put(hidden); t.waiting = hidden; t.isFull = true;
 }
 function reveal(t) {
-  const beside = desk.registry.readBeside(t.name); if (beside) for (const name of beside) { const other = textures.get(name); if (other?.id && !other.own && isFile(other.said.source) && (other.isFull !== true || other.isLost)) return; }
+  const beside = desk.registry.readBeside(t.name); if (beside) for (const name of beside) { const other = textures.get(name); if (other?.id && !other.own && isFile(other.said.source) && ((other.isFull !== true && !other.isLaid) || other.isLost)) return; }
   const { id, w, h, d, mips, format, packed, cut, mipDue, solid, stores } = t.waiting; t.waiting = null; if (t.id) dropId("texture", t.id); if (t.copy) { dropId("texture", t.copy.id); t.copy = null; }
   Object.assign(t, { id, w, h, d, mips, format, packed, cut, mipDue, solid, stores, mipGroups: undefined, isLaid: true, isNew: true, sent: desk.frame, gen: ++desk.gen });
 }
@@ -176,10 +177,10 @@ function begin(t) {
   if (list.every((one) => isCanvas(one) || isBitmap(one))) { list.length ? lay(t, list.slice()) : hold(t); return; }
   if (t.isLaid && list.length > 1 === t.d > 1 && Array.isArray(source)) t.isLaid = false; else hold(t);
   if (isFile(source) && desk.registry.readBeside(t.name) && isStandIn(joinPath(t.path, source))) tell(new Error(source + ": only a stand-in of this picture is here, so what is cut from it has not its own shape"), t.path + ": textures." + t.name);
-  if (!t.isWhole && isLean() && isPlain(t, list)) { t.isDeep = isReadDeep(t); const name = joinPath(t.path, list[0]), isMine = () => textures.get(t.name) === t && t.turn === turn; fly(leanPicture(name, t.isDeep).then((its) => { if (!isMine()) return; if (its) arrive(t, (to) => layPacked(to, its)); else { t.isWhole = true; begin(t); } }, (error) => { tell(error, t.path + ": textures." + t.name); if (isMine()) { t.isWhole = true; begin(t); } })); return; }
+  if (!t.isWhole && isLean() && isPlain(t, list) && !isPreviewed(joinPath(t.path, list[0]))) { t.isDeep = isReadDeep(t); const name = joinPath(t.path, list[0]), isMine = () => textures.get(t.name) === t && t.turn === turn; fly(leanPicture(name, t.isDeep).then((its) => { if (!isMine()) return; if (its) arrive(t, (to) => layPacked(to, its)); else { t.isWhole = true; begin(t); } }, (error) => { tell(error, t.path + ": textures." + t.name); if (isMine()) { t.isWhole = true; begin(t); } })); return; }
   const isValues = !/srgb/.test(t.format), early = new Map(), isMine = () => textures.get(t.name) === t && t.turn === turn, fails = (error) => { if (isMine()) t.isFull = true; tell(error, t.path + ": textures." + t.name); };
-  if (isFile(source) && desk.registry.readBeside(t.name)) {
-    const path = joinPath(t.path, source), small = files.preview(path), lays = (full) => { if (isMine()) { t.isLost = false; arrive(t, (to) => lay(to, [full])); } full.close(); }, reads = () => (isPreviewed(path) ? wholeAlone(path, isValues, t.name) : bitmapOf(path, small ? () => {} : null, isValues, t.name));
+  if (isFile(source) && desk.registry.readBeside(t.name) && !isPreviewed(joinPath(t.path, source))) {
+    const path = joinPath(t.path, source), small = files.preview(path), lays = (full) => { if (isMine()) { t.isLost = false; arrive(t, (to) => lay(to, [full])); } full.close(); }, reads = () => bitmapOf(path, small ? () => {} : null, isValues, t.name);
     fly(reads().then(lays, (error) => { fails(error); if (isMine()) { t.isLost = true; keepsAsking(0, reads, isMine, lays); } }).catch(fails)); return;
   }
   const due = new Set(list.keys().filter((k) => typeof list[k] === "string" && isPreviewed(joinPath(t.path, list[k])))), settles = (k, full) => { if (full) comesLate(t, list, k, full); if (due.delete(k) && due.size === 0) t.isFull = true; };

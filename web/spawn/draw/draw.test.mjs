@@ -276,14 +276,17 @@ test("a pass that shares a buffer with an earlier one waits until that one's pro
   isHeld = false; step(3); engine.draw_program_state = state; assert.deepEqual([first.ran, second.ran], [true, true]);
 });
 
-test("a picture whose size a shader asks for shows no preview and comes with the ones beside it", async () => {
-  const { files } = await import("../device/device.mjs"), was = { ...files }, arrive = {}, before = globalThis.createImageBitmap, wait = () => new Promise((done) => setTimeout(done, 5));
+test("a picture whose size a shader asks for shows its preview in its own size, and one without a preview is held until those beside it show", async () => {
+  const { files } = await import("../device/device.mjs"), was = { ...files }, arrive = {}, small = {}, before = globalThis.createImageBitmap, wait = () => new Promise((done) => setTimeout(done, 5));
   globalThis.createImageBitmap = async (from, how) => ({ width: how?.resizeWidth ?? 512, height: how?.resizeHeight ?? 256, close() {} });
-  Object.assign(files, { url: (path) => path, preview: () => ({ path: "media/small.webp", wide: 512, high: 256 }), bytes: async () => new Uint8Array(4), full: (path) => new Promise((done) => { arrive[path] = () => done(new Uint8Array(9)); }), nears() {} });
+  Object.assign(files, { url: (path) => path, preview: (path) => (path.endsWith("table.png") ? null : { path: "media/" + path.split("/").at(-1) + ".small", wide: 512, high: 256 }), bytes: (path) => (path.startsWith("media/") ? new Promise((done) => { small[path] = () => done(new Uint8Array(4)); }) : Promise.resolve(new Uint8Array(4))), full: (path) => new Promise((done) => { arrive[path] = () => done(new Uint8Array(9)); }), nears() {} });
   try {
-    draw.part("sized.js", { textures: { sizedOne: { source: "one.png" }, sizedTwo: { source: "two.png" } }, passes: [{ label: "sizes", shader: "sizes", target: "surface" }], shader: "fn sizes(p: Pixel) -> vec4f { if (textureDimensions(sizedOne, 0).x != 512u) { return vec4f(); } return sizedOne(p.uv) + sizedTwo(p.uv); }" }, { game: true });
-    for (let i = 0; i < 20 && textures.get("sizedTwo")?.w !== 512; i++) { step(1); await wait(); } const one = textures.get("sizedOne"), two = textures.get("sizedTwo"); assert.equal(two.w, 512); assert.equal(one.w, 1);
-    const full = (name) => arrive[Object.keys(arrive).find((path) => path.endsWith(name))](); full("one.png"); await wait(); step(2); assert.equal(one.w, 1); full("two.png"); await wait(); step(2); assert.equal(one.w, 512); assert.equal(one.h, 256); assert.deepEqual(faults, []);
+    draw.part("sized.js", { textures: { sizedOne: { source: "one.png" }, sizedTwo: { source: "two.png" }, sizedTable: { source: "table.png" } }, passes: [{ label: "sizes", shader: "sizes", target: "surface" }], shader: "fn sizes(p: Pixel) -> vec4f { if (textureDimensions(sizedOne, 0).x != 512u) { return vec4f(); } return sizedOne(p.uv) + sizedTwo(p.uv) + sizedTable(p.uv) + vec4f(vec2f(textureDimensions(sizedTable, 0)), 0.0, 0.0); }" }, { game: true });
+    const turns = async (count) => { for (let i = 0; i < count; i++) { step(1); await wait(); } }, shown = () => ["sizedOne", "sizedTwo", "sizedTable"].map((name) => textures.get(name).w), comes = (table, name) => table[Object.keys(table).find((path) => path.includes(name))]();
+    await turns(20); assert.deepEqual(shown(), [1, 1, 1]); const { blankPictures } = await import("./textures.mjs"); assert.deepEqual(blankPictures().filter((name) => name.startsWith("sized")), ["sizedOne", "sizedTwo"]);
+    comes(small, "one.png"); await turns(4); assert.deepEqual(shown(), [512, 1, 1]);
+    comes(small, "two.png"); await turns(4); assert.deepEqual(shown(), [512, 512, 512]);
+    comes(arrive, "one.png"); comes(arrive, "two.png"); await turns(4); assert.deepEqual(shown(), [512, 512, 512]); assert.equal(textures.get("sizedOne").isFull, true); assert.deepEqual(faults, []);
   } finally { Object.assign(files, was); globalThis.createImageBitmap = before; }
 });
 
@@ -301,14 +304,14 @@ test("what was read between two frames is submitted before a table it reads is g
   gpu.readBuffer(rows); assert.equal(open, 1); exports.buffers.read_rows = new Uint32Array(32); step(1); Object.assign(engine, { draw_begin, draw_submit, draw_read_buffer }); assert.ok(begun > 0); assert.deepEqual(faults, []);
 });
 
-test("a picture read by its size that never comes is not drawn, its stand-in is, in the size of the picture, and each is said once", async () => {
+test("a picture read by its size that never comes keeps its preview, a stand-in is drawn in the size of the picture, and each is said once", async () => {
   const { files } = await import("../device/device.mjs"), was = { ...files }, before = globalThis.createImageBitmap, wait = () => new Promise((done) => setTimeout(done, 5)), small = { "sites/lost.png": "media/small.webp", "sites/stand.png": "sites/stand.png" }, of = (path) => "sites/" + path.split("/").at(-1);
   globalThis.createImageBitmap = async (from, how) => ({ width: how?.resizeWidth ?? 64, height: how?.resizeHeight ?? 64, close() {} });
   Object.assign(files, { url: (path) => (path.startsWith("media/") ? path : of(path)), preview: (path) => ({ path: small[of(path)], wide: 512, high: 256 }), bytes: async () => new Uint8Array(4), full: async () => null, nears() {} });
   try {
     draw.part("lost.js", { textures: { lostOne: { source: "lost.png" } }, passes: [{ label: "losts", shader: "losts", target: "surface" }], shader: "fn losts(p: Pixel) -> vec4f { if (textureDimensions(lostOne, 0).x != 512u) { return vec4f(); } return lostOne(p.uv); }" }, { game: true });
     draw.part("stood.js", { textures: { standOne: { source: "stand.png" } }, passes: [{ label: "stands", shader: "stands", target: "surface" }], shader: "fn stands(p: Pixel) -> vec4f { if (textureDimensions(standOne, 0).x != 512u) { return vec4f(); } return standOne(p.uv); }" }, { game: true });
-    for (let i = 0; i < 20; i++) { step(1); await wait(); } assert.equal(textures.get("lostOne").w, 1); assert.deepEqual([textures.get("standOne").w, textures.get("standOne").h], [512, 256]); assert.equal(faults.length, 2); assert.match(faults.join("\n"), /lost\.png: no such picture/); assert.match(faults.join("\n"), /only a stand-in/); faults.length = 0;
+    for (let i = 0; i < 20; i++) { step(1); await wait(); } assert.equal(textures.get("lostOne").w, 512); assert.deepEqual([textures.get("standOne").w, textures.get("standOne").h], [512, 256]); assert.equal(faults.length, 2); assert.match(faults.join("\n"), /lost\.png: no such picture/); assert.match(faults.join("\n"), /only a stand-in/); faults.length = 0;
   } finally { Object.assign(files, was); globalThis.createImageBitmap = before; }
 });
 
@@ -460,6 +463,20 @@ test("a device that runs short has its large pictures pressed, the largest first
     assert.deepEqual(sent.slice(0, 2), [2048 * 1024, 1024 * 1024]); assert.deepEqual(formats(), ["bc7-rgba-unorm", "bc7-rgba-unorm", "rgba8unorm"]); assert.deepEqual(ids(), before); assert.equal(pressTextures(), false); assert.deepEqual([textures.get("heavyB").w, textures.get("heavyB").h], [2048, 1024]);
   } finally { faults.length = mark; Object.assign(globalThis, was); if (!had) desk.features.delete("texture-compression-bc"); desk.detail = held.detail; Object.assign(shorts, { count: 0, at: -Infinity, isDue: false, remakeAt: 0 }); engine.draw_image = draw_image; draw.part("heavy.js", {}, { game: true }); step(2); }
 }));
+
+test("where pictures are pressed to save memory, one that has a preview still shows it before the full picture comes", async () => {
+  const { files } = await import("../device/device.mjs"), { goLean } = await import("./lean.mjs"), was = { ...files }, held = { Worker: globalThis.Worker, ImageDecoder: globalThis.ImageDecoder, createImageBitmap: globalThis.createImageBitmap }, had = desk.features.has("texture-compression-bc"), arrive = [], wait = () => new Promise((done) => setTimeout(done, 5));
+  globalThis.ImageDecoder = class {}; globalThis.Worker = class {}; desk.features.add("texture-compression-bc"); globalThis.createImageBitmap = async (from, how) => ({ width: how?.resizeWidth ?? 512, height: how?.resizeHeight ?? 256, close() {} });
+  Object.assign(files, { url: (path) => path, preview: () => ({ path: "media/shown.small", wide: 512, high: 256 }), bytes: async () => new Uint8Array(4), full: () => new Promise((done) => arrive.push(() => done(new Uint8Array(9)))), nears() {} });
+  try {
+    assert.equal(goLean(), true);
+    draw.part("leanly.js", { textures: { leanOne: { source: "leanly.png", format: "rgba8unorm" } }, passes: [{ label: "leanly", shader: "leanly", target: "surface" }], shader: "fn leanly(p: Pixel) -> vec4f { return leanOne(p.uv); }" }, { game: true });
+    for (let i = 0; i < 6; i++) { step(1); await wait(); }
+    assert.equal(textures.get("leanOne").w, 512); assert.equal(textures.get("leanOne").isFull, false);
+    for (const comes of arrive) comes(); for (let i = 0; i < 4; i++) { step(1); await wait(); }
+    assert.equal(textures.get("leanOne").isFull, true); assert.deepEqual(faults, []);
+  } finally { Object.assign(files, was); Object.assign(globalThis, held); if (!had) desk.features.delete("texture-compression-bc"); draw.part("leanly.js", {}, { game: true }); step(2); }
+});
 
 test("a table is laid again only when a row of it changed", () => {
   let many = 3, asked = 0; const { draw_table } = engine, laid = []; engine.draw_table = (id, rows) => { laid.push(id); draw_table(id, rows); };
