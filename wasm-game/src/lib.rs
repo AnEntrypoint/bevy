@@ -34,6 +34,8 @@ mod environment;
 mod frame_split;
 mod models;
 mod pack_sum;
+#[cfg(feature = "replay-cost")]
+mod replay_cost;
 mod page_state;
 #[cfg(feature = "planet")]
 mod planet_worker;
@@ -116,11 +118,6 @@ pub fn load_pack(game: &str, image: Vec<u8>, rules: String) -> Result<(), JsValu
 fn load_world() -> Result<EngineWorld, String> {
     let files = PACK_FILES.get().ok_or("the page started before its game was loaded")?;
     load_native(&files.image, &files.rules, MAX_UNITS)
-}
-
-#[wasm_bindgen]
-pub fn set_render_hidden(hidden: bool) {
-    bevy::render::view::window::RENDER_HIDDEN.store(hidden, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[wasm_bindgen]
@@ -474,7 +471,7 @@ fn run(lobby: Lobby, net: Net) -> Result<(), JsValue> {
         .insert_resource(net)
         .insert_resource(lobby)
         .add_plugins((ShellPlugin, HudPlugin, MatchViewPlugin, AskAgainPlugin(tries), models::ModelPlugin, scene::ScenePlugin, frame_split::FrameSplitPlugin))
-        .add_systems(Update, (apply_page_actions, (apply_pause, apply_script, publish_status).chain().run_if(page_state_due), publish_known_host, publish_invite_area, answer_page_request).chain());
+        .add_systems(Update, (apply_page_actions, (apply_pause, apply_script, publish_status).chain().run_if(page_state_due), publish_known_host, publish_invite_area, answer_page_request, catch_up::rest_picture).chain());
     #[cfg(all(feature = "gpu", not(feature = "planet")))]
     app.add_plugins(shader_warm::ShaderWarmPlugin { keys: shader_warm::BARE_MAP_KEYS });
     #[cfg(feature = "planet")]

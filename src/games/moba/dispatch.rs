@@ -137,7 +137,7 @@ fn collect(g: &mut Game) -> Vec<Event> {
 fn die(g: &mut Game, unit: usize, killer: Option<usize>) -> Vec<Command> {
     let before = g.r.queued.len();
     let bounty = i64::from(g.w.roll_bounty(unit));
-    g.r.issued.push(Command::RollBounty { unit }.encode());
+    g.r.note(&Command::RollBounty { unit });
     let now = g.ticks();
     g.r.died_at.insert(unit, now);
     g.r.redirect.seen.insert(unit, NO_UNIT);

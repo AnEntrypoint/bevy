@@ -28,7 +28,7 @@ addTree('vendor');
 addTree('shell');
 const planetFiles = planet.PLANET_FILES.map((name) => 'game/' + name);
 const planetSwitch = { file: 'game/' + planet.SWITCH, on: planet.ALLOWED, off: planet.REFUSED };
-const unpacked = [...planetFiles, planetSwitch.file, 'game/boot.mjs', 'game/sizes.json', 'game/bevy-game-bare.js', 'game/bevy-game-bare_bg.wasm'].concat(['moba', 'bota'].flatMap((game) => ['game/packs/' + game + '/' + game + '.osdt', 'game/packs/' + game + '/attr_rules.txt'])).filter((name) => !files.has(name));
+const unpacked = [...planetFiles, planetSwitch.file, 'game/boot.mjs', 'game/whole-wasm.mjs', 'game/sizes.json', 'game/bevy-game-bare.js', 'game/bevy-game-bare_bg.wasm'].concat(['moba', 'bota'].flatMap((game) => ['game/packs/' + game + '/' + game + '.osdt', 'game/packs/' + game + '/attr_rules.txt'])).filter((name) => !files.has(name));
 if (unpacked.length) {
   console.error('make-game-bundle: the build lacks ' + unpacked.join(', ') + '; run scripts/game-wasm-build.sh');
   process.exit(1);

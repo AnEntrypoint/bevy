@@ -102,9 +102,9 @@ const open = async (address, name) => {
     await hands({ use: 0 });
     await pause(500);
   };
-  const aim = async (tool) => {
+  const aim = async (tool, downs = [0, -0.3, -0.55]) => {
     const { yaw, pitch } = (await see()).self;
-    const looks = [0, -0.3, -0.55].flatMap((down) => [0, 0.08, -0.08, 0.18, -0.18, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.1, -1.1].map((aside) => [aside, down]));
+    const looks = downs.flatMap((down) => [0, 0.08, -0.08, 0.18, -0.18, 0.3, -0.3, 0.5, -0.5, 0.8, -0.8, 1.1, -1.1].map((aside) => [aside, down]));
     for (const [aside, down] of looks) {
       await face(yaw + aside, pitch + down);
       const before = (await see()).strikes;
@@ -145,6 +145,7 @@ const LOOSE = /^(barrel|log|crate|coconut|buoy)$/;
 const BURNS_FOR_MS = 20000;
 const DIG = 0, CHOP = 1, LIGHT = 2, DOUSE = 3;
 const TOOL_NAMES = ['Dig', 'Chop', 'Light', 'Douse'];
+const OVER_A_STUMP_LAST = [-0.3, -0.55, 0];
 const failures = [];
 const need = (ok, why) => { if (!ok) failures.push(why); };
 const until = async (test, ms) => { const began = Date.now(); while (Date.now() - began < ms) { if (await test()) return true; await pause(400); } return false; };
@@ -187,7 +188,7 @@ const solo = async () => {
   need(did.chopped.broken > 0, 'chopping broke nothing');
   did.fuel = await me.reach(TREES, 1500);
   await me.watchFire();
-  await me.aim(LIGHT);
+  await me.aim(LIGHT, OVER_A_STUMP_LAST);
   await me.use(LIGHT, 2500);
   const released = await me.page.evaluate(() => window.__fireWatch.seen.length);
   for (const [i, ms] of [3000, 9000, 14000].entries()) { await pause(ms); await me.shot('fire' + i); }

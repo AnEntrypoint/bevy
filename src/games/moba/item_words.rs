@@ -1,7 +1,7 @@
 use jayzee_engine::data::types::Item;
 use jayzee_engine::inventory::ITEM_STATS;
 
-const NAMES: [(&str, &str); 123] = [
+pub(crate) const NAMES: [(&str, &str); 123] = [
     ("abyssal_blade", "Abyssal Blade"),
     ("aegis", "Aegis of the Immortal"),
     ("aghanims_shard", "Aghanim's Shard"),

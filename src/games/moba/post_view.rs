@@ -4,7 +4,7 @@ use super::commend::View;
 use super::match_stats::{self, grade_of, per_minute, Entry, Series, PLAY_STYLE};
 use super::scoreboard::Panel;
 
-const REPORT: &str = "post_report";
+pub const REPORT: &str = "post_report";
 const LIST: &str = ",";
 const PERCENT_MAX: i64 = 100;
 const MVP_ROWS: usize = 3;

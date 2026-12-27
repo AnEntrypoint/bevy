@@ -1,11 +1,13 @@
 import { GAMES, gameAddress, gameOf } from './renderer.mjs';
 import { site } from './site.mjs';
+import { markAsHeld } from './whole-wasm.mjs';
 
-const COUNTED = /\/([\w-]+_bg\.wasm|\w+\.osdt|attr_rules\.txt)(?:\?.*)?$/;
-const HELD = 'bevy-game-files:';
+const COUNTED = /\/([\w-]+_bg\.wasm|\w+\/(?:\w+\.osdt|attr_rules\.txt))(?:\?.*)?$/;
+const SEEN = 'bevy-game-files:';
+const PARTIAL = 206;
 const MEGABYTE = 1000 * 1000;
 
-const nameOf = (asked) => COUNTED.exec(String(asked?.url ?? asked))?.[1] ?? null;
+export const countedName = (asked) => COUNTED.exec(String(asked?.url ?? asked))?.[1] ?? null;
 const markOf = (headers) => headers.get('etag') ?? headers.get('last-modified');
 
 const isWasm = (name) => name.endsWith('.wasm');
@@ -20,10 +22,11 @@ export class Downloads {
     if (!known) this.files.set(name, { read: 0, begun: false, ended: false });
   }
 
-  begin(name, headers) {
+  begin(name, headers, status = 200) {
     for (const [other, { begun }] of this.files) if (isWasm(name) && isWasm(other) && !begun) this.files.delete(other);
     const packed = !['identity', null].includes(headers.get('content-encoding'));
-    const file = { read: 0, begun: true, ended: false, packed, sent: Number(headers.get('content-length')) || null };
+    const before = status === PARTIAL && this.files.has(name) ? this.doneOf([name, this.files.get(name)]) : 0;
+    const file = { before, read: 0, begun: true, ended: false, packed, sent: Number(headers.get('content-length')) || null };
     this.files.set(name, file);
     return {
       add: (bytes) => { file.read += bytes; },
@@ -31,18 +34,20 @@ export class Downloads {
     };
   }
 
-  totalOf([name, { begun, packed, sent }]) {
+  totalOf([name, { begun, before, packed, sent }]) {
     const [whole = null, zipped = null] = this.sizes[name] ?? [];
     if (!begun) return zipped;
-    return packed && !whole ? null : sent ?? whole;
+    const coming = packed ? whole && (sent ?? zipped) : sent ?? whole;
+    return coming === null ? null : before + coming;
   }
 
   doneOf([name, file]) {
     const total = this.totalOf([name, file]);
-    if (file.ended) return total ?? file.read;
+    if (!file.begun) return 0;
+    if (file.ended) return total ?? file.before + file.read;
     const [whole] = this.sizes[name] ?? [];
-    const read = file.packed && file.sent && whole ? file.read * file.sent / whole : file.read;
-    return Math.min(read, total ?? read);
+    const read = file.packed && total !== null ? file.read * (total - file.before) / whole : file.read;
+    return Math.min(file.before + read, total ?? file.before + read);
   }
 
   get done() {
@@ -67,7 +72,7 @@ export class Downloads {
 }
 
 async function follow(name, copy, downloads, show) {
-  const file = downloads.begin(name, copy.headers);
+  const file = downloads.begin(name, copy.headers, copy.status);
   const reader = copy.body.getReader();
   for (let read = await reader.read(); !read.done; read = await reader.read()) {
     file.add(read.value.byteLength);
@@ -77,19 +82,35 @@ async function follow(name, copy, downloads, show) {
   show();
 }
 
+async function heldMark(address, native) {
+  try {
+    const answer = await native(address, { cache: 'only-if-cached', mode: 'same-origin' });
+    await answer.body?.cancel();
+    return answer.ok ? markOf(answer.headers) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function countFetches(scope, downloads, show, kept = scope.localStorage) {
   const native = scope.fetch.bind(scope);
   scope.fetch = async (...args) => {
+    const [address, { cache } = {}] = args;
+    const name = countedName(address);
+    if (!name) return native(...args);
+    const seen = ['reload', 'no-store'].includes(cache) ? null : kept?.getItem(SEEN + name);
+    const held = seen ? await heldMark(address, native) : null;
     const answer = await native(...args);
-    const name = nameOf(args[0]);
-    if (!name || !answer.ok || !answer.body) return answer;
+    if (!answer.ok || !answer.body) return answer;
     const mark = markOf(answer.headers);
-    if (mark && kept?.getItem(HELD + name) === mark) {
+    if (held && mark === held) {
       downloads.begin(name, answer.headers).end();
+      markAsHeld(answer);
       show();
       return answer;
     }
-    follow(name, answer.clone(), downloads, show).then(() => mark && kept?.setItem(HELD + name, mark)).catch(() => {});
+    const isWhole = answer.status !== PARTIAL;
+    follow(name, answer.clone(), downloads, show).then(() => mark && isWhole && kept?.setItem(SEEN + name, mark)).catch(() => {});
     return answer;
   };
 }
@@ -139,7 +160,7 @@ export async function boot({ page = document, scope = globalThis, Observer = Mut
   downloads.sizes = await native(new URL('./sizes.json', import.meta.url).href, { cache: 'no-cache' }).then((answer) => (answer.ok ? answer.json() : {})).catch(() => ({}));
   const pack = gameOf(new URL(href).search);
   const drawn = scope.navigator.gpu && new URL(href).searchParams.get('renderer') !== 'webgl2' ? (site.planet ? 'wasm' : 'bare') : 'gl';
-  for (const name of ['bevy-game-' + drawn + '_bg.wasm', pack + '.osdt']) downloads.expect(name);
+  for (const name of ['bevy-game-' + drawn + '_bg.wasm', pack + '/' + pack + '.osdt', pack + '/attr_rules.txt']) downloads.expect(name);
   show();
 }
 
