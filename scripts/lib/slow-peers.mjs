@@ -77,6 +77,14 @@ class Link {
     return done;
   }
 
+  get localDescription() {
+    return this.local ? { sdp: this.local } : null;
+  }
+
+  get remoteDescription() {
+    return this.remote ? { sdp: this.remote } : null;
+  }
+
   describe(type) {
     return { type, sdp: 'v=0\r\na=fingerprint:sha-256 ' + this.mark + '\r\na=ice-ufrag:' + this.mark + '\r\n' };
   }
@@ -257,7 +265,7 @@ const socketOf = (table, page) => class {
 
 export class SlowTable {
   constructor(Transport, { hostOffers = false, relay = 'ws://relay', room = 'room' } = {}) {
-    Object.assign(this, { Transport, named: relay, room, marks: 0, links: [], sockets: new Set(), relays: new Map(), frames: [], dropped: () => false });
+    Object.assign(this, { Transport, named: relay, room, marks: 0, pages: [], links: [], sockets: new Set(), relays: new Map(), frames: [], dropped: () => false });
     this.tools = nostrTools();
     const [low, high] = [this.tools.generateSecretKey(), this.tools.generateSecretKey()].sort((a, b) => (this.tools.getPublicKey(a) < this.tools.getPublicKey(b) ? -1 : 1));
     this.keys = hostOffers ? { host: high, joiner: low } : { host: low, joiner: high };
@@ -288,7 +296,7 @@ export class SlowTable {
     globalThis.WebSocket = socketOf(this, page);
     globalThis.RTCPeerConnection = class { constructor() { return new Link(page); } };
     const Peer = globalThis.RTCPeerConnection;
-    const transport = new this.Transport({ relay: this.named, room: this.room, namespace: 'test', displayName: role });
+    const transport = new this.Transport({ relay: this.named, room: this.room, namespace: 'test', displayName: role, portMapper: null });
     const make = transport.session.createPeerConnection;
     transport.session.createPeerConnection = (config) => {
       globalThis.RTCPeerConnection = Peer;
@@ -296,6 +304,7 @@ export class SlowTable {
     };
     transport.session.addEventListener('peer-error', ({ detail }) => page.errors.push(detail.stage + ': ' + detail.message));
     const opened = transport.connect();
+    this.pages.push(page);
     return Object.assign(page, { transport, opened, key: this.tools.getPublicKey(this.keys[role]) });
   }
 
@@ -322,8 +331,11 @@ export class SlowTable {
     return (Date.now() - began) / 1000;
   }
 
-  end() {
-    for (const { page } of this.links) page.dead = true;
+  async end() {
+    for (const page of this.pages) page.dead = true;
+    let closed = false;
+    Promise.allSettled(this.pages.map(({ opened, transport }) => opened.catch(() => {}).then(() => transport.session.disconnect()))).then(() => { closed = true; });
+    while (!closed) await this.run(STEP_MS);
     mock.timers.reset();
   }
 }

@@ -18,7 +18,7 @@ const BROADCAST = 0xffffffff;
 const game = (window.__game = { role, peers: 0, sent: 0, received: 0, pumps: 0, errors: [], events: [], lobbyAction: (kind, arg = 0) => lobbyAction(kind, arg), lobbyTyped: (text) => lobbyTyped(text) });
 
 const transport = new WireweaveTransport({ relay: params.get('relay'), room: params.get('room'), namespace: 'bevy-game', displayName: role });
-for (const name of ['connected', 'peer-open', 'peer-close', 'peer-error', 'error']) {
+for (const name of ['connected', 'peer-open', 'peer-close', 'peer-path', 'peer-error', 'error']) {
   transport.session.addEventListener(name, (event) => {
     let detail = '';
     try { detail = JSON.stringify(event.detail === undefined ? null : event.detail).slice(0, 120); } catch (e) { detail = '?'; }
@@ -68,14 +68,8 @@ const pump = () => {
   }
 };
 
-const peersNeedTheLine = () => {
-  let joined = false;
-  for (const { dc, dcUnreliable } of transport.session.peers.values()) {
-    if ([dc, dcUnreliable].some((channel) => channel?.bufferedAmount > QUIET_BACKLOG_BYTES)) return true;
-    joined ||= dc?.readyState === 'open';
-  }
-  return joined && role !== 'host' && performance.now() - heardAt > HOST_SILENT_MS;
-};
+const peersNeedTheLine = () => transport.backlog() > QUIET_BACKLOG_BYTES
+  || (transport.peerKeys.size > 0 && role !== 'host' && performance.now() - heardAt > HOST_SILENT_MS);
 
 function showLoss(message) {
   game.errors.push('graphics device lost: ' + message);

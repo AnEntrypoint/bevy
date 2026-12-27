@@ -1,6 +1,9 @@
 const GIFT_WRAP_KIND = 1059;
 const SEAL_KIND = 13;
 const RUMOR_KIND = 14;
+const ACCEPTED_RUMOR_KINDS = [14, 15, 7];
+export const RECEIPT_KIND = 7;
+export const RECEIPT_TAG = 'zellous-read';
 const TWO_DAYS = 2 * 24 * 60 * 60;
 const HEX64 = /^[0-9a-f]{64}$/;
 
@@ -27,12 +30,15 @@ export class DM extends EventTarget {
         this.subId = null;
     }
 
-    async send(peerPubkey, plaintext) {
+    async send(peerPubkey, plaintext) { return this.sendRumor(peerPubkey, { kind: RUMOR_KIND, content: plaintext, tags: [] }); }
+
+    async sendRumor(peerPubkey, { kind = RUMOR_KIND, content, tags = [] }) {
+        const plaintext = content;
         if (!this.auth.pubkey) throw new DMError('not-authenticated', 'Sign in before sending direct messages');
         if (!HEX64.test(peerPubkey || '')) throw new DMError('invalid-peer', 'Recipient public key is invalid');
         const createdAt = Math.floor(Date.now() / 1000);
         if (this.auth.privkey) {
-            const rumor = { kind: RUMOR_KIND, created_at: createdAt, tags: [['p', peerPubkey]], content: plaintext };
+            const rumor = { kind, created_at: createdAt, tags: [['p', peerPubkey], ...tags], content: plaintext };
             const wrapForPeer = this.NT.nip59.wrapEvent(rumor, this.auth.privkey, peerPubkey);
             const wrapForSelf = this.NT.nip59.wrapEvent(rumor, this.auth.privkey, this.auth.pubkey);
             this.pool.publish(wrapForPeer);
@@ -40,7 +46,7 @@ export class DM extends EventTarget {
             return wrapForPeer;
         }
         const ext = this._extension();
-        const rumor = this._rumor(plaintext, peerPubkey, createdAt);
+        const rumor = this._rumor(plaintext, peerPubkey, createdAt, kind, tags);
         const wrapForPeer = await this._wrapWithExtension(ext, rumor, peerPubkey);
         const wrapForSelf = await this._wrapWithExtension(ext, rumor, this.auth.pubkey);
         this.pool.publish(wrapForPeer);
@@ -81,7 +87,7 @@ export class DM extends EventTarget {
         } catch (e) {
             throw new DMError('decrypt-failed', 'Could not decrypt this direct message: ' + e.message);
         }
-        if (!rumor || rumor.kind !== RUMOR_KIND || rumor.pubkey !== seal.pubkey) {
+        if (!rumor || !ACCEPTED_RUMOR_KINDS.includes(rumor.kind) || rumor.pubkey !== seal.pubkey) {
             throw new DMError('decrypt-failed', 'Direct message sender does not match its seal');
         }
         return rumor;
@@ -123,8 +129,25 @@ export class DM extends EventTarget {
         return ext;
     }
 
-    _rumor(content, peerPubkey, createdAt) {
-        const rumor = { kind: RUMOR_KIND, created_at: createdAt, tags: [['p', peerPubkey]], content, pubkey: this.auth.pubkey };
+    async sendReceipt(peerPubkey, seenUpTo) {
+        if (!this.auth.pubkey) throw new DMError('not-authenticated', 'Sign in before sending receipts');
+        if (!HEX64.test(peerPubkey || '')) throw new DMError('invalid-peer', 'Recipient public key is invalid');
+        const createdAt = Math.floor(Date.now() / 1000);
+        const tags = [['p', peerPubkey], ['t', RECEIPT_TAG], ['seen', String(Math.floor(seenUpTo))]];
+        if (this.auth.privkey) {
+            const wrap = this.NT.nip59.wrapEvent({ kind: RECEIPT_KIND, created_at: createdAt, tags, content: '' }, this.auth.privkey, peerPubkey);
+            this.pool.publish(wrap);
+            return wrap;
+        }
+        const rumor = { kind: RECEIPT_KIND, created_at: createdAt, tags, content: '', pubkey: this.auth.pubkey };
+        rumor.id = this.NT.getEventHash(rumor);
+        const wrap = await this._wrapWithExtension(this._extension(), rumor, peerPubkey);
+        this.pool.publish(wrap);
+        return wrap;
+    }
+
+    _rumor(content, peerPubkey, createdAt, kind = RUMOR_KIND, tags = []) {
+        const rumor = { kind, created_at: createdAt, tags: [['p', peerPubkey], ...tags], content, pubkey: this.auth.pubkey };
         rumor.id = this.NT.getEventHash(rumor);
         return rumor;
     }

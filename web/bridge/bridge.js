@@ -64,7 +64,7 @@ const run = async () => {
   pool.connect();
   const session = createDataSession({
     fsm: createFSM(xstate), xstate, relayPool: pool, auth,
-    namespace: 'bevy-bridge-witness', iceServers: [],
+    namespace: 'bevy-bridge-witness',
   });
   Object.defineProperty(log, 'dc', { enumerable: true, get: () => [...session.peers.entries()].map(([k, p]) => [k.slice(0, 6), p.dc?.readyState ?? 'none', p.dcUnreliable?.readyState ?? 'none']) });
   const send = (bytes) => session.broadcast(bytes);

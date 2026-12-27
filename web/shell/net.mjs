@@ -3,12 +3,14 @@ import { createFSM } from '../vendor/wireweave/src/fsm.js';
 import { createDataSession } from '../vendor/wireweave/src/data.js';
 import { NostrAuth } from '../vendor/wireweave/src/auth.js';
 import { RelayPool } from '../vendor/wireweave/src/relay-pool.js';
-import { PeerLinks } from './peer-links.mjs';
+import { STUN_SERVERS } from '../vendor/wireweave/src/direct.js';
+import { answerOnce } from './peer-links.mjs';
 import { claimKey } from './seat-key.mjs';
+import { watchPaths } from './path-warning.mjs';
+import { turnServers } from './turn.mjs';
 
 const BACKLOG_MAX_BYTES = 32768;
 const SIGNALS = 'data-signals-';
-
 class RoomPool extends RelayPool {
   constructor(options) {
     super(options);
@@ -25,8 +27,7 @@ class RoomPool extends RelayPool {
   }
 
   subscribe(subId, filters, listener, onEose) {
-    const onEvent = this.links.guard(subId, listener);
-    if (!this.returning || !subId.startsWith(SIGNALS)) return super.subscribe(subId, filters, onEvent, onEose);
+    if (!this.returning || !subId.startsWith(SIGNALS)) return super.subscribe(subId, filters, listener, onEose);
     const caughtUp = new Set();
     const met = new Set();
     const stale = new Set();
@@ -38,7 +39,7 @@ class RoomPool extends RelayPool {
         this.subs.get(id)?.seen.delete(event.id);
         return;
       }
-      onEvent(event);
+      listener(event);
     }, (url) => {
       caughtUp.add(url);
       met.add(url);
@@ -59,7 +60,7 @@ export async function hiddenRoom(namespace, room) {
 }
 
 export class WireweaveTransport {
-  constructor({ relay = null, room, namespace = 'bevy-shell', displayName = 'player' }) {
+  constructor({ relay = null, room, namespace = 'bevy-shell', displayName = 'player', turn = turnServers(), portMapper }) {
     if (typeof window.NostrTools?.generateSecretKey !== 'function') throw new Error('nostr-tools v2 bundle missing');
     this.room = room;
     this.namespace = namespace;
@@ -73,18 +74,16 @@ export class WireweaveTransport {
     this.auth = new NostrAuth({ nostrTools: window.NostrTools });
     this.auth.generateKey();
     this.pool = new RoomPool({ ...(relay && { relays: [relay].flat() }), verifyEvent: window.NostrTools.verifyEvent });
-    this.session = createDataSession({ fsm: createFSM(xstate), xstate, relayPool: this.pool, auth: this.auth, namespace, iceServers: [] });
-    this.pool.links = new PeerLinks(this.session);
+    this.session = createDataSession({ fsm: createFSM(xstate), xstate, relayPool: this.pool, auth: this.auth, namespace, iceServers: [...STUN_SERVERS, ...turn], portMapper });
+    watchPaths(this.session);
+    answerOnce(this.session);
     this.session.addEventListener('data', ({ detail }) => {
       this.inbox.push([this.idFor(detail.peerPubkey), new Uint8Array(detail.data)]);
     });
-    this.session.addEventListener('peer-open', ({ detail }) => {
-      if (!detail.unreliable) this.opened(detail.peerPubkey);
+    this.session.addEventListener('peer-path', ({ detail }) => {
+      if (detail.path === 'none') this.closed(detail.peerPubkey);
+      else if (!this.peerKeys.has(detail.peerPubkey)) this.opened(detail.peerPubkey);
     });
-    this.session.addEventListener('peer-close', ({ detail }) => {
-      if (!detail.unreliable) this.closed(detail.peerPubkey);
-    });
-    this.session.addEventListener('peer-closed', ({ detail }) => this.closed(detail.peerPubkey));
   }
 
   forget(id) {
@@ -94,15 +93,15 @@ export class WireweaveTransport {
   opened(key) {
     const id = this.idFor(key);
     this.forget(id);
-    if (this.peerKeys.has(key)) this.changes.push([id, false]);
     this.peerKeys.set(key, id);
     this.changes.push([id, true]);
   }
 
   closed(key) {
-    if (!this.peerKeys.has(key) || this.session.peers.get(key)?.dc?.readyState === 'open') return;
-    this.forget(this.peerKeys.get(key));
-    this.changes.push([this.peerKeys.get(key), false]);
+    const id = this.peerKeys.get(key);
+    if (id === undefined) return;
+    this.forget(id);
+    this.changes.push([id, false]);
     this.peerKeys.delete(key);
   }
 
@@ -143,11 +142,16 @@ export class WireweaveTransport {
 
   sendUnreliable(peer, bytes) {
     const key = this.keyFor(peer);
-    const link = key === undefined ? undefined : this.session.peers.get(key);
-    const loose = link?.dcUnreliable?.readyState === 'open' ? link.dcUnreliable : null;
-    const channel = loose ?? link?.dc;
-    if (!channel || channel.bufferedAmount > BACKLOG_MAX_BYTES) return false;
-    return loose ? this.session.sendUnreliable(key, bytes) : this.session.send(key, bytes);
+    if (key === undefined || this.session.bufferedAmount(key) > BACKLOG_MAX_BYTES) return false;
+    return this.session.sendUnreliable(key, bytes);
+  }
+
+  backlog() {
+    return Math.max(0, ...[...this.peerKeys.keys()].map((key) => this.session.bufferedAmount(key)));
+  }
+
+  hostRanking() {
+    return this.session.hosts().map(({ peerPubkey, unreachable, worst }) => ({ peer: peerPubkey === this.auth.pubkey ? 0 : this.idFor(peerPubkey), unreachable, worst }));
   }
 
   takeChanges() {

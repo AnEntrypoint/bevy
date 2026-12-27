@@ -47,6 +47,10 @@ export class LateWire {
     return this.wire?.takeChanges() ?? [];
   }
 
+  hostRanking() {
+    return this.wire?.hostRanking?.() ?? [];
+  }
+
   drain() {
     return this.wire?.drain() ?? [];
   }

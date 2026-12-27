@@ -228,6 +228,38 @@ test('a hidden host hands the room over and nobody loses anything', async () => 
   assert.equal(host.memory.get(made, 'score', 'points'), 4);
 });
 
+const ranked = async (costs, settle = () => {}) => {
+  const { table, host, guest } = await pair();
+  const third = start(await table.open('third', { schema, blocks, room: roomOf(host) }));
+  await table.until(() => isGuest(third), 20000);
+  const made = host.memory.spawn({ score: { points: 3 } });
+  await table.run(1000);
+  await settle(table);
+  [host, guest, third].forEach((page, at) => table.costs.set(page, costs[at]));
+  await table.run(20000);
+  return { table, host, guest, third, made };
+};
+
+test('a new room moves to the player who reaches everyone with the least delay, once, and keeps what was made', async () => {
+  const { table, host, guest, third, made } = await ranked([200, 40, 120]);
+  assert.deepEqual([host, guest, third].map((page) => page.net.isHost), [false, true, false]);
+  assert.equal(guest.memory.get(same(host, guest, made), 'score', 'points'), 3);
+  table.costs.set(third, 1);
+  await table.run(30000);
+  assert.equal(guest.net.isHost, true);
+});
+
+test('a room stays where it is when nobody is clearly better, and after its first minute', async () => {
+  const close = await ranked([60, 40, 50]);
+  assert.equal(close.host.net.isHost, true);
+  const late = await ranked([40, 40, 40], (table) => table.run(1000));
+  await late.table.run(60000);
+  late.table.costs.set(late.guest, 1);
+  late.table.costs.set(late.host, 500);
+  await late.table.run(30000);
+  assert.equal(late.host.net.isHost, true);
+});
+
 test('room.reset, room.remove, a full room, shared values and chat', async () => {
   const { table, host, guest } = await pair();
   host.memory.set(fileRow(host, 0), 'score', 'points', 11);
