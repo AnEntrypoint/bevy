@@ -53,6 +53,16 @@ const SIGHT_MARGIN_M: f32 = 6.0;
 const LIP_SMOOTH_UP: f32 = 0.75;
 const BODY_FALL_FROM: f32 = 0.2;
 const BODY_FALL_TO: f32 = 0.6;
+const EYE_WET_FROM_M: f32 = 0.2;
+const EYE_WET_FULL_M: f32 = 0.4;
+const EYE_HIGH_FROM_M: f32 = 2.5;
+const EYE_HIGH_FULL_M: f32 = 4.0;
+const EYE_CALM_FROM_M: f32 = 1.5;
+const EYE_CALM_FULL_M: f32 = 5.0;
+const EYE_CLEAR_M: f32 = 0.85;
+const EYE_CLEAR_REACH_M: f32 = 1.0;
+const EYE_CLEAR_RISE: f32 = 0.22;
+const EYE_CLEAR_SOFT_M: f32 = 0.25;
 
 struct ShoreVertexOut {
   @builtin(position) clip: vec4<f32>,
@@ -254,7 +264,11 @@ fn shore_vertex(@location(0) position: vec3<f32>) -> ShoreVertexOut {
   let bed = sampled(shore_bed, at).z;
   let weight = shore_weight(reach);
   let level = mix(shore.tide, mix(sampled(shore_surface, at).x, shore.tide + lip.surf.rise, lip.hold), weight);
-  let thrown = lip.hold * weight * lip.surf.share;
+  let eye_above_tide = water.cam_alt - shore.tide;
+  let low_eye = smoothstep(EYE_WET_FROM_M, EYE_WET_FULL_M, eye_above_tide) * (1.0 - smoothstep(EYE_HIGH_FROM_M, EYE_HIGH_FULL_M, eye_above_tide));
+  let to_rest = shore.centre_in_render + shore.east * across.x + shore.north * across.y - water.camera_in_render;
+  let eye_flat = length(to_rest - shore.up * dot(to_rest, shore.up));
+  let thrown = lip.hold * weight * lip.surf.share * mix(1.0, smoothstep(EYE_CALM_FROM_M, EYE_CALM_FULL_M, eye_flat), low_eye);
   var height = max(level, bed + FILM_LIFT_M * weight - faded(weight));
   let seen = moist(across) || moist_around(across);
   if (!seen && weight > 0.0) {
@@ -272,6 +286,11 @@ fn shore_vertex(@location(0) position: vec3<f32>) -> ShoreVertexOut {
     let reaches = smoothstep(0.1, 0.6, forward);
     height = mix(height, joined(height, level_under + over, max(lip.surf.form.drop * thrown, LEAST_JOIN_M)), reaches);
     thin = max(thin, (1.0 - smoothstep(0.03, 0.4, level_under - bed_under)) * reaches);
+  }
+  if (low_eye > 0.0) {
+    let ceiling = water.cam_alt - EYE_CLEAR_M + max(eye_flat - EYE_CLEAR_REACH_M, 0.0) * EYE_CLEAR_RISE;
+    let under_eye = max(-joined(-height, -ceiling, EYE_CLEAR_SOFT_M), min(height, bed + FILM_LIFT_M));
+    height = mix(height, under_eye, low_eye);
   }
   let drop = dot(out_to, out_to) / (2.0 * shore.radius);
   let render_position = shore.centre_in_render + shore.east * out_to.x + shore.north * out_to.y + shore.up * (height - drop);
