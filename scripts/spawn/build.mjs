@@ -57,7 +57,7 @@ export async function build({ world, game, names, rewriteFrom, out, threadOut })
   for (const path of reach.paths) if (world.origin(path) === "ours") files.set(out(path), threadModule({ world, path, names: {}, out, report, provider: "", wgsl: wgsl.get(path) ?? [] }));
 
   const threadNames = Object.fromEntries(Object.entries(names).filter(([name]) => !WEAK.has(name)));
-  const plain = Object.create(world, { replaced: { value: new Map([...world.replaced].filter(([, r]) => r.library)) }, modules: { value: new Map() }, known: { value: new Map() }, names: { value: new Map() } }), threadFiles = new Set();
+  const plain = Object.create(world, { replaced: { value: new Map([...world.replaced].filter(([, r]) => r.library || r.adds)) }, modules: { value: new Map() }, known: { value: new Map() }, names: { value: new Map() } }), threadFiles = new Set();
   for (const [root, set] of reach.threads) {
     for (const p of set) threadFiles.add(p);
     if (!files.has(out(root))) files.set(out(root), `import${JSON.stringify(relativeOf(out(root), "spawn/device/canvases.mjs"))};\nimport${JSON.stringify(relativeOf(out(root), "spawn/device/started.mjs"))};\nimport${JSON.stringify(relativeOf(out(root), threadOut(root)))};\n`); else report.push({ path: root, line: 1, what: "a thread's file that the page imports too: it would run twice" });

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { ORIGIN, ask, each, keep } from "./net.mjs";
 import { listFiles, worldPathOf } from "./world.mjs";
 
@@ -11,7 +11,7 @@ export class Library {
   constructor(root, names, fetchFile = null, build = "local") {
     this.root = root; this.build = build; this.fetchFile = fetchFile;
     this.paths = new Map(names.filter((name) => /\.\w+$/.test(name)).map((name) => [worldPathOf(name), name]));
-    this.asked = 0;
+    this.asked = 0; this.found = () => {};
   }
   static local(root) { return new Library(root, listFiles(root).filter((name) => /\.(m?js|wgsl|json|md)$/.test(name))); }
   has(path) { return this.paths.has(path); }
@@ -22,7 +22,19 @@ export class Library {
     if (!missing.length) return;
     if (!this.fetchFile) throw new Error(`${missing[0]}: not in the library folder`);
     this.asked += missing.length;
-    await each(missing, async (path) => keep(join(this.root, this.paths.get(path)), await this.fetchFile(this.paths.get(path), path)));
+    await each(missing, async (path) => {
+      const name = this.paths.get(path), text = await this.fetchFile(name, path);
+      keep(join(this.root, name), text);
+      await this.follow(name, String(text));
+    });
+  }
+  async follow(from, text) {
+    for (const [, spec] of text.matchAll(/\b(?:from|import)\s*\(?\s*["'](\.\.?\/[^"'\n]+\.(?:m?js|wgsl))["']/g)) {
+      const name = posix.join(posix.dirname(from), spec), path = worldPathOf(name);
+      if (name.startsWith("..") || this.paths.has(path)) continue;
+      this.paths.set(path, name);
+      try { await this.need([path]); this.found(name); } catch (error) { this.paths.delete(path); if (!/handed out nothing/.test(error.message)) throw error; }
+    }
   }
 }
 
@@ -68,7 +80,7 @@ export async function openLibrary({ game, cache, world, tokenFile = join(homedir
     keep(list, JSON.stringify(names));
   }
   let same = null;
-  return new Library(root, JSON.parse(readFileSync(list, "utf8")), async (name, path) => {
+  const names = JSON.parse(readFileSync(list, "utf8")), library = new Library(root, names, async (name, path) => {
     same ??= current().then((at) => { if (at !== build) throw new Error(`library/${name} is not in the cache of build ${build}, and Spawn is at ${at} now: convert with --refresh`); });
     await same;
     const file = (await eject(name)).files?.[0];
@@ -76,4 +88,6 @@ export async function openLibrary({ game, cache, world, tokenFile = join(homedir
     if (file.path !== path) throw new Error(`library/${name}: the door puts it at ${file.path}, not ${path}`);
     return file.text.replace(/^\/\/ ejected from [^\n]*\n/, "");
   }, build);
+  library.found = (name) => { names.push(name); keep(list, JSON.stringify(names.sort())); };
+  return library;
 }
