@@ -159,8 +159,6 @@ impl Material for ShoreSprayMaterial {
     }
 }
 
-const STRIP_QUADS: usize = 7;
-
 pub fn sheet_mesh(quads: u32) -> Mesh {
     let span = 2.0 / quads as f32;
     let side = quads + 1;
@@ -171,16 +169,14 @@ pub fn sheet_mesh(quads: u32) -> Mesh {
         if low > 0.0 { low } else if high < 0.0 { -high } else { 0.0 }
     };
     let mut indices = Vec::with_capacity((quads * quads * 6) as usize);
-    for first in (0..quads).step_by(STRIP_QUADS) {
-        for y in 0..quads {
-            for x in first..quads.min(first + STRIP_QUADS as u32) {
-                if nearest(x).hypot(nearest(y)) > 1.0 {
-                    continue;
-                }
-                let a = y * side + x;
-                let (b, c, d) = (a + 1, a + side, a + side + 1);
-                indices.extend(if (x + y) % 2 == 0 { [a, b, d, a, d, c] } else { [a, b, c, b, d, c] });
+    for y in 0..quads {
+        for x in 0..quads {
+            if nearest(x).hypot(nearest(y)) > 1.0 {
+                continue;
             }
+            let a = y * side + x;
+            let (b, c, d) = (a + 1, a + side, a + side + 1);
+            indices.extend(if (x + y) % 2 == 0 { [a, b, d, a, d, c] } else { [a, b, c, b, d, c] });
         }
     }
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions).with_inserted_indices(Indices::U32(indices))

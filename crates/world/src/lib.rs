@@ -13,7 +13,6 @@ pub mod sand;
 pub mod sea;
 pub mod state;
 pub mod stream;
-pub mod surf;
 pub mod sway;
 pub mod tide;
 pub mod walk;

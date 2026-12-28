@@ -2,19 +2,27 @@ use super::gpu::ShoreTier;
 
 pub const LATE_MOST_S: f64 = 1.0;
 pub const REST_LEAST_S: f64 = 1.0;
-pub const REST_MOST_S: f64 = 16.0;
+pub const REST_MOST_S: f64 = 64.0;
 pub const KEPT_S: f64 = 30.0;
-pub const LATE_KEPT_S: f64 = 0.25;
+pub const LATE_LONG_S: f64 = 5.0;
+const LATE_FADES_S: f64 = 1.5;
 const CATCH_UP_SHARE: f64 = 0.1;
 const STEADY_STEPS: f64 = 0.75;
 const SLOW_SHARE: f64 = 1.05;
 const PACE_FRAMES: f64 = 20.0;
 const FRAME_MOST_S: f64 = 0.25;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Keeps {
+    Time,
+    Yields,
+    Rests,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
     tier: ShoreTier,
-    resting: bool,
+    keeps: Keeps,
     owed_s: f64,
     late_s: f64,
     last_steps: u32,
@@ -30,7 +38,7 @@ impl Pace {
     pub fn new(tier: ShoreTier) -> Pace {
         Pace {
             tier,
-            resting: false,
+            keeps: Keeps::Time,
             owed_s: 0.0,
             late_s: 0.0,
             last_steps: 0,
@@ -47,16 +55,23 @@ impl Pace {
         self.owed_s + self.late_s
     }
 
+    pub fn yields(&self) -> bool {
+        self.keeps == Keeps::Yields
+    }
+
     pub fn rests(&self) -> bool {
-        self.resting
+        self.keeps == Keeps::Rests
     }
 
     pub fn forget(&mut self) {
         (self.owed_s, self.late_s, self.last_steps) = (0.0, 0.0, 0);
+        if self.yields() {
+            self.keeps = Keeps::Time;
+        }
     }
 
     pub fn wake(&mut self) {
-        self.resting = false;
+        self.keeps = Keeps::Time;
         self.forget();
     }
 
@@ -69,17 +84,20 @@ impl Pace {
     pub fn steps(&mut self, delta_s: f64, due: bool, strength: f64) -> Option<u32> {
         if self.rests() {
             self.rest_left_s -= delta_s;
-            if self.rest_left_s > 0.0 {
+            if self.rest_left_s > 0.0 || self.is_slow() {
                 return None;
             }
             self.wake();
         }
         let steps = self.owed(delta_s, due);
-        if self.jumped || delta_s > LATE_MOST_S {
+        let hidden = strength <= 0.0;
+        let behind_s = self.behind_s();
+        if self.jumped || delta_s > LATE_MOST_S || behind_s > 2.0 * LATE_LONG_S || (hidden && (self.yields() || self.is_slow())) {
             self.rest();
             return None;
         }
-        self.late_s = self.late_s.min(LATE_KEPT_S);
+        let gives_way = behind_s > LATE_LONG_S || (self.is_slow() && (self.yields() || behind_s > LATE_FADES_S));
+        self.keeps = if gives_way { Keeps::Yields } else { Keeps::Time };
         self.kept_s = if strength >= 1.0 { self.kept_s + delta_s } else { 0.0 };
         if self.kept_s >= KEPT_S {
             self.next_rest_s = REST_LEAST_S;
@@ -93,15 +111,14 @@ impl Pace {
 
     fn rest(&mut self) {
         self.forget();
-        self.resting = true;
+        self.keeps = Keeps::Rests;
         self.kept_s = 0.0;
         self.rest_left_s = self.next_rest_s;
         self.next_rest_s = (self.next_rest_s * 2.0).min(REST_MOST_S);
     }
 
     fn owed(&mut self, delta_s: f64, due: bool) -> u32 {
-        let step_s = self.tier.step_s();
-        let most = if self.is_slow() { self.tier.most_steps() / 2 } else { self.tier.most_steps() };
+        let (step_s, most) = (self.tier.step_s(), self.tier.most_steps());
         let caught_up = self.late_s.min(delta_s * CATCH_UP_SHARE);
         self.late_s -= caught_up;
         self.owed_s += delta_s + caught_up;
@@ -172,7 +189,7 @@ mod tests {
                 swell = now;
             }
             let mut before = pace.behind_s();
-            assert!(before > 0.2, "{tier:?} is {before} s late after five slow frames");
+            assert!(before > 0.2 && !pace.yields(), "{tier:?} is {before} s late after five slow frames");
             for _ in 0..300 {
                 paced(&mut pace, 1.0 / 60.0);
                 let behind = pace.behind_s();
@@ -195,7 +212,7 @@ mod tests {
             }
             rests.push(f64::from(rested + 1) * 0.25);
         }
-        assert_eq!(rests, [1.0, 2.0, 4.0, 8.0, 16.0, 16.0, 16.0, 16.0, 16.0]);
+        assert_eq!(rests, [1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 64.0, 64.0]);
         for _ in 0..(KEPT_S * 60.0) as u32 + 2 {
             paced(&mut pace, 1.0 / 60.0);
         }
