@@ -38,6 +38,7 @@ use hearth::{Lit, Torch};
 use jayzee_world::fire::Emitter;
 use jayzee_world::place::{Ground, Spot};
 use jayzee_world::sand::OFF_FACE_MM;
+use jayzee_world::state::Happening;
 use jayzee_world::wind;
 use crate::planet_living::chart::Fine;
 
@@ -123,6 +124,11 @@ fn take_changes(
     }
     let ear = cameras.iter().next().map(|camera| (origin.to_world(camera.translation), camera.right().as_dvec3()));
     for Happened { tick, happening } in happened.read() {
+        if let Happening::Dug { at, radius_mm, depth_mm } = *happening {
+            let height_mm = living.ground().height_mm(at).saturating_add(depth_mm.max(0) / 2);
+            let world = chart.world(Fine::of(Spot { place: at, height_mm }));
+            view.dug(world, (world - chart.centre).normalize_or(DVec3::Y).as_vec3(), radius_mm as f32 / 1000.0, *tick, now, density(quality.as_deref()));
+        }
         let calls = view.react(*tick, happening, &floor, |at| blown(&clock, chart.centre, at).as_vec3(), now, density(quality.as_deref()));
         for (cue, at, made_of) in calls {
             let Some((eye, right)) = ear else { continue };

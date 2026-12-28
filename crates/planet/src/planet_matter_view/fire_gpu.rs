@@ -299,15 +299,15 @@ fn render_fire(
     mut ctx: RenderContext,
 ) {
     let Some(frame) = frame else { return };
-    let Some(fire) = &frame.fire else { return };
     let (view, target_view, depth) = view.into_inner();
-    if !depth.texture().usage().contains(TextureUsages::TEXTURE_BINDING) {
-        return;
-    }
     let gpu = &mut *gpu;
     let made = Made { format: target_view.main_texture_format(), samples: depth.texture().sample_count() };
     if gpu.pipelines.as_ref().is_none_or(|pipelines| pipelines.made != made) {
         gpu.pipelines = Some(Pipelines::new(&cache, made));
+    }
+    let Some(fire) = &frame.fire else { return };
+    if !depth.texture().usage().contains(TextureUsages::TEXTURE_BINDING) {
+        return;
     }
     let Some(pipelines) = &gpu.pipelines else { return };
     let (Some(burn), Some(shade)) = (cache.get_compute_pipeline(pipelines.burn), cache.get_compute_pipeline(pipelines.shade)) else { return };

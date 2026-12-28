@@ -546,7 +546,7 @@ impl MatterView {
                 let at = body.to_world.transform_point3(real(split.clip.at));
                 let up = body.up();
                 let away = (body.to_world.matrix3 * real(split.towards)).normalize_or(DVec3::Y).as_vec3();
-                let burst = Burst { at, outward: (up * 0.5 - away).normalize_or(up), up, floor: floor(at), strength: 1.4, seed: seed_of(*key, tick) ^ 0x55, now, density };
+                let burst = Burst { at, outward: (up * 0.5 - away).normalize_or(up), up, floor: floor(at), strength: 2.8, seed: seed_of(*key, tick) ^ 0x55, now, density };
                 self.debris.burst(&made_of, &burst);
                 if made_of.bole { vec![(Cue::Crack, at, made_of), (Cue::Creak, at, made_of)] } else { vec![(Cue::Crack, at, made_of)] }
             }
@@ -561,12 +561,17 @@ impl MatterView {
                 let reach = (tip - foot).as_vec3();
                 let along = (reach - up * reach.dot(up)).normalize_or(up.any_orthonormal_vector());
                 let length = (reach - up * reach.dot(up)).length().clamp(0.4, 12.0);
-                self.debris.landing(foot, along, up, length, GROUND_DUST, wind(foot), seed_of(*key, tick) ^ 0x1234, now);
+                self.debris.landing(&made_of, foot, along, up, length, GROUND_DUST, wind(foot), seed_of(*key, tick) ^ 0x1234, now);
                 vec![(Cue::Crash, foot + (along * length * 0.5).as_dvec3(), made_of)]
             }
             Happening::BurntOut { body: key } => self.bodies.get(key).map(|body| vec![(Cue::Hiss, body.root(), body.made_of())]).unwrap_or_default(),
             _ => Vec::new(),
         }
+    }
+
+    pub(super) fn dug(&mut self, at: DVec3, up: Vec3, radius: f32, tick: u64, now: f64, density: f32) {
+        let seed = (at.x * 977.0 + at.y * 331.0 + at.z * 131.0) as i64 as i32 ^ tick as i32;
+        self.debris.spoil(at, up, radius, seed & 0x3fff_ffff, now, density);
     }
 
     fn source(&mut self, planted: &Planted, plants: &Plants, tier: usize) -> Option<Arc<Geometry>> {

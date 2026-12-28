@@ -320,9 +320,6 @@ fn prepare(
     matter.fleck_count = 0;
     matter.mark_count = 0;
     let (Some(frame), Some(veg), Some((view, msaa))) = (frame, veg, views.iter().next()) else { return };
-    if frame.is_idle() {
-        return;
-    }
     let target = Target { format: view.target_format, samples: msaa.samples() };
     if matter.view.is_none() {
         let mut entries = vec![BindGroupEntry { binding: 0, resource: veg.view.as_entire_binding() }, BindGroupEntry { binding: 1, resource: veg.light.as_entire_binding() }];
@@ -332,10 +329,13 @@ fn prepare(
         }
         matter.view = Some(device.create_bind_group("matter_view", &cache.get_bind_group_layout(&view_layout()), &entries));
     }
+    if matter.marks.as_ref().is_none_or(|marks| marks.target != target) {
+        matter.marks = Some(Marks::new(&device, &cache, target));
+    }
+    if matter.flecks.as_ref().is_none_or(|flecks| flecks.target != target) {
+        matter.flecks = Some(Flecks::new(&device, &cache, target));
+    }
     if !frame.marks.is_empty() {
-        if matter.marks.as_ref().is_none_or(|marks| marks.target != target) {
-            matter.marks = Some(Marks::new(&device, &cache, target));
-        }
         if let Some(marks) = &mut matter.marks {
             if !Arc::ptr_eq(&marks.written, &frame.marks) {
                 queue.write_buffer(&marks.buffer, 0, &frame.marks);
@@ -345,9 +345,6 @@ fn prepare(
         }
     }
     if !frame.flecks.is_empty() {
-        if matter.flecks.as_ref().is_none_or(|flecks| flecks.target != target) {
-            matter.flecks = Some(Flecks::new(&device, &cache, target));
-        }
         if let Some(flecks) = &mut matter.flecks {
             if !Arc::ptr_eq(&flecks.written, &frame.flecks) {
                 queue.write_buffer(&flecks.buffer, 0, &frame.flecks);
