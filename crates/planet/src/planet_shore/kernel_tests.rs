@@ -210,7 +210,7 @@ impl Case {
             let Water { depth, u, v, breaking } = self.pool.water[at];
             if self.is_new(x, y) { GARBAGE } else { [depth, u, v, breaking] }
         });
-        let mut held = vec![(0, shore_params_bytes(&self.params)), (8, bytemuck::cast_slice(&self.edges).to_vec())];
+        let mut held = vec![(0, shore_params_bytes(&self.params)), (8, [bytemuck::cast_slice(&self.edges), &vec![0; self.edges.len() * 8]].concat())];
         if entry == "momentum" {
             held.push((11, self.touches()));
         }
