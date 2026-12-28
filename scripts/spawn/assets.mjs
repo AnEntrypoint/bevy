@@ -7,6 +7,8 @@ import { staticName } from "./rules.mjs";
 
 export const REMOTE_FROM = 256 * 1024;
 const CODE = /\.(m?js|cjs|ya?ml|py|cpp|c|h|ts|html|sh)$/, WORDS = /\.(md|txt|bin)$/, HEAVY = /\.(png|glb|gltf|hdr|exr|wav|mp4|webm)([?#].*)?$/;
+const DOCUMENT = /\.(md|markdown|txt|rst|adoc|pdf|docx?)$/i;
+const namedIn = (text, file) => (DOCUMENT.test(file) ? ['"', "'", "`"].some((q) => text.includes(q + file + q)) : text.includes(file));
 const extensionOf = (name) => { const bare = name.replace(/[?#].*$/, ""); return /\.pbr\.json$/.test(bare) ? ".json" : extname(bare).toLowerCase().replace(/[^.\w]/g, "") || ".bin"; };
 
 export function worldFiles(world, paths, blocks) {
@@ -24,7 +26,7 @@ export function worldFiles(world, paths, blocks) {
   for (const file of held) {
     const folder = file.includes("/") ? file.slice(0, file.lastIndexOf("/") + 1) : null;
     for (const [path, text] of said) {
-      if (text.includes(file) || (WORDS.test(file) && folder && (text.includes(`"${folder}"`) || text.includes(`'${folder}'`)))) { if (!wanted.has(file)) wanted.set(file, { path, line: 0 }); break; }
+      if (namedIn(text, file) || (WORDS.test(file) && folder && (text.includes(`"${folder}"`) || text.includes(`'${folder}'`)))) { if (!wanted.has(file)) wanted.set(file, { path, line: 0 }); break; }
     }
   }
   return wanted;

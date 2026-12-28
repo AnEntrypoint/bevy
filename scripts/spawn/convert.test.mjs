@@ -97,6 +97,12 @@ test("asset names are read from text, tables and functions of a table", () => {
   g.done();
 });
 
+test("a document a sentence only mentions is not shipped, one the game names is", () => {
+  const g = opened({ "a.js": 'export const job = { ask: "first apply docs/agent.md and notes.txt" };\nexport const read = () => [files.bytes("docs/called.md"), "docs/named.md", "data in map.json"];\n', "docs/agent.md": "do", "notes.txt": "n", "docs/called.md": "c", "docs/named.md": "d", "docs/placed.md": "p", "map.json": "{}" });
+  assert.deepEqual([...worldFiles(g.world, ["a.js"], [{ file: "b.yml", props: { sheet: "docs/placed.md" } }]).keys()].sort(), ["docs/called.md", "docs/named.md", "docs/placed.md", "map.json"]);
+  g.done();
+});
+
 test("a busy door is asked again, an empty answer is a missing asset", async () => {
   let asked = 0;
   const server = createServer((_, answer) => { asked++; if (asked === 1) { answer.writeHead(503); answer.end(); } else { answer.writeHead(200); answer.end("ok"); } });
