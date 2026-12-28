@@ -1,6 +1,8 @@
 import { fetchWhole, pumpPool, workersWanted } from './planet-host.mjs';
+import { startPlanetLoad } from './planet-load.mjs';
+const planetLoad = startPlanetLoad(import.meta.url);
 globalThis.__keepGpuLabels = ['labels', 'inspector'].some((key) => new URLSearchParams(location.search).has(key));
-window.__planetAsset = (name) => fetchWhole(name, import.meta.url);
+window.__planetAsset = (name) => fetchWhole(name, import.meta.url, planetLoad.open);
 window.__rafCalls = [];
 window.__frameTiming = [];
 const hookQuery = new URLSearchParams(location.search);
@@ -151,7 +153,7 @@ if (!hasWebGpu) {
       const module = await import('./bevy-jayzee-wasm.js');
       bootMark('bootImportEnd');
       bootMark('bootModuleInitBegin');
-      const compiled = await WebAssembly.compileStreaming(fetch(new URL('./bevy-jayzee-wasm_bg.wasm', import.meta.url))).catch(() => null);
+      const compiled = await WebAssembly.compileStreaming(planetLoad.open('bevy-jayzee-wasm_bg.wasm')).catch((error) => { console.warn('[bevy-wasm] streaming load failed: ' + error); return null; });
       const exports = compiled ? await module.default({ module_or_path: compiled }) : await module.default();
       if (compiled) startPumpWorkers(compiled, module);
       window.__wasmMemory = exports && exports.memory;

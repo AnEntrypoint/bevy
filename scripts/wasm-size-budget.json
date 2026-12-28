@@ -6,7 +6,11 @@
     "bevy-jayzee-wasm.js": 60000,
     "wasm-boot.js": 20000,
     "planet-host.mjs": 4000,
-    "pump-worker.js": 1500
+    "pump-worker.js": 1500,
+    "bevy-jayzee-wasm_bg.wasm.br": 9300000,
+    "planet-trees.bin.br": 5300000,
+    "planet-load.mjs": 2500,
+    "vendor/brotli-dec/brotli_dec_wasm_bg.wasm": 110000
   },
   "gameGzippedBytes": {
     "webgpu": {
