@@ -1,4 +1,5 @@
 use super::chart::SPAN_M;
+use super::coast::CoastNodes;
 use super::material::{CUT_SHADER, SHEET_SHADER, SPRAY_SHADER};
 use super::source::ShoreSources;
 use super::swell::held_back;
@@ -22,6 +23,7 @@ use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::texture::GpuImage;
 use bevy::render::{ExtractSchedule, MainWorld, Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::Shader;
+use jayzee_world::surf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -30,6 +32,7 @@ pub const DRIVE_SHADER: Handle<Shader> = uuid_handle!("c41f8b76-2e95-4d3a-a06c-7
 const SIM_SHADER_PATH: &str = "shaders/planet/shore_sim.wgsl";
 const DRIVE_SHADER_PATH: &str = "shaders/planet/shore_drive.wgsl";
 pub const DRIVE_SIDE: u32 = 81;
+pub const DRIVE_SLABS: u64 = 6;
 pub const DRIVE_ENTRIES: [&str; 2] = ["drive_edges", "drive_before"];
 pub const SIM_ENTRIES: [&str; 7] = ["continuity", "momentum", "carry", "react", "compose_surface", "compose_foam", "fling"];
 pub const GRID_WORKGROUP: u32 = 8;
@@ -132,6 +135,12 @@ pub struct ShoreParams {
     pub spray_gain: f32,
     pub seed: u32,
     pub touches: u32,
+    pub surf_passed: f32,
+    pub coast_turn: Vec4,
+    pub coast_at: Vec2,
+    pub coast_low: IVec2,
+    pub waves: [Vec2; surf::HELD],
+    pub coast: CoastNodes,
 }
 
 pub fn shore_params_bytes(params: &ShoreParams) -> Vec<u8> {
@@ -320,7 +329,7 @@ fn init_pipelines(mut commands: Commands, cache: Res<PipelineCache>, device: Res
     let drive = DRIVE_ENTRIES.map(|entry| pipeline(&drive_layout, DRIVE_SHADER, entry));
     let edges = device.create_buffer(&BufferDescriptor {
         label: Some("shore_edges"),
-        size: u64::from(DRIVE_SIDE * DRIVE_SIDE) * 4 * DRIVE_ENTRIES.len() as u64,
+        size: u64::from(DRIVE_SIDE * DRIVE_SIDE) * 4 * DRIVE_SLABS,
         usage: BufferUsages::STORAGE,
         mapped_at_creation: false,
     });

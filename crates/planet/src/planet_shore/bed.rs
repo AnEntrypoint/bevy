@@ -1,4 +1,5 @@
 use super::chart::{CellRect, SPAN_M, Seat};
+use super::coast::Coast;
 use super::touch::ShoreBedWindow;
 use crate::height::Planet;
 use crate::height::anchor::FACE_FRAME;
@@ -18,6 +19,7 @@ use std::sync::{Arc, OnceLock};
 
 pub const BED_LEVEL: u8 = 15;
 const SURVEY_LEVEL: u8 = 13;
+const COAST_LEVEL: u8 = 12;
 const SURVEY_SIDE: i32 = 17;
 const SURVEY_REACH: f64 = 1.1;
 const SURVEY_CLIP_M: f64 = 6.0;
@@ -316,7 +318,7 @@ pub struct BedJob {
 #[derive(Clone, Debug)]
 pub enum BedOutcome {
     Inland,
-    Filled { fills: Vec<BedFill>, inward: DVec2 },
+    Filled { fills: Vec<BedFill>, inward: DVec2, coast: Coast },
 }
 
 pub fn survey_points(seat: &Seat) -> Vec<DVec2> {
@@ -406,6 +408,15 @@ fn pruned(tiles: &mut LandCache, centre: DVec3, radius: f64) {
     }
 }
 
+async fn coast_around(planet: &Planet, centre: DVec3, radius: f64, tiles: &mut LandCache) -> Coast {
+    let (face, low) = Coast::seat(centre, radius);
+    let cells: Vec<TileCell> = Coast::spots(face, low, radius).iter().map(|spot| spot.cell(COAST_LEVEL)).collect();
+    gather(planet, radius, cells.iter().map(|cell| cell.key).collect(), tiles).await;
+    let land: Vec<f64> = cells.iter().map(|cell| cell.level_between(&tiles[&cell.key])).collect();
+    yield_slice().await;
+    Coast::laid(face, low, radius, &land)
+}
+
 pub async fn build_bed(planet: Arc<Planet>, job: BedJob, mut tiles: LandCache) -> (BedOutcome, LandCache) {
     let (seat, radius) = (job.seat, job.radius);
     let centre_m = seat.centre_m();
@@ -425,10 +436,11 @@ pub async fn build_bed(planet: Arc<Planet>, job: BedJob, mut tiles: LandCache) -
         pruned(&mut tiles, centre, radius);
         return (BedOutcome::Inland, tiles);
     }
+    let coast = coast_around(&planet, centre, radius, &mut tiles).await;
     let mut fills = Vec::with_capacity(job.rects.len());
     for rect in &job.rects {
         fills.push(filled(&planet, &job, *rect, &mut tiles).await);
     }
     pruned(&mut tiles, centre, radius);
-    (BedOutcome::Filled { fills, inward: survey.inward }, tiles)
+    (BedOutcome::Filled { fills, inward: survey.inward, coast }, tiles)
 }
