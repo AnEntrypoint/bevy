@@ -30,7 +30,6 @@ const run = (log, command, args) => {
 
 let failed = 0;
 for (const name of names.length > 0 ? names : Object.keys(RUNS)) {
-  if (!(name in RUNS)) throw new Error(name + ' has no run in scripts/spawn-room-runs.json');
   const place = path.resolve(out, name);
   const site = sites ? path.join(path.resolve(sites), name) : path.join(place, 'site');
   fs.mkdirSync(place, { recursive: true });
@@ -62,7 +61,7 @@ const readSpeed = (folder, name) => {
   const file = path.join(path.resolve(folder), name, 'room/speed.json');
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 };
-const every = Object.keys(RUNS), speeds = every.map((name) => readSpeed(out, name)).filter(Boolean);
+const every = [...new Set([...Object.keys(RUNS), ...names])], speeds = every.map((name) => readSpeed(out, name)).filter(Boolean);
 if (speeds.length > 0) {
   const bases = new Map(base ? every.map((name) => [name, readSpeed(base, name)]).filter(([, speed]) => speed) : []);
   const table = path.resolve(HERE, given('table') ?? (speeds.length === every.length ? 'docs/SPAWN_SPEED.md' : path.join(path.resolve(out), 'SPAWN_SPEED.md')));

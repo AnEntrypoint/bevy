@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { extensionOf, fetchAssets } from "./assets.mjs";
@@ -66,9 +67,19 @@ export function accountOf(game) {
   return name && name.length > 3 ? new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi") : null;
 }
 
+const SITE = "game/site.mjs";
+export function siteId(given, gameDir, outDir, name) {
+  if (given) return given;
+  const origin = originOf(gameDir);
+  if (origin) return sha(origin).slice(0, 12);
+  const path = join(outDir, SITE), before = existsSync(path) ? /id: ("(?:\\.|[^"\\])*"), build: "[^"]*", name: ("(?:\\.|[^"\\])*")/.exec(readFileSync(path, "utf8")) : null;
+  if (before && JSON.parse(before[2]) === name) return JSON.parse(before[1]);
+  return sha(name).slice(0, 12);
+}
+
 export async function laySite({ root, gameDir, outDir, said, say, game, world, page, engine, made, names, local, useOf, known, sidecars, maybe, gaps, isOwn, order, out, worldText, index, hosts, notes, counts }) {
-  const id = said.id ?? sha(originOf(gameDir) || game.name).slice(0, 12);
   if (game.name === "Untitled") game.name = titleOf(outDir);
+  const id = siteId(said.id, gameDir, outDir, game.name);
   const remote = said.media === "remote", assets = await fetchAssets(names.found, { cache: join(root, "target/spawn-assets"), offline: Boolean(said.offline), remote, useOf, known, sidecars, maybe, say });
   const files = new Map([...page, ...engine, ...made, ...assets.files]), media = { ...assets.media };
   const own = (path) => { const bytes = world.bytes(path), to = `media/${sha(bytes).slice(0, 24)}${extensionOf(path)}`; files.set(to, bytes); media[path] = to; };

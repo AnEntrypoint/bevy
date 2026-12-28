@@ -9,7 +9,7 @@ import { fetchAssets } from "./assets.mjs";
 import { judge, namesIn, onlyNames, owe, page, usageOf, withShapes, wordsOf } from "./capabilities.mjs";
 import { unread } from "./convert.mjs";
 import { Evaluator } from "./evaluate.mjs";
-import { accountOf, titleOf } from "./lay.mjs";
+import { accountOf, siteId, titleOf } from "./lay.mjs";
 import { Library } from "./library.mjs";
 import { startOrder } from "./order.mjs";
 import { plainPicture } from "./pictures.mjs";
@@ -89,6 +89,16 @@ test("after publishing every name is the hash of its bytes, lists of surfaces to
   assert.ok(!existsSync(join(root, at)) && !existsSync(join(root, model)));
   assert.match(readFileSync(join(root, "game/site.mjs"), "utf8"), /lasting: true, media/);
   rmSync(root, { recursive: true });
+});
+
+test("a site keeps the id it was made with when the game no longer says where it came from, and a given id or an origin wins", () => {
+  const out = temp(), bare = temp();
+  mkdirSync(join(out, "game"));
+  writeFileSync(join(out, "game/site.mjs"), 'export default { id: "abc123", build: "b", name: "Junk", description: "", media };\n');
+  assert.deepEqual([siteId(undefined, bare, out, "Junk"), siteId("given", bare, out, "Junk"), siteId(undefined, bare, out, "Other").length, siteId(undefined, bare, temp(), "Junk")], ["abc123", "given", 12, createHash("sha256").update("Junk").digest("hex").slice(0, 12)]);
+  const git = (...words) => execFileSync("git", ["-C", bare, ...words], { stdio: "ignore" });
+  git("init"); git("remote", "add", "origin", "https://example.invalid/@a/game");
+  assert.notEqual(siteId(undefined, bare, out, "Junk"), "abc123");
 });
 
 test("the maker's account is known from where the game came from, and nothing is hidden without one", () => {
