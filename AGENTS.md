@@ -238,6 +238,7 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 
 ### Drawing
 
+- On `?play=1` `web/wasm-boot.js` scales the canvas backing store by wrapping `ResizeObserver` (winit takes its physical size from `devicePixelContentBoxSize`; a browser without it keeps full size), from 1 down to 0.67 while frames are over 22 ms, and returns to the earlier scale when no step gains 5%; `?scale=N` fixes it and `?scale=1` turns it off. At one pose on an RTX 3060 laptop, mean difference from native was 1.3% at 0.85, 1.6-1.8% at 0.75 and 1.9% at 0.67.
 - The matter view makes its mark, fleck and fire pipelines as soon as the vegetation view exists; made at the first blow or dig they stalled the page 0.5-0.7 s on NVIDIA.
 - `matter_flecks.wgsl` tells fleck kinds apart by their number in `debris.rs`: sand above 4.5, leaf above 5.5.
 - The soft solver runs one workgroup of 256 lanes per awake thing; at 64 lanes the pass took over twice as long (3.4-4.0 ms against 1.7 ms on an RTX 3060 laptop walking the beach, ten things awake).
