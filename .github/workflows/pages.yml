@@ -47,7 +47,8 @@ jobs:
           set -euo pipefail
           target=$(gh release view game-preview --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)
           gh release view planet-builds --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/builds"
-          planet=$(git rev-list "$target" | sed 's/.*/planet-&.tar.gz/' | grep -m1 -Fxf "$RUNNER_TEMP/builds") || { echo "no planet build in the history of $target"; exit 1; }
+          planet=$(git rev-list "$target" | sed 's/.*/planet-&.tar.gz/' | { grep -Fxf "$RUNNER_TEMP/builds" || true; } | sed -n 1p)
+          [ -n "$planet" ] || { echo "no planet build in the history of $target"; exit 1; }
           gh release download planet-builds --repo "$GITHUB_REPOSITORY" --pattern "$planet" --dir "$RUNNER_TEMP"
           mkdir "$RUNNER_TEMP/planet"
           tar -xzf "$RUNNER_TEMP/$planet" -C "$RUNNER_TEMP/planet"
