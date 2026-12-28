@@ -674,13 +674,13 @@ fn splintered(cutter: &mut Cutter<'_>, points: &[Vec3]) {
         if near.is_empty() {
             continue;
         }
-        let count = (field.fibrous * 34.0) as usize;
+        let count = (field.fibrous * 56.0) as usize;
         for n in 0..count {
             let dice = |salt: i32| super::field::noise(DVec3::new(n as f64 + 0.5, f64::from(salt) + 0.5, 0.5), clip.seed ^ (clip.side << 6));
             let foot = near[((dice(1) * near.len() as f64) as usize).min(near.len() - 1)];
             let lean = field.mould_direction(towards + (DVec3::new(dice(2), dice(3), dice(4)) - 0.5) * 0.28);
-            let length = f64::from(clip.amplitude) * (0.7 + 2.3 * dice(5) * dice(5)) / field.mm_per_unit;
-            let width = (field.step_mm * (0.1 + 0.14 * dice(6))) / field.mm_per_unit;
+            let length = f64::from(clip.amplitude) * (0.6 + 3.4 * dice(5) * dice(5) * dice(5)) / field.mm_per_unit;
+            let width = (field.step_mm * (0.22 + 0.34 * dice(6))) / field.mm_per_unit;
             needles.push((foot, lean, length as f32, width as f32));
         }
     }

@@ -238,6 +238,13 @@ fn matter_wood(index: u32, body: vec3<f32>, normal: vec3<f32>, depth: f32, foot:
     color *= mix(1.0, 0.72 + 0.56 * long_, 1.0 - end_on);
     let torn = 1.0 - smoothstep(0.012, 0.04, abs(matter_noise(vec3<f32>(p.x * 0.075, p.y * 0.004, p.z * 0.075) + 47.0) - 0.5));
     color = mix(color, late * 0.62, torn * 0.2 * mid * (1.0 - end_on));
+    if (bundle > 0.0) {
+        let strand = matter_noise(vec3<f32>(p.x * 0.13 + warp, p.y * 0.0016, p.z * 0.13) + 29.0);
+        let thread = 1.0 - smoothstep(0.015, 0.07, abs(strand - 0.5));
+        color = mix(color, late * 0.7, thread * 0.65 * mid * (1.0 - end_on) * bundle);
+        let pale = 1.0 - smoothstep(0.015, 0.06, abs(strand - 0.68));
+        color = mix(color, face * 1.35, pale * 0.45 * mid * (1.0 - end_on) * bundle);
+    }
     let inward = depth + (matter_noise(p * 0.05) - 0.5) * 9.0;
     color = mix(color, face * 1.16, (1.0 - smoothstep(24.0, 34.0, inward)) * smoothstep(15.0, 21.0, inward));
     let skin = bark * (0.55 + 0.9 * matter_noise(vec3<f32>(p.x * 0.11, p.y * 0.05, p.z * 0.11)));

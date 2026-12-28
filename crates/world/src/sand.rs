@@ -464,14 +464,16 @@ impl Sand {
                 }
                 let delta = self.cell_delta_mm(cell);
                 if away <= inner {
-                    let near = 1024 - away * 1024 / inner;
-                    let share = ((depth * near * near) >> 20).min(i64::from(room(delta, !down)));
+                    let out = away * 1024 / inner;
+                    let bowl = 1024 - ((out * out) >> 10);
+                    let share = ((depth * bowl) >> 10).min(i64::from(room(delta, !down)));
                     if share > 0 {
                         core.push((cell, share));
                     }
                 } else {
                     let near = 1024 - (away - inner) * 1024 / (outer - inner);
-                    rim.push((cell, ((near * (1024 - near)) >> 8) + 1, i64::from(room(delta, down))));
+                    let heaped = (((near * near) >> 10) * near) >> 10;
+                    rim.push((cell, ((heaped * (1024 - near)) >> 8) + 1, i64::from(room(delta, down))));
                 }
             }
         }

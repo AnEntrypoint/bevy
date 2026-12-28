@@ -6,7 +6,7 @@ use jayzee_world::material::Material;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-pub const FLECKS_MAX: usize = 512;
+pub const FLECKS_MAX: usize = 1024;
 pub const PUFFS_MAX: usize = 48;
 pub const FLECK_BYTES: usize = 80;
 pub const PUFF_BYTES: usize = 64;
@@ -16,6 +16,11 @@ const BARK: u32 = 1;
 const SPLINTER: u32 = 2;
 const SHARD: u32 = 3;
 const GRIT: u32 = 4;
+const SAND: u32 = 5;
+const LEAF: u32 = 6;
+const DRY_SAND: [u8; 3] = [190, 160, 110];
+const DAMP_SAND: [u8; 3] = [122, 96, 66];
+const FROND: [u8; 3] = [74, 104, 40];
 const DUST: u32 = 0;
 const STEAM: u32 = 1;
 
@@ -130,17 +135,18 @@ impl Debris {
         let mut dice = Dice { seed: burst.seed, thrown: 0 };
         let (face, late, bark) = (linear(made_of.face), linear(made_of.late), linear(made_of.bark));
         let blend = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t);
-        let whole = if made_of.fibre { 16.0 } else { 26.0 };
+        let whole = if made_of.fibre { 30.0 } else { 26.0 };
+        let torn = burst.strength.clamp(1.0, 1.35);
         let count = (whole * burst.strength.clamp(0.3, 4.0) * burst.density).ceil() as usize;
         for n in 0..count {
             let pick = dice.next();
             let (kind, size, colour) = if made_of.fibre {
                 if n % 4 == 3 {
-                    (BARK, 0.016 + 0.026 * dice.next(), blend(bark, face, 0.12 * dice.next()))
+                    (BARK, 0.022 + 0.04 * dice.next(), blend(bark, face, 0.12 * dice.next()))
                 } else if pick < 0.3 + 0.4 * made_of.fibrous as f32 / 255.0 {
-                    (SPLINTER, 0.022 + 0.05 * dice.next() * dice.next(), blend(face, late, 0.5 * dice.next()))
+                    (SPLINTER, (0.04 + 0.11 * dice.next() * dice.next()) * torn, blend(face, late, 0.5 * dice.next()))
                 } else {
-                    (CHIP, 0.014 + 0.026 * dice.next(), blend(face, late, 0.35 * dice.next()))
+                    (CHIP, 0.022 + 0.05 * dice.next() * dice.next(), blend(face, late, 0.35 * dice.next()))
                 }
             } else if pick < 0.55 {
                 (GRIT, 0.004 + 0.007 * dice.next(), blend(face, late, dice.next()))
@@ -179,18 +185,89 @@ impl Debris {
         }
     }
 
-    pub fn landing(&mut self, at: DVec3, along: Vec3, up: Vec3, length: f32, ground: [f32; 3], wind: Vec3, seed: i32, now: f64) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn landing(&mut self, made_of: &Material, at: DVec3, along: Vec3, up: Vec3, length: f32, ground: [f32; 3], wind: Vec3, seed: i32, now: f64) {
         let mut dice = Dice { seed, thrown: 0 };
-        for n in 0..8 {
-            let reach = (n as f32 + 0.5) / 8.0 * length;
+        for n in 0..14 {
+            let reach = (n as f32 + 0.5) / 14.0 * length;
             let side = along.cross(up) * dice.even();
             self.puff(Puff {
                 at: at + (along * reach + up * 0.12).as_dvec3(),
                 birth: now + f64::from(dice.next()) * 0.12,
-                velocity: side * 1.1 + up * (0.35 + 0.4 * dice.next()) + wind * 0.25,
-                size: 0.45 + 0.5 * dice.next(),
+                velocity: side * 1.7 + up * (0.4 + 0.7 * dice.next()) + wind * 0.25,
+                size: 0.55 + 0.75 * dice.next(),
                 colour: ground,
-                life: 2.4 + 1.6 * dice.next(),
+                life: 2.6 + 2.0 * dice.next(),
+                kind: DUST,
+                seed: dice.next(),
+            });
+        }
+        if !made_of.fibre {
+            return;
+        }
+        let (face, bark) = (linear(made_of.face), linear(made_of.bark));
+        let (dry, frond) = (linear(DRY_SAND), linear(FROND));
+        for n in 0..150 {
+            let (kind, reach, size, colour) = match n % 5 {
+                0 => (BARK, dice.next(), 0.04 + 0.08 * dice.next(), bark),
+                1 => (SPLINTER, dice.next(), 0.06 + 0.2 * dice.next() * dice.next(), face),
+                2 => (SAND, dice.next(), 0.012 + 0.02 * dice.next(), dry),
+                _ => (LEAF, 0.72 + 0.36 * dice.next(), 0.1 + 0.22 * dice.next(), frond),
+            };
+            let side = along.cross(up) * dice.even();
+            let velocity = side * (0.8 + 2.2 * dice.next()) + up * (1.0 + 2.6 * dice.next()) + along * (1.2 * dice.next()) + wind * 0.25;
+            self.fleck(Fleck {
+                at: at + (along * reach * length + side * 0.25 + up * 0.15).as_dvec3(),
+                birth: now + f64::from(dice.next()) * 0.1,
+                velocity,
+                size,
+                up,
+                floor: 0.15,
+                colour: colour.map(|c| c * (0.8 + 0.3 * dice.next())),
+                kind,
+                seed: dice.next(),
+                life: 8.0 + 6.0 * dice.next(),
+                spin: 5.0 + 14.0 * dice.next(),
+            });
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn spoil(&mut self, at: DVec3, up: Vec3, radius: f32, seed: i32, now: f64, density: f32) {
+        let mut dice = Dice { seed, thrown: 0 };
+        let (dry, damp) = (linear(DRY_SAND), linear(DAMP_SAND));
+        let side = up.any_orthonormal_vector();
+        let ahead = up.cross(side);
+        let count = (100.0 * density).ceil() as usize;
+        for n in 0..count {
+            let clod = n % 7 == 0;
+            let turn = dice.next() * std::f32::consts::TAU;
+            let out = side * turn.cos() + ahead * turn.sin();
+            let size = if clod { 0.025 + 0.035 * dice.next() * dice.next() } else { 0.006 + 0.012 * dice.next() };
+            let wet = if clod { 0.3 + 0.35 * dice.next() } else { 0.55 * dice.next() * dice.next() };
+            self.fleck(Fleck {
+                at: at + (out * radius * 0.6 * dice.next() + up * 0.08).as_dvec3(),
+                birth: now + f64::from(dice.next()) * 0.14,
+                velocity: out * (0.35 + 1.15 * dice.next()) + up * (0.8 + 1.7 * dice.next()),
+                size,
+                up,
+                floor: 0.08,
+                colour: [0, 1, 2].map(|k| dry[k] + (damp[k] - dry[k]) * wet),
+                kind: SAND,
+                seed: dice.next(),
+                life: 3.5 + 4.0 * dice.next(),
+                spin: 4.0 + 10.0 * dice.next(),
+            });
+        }
+        for _ in 0..2 {
+            let size = radius * (0.35 + 0.25 * dice.next());
+            self.puff(Puff {
+                at: at + (up * 0.05).as_dvec3(),
+                birth: now + f64::from(dice.next()) * 0.1,
+                velocity: up * (0.25 + 0.2 * dice.next()) + dice.around() * 0.25,
+                size,
+                colour: dry,
+                life: 0.8 + 0.6 * dice.next(),
                 kind: DUST,
                 seed: dice.next(),
             });

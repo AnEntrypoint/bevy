@@ -43,6 +43,7 @@ fn fleck_proportions(kind: f32) -> vec3<f32> {
     if (kind < 1.5) { return vec3<f32>(0.75, 0.10, 1.0); }
     if (kind < 2.5) { return vec3<f32>(0.10, 0.07, 1.25); }
     if (kind < 3.5) { return vec3<f32>(0.8, 0.42, 1.0); }
+    if (kind > 5.5) { return vec3<f32>(0.3, 0.03, 1.7); }
     return vec3<f32>(0.9, 0.8, 1.0);
 }
 
@@ -51,6 +52,7 @@ fn fleck_taper(kind: f32) -> f32 {
     if (kind < 1.5) { return 0.8; }
     if (kind < 2.5) { return 0.15; }
     if (kind < 3.5) { return 0.35; }
+    if (kind > 5.5) { return 0.1; }
     return 0.8;
 }
 
@@ -68,7 +70,8 @@ fn vs_fleck(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let proportions = fleck_proportions(kind);
     let size = fleck.velocity_size.w;
     let rest = size * proportions.y * 0.5;
-    let drag = select(0.35, 2.4, kind > 0.5 && kind < 1.5);
+    let light = (kind > 0.5 && kind < 1.5) || kind > 5.5;
+    let drag = select(0.35, 2.4, light);
     var rise = dot(fleck.velocity_size.xyz, up);
     let level = fleck.velocity_size.xyz - up * rise;
     var height = max(fleck.up_floor.w, rest);
@@ -77,8 +80,9 @@ fn vs_fleck(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     var spun = 0.0;
     var left = age;
     var landed = 0.0;
-    let pull = select(FLECK_GRAVITY, 3.4, kind > 0.5 && kind < 1.5);
-    let give = select(0.22, 0.38, kind > 2.5) * (0.7 + 0.6 * fleck_dice(seed, 3.0));
+    let pull = select(FLECK_GRAVITY, 3.4, light);
+    let bouncy = select(0.22, 0.38, kind > 2.5);
+    let give = select(bouncy, 0.0, kind > 4.5) * (0.7 + 0.6 * fleck_dice(seed, 3.0));
     for (var bounce = 0; bounce < FLECK_BOUNCES; bounce++) {
         let fall = (rise + sqrt(max(rise * rise + 2.0 * pull * (height - rest), 0.0))) / pull;
         let step = min(left, fall);
