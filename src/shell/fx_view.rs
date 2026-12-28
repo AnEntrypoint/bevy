@@ -389,7 +389,7 @@ fn live_from(fx: &Fx, find: impl Fn(Option<u32>) -> Option<Vec2>) -> Option<Live
         *motes = usize::try_from(look.motes).unwrap_or(*motes);
     }
     let seconds = match kind.shape {
-        Shape::Shot { speed, .. } => (from.distance(to) / speed).max(0.05),
+        Shape::Shot { speed, .. } => (if fx.seconds > 0.0 { fx.seconds as f32 } else { from.distance(to) / speed }).max(0.05),
         _ if fx.seconds > 0.0 => fx.seconds as f32,
         _ => kind.seconds,
     };
@@ -745,6 +745,12 @@ mod tests {
         let mut dots = Vec::new();
         bolt.dots(&mut dots);
         assert_eq!((dots[0].x, dots[0].y), (26.0, 14.0));
+    }
+
+    #[test]
+    fn an_arrow_takes_the_flight_time_the_game_gives_it() {
+        let arrow = live_from(&Fx { source: Some(1), target: Some(2), seconds: 0.5, ..effect("attack_arrow") }, places).expect("a known kind");
+        assert_eq!(arrow.seconds, 0.5);
     }
 
     #[test]

@@ -122,6 +122,9 @@ fn release_swing(w: &mut EngineWorld, hook: &mut impl StrikeHook, i: usize) {
     let ext = w.cat.unit_ext.get(w.type_of[i] as usize).copied().unwrap_or_default();
     w.swing.recover[i] = attack_ticks(w, i, ext.attack_backswing).min((w.cooldown[i] - 1).max(0));
     w.swing.backswing[i] = w.swing.recover[i];
+    if ext.missile_speed > 0 {
+        w.log_launch(i, b, ext.missile_speed);
+    }
     if missed(w, i) {
         w.swing_left[i] = 0;
         w.swing_target[i] = -1;

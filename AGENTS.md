@@ -310,6 +310,8 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - The `init` line of oscraft's moba recording (9780713c93d387fc) never matched bevy's hash at tick 0 (d90e45a2ef72d85c), while all its checkpoints from tick 64 on do; the cause is unknown. Carried-over recordings hold bevy's own start hash, and the witness checks it.
 - A model's `asset.extras.fit` (`min`, `max`) overrides its mesh bounds for size and culling; `worn` marks accept `slide` and `cut` (`scripts/hero-joints.json`).
 - Humanoid models without clips are retargeted from `humanoid_clips.bin`; joints above 256 fall back to procedural motion.
+- `retarget` in `wasm-game/src/models/rig.rs` takes the library's hip yaw out of Attack and Cast (the Attack source turns up to 133 degrees), so the body stays on the sim's heading; idle stands about 13 degrees off it, inside the 15 the test allows.
+- A missile launch is recorded in `EngineWorld.launches` on the release tick (also for a miss), display only and outside the hash; the moba rules drain it into `attack_arrow` with the flight time in `Fx.seconds`. Hit sounds play only for attack hits, on the tick damage lands. A unit busy with a swing is separated, not moved (`tick.rs`), so a push never turns it.
 - Bevy handles a press a frame later, outside the browser's gesture, so the clipboard write happens in the page's click handler.
 - Each game build has exactly one of the features `gpu` and `gl`, because Bevy ignores WebGL2 when WebGPU is on.
 
