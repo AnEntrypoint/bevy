@@ -20,6 +20,12 @@ export function showInvite(address, message = 'The browser did not allow copying
   field.focus();
 }
 
+export function dropInviteOnMatch(body, Observer = globalThis.MutationObserver) {
+  new Observer(() => {
+    if (body.dataset.appState === 'Match') body.ownerDocument.getElementById('invite-link')?.remove();
+  }).observe(body, { attributes: true, attributeFilter: ['data-app-state'] });
+}
+
 export async function copyInvite(address, { clipboard = globalThis.navigator.clipboard, copied, refused = (link) => showInvite(link) }) {
   try {
     await clipboard.writeText(address);

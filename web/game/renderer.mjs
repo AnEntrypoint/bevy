@@ -88,7 +88,7 @@ export function releaseOnLeave({ scope = globalThis, reopens = false, stop = () 
   if (reopens) scope.addEventListener('pageshow', ({ persisted }) => persisted && scope.location.reload());
 }
 
-export function watchDevices(Adapter, onLost) {
+export function watchDevices(Adapter, onLost, onOutOfMemory = () => {}) {
   const requestDevice = Adapter.prototype.requestDevice;
   Adapter.prototype.requestDevice = async function (...args) {
     let device;
@@ -99,6 +99,12 @@ export function watchDevices(Adapter, onLost) {
       throw error;
     }
     devices.add(device);
+    let told = false;
+    device.addEventListener?.('uncapturederror', ({ error }) => {
+      if (told || error?.constructor?.name !== 'GPUOutOfMemoryError') return;
+      told = true;
+      onOutOfMemory(error.message);
+    });
     device.lost.then(({ reason, message }) => {
       devices.delete(device);
       if (reason !== 'destroyed') onLost(message || 'the GPU device was lost');
@@ -110,6 +116,14 @@ export function watchDevices(Adapter, onLost) {
 export function webgl2Address(href) {
   const address = new URL(href);
   address.searchParams.set('renderer', 'webgl2');
+  return address.href;
+}
+
+export const OUT_OF_GRAPHICS_MEMORY = 'The graphics card ran out of memory, so the picture may be black or frozen. Close other games and tabs that use it, then reload. Reloading ends a match you host.';
+
+export function planetlessAddress(href) {
+  const address = new URL(href);
+  address.searchParams.set('planet', '0');
   return address.href;
 }
 
@@ -133,11 +147,23 @@ export function inviteAddress(href, game) {
   return address.href;
 }
 
+const NOTICE_SHELF = 'position:fixed;inset:auto 0 0 0;max-height:100vh;overflow-y:auto;z-index:10';
+
+function noticeShelf() {
+  const found = document.getElementById('notices');
+  if (found) return found;
+  const shelf = document.createElement('div');
+  shelf.id = 'notices';
+  shelf.style.cssText = NOTICE_SHELF;
+  document.body.append(shelf);
+  return shelf;
+}
+
 export function showNotice(id, message, links = []) {
   const note = document.createElement('div');
   note.id = id;
   note.setAttribute('role', 'alert');
-  note.style.cssText = 'position:fixed;inset:auto 0 0 0;padding:16px;background:#1b0f12;color:#ffd9d0;font:16px system-ui,sans-serif;text-align:center;z-index:10';
+  note.style.cssText = 'padding:16px;background:#1b0f12;color:#ffd9d0;font:16px system-ui,sans-serif;text-align:center;border-top:1px solid #5a2e35';
   note.textContent = message;
   for (const [text, href] of links) {
     const link = document.createElement('a');
@@ -147,7 +173,7 @@ export function showNotice(id, message, links = []) {
     note.append(link);
   }
   document.getElementById(id)?.remove();
-  document.body.append(note);
+  noticeShelf().append(note);
   return note;
 }
 
@@ -252,6 +278,9 @@ export async function loadGame({
     watchDevices(Adapter, (message) => {
       report.rendererLost = message;
       onLost(message);
+    }, (message) => {
+      report.gameError = 'out of graphics memory: ' + message;
+      tell(OUT_OF_GRAPHICS_MEMORY, [['Reload', href], ['Reload without the planet', planetlessAddress(href)]]);
     });
   }
   if (!game) ({ game } = await openWhole('webgl2'));

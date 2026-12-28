@@ -1,6 +1,6 @@
 import { hostPlanet, inviteAddress, loadGame, releaseOnLeave, showNotice, webgl2Address } from './renderer.mjs';
 import { showCatchingUp } from './boot.mjs';
-import { copyInvite, ROOM_IS_OPEN, showInvite } from './invite.mjs';
+import { copyInvite, dropInviteOnMatch, ROOM_IS_OPEN, showInvite } from './invite.mjs';
 import { offerToHost, SHOW_INVITE } from './host-room.mjs';
 import { WireweaveTransport } from '../shell/net.mjs';
 import { knownHost, rememberHost } from '../shell/host-key.mjs';
@@ -105,6 +105,7 @@ const openPlanet = await hostPlanet({ ...loaded, busy: peersNeedTheLine });
 game.invite = inviteAddress(location.href, pack);
 const { start_networked: startNetworked, net_take: netTake, net_put: netPut, net_peer: netPeer, net_host: netHost, net_remember_host: netRememberHost, lobby_action: lobbyAction, lobby_typed: lobbyTyped, set_render_hidden: setRenderHidden, offer_invite: offerInvite, invite_at: inviteAt, invite_copied: inviteCopied, catching_up: catchingUp } = page;
 if (game.invite) {
+  dropInviteOnMatch(document.body);
   if (role === 'host' && location.hash === SHOW_INVITE) {
     showInvite(game.invite, ROOM_IS_OPEN);
     history.replaceState(null, '', location.pathname + location.search);

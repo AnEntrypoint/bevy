@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { copyInvite } from '../web/game/invite.mjs';
+import { copyInvite, dropInviteOnMatch } from '../web/game/invite.mjs';
 import fs from 'node:fs';
 import { boot, countedName, countFetches, Downloads, gameLinks, showCatchingUp } from '../web/game/boot.mjs';
 import { compileWhole, LostLine } from '../web/game/whole-wasm.mjs';
@@ -239,6 +239,33 @@ test('a page that leaves stops drawing and gives its graphics device back, unles
   const [first, frame] = await leaving(false, {});
   assert.deepEqual([first.slice(0, 3), frame], [['stopped', 'unconfigured', 'destroyed'], 0]);
   assert.deepEqual(await leaving(true, { reopens: true }), [['stopped', 'unconfigured', 'destroyed', 'opened again'], 0], 'a page that left its room joins it anew');
+});
+
+test('the invite banner goes once the match starts and stays through the lobby', () => {
+  let removed = 0;
+  let changed = null;
+  const body = { dataset: { appState: 'Lobby' }, ownerDocument: { getElementById: (id) => (id === 'invite-link' ? { remove: () => { removed += 1; } } : null) } };
+  dropInviteOnMatch(body, class { constructor(run) { changed = run; } observe(target, options) { assert.deepEqual([target, options.attributeFilter], [body, ['data-app-state']]); } });
+  changed();
+  assert.equal(removed, 0);
+  body.dataset.appState = 'Match';
+  changed();
+  assert.equal(removed, 1);
+});
+
+test('a device that runs out of memory is told once, and another error is not', async () => {
+  const listeners = [];
+  const device = { addEventListener: (name, run) => name === 'uncapturederror' && listeners.push(run), lost: new Promise(() => {}) };
+  class Adapter {
+    async requestDevice() { return device; }
+  }
+  const heard = [];
+  watchDevices(Adapter, () => heard.push('lost'), (message) => heard.push(message));
+  await new Adapter().requestDevice();
+  class GPUValidationError { message = 'invalid'; }
+  class GPUOutOfMemoryError { message = 'no memory'; }
+  for (const error of [new GPUValidationError(), new GPUOutOfMemoryError(), new GPUOutOfMemoryError()]) listeners[0]({ error });
+  assert.deepEqual(heard, ['no memory']);
 });
 
 test('the fallback address keeps the role, room and game', () => {
