@@ -83,7 +83,7 @@ export function wordsOf(files) {
   return words;
 }
 
-const sources = (dir, test = false) => list(join(ROOT, dir)).filter((p) => /\.(mjs|wgsl|html|rs)$/.test(p) && (/\.test\.mjs$|\/test\/|tests?\.rs$/.test(p)) === test && !/contract\.mjs$/.test(p)).map((p) => [relative(ROOT, p), readFileSync(p, "utf8")]);
+export const sources = (dir, test = false) => list(join(ROOT, dir)).filter((p) => /\.(mjs|wgsl|html|rs)$/.test(p) && (/\.test\.mjs$|\/test\/|tests?\.rs$/.test(p)) === test && !/contract\.mjs$/.test(p)).map((p) => [relative(ROOT, p), readFileSync(p, "utf8")]);
 async function gameFiles(dir, generation) {
   const { reach, world, reads } = generation === 6 ? await (await import("../spawn6/convert.mjs")).prepare(dir) : await (await import("./convert.mjs")).prepare(dir, { offline: true });
   const reached = new Set(generation === 6 ? [...reach.paths, ...reads] : reach.paths.filter((p) => world.origin(p) === "game"));
