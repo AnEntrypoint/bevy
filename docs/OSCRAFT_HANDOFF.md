@@ -48,7 +48,7 @@ Files without a path are in `src/games/moba`.
 - leave.lua: leave.rs
 - levelup.lua: levelup.rs
 - match_stats.lua: match_stats.rs
-- melee_reach.lua: melee_reach.rs
+- melee_reach.lua: not ported; effects.rs picks melee_hit by the attacker's missile speed
 - mines.lua: mines.rs
 - mode_rules.lua: mode_rules.rs
 - night_stalker.lua: night_stalker.rs

@@ -6,6 +6,8 @@ pub mod aegis;
 pub mod announce;
 pub mod announce_sounds;
 pub mod area_spells;
+#[cfg(test)]
+mod attack_timing_tests;
 pub mod attack_spells;
 pub mod bottle;
 pub mod bounty;
@@ -56,7 +58,6 @@ pub mod levelup;
 pub mod live;
 pub mod march;
 pub mod match_stats;
-pub mod melee_reach;
 pub mod mines;
 pub mod mode_rules;
 pub mod modes;

@@ -299,6 +299,13 @@ fn world_turn(bones: &[Bone], turns: &[Quat], bone: Option<u16>) -> Quat {
     turn
 }
 
+fn facing_ahead(parent: Quat, rest: Quat, turned: Quat) -> Quat {
+    let world = parent * turned;
+    let delta = world * (parent * rest).conjugate();
+    let twist = Quat::from_xyzw(0.0, delta.y, 0.0, delta.w).normalize();
+    (parent.conjugate() * twist.conjugate() * world).normalize()
+}
+
 pub fn retarget(skeleton: &Skeleton) -> Option<Vec<Baked>> {
     let hips = skeleton.find("Hips")?;
     FEET[0].iter().try_for_each(|foot| skeleton.find(foot).map(|_| ()))?;
@@ -331,13 +338,18 @@ pub fn retarget(skeleton: &Skeleton) -> Option<Vec<Baked>> {
     let baked = library
         .clips
         .iter()
-        .map(|clip| {
+        .zip(CLIPS)
+        .map(|(clip, which)| {
+            let aimed = matches!(which, Clip::Attack | Clip::Cast);
             let mut turns: Vec<Track<Quat>> = links.iter().map(|link| Track { bone: link.bone, keys: Vec::with_capacity(clip.frames) }).collect();
             for frame in 0..clip.frames {
                 let row = &clip.turns[frame * library.bones.len()..][..library.bones.len()];
                 locals.clone_from(&rest.turns);
                 for (link, track) in links.iter().zip(&mut turns) {
-                    let turned = (link.before * row[link.source] * link.after).normalize();
+                    let mut turned = (link.before * row[link.source] * link.after).normalize();
+                    if aimed && link.bone == hips {
+                        turned = facing_ahead(world_turn(bones, &rest.turns, bones[hips].parent), rest.turns[hips], turned);
+                    }
                     locals[link.bone] = turned;
                     track.keys.push(turned);
                 }
@@ -769,6 +781,34 @@ pub mod tests {
             let low = fallen.iter().copied().fold(f32::INFINITY, f32::min);
             assert!(low.abs() < 1e-3, "scale {scale}: the lowest bone of the fallen body is at {low}");
             assert!(rig.timing.walk > 0.3 && rig.timing.run > rig.timing.walk * 1.5, "scale {scale}: {:?}", rig.timing);
+        }
+    }
+
+    fn hips_yaw_against_idle(rig: &Rig, clip: Clip, seconds: f32) -> f32 {
+        let hips = rig.skeleton.find("Hips").unwrap();
+        let turn = |clip: Clip, seconds: f32| {
+            let (mut pose, mut globals) = (Pose::default(), Vec::new());
+            rig.pose(clip, seconds, &mut pose);
+            rig.skeleton.globals(&pose, &mut globals);
+            globals[hips].to_scale_rotation_translation().1
+        };
+        let delta = turn(clip, seconds) * turn(Clip::Idle, 0.0).conjugate();
+        let yaw = 2.0 * delta.y.atan2(delta.w);
+        (yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+    }
+
+    #[test]
+    fn an_attack_and_a_cast_keep_the_hips_facing_the_target() {
+        for scale in [1.0, 0.01] {
+            let rig = mannequin_rig(scale);
+            for clip in [Clip::Attack, Clip::Cast] {
+                let baked = &rig.clips[clip as usize];
+                for frame in 0..baked.frames {
+                    let seconds = baked.seconds * frame as f32 / (baked.frames - 1) as f32;
+                    let yaw = hips_yaw_against_idle(&rig, clip, seconds).to_degrees();
+                    assert!(yaw.abs() <= 15.0, "scale {scale}: {clip:?} frame {frame} turns the hips {yaw} degrees");
+                }
+            }
         }
     }
 

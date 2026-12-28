@@ -16,7 +16,7 @@ use super::plugin::{playing, GameOut};
 use super::seam::OutEvent;
 
 pub const CLICK: &str = "ui_click";
-const WANTED_AT_ONCE: [&str; 4] = [CLICK, "ui_confirm", "ui_error", "horn"];
+const WANTED_AT_ONCE: [&str; 9] = [CLICK, "ui_confirm", "ui_error", "horn", "hit_flesh_1", "hit_flesh_2", "hit_flesh_3", "hit_metal_1", "hit_metal_2"];
 const SOUNDS: [&str; 40] = [
     "aegis_acquired",
     "barracks_destroyed",

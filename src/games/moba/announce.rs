@@ -405,7 +405,9 @@ pub fn on_died(g: &mut Game, d: &Death) {
 }
 
 pub fn on_hit(g: &mut Game, hit: &HitRecord) {
-    sounds::hit(g, hit.attacker, hit.victim as usize);
+    if hit.attack {
+        sounds::hit(g, hit.attacker, hit.victim as usize);
+    }
 }
 
 pub fn on_spawned(g: &mut Game, unit: usize) {

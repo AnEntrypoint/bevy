@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use jayzee_engine::hits::HitRecord;
+use jayzee_engine::hits::{HitRecord, LaunchRecord};
 
 use super::game::{Death, Fx, Game, PLAYERS, TICKS, WHOLE};
-use super::{ability_fx, buff_fx, melee_reach};
+use super::{ability_fx, buff_fx};
 
 const BUFF_AURA_BASE_TENTHS: i64 = 12;
 const BUFF_SWEEP_UNITS: usize = 16;
@@ -188,11 +188,21 @@ fn signed_cast(g: &mut Game, caster: usize, signature: &ability_fx::AbilityFx) {
     }
 }
 
-fn in_melee_reach(g: &Game, a: usize, b: usize) -> bool {
-    let (ax, ay) = g.position(a);
-    let (bx, by) = g.position(b);
-    let (dx, dy) = (ax - bx, ay - by);
-    dx * dx + dy * dy <= melee_reach::CUTOFF_Q16 * melee_reach::CUTOFF_Q16
+fn throws_missiles(g: &Game, unit: usize) -> bool {
+    g.w.type_of.get(unit).and_then(|&kind| g.w.cat.unit_ext.get(kind as usize)).is_some_and(|ext| ext.missile_speed > 0)
+}
+
+fn missile_flight_seconds(g: &Game, launch: &LaunchRecord) -> f64 {
+    let (ax, ay) = g.position(launch.attacker as usize);
+    let (bx, by) = g.position(launch.victim as usize);
+    let cells = ((ax - bx) as f64).hypot((ay - by) as f64) / WHOLE as f64;
+    let cells_per_second = f64::from(launch.missile_speed) * 1024.0 / WHOLE as f64;
+    cells / cells_per_second
+}
+
+pub fn on_launch(g: &mut Game, launch: &LaunchRecord) {
+    let seconds = missile_flight_seconds(g, launch);
+    g.effect(Fx { source: Some(launch.attacker as usize), target: Some(launch.victim as usize), seconds, ..fx("attack_arrow", "missile") });
 }
 
 fn refresh_heroes(g: &mut Game) {
@@ -236,8 +246,9 @@ pub fn on_hit(g: &mut Game, hit: &HitRecord) {
     g.effect(Fx { target: Some(victim), text, ..fx("damage_text", "") });
     g.effect(Fx { target: Some(victim), ..fx("hit_flash", "") });
     let Some(attacker) = usize::try_from(hit.attacker).ok().filter(|&attacker| attacker != victim) else { return };
-    let kind = if in_melee_reach(g, attacker, victim) { "melee_hit" } else { "attack_arrow" };
-    g.effect(Fx { source: Some(attacker), target: Some(victim), ..fx(kind, "missile") });
+    if !throws_missiles(g, attacker) {
+        g.effect(Fx { source: Some(attacker), target: Some(victim), ..fx("melee_hit", "missile") });
+    }
 }
 
 pub fn on_cast(g: &mut Game, caster: usize, ability: &str) {
@@ -282,9 +293,13 @@ mod tests {
     }
 
     fn hero(g: &mut Game, cells: i64) -> usize {
+        hero_of_kind(g, "axe", cells)
+    }
+
+    fn hero_of_kind(g: &mut Game, kind: &str, cells: i64) -> usize {
         let (x, y) = g.w.base_of(PLAYER).expect("the player has a base");
         let (x, y) = (i64::from(x) + cells * WHOLE, i64::from(y));
-        let unit = g.spawn(PLAYER, "axe", x, y).expect("the hero spawns");
+        let unit = g.spawn(PLAYER, kind, x, y).expect("the hero spawns");
         g.enroll(unit, x, y);
         unit
     }
@@ -298,10 +313,11 @@ mod tests {
     }
 
     #[test]
-    fn a_hit_shows_its_rounded_damage_and_an_arrow_only_from_afar() {
+    fn a_hit_shows_its_rounded_damage_and_a_melee_burst_only_from_a_unit_without_missiles() {
         with_game(|g| {
             let attacker = hero(g, 3);
             let (near, far) = (hero(g, 4), hero(g, 9));
+            let shooter = hero_of_kind(g, "sniper", 5);
             shown(g);
             let mut hit = HitRecord { attacker: attacker as i32, victim: near as u32, dealt: (WHOLE * 5 / 2) as i32, attack: true };
             on_hit(g, &hit);
@@ -310,7 +326,10 @@ mod tests {
             assert_eq!(effects[0].text, "-3");
             hit.victim = far as u32;
             on_hit(g, &hit);
-            assert_eq!(kinds(&shown(g)), ["damage_text", "hit_flash", "attack_arrow"]);
+            assert_eq!(kinds(&shown(g)), ["damage_text", "hit_flash", "melee_hit"]);
+            hit.attacker = shooter as i32;
+            on_hit(g, &hit);
+            assert_eq!(kinds(&shown(g)), ["damage_text", "hit_flash"]);
         });
     }
 

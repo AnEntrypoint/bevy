@@ -59,6 +59,9 @@ pub fn tick(g: &mut Game) {
     for hit in g.w.take_hits() {
         on_hit(g, &hit);
     }
+    for launch in g.w.take_launches() {
+        effects::on_launch(g, &launch);
+    }
     march::on_tick(g.r, g.w);
     for (caster, ability) in g.w.take_casts() {
         if let Some(name) = ability_name(g, ability) {
