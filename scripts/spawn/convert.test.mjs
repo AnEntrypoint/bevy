@@ -34,6 +34,9 @@ test("the small fixture converts, and only parts of the page itself may lack", a
   const room = [...page.matchAll(/<link rel="(\w+)"(?: as="script")? fetchpriority="low" href="([^"]+)"/g)].map((m) => m[2]);
   for (const path of ["shell/net.mjs", "shell/seat-key.mjs", "vendor/wireweave/src/dtag.js", "vendor/xstate/dist/xstate.esm.js", "vendor/nostr-tools/nostr.bundle.js"]) assert.ok(room.includes(path) && existsSync(join(out, path)), path);
   assert.ok(room.every((path) => !ahead.includes(path)));
+  const shipped = JSON.parse(readFileSync(join(out, "spawn-files.json"), "utf8")).filter((name) => name.startsWith("vendor/"));
+  assert.deepEqual(shipped.filter((name) => /\.(test|check)\.|\.cjs|\.d\.m?ts$|\/(index|feedback-cli|terminal-guest)\.js$/.test(name)), []);
+  for (const name of shipped.filter((name) => /\.m?js$/.test(name) && !/nostr\.bundle/.test(name))) for (const [, said] of readFileSync(join(out, name), "utf8").matchAll(/^(?:import|export)\b[^;"']*?["'](\.\.?\/[^"']+)["']/gm)) assert.ok(existsSync(join(out, dirname(name), said)), name + " imports " + said);
   assert.match(readFileSync(join(out, "game/site.mjs"), "utf8"), /lasting: true, media, previews, load/);
   for (const name of JSON.parse(readFileSync(join(out, "spawn-files.json"), "utf8"))) if (/^game\/.*\.m?js$/.test(name)) { const free = analyse(parse(readFileSync(join(out, name), "utf8"), name)).free; assert.deepEqual([...free.keys()].filter((k) => k.startsWith("$") || !(k in globalThis)), [], name); }
   rmSync(out, { recursive: true });

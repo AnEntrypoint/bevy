@@ -57,6 +57,7 @@ const NO_FRAME = /the canvas gave no frame/;
 const LISTED_AS_FILE = /^error Failed to load resource/;
 const GPU_FAULT = /used in submit|while destroyed|destroyed (texture|buffer|device)|device was lost|external Instance reference|out[ _]?of[ _]?(device[ _]?)?memory|GPUValidationError|uncaptured|\[Invalid |is invalid|validation error/i;
 const FAULT = /^(error|thrown|the page crashed)/;
+const REFUSED_SAID = 'the site answered 403';
 const OPTIONAL_FILE = /\/favicon\.ico(\?|$)/;
 const HARMLESS = /^warning (Compilation log for .*warning\(s\) generated|A valid external Instance reference no longer exists)|^\w+ WebSocket connection to 'wss:\/\/[^']+' failed/s;
 
@@ -273,7 +274,7 @@ class Seat {
     this.page.on('response', (response) => { if (response.status() >= 400) missing(response.url(), response.status()); });
     this.page.on('requestfailed', (request) => {
       const why = request.failure()?.errorText ?? 'failed';
-      if (why !== 'net::ERR_ABORTED') missing(request.url(), why);
+      if (why !== 'net::ERR_ABORTED' && why !== 'net::ERR_CACHE_MISS') missing(request.url(), why);
     });
     this.page.on('crash', () => this.problems.push('the page crashed'));
     const target = new URL(address);
@@ -446,7 +447,8 @@ async function witness({ site, out, options }) {
   };
 
   const judge = (seat, isMeasured = false) => {
-    const isExpected = (text) => expected.some((part) => text.includes(part));
+    const refused = isLive ? [...served.refused] : [];
+    const isExpected = (text) => expected.some((part) => text.includes(part)) || refused.some((rel) => text.includes(rel)) || (refused.length > 0 && text.includes(REFUSED_SAID));
     const files = [...seat.files].map(([address, why]) => why + ' ' + address);
     const said = [...new Set(seat.problems.map((text) => text.replace(/\s+/g, ' ')))].filter((text) => !HARMLESS.test(text) && !NO_FRAME.test(text));
     const gpu = said.filter((text) => GPU_FAULT.test(text) && !isExpected(text));
@@ -626,7 +628,7 @@ async function witness({ site, out, options }) {
   };
 
   try {
-    if (isLive) await served.plan();
+    if (isLive) await served.warm();
     if (options.speed !== 'only') await playRoom();
     if (options.speed !== 'off') await measure();
   } finally {

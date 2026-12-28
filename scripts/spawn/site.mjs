@@ -15,8 +15,8 @@ export const SIX = (web) => [...listFiles(join(web, "spawn6")).filter((name) => 
 
 export function pageFiles(root, lacks = [], { seeds = SEVEN, without = [] } = {}) {
   const web = join(root, "web"), out = new Map(), queue = [];
-  const take = (path) => { if (without.some((folder) => path.startsWith(folder))) return true; if (!out.has(path) && existsSync(join(web, path))) { out.set(path, readFileSync(join(web, path))); if (/\.m?js$/.test(path) && !path.startsWith("vendor/")) queue.push(path); return true; } return out.has(path); };
-  const folder = (dir) => { for (const name of listFiles(join(web, dir))) if (!name.endsWith(".map")) take(`${dir}/${name}`); };
+  const take = (path) => { if (without.some((folder) => path.startsWith(folder))) return true; if (!out.has(path) && existsSync(join(web, path))) { out.set(path, readFileSync(join(web, path))); if (/\.m?js$/.test(path)) queue.push(path); return true; } return out.has(path); };
+  const licences = (kit) => { for (const name of listFiles(join(web, kit))) if (/(^|\/)LICENSE[^/]*$/.test(name)) take(`${kit}/${name}`); };
   for (const path of seeds(web)) if (!take(path)) lacks.push({ path: `web/${path}`, line: 0, what: "is not there" });
   while (queue.length) {
     const path = queue.pop(), text = out.get(path).toString("utf8");
@@ -26,7 +26,7 @@ export function pageFiles(root, lacks = [], { seeds = SEVEN, without = [] } = {}
         if (to.startsWith("game/") || to.startsWith("..") || to.startsWith("spawn/engine/")) return;
         if (!take(to) && n.up === undefined && /\.m?js$/.test(to) && /^spawn6?\//.test(to)) lacks.push({ path: `web/${path}`, line: n.loc.start.line, what: `${n.value} is not there` });
         const kit = to.match(/^vendor\/[\w-]+\//)?.[0];
-        if (kit) folder(kit.slice(0, -1));
+        if (kit) licences(kit.slice(0, -1));
       }
     });
   }

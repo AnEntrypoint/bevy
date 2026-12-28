@@ -99,10 +99,21 @@ class SiteMirror {
     return pathname.startsWith(this.root) ? decodeURIComponent(pathname.slice(this.root.length)) : pathname;
   }
 
+  held(address) {
+    const rel = this.relative(address);
+    if (this.whole.has(rel)) {
+      this.refused.add(rel);
+      return { status: 403, headers: {} };
+    }
+    const known = this.kept(address);
+    if (known && (known.status === 403 || NAMED_BY_CONTENT.test(rel) || Math.abs(deployOf(known) - this.deploy) < ONE_DEPLOY_S)) return this.count(rel, known);
+    return null;
+  }
+
   take(address) {
     if (this.asked.has(address)) return this.asked.get(address);
-    const taken = this.line.then(() => this.fetch(address));
-    this.line = taken.catch(() => null);
+    const held = this.held(address), taken = held ? Promise.resolve(held) : this.line.then(() => this.fetch(address));
+    if (!held) this.line = taken.catch(() => null);
     this.asked.set(address, taken);
     taken.catch(() => this.asked.delete(address));
     return taken;
@@ -110,11 +121,6 @@ class SiteMirror {
 
   async fetch(address) {
     const rel = this.relative(address), known = this.kept(address);
-    if (this.whole.has(rel)) {
-      this.refused.add(rel);
-      return { status: 403, headers: {} };
-    }
-    if (known && (known.status === 403 || NAMED_BY_CONTENT.test(rel) || Math.abs(deployOf(known) - this.deploy) < ONE_DEPLOY_S)) return this.count(rel, known);
     let last = null;
     for (let k = 0; k < TRIES; k += 1) {
       try {
@@ -152,7 +158,7 @@ class SiteMirror {
       return JSON.parse(said[1]);
     };
     const smalls = [];
-    for (const [full, small] of Object.entries(await table('game/previews.mjs'))) if (full !== small.at) {
+    for (const [full, small] of Object.entries(await table('game/previews.mjs'))) if (small.at && full !== small.at) {
       this.whole.add(full);
       smalls.push(small.at);
     }
