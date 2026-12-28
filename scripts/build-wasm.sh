@@ -46,7 +46,7 @@ node "$root/scripts/pack-planet-assets.cjs" "$root/assets/planet" "$out"
 cp "$root/web/favicon.svg" "$out/favicon.svg"
 rm -rf "$out/assets" && cp -r "$root/assets" "$out/assets"
 cp "$root/web/inspector.js" "$out/inspector.js"
-cp "$root/web/status.json" "$out/status.json" 2>/dev/null || true
+cp "$root/web/status.json" "$out/status.json" 2>/dev/null || printf '{"kind":"no-native-report"}\n' > "$out/status.json"
 printf '{"kind":"wasm-build","profile":"%s","cli":"%s","output":"%s"}\n' "$profile" "$("$cli" --version)" "$out"
 find "$out" -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
 sha256sum "$out"/*.wasm "$out"/*.js
