@@ -30,7 +30,7 @@ use std::time::Duration;
 fn living() -> Living {
     let mut app = App::new();
     app.insert_resource(GlobeWorld::default());
-    app.add_plugins(PlanetLivingPlugin { role: Role::Alone, name: "walker".into(), seed: 1337, lists_surroundings: false });
+    app.add_plugins(PlanetLivingPlugin { role: Role::Alone, name: "walker".into(), seed: 1337, lists_surroundings: false, lifted_mm: 0 });
     app.world_mut().remove_resource::<Living>().expect("the plugin makes the room")
 }
 
