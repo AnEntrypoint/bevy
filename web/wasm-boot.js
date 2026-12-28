@@ -8,6 +8,116 @@ window.__frameTiming = [];
 const hookQuery = new URLSearchParams(location.search);
 const playing = hookQuery.get('play') === '1' || Boolean(hookQuery.get('room'));
 if (playing) document.body.classList.add('playing');
+const RENDER_SCALES = [1, 0.85, 0.75, 0.67];
+const SCALE_WINDOW_MS = 2000;
+const SCALE_SETTLE_MS = 4000;
+const SLOW_FRAME_MS = 22;
+const SCALE_GAIN_NEEDED = 0.95;
+const SLOW_SHARE_DOWN = 0.15;
+const SLOW_SHARE_UP = 0.02;
+const FIRST_RAISE_WAIT_MS = 12000;
+const LONGEST_RAISE_WAIT_MS = 120000;
+const installRenderScale = () => {
+  const NativeResizeObserver = window.ResizeObserver;
+  if (!NativeResizeObserver || !window.GPUCanvasContext) return;
+  const asked = Number(hookQuery.get('scale'));
+  const fixed = asked >= 0.25 && asked <= 1 ? asked : null;
+  if (fixed === 1 || (fixed === null && (!playing || hookQuery.has('pose')))) return;
+  let scale = fixed ?? 1;
+  let watched = null;
+  const gameCanvas = (element) => element?.id === 'bevy-canvas';
+  const scaled = (entry) => {
+    const size = entry.devicePixelContentBoxSize?.[0];
+    if (!gameCanvas(entry.target) || !size) return entry;
+    const box = { inlineSize: Math.round(size.inlineSize * scale), blockSize: Math.round(size.blockSize * scale) };
+    return { target: entry.target, contentRect: entry.contentRect, borderBoxSize: entry.borderBoxSize, contentBoxSize: entry.contentBoxSize, devicePixelContentBoxSize: [box] };
+  };
+  window.ResizeObserver = class extends NativeResizeObserver {
+    constructor(callback) {
+      super((entries, observer) => callback(entries.map(scaled), observer));
+    }
+
+    observe(target, options) {
+      if (gameCanvas(target)) watched = { observer: this, target, options };
+      super.observe(target, options);
+    }
+  };
+  const show = () => { document.documentElement.dataset.renderScale = String(scale); };
+  show();
+  if (fixed !== null) return;
+  let step = 0;
+  let last = 0;
+  let readyAt = null;
+  let began = 0;
+  let frames = 0;
+  let slow = 0;
+  let badWindows = 0;
+  let calmMs = 0;
+  let raiseWaitMs = FIRST_RAISE_WAIT_MS;
+  let raisedAt = -Infinity;
+  let trial = null;
+  let heldUntil = 0;
+  const restart = (now) => { began = now; frames = 0; slow = 0; };
+  const move = (next, now) => {
+    step = next;
+    scale = RENDER_SCALES[step];
+    badWindows = 0;
+    calmMs = 0;
+    show();
+    if (watched) {
+      watched.observer.unobserve(watched.target);
+      watched.observer.observe(watched.target, watched.options);
+    }
+    restart(now + SCALE_WINDOW_MS);
+  };
+  const presented = (now) => {
+    const gap = now - last;
+    last = now;
+    if (readyAt === null && document.getElementById('app-status')?.dataset.appReady === 'true') readyAt = now;
+    if (readyAt === null || now - readyAt < SCALE_SETTLE_MS || document.hidden || gap > 1000) { restart(now); return; }
+    if (now < began) return;
+    frames += 1;
+    if (gap > SLOW_FRAME_MS) slow += 1;
+    const span = now - began;
+    if (span < SCALE_WINDOW_MS) return;
+    const share = slow / frames;
+    const meanMs = span / frames;
+    restart(now);
+    if (trial !== null) {
+      if (meanMs <= trial.meanMs * SCALE_GAIN_NEEDED) trial = null;
+      else if (step < RENDER_SCALES.length - 1) {
+        move(step + 1, now);
+        return;
+      } else {
+        heldUntil = now + LONGEST_RAISE_WAIT_MS;
+        move(trial.step, now);
+        trial = null;
+        return;
+      }
+    }
+    if (share > SLOW_SHARE_DOWN) {
+      calmMs = 0;
+      badWindows += 1;
+      if (badWindows < 2 || step === RENDER_SCALES.length - 1 || now < heldUntil) return;
+      if (now - raisedAt < 3 * FIRST_RAISE_WAIT_MS) raiseWaitMs = Math.min(LONGEST_RAISE_WAIT_MS, raiseWaitMs * 2);
+      trial = { step, meanMs };
+      move(step + 1, now);
+      return;
+    }
+    badWindows = 0;
+    calmMs = share < SLOW_SHARE_UP ? calmMs + span : 0;
+    if (step > 0 && calmMs >= raiseWaitMs) {
+      raisedAt = now;
+      move(step - 1, now);
+    }
+  };
+  const acquire = GPUCanvasContext.prototype.getCurrentTexture;
+  GPUCanvasContext.prototype.getCurrentTexture = function () {
+    if (gameCanvas(this.canvas)) presented(performance.now());
+    return acquire.call(this);
+  };
+};
+installRenderScale();
 const bootHooks = hookQuery.get('boothooks') !== '0' && (hookQuery.get('boothooks') === '1' || hookQuery.get('gputimer') === '1' || hookQuery.has('inspector'));
 const nativeRequestAnimationFrame = window.requestAnimationFrame.bind(window);
 let bevyFrameSerial = 0;
