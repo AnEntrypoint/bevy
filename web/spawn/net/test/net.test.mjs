@@ -249,6 +249,16 @@ test('a new room moves to the player who reaches everyone with the least delay, 
   assert.equal(guest.net.isHost, true);
 });
 
+test('two players share one link, so no difference in delay moves their room, and hiding still does', async () => {
+  const { table, host, guest } = await pair();
+  table.costs.set(host, 500);
+  table.costs.set(guest, 1);
+  await table.run(30000);
+  assert.deepEqual([host.net.isHost, guest.net.isHost], [true, false]);
+  host.net.hidden(true);
+  await table.until(() => guest.net.isHost && isGuest(host), 10000);
+});
+
 test('a room stays where it is when nobody is clearly better, and after its first minute', async () => {
   const close = await ranked([60, 40, 50]);
   assert.equal(close.host.net.isHost, true);

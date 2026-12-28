@@ -458,7 +458,7 @@ export class Session {
     const ranks = this.ranks();
     let cost = ranks.get(0);
     let best = null;
-    if (!cost) return null;
+    if (!cost || this.peers.size < 2) return null;
     for (const its of this.peers.values()) {
       const rank = ranks.get(its.peer);
       if (!rank || !its.link?.ready || its.hello.hidden || its.hello.spectating) continue;
