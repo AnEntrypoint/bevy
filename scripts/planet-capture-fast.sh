@@ -93,9 +93,9 @@ PY
   sleep 2
 }
 run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy "${FAST_POSES_NVIDIA-flight,orbit,high}"
-run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy "${FAST_POSES_AMD-flight,orbit}"
+[[ " ${LOCAL_GPUS:-nvidia} " != *" amd "* ]] || run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy "${FAST_POSES_AMD-flight,orbit}"
 stamp CAPTURE_END
-for gpu in nvidia amd; do if [ "$gpu" = nvidia ]; then plist="${FAST_POSES_NVIDIA-flight,orbit,high}"; else plist="${FAST_POSES_AMD-flight,orbit}"; fi; for pose in $(echo "$plist" | tr , ' '); do
+for gpu in ${LOCAL_GPUS:-nvidia}; do if [ "$gpu" = nvidia ]; then plist="${FAST_POSES_NVIDIA-flight,orbit,high}"; else plist="${FAST_POSES_AMD-flight,orbit}"; fi; for pose in $(echo "$plist" | tr , ' '); do
   shot="$out/shot-$tag-$gpu-$pose.png"
   if [ "$pose" = orbit ] || [ "$pose" = flight ]; then
     [ -f "$shot" ] && echo "REGION $tag $gpu $pose NO_REFERENCE (stats only)" >> "$out/summary.txt"

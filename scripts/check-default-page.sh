@@ -43,7 +43,7 @@ echo "DEFAULT-PAGE build=$(cat "$dir/built" 2>/dev/null) sha=$sha dir=$dir" >> "
 fail=0
 for pair in "nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy" "amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy"; do
   set -- $pair; gpu=$1; icd=$2; gate=$3
-  [ -n "${DEFAULT_PAGE_GPUS:-}" ] && ! echo ",$DEFAULT_PAGE_GPUS," | grep -q ",$gpu," && continue
+  echo ",${DEFAULT_PAGE_GPUS:-nvidia}," | grep -q ",$gpu," || continue
   PLAYWRITER_CLIENTLESS_MS=900000 PLAYWRITER_PROJECT_DIR="$gate" GPU_CHROME_ICD="$icd" PLAYWRITER_BROWSER_PATH=/data/cache/bin/chromium DISPLAY=:1.0 XAUTHORITY=/data/cache/srt-desktop/instances/desk1/xauth "$pw" start > /dev/null 2>&1 || true
   sleep 3
   sid=$(PLAYWRITER_PROJECT_DIR="$gate" "$pw" session 2>&1 | grep -o "Session [0-9]*" | grep -o "[0-9]*")

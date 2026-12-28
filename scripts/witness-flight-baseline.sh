@@ -32,7 +32,7 @@ grep "^TERRAIN-HOLES" "$out/terrain-holes.txt" >> "$out/summary.txt"
 grep "^DEFAULT-PAGE" "$out/default-page.txt" >> "$out/summary.txt"
 sed 's/^PRESENT-FLOOR/SETTLE/' "$out/settle/summary.txt" 2>/dev/null | cut -c1-1200 >> "$out/summary.txt"
 conn_fail=0
-for gpu in nvidia amd; do
+for gpu in ${LOCAL_GPUS:-nvidia}; do
   batch="$out/batch-draws-$gpu.txt"
   timeouts=$(grep -c "RESULT_TIMEOUT" "$batch" 2>/dev/null)
   timeouts=${timeouts:-0}

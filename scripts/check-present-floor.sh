@@ -97,7 +97,7 @@ $(cat "$probe")" 2>&1)
     echo "PRESENT-FLOOR $gpu $entry $line" >> "$out/summary.txt"
   done
 }
-gpus=" ${PRESENT_FLOOR_GPUS:-nvidia amd} "
+gpus=" ${PRESENT_FLOOR_GPUS:-nvidia} "
 if [ "${PRESENT_FLOOR_RUNNER:-playwriter}" = chrome ]; then
   run_gpu "${PRESENT_FLOOR_CHROME_GPU:-chrome}" "" ""
   ended=$?

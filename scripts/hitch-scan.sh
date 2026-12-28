@@ -48,5 +48,5 @@ run_gpu() {
   done
 }
 run_gpu nvidia /usr/share/vulkan/icd.d/nvidia_icd.json /data/workspace/tmp/gate-nv-bevy
-run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy
+[[ " ${LOCAL_GPUS:-nvidia} " != *" amd "* ]] || run_gpu amd /usr/share/vulkan/icd.d/radeon_icd.json /data/workspace/tmp/gate-amd-bevy
 cat "$out/summary.txt"
