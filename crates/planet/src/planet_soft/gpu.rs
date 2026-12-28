@@ -123,7 +123,7 @@ pub fn make_images(images: &mut Assets<Image>, air: Handle<ShaderBuffer>, side: 
 
 pub fn can_solve(device: &RenderDevice) -> bool {
     let limits = device.limits();
-    limits.max_storage_buffers_per_shader_stage >= 1 && limits.max_storage_textures_per_shader_stage >= 1 && limits.max_compute_invocations_per_workgroup >= 64
+    limits.max_storage_buffers_per_shader_stage >= 1 && limits.max_storage_textures_per_shader_stage >= 1 && limits.max_compute_invocations_per_workgroup >= 256 && limits.max_compute_workgroup_size_x >= 256
 }
 
 fn take(mut held: ResMut<SoftIn>, gpu: Res<SoftGpu>, cache: Res<PipelineCache>, mut main_world: ResMut<MainWorld>) {

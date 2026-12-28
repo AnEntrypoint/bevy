@@ -24,7 +24,7 @@ struct Slot {
 @group(0) @binding(1) var<storage, read_write> nodes: array<Node>;
 @group(0) @binding(2) var pose: texture_storage_2d<rgba32float, write>;
 
-const LANES: u32 = 64u;
+const LANES: u32 = 256u;
 const SUBSTEPS: u32 = 5u;
 const STEP_S: f32 = 0.016666667;
 const LINK_TURNS: u32 = 12u;
@@ -319,7 +319,7 @@ fn show(row: u32, slot: Slot, lane: u32, share: f32) {
   }
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(256)
 fn solve(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
   let row = u32(texel(group.x, T_MAP).x);
   let slot = slot_of(row);
