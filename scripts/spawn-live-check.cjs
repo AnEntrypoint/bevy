@@ -54,14 +54,15 @@ async function missingFiles(site) {
   const pictures = new Map(Object.entries(previews).filter(([full, small]) => small.at !== undefined && full !== small.at).map(([full, small]) => [new URL(full, site).href, new URL(small.at, site).href]));
   const { FIRST_PICTURES, isPicture } = await import('./spawn/publish-media.mjs'), load = await table('game/load.mjs');
   const firstPictures = Object.entries(load.media).reduce((sum, [rel, size]) => sum + (isPicture(rel) ? size : 0), 0);
-  return { files: files.length, missing, pictures, firstPictures, isOverBudget: firstPictures > FIRST_PICTURES };
+  const standIns = (plan.standIns ?? []).map((at) => plan.files.find((one) => one.at === at)?.names[0] ?? at);
+  return { files: files.length, missing, standIns, pictures, firstPictures, isOverBudget: firstPictures > FIRST_PICTURES };
 }
 
 async function main() {
   if (!/^https:/.test(address ?? '') || !out) throw new Error('usage: spawn-live-check.cjs <https address> <out folder>');
   fs.mkdirSync(out, { recursive: true });
   const site = new URL(/\/$|\.html$/.test(new URL(address).pathname) ? address : address + '/');
-  const { files, missing, pictures, firstPictures, isOverBudget } = await missingFiles(site);
+  const { files, missing, standIns, pictures, firstPictures, isOverBudget } = await missingFiles(site);
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || CHROMIUM || '/usr/bin/google-chrome', headless: HEADLESS, args: [...CHROME_ARGS, ...SOFTWARE_ARGS] });
   const faults = [], bad = [], came = new Set();
   let bytes = 0, loads = 0, graphics = 0, seen = null, shot = null, adapter = null, relays = null, blank = [];
@@ -131,6 +132,7 @@ async function main() {
   const isLost = SOFTWARE.test(adapter ?? '') && !seen?.drawn && real.some((said) => LOST.test(said)) && real.every((said) => LOST.test(said) || /frame-mirror|^check .*screenshot/s.test(said));
   if (!isLost && (!seen?.drawn || seen.making)) real.push('no whole picture within ' + holdMs / 1000 + ' s');
   if (blank.length) real.push(blank.length + ' pictures showed nothing while only their previews were let through: ' + blank.slice(0, LINES).join(', '));
+  if (standIns.length) real.push(standIns.length + ' files of the site are stand-ins, which draw as flat shapes: ' + standIns.slice(0, LINES).join(', '));
   if (seen?.coming) real.push(seen.coming + ' full pictures had not come');
   if (isOverBudget) real.push('the pictures loaded before the first frame are ' + Math.round(firstPictures / 1e5) / 10 + ' MB, over the budget');
   if (loads > 1) real.push('the page loaded itself again ' + (loads - 1) + ' times');

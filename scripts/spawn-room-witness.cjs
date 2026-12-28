@@ -629,6 +629,9 @@ async function witness({ site, out, options }) {
 
   try {
     if (isLive) await served.warm();
+    const list = isLive ? await served.text('media.json') : fs.readFileSync(path.join(path.resolve(site), 'media.json'), 'utf8');
+    const standIns = JSON.parse(list).standIns?.length ?? 0;
+    check('the site holds its real pictures, models and sounds', standIns === 0, standIns ? standIns + ' files are stand-ins, which draw as flat shapes, so no picture of this run shows the game' : 'no stand-in');
     if (options.speed !== 'only') await playRoom();
     if (options.speed !== 'off') await measure();
   } finally {
