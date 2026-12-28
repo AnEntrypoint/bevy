@@ -238,6 +238,7 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 
 ### Drawing
 
+- The soft solver runs one workgroup of 256 lanes per awake thing; at 64 lanes the pass took over twice as long (3.4-4.0 ms against 1.7 ms on an RTX 3060 laptop walking the beach, ten things awake).
 - Shore: `SPLICES` in `crates/planet/src/planet_shore/source.rs` and in `crates/planet/src/planet_sand_view/material.rs` rewrite exact shader lines; a changed line turns the feature off or fails its test. Kernel edits in the shore and soft solvers are mirrored in their `twin.rs`.
 - The shore's bed texel is `[sand + raised, sea-mesh land, sand, raised]`; anything drawn compares with `sand`. Water deeper than 1 m follows `jayzee_world::sea` by construction (`CARRIED_*`). Only when the near water falls 1.5 s behind does the sheet fade to the open sea, over 4 s, and rising frames bring it back (`ShoreState.stage` reads "too slow" while frames take over about 35 ms), so a long slow headless run without `freeze=1` shows the open sea.
 - `water_underside.wgsl` is joined to the water text only when living. `ASKS_SIDE` in the shore's `source.rs` must match the living branch of `water.wgsl` exactly.
