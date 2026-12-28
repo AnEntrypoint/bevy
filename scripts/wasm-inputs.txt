@@ -11,6 +11,8 @@ scripts/pack-planet-assets.cjs
 web/wasm-index.html
 web/wasm-boot.js
 web/planet-host.mjs
+web/planet-load.mjs
+scripts/ship-planet-files.cjs
 web/pump-worker.js
 web/planet-room.mjs
 web/planet-sound.mjs

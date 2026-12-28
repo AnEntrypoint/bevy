@@ -18,10 +18,10 @@ const WORKERS_MOST = 4;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function fetchWhole(name, base) {
+export async function fetchWhole(name, base, open = (wanted) => fetch(new URL('./' + wanted, base))) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      const response = await fetch(new URL('./' + name, base));
+      const response = await open(name);
       if (!response.ok) throw new Error(name + ': HTTP ' + response.status);
       return new Uint8Array(await response.arrayBuffer());
     } catch (error) {

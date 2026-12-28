@@ -16,6 +16,8 @@ on:
       - scripts/wasm-strip.cjs
       - scripts/wasm-glue-labels.cjs
       - scripts/pack-planet-assets.cjs
+      - scripts/ship-planet-files.cjs
+      - web/planet-load.mjs
       - web/wasm-index.html
       - web/wasm-boot.js
       - web/planet-host.mjs

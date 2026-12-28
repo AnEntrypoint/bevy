@@ -75,10 +75,12 @@ const SPAWN_HIGH_MM: i32 = 6_000;
 const SPAWN_RINGS: i32 = 120;
 const SPAWN_RING_MM: f64 = 15_000.0;
 const SPAWN_HEADINGS: i32 = 16;
+const BESIDE_TURNS: u32 = 8;
 const MIDDLE_M: f32 = 0.925;
 const REHEARSAL_MS: f64 = 4_000.0;
 const REHEARSAL_SCALE: f32 = 1e-4;
 const MISS_SAY_MS: f64 = 4_000.0;
+const MOST_LIFT_M: f64 = 30.0;
 const SHORE_MM: i32 = 44_000;
 const SHORE_HIGH_MM: i32 = 6_000;
 const SHORE_LOW_MM: i32 = -12_000;
@@ -94,6 +96,7 @@ pub struct PlanetLivingPlugin {
     pub name: String,
     pub seed: u64,
     pub lists_surroundings: bool,
+    pub lifted_mm: u32,
 }
 
 impl PlanetLivingPlugin {
@@ -106,7 +109,7 @@ impl PlanetLivingPlugin {
         };
         let playing = room.is_some() || query("play").as_deref() == Some("1");
         let seed = query("seed").and_then(|seed| seed.parse().ok()).unwrap_or(1337);
-        playing.then(|| PlanetLivingPlugin { role, name: query("name").unwrap_or_else(|| "walker".into()), seed, lists_surroundings: query("near").as_deref() == Some("1") })
+        playing.then(|| PlanetLivingPlugin { role, name: query("name").unwrap_or_else(|| "walker".into()), seed, lists_surroundings: query("near").as_deref() == Some("1"), lifted_mm: query("lift").and_then(|metres| metres.parse::<f64>().ok()).map_or(0, |metres| (metres.clamp(0.0, MOST_LIFT_M) * 1000.0) as u32) })
     }
 }
 
@@ -195,11 +198,11 @@ impl Living {
     }
 }
 
-fn seaward(ground: &dyn Ground, at: Place) -> f64 {
+fn inland(ground: &dyn Ground, at: Place) -> f64 {
     let half = 4_000;
     let rise = |du: i32, dv: i32| f64::from(ground.height_mm(at.moved(du, dv)).max(-1_000_000)) - f64::from(ground.height_mm(at.moved(-du, -dv)).max(-1_000_000));
     let (east, north) = (rise(half, 0), rise(0, half));
-    libm::atan2(-east, -north)
+    libm::atan2(east, north)
 }
 
 pub fn landing(chart: &Chart, ground: &dyn Ground, near: DVec3) -> Spot {
@@ -227,11 +230,15 @@ pub fn landing(chart: &Chart, ground: &dyn Ground, near: DVec3) -> Spot {
 }
 
 fn beside(ground: &dyn Ground, spot: Spot, who: u32) -> Spot {
-    let turn = f64::from(who % 4096) * 2.399;
     let reach = 1_200.0 + f64::from(who % 5) * 500.0;
-    let place = spot.place.moved((libm::cos(turn) * reach) as i32, (libm::sin(turn) * reach) as i32);
-    let height_mm = ground.height_mm(place);
-    if height_mm > SPAWN_LOW_MM / 2 { Spot { place, height_mm } } else { spot }
+    (0..BESIDE_TURNS)
+        .map(|step| {
+            let turn = f64::from(who % 4096) * 2.399 + f64::from(step) * std::f64::consts::TAU / f64::from(BESIDE_TURNS);
+            let place = spot.place.moved((libm::cos(turn) * reach) as i32, (libm::sin(turn) * reach) as i32);
+            Spot { place, height_mm: ground.height_mm(place) }
+        })
+        .find(|near| (SPAWN_LOW_MM..=SPAWN_HIGH_MM).contains(&near.height_mm))
+        .unwrap_or(spot)
 }
 
 impl FromWorld for Living {
@@ -242,7 +249,7 @@ impl FromWorld for Living {
         let ground = PlanetGround::new(globe.planet.clone(), chart);
         let life = bridge::wall_seconds() as u32;
         let spot = beside(&ground, landing(&chart, &ground, COAST.position), life);
-        let yaw = seaward(&ground, spot.place);
+        let yaw = inland(&ground, spot.place);
         Living {
             session: Session::new(asked.role, asked.seed, life, &asked.name),
             chart,
@@ -584,8 +591,8 @@ fn wade(time: Res<Time<Real>>, clock: Res<WorldClockNow>, mut living: ResMut<Liv
     }
 }
 
-fn aim_camera(living: Res<Living>, globe: Res<GlobeWorld>, origin: Res<FloatingOrigin>, mut commands: Commands, mut cameras: Query<(Entity, &mut Transform, &mut Projection, &mut Tonemapping, Has<OriginRelative>), With<Camera3d>>) {
-    let eye = living.stride.eye();
+fn aim_camera(asked: Res<Asked>, living: Res<Living>, globe: Res<GlobeWorld>, origin: Res<FloatingOrigin>, mut commands: Commands, mut cameras: Query<(Entity, &mut Transform, &mut Projection, &mut Tonemapping, Has<OriginRelative>), With<Camera3d>>) {
+    let eye = living.stride.eye().raised(f64::from(asked.0.lifted_mm));
     let forward = living.chart.gaze(eye, living.stride.yaw, living.stride.pitch);
     let up = living.chart.tangents(eye).up;
     let place = Transform::from_translation(origin.to_local(living.chart.world(eye))).looking_to(forward.as_vec3(), up.as_vec3());
@@ -916,23 +923,26 @@ mod tests {
         assert_eq!(asked(""), None);
         assert_eq!(asked("play=0&seed=7&role=host"), None);
         assert_eq!(asked("play=1&seed=7").map(|plugin| (plugin.role, plugin.seed)), Some((Role::Alone, 7)));
+        assert_eq!(asked("play=1").map(|plugin| plugin.lifted_mm), Some(0));
+        assert_eq!(asked("play=1&lift=2.5").map(|plugin| plugin.lifted_mm), Some(2_500));
+        assert_eq!(asked("play=1&lift=900").map(|plugin| plugin.lifted_mm), Some(30_000));
         assert_eq!(asked("room=reef").map(|plugin| plugin.role), Some(Role::Guest));
         assert_eq!(asked("room=reef&role=host").map(|plugin| plugin.role), Some(Role::Host));
     }
 
     #[test]
-    fn a_player_lands_dry_near_the_coast_and_looks_down_the_beach() {
+    fn a_player_lands_dry_near_the_coast_and_looks_up_the_beach() {
         let globe = GlobeWorld::default();
         let chart = Chart { centre: globe.center.as_dvec3(), radius_m: f64::from(globe.radius) };
         let ground = PlanetGround::new(globe.planet.clone(), chart);
         let spot = landing(&chart, &ground, COAST.position);
         assert!((SPAWN_LOW_MM..=SPAWN_HIGH_MM).contains(&spot.height_mm), "{spot:?}");
-        let yaw = seaward(&ground, spot.place);
+        let yaw = inland(&ground, spot.place);
         let ahead = spot.place.moved((libm::sin(yaw) * 4_000.0) as i32, (libm::cos(yaw) * 4_000.0) as i32);
         let behind = spot.place.moved((-libm::sin(yaw) * 4_000.0) as i32, (-libm::cos(yaw) * 4_000.0) as i32);
-        assert!(ground.height_mm(ahead) <= ground.height_mm(behind));
+        assert!(ground.height_mm(ahead) >= ground.height_mm(behind));
         for who in 0..40 {
-            assert!(beside(&ground, spot, who).height_mm > SPAWN_LOW_MM / 2);
+            assert!((SPAWN_LOW_MM..=SPAWN_HIGH_MM).contains(&beside(&ground, spot, who).height_mm));
         }
     }
 }

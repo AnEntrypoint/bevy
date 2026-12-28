@@ -2,6 +2,7 @@
 
 Committed copies of the browser modules the game page imports. Refresh with `scripts/vendor-web-deps.sh`.
 
+- brotli-dec: brotli-dec-wasm 2.3.2 (MIT or Apache-2.0) pkg/brotli_dec_wasm.js, its wasm and both licences from the npm tarball, copied to web/vendor/brotli-dec. The planet page decodes its engine and tree pack with it, because Chromium's DecompressionStream has no brotli
 - wireweave src: AnEntrypoint/wireweave commit f7003d863bdb90639264d2346216b52281f35144 (package 0.3.64), copied to web/vendor/wireweave/src
 - nostr-tools: 2.25.2 lib/nostr.bundle.js from the wireweave install, copied to web/vendor/nostr-tools
 - xstate: 5.33.4 dist from the npm tarball, copied to web/vendor/xstate/dist
