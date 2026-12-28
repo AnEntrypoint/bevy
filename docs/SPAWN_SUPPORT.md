@@ -6,7 +6,7 @@ Games: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (Spawn
 
 | Spawn | native | library | shim | away | missing | all |
 |---|---|---|---|---|---|---|
-| 7 | 54 | 125 | 0 | 0 | 0 | 179 |
+| 7 | 61 | 118 | 0 | 0 | 0 | 179 |
 | 6 | 153 | 0 | 0 | 0 | 0 | 153 |
 
 | Spawn | API | Class | Games |
@@ -41,25 +41,20 @@ Games: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (Spawn
 | 7 | avatar/person.js * | library | game-70 |
 | 7 | avatar/person.js BI | library | game-70 |
 | 7 | avatar/person.js BONES | library | game-70 |
-| 7 | avatar/person.js clamp | library | game-70 |
 | 7 | avatar/person.js FACE_BIT | library | game-70 |
 | 7 | avatar/person.js faceBlock | library | game-70 |
 | 7 | avatar/person.js FI | library | game-70 |
 | 7 | avatar/person.js HANGS | library | game-70 |
-| 7 | avatar/person.js hashOf | library | game-70 |
 | 7 | avatar/person.js MARK_ON | library | game-70 |
 | 7 | avatar/person.js MATTER | library | game-70 |
 | 7 | avatar/person.js MAW | library | game-70 |
 | 7 | avatar/person.js NB | library | game-70 |
-| 7 | avatar/person.js pack8 | library | game-70 |
 | 7 | avatar/person.js PRINTS | library | game-70 |
 | 7 | avatar/person.js read | library | game-70 |
 | 7 | avatar/person.js shares | library | game-70 |
-| 7 | avatar/person.js smooth | library | game-70 |
 | 7 | avatar/person.js TALL | library | game-70 |
 | 7 | avatar/person.js toneOn | library | game-70 |
 | 7 | avatar/person.js TRIM | library | game-70 |
-| 7 | avatar/person.js unpack8 | library | game-70 |
 | 7 | avatar/plans.js stoodIn | library | game-70 |
 | 7 | avatar/prints.js avatarBlot | library | game-70 |
 | 7 | avatar/prints.js avatarFlower | library | game-70 |
@@ -83,7 +78,6 @@ Games: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (Spawn
 | 7 | lib/lens.mjs boxOf | library | game-70 |
 | 7 | lib/lens.mjs lensOf | library | game-70 |
 | 7 | lib/lens.mjs lookOf | library | game-70 |
-| 7 | lib/sentence.mjs sentence | library | game-70 |
 | 7 | lib/viewer.mjs bent | library | game-70 |
 | 7 | lib/viewer.mjs own | library | game-70 |
 | 7 | light/now.js affords | library | game-70 |
@@ -129,7 +123,6 @@ Games: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (Spawn
 | 7 | motion/skin.js * | library | game-70 |
 | 7 | motion/skin.js home | library | game-70 |
 | 7 | motion/skin.js listed | library | game-70 |
-| 7 | noise/noise.js noise2 | library | game-70, wild-walkers |
 | 7 | physics/share.js own | library | game-71 |
 | 7 | ray/ray.js raycast | library | game-71 |
 | 7 | sound/core.js context | library | game-71 |
@@ -137,6 +130,11 @@ Games: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (Spawn
 | 7 | sound/sound.js sound | library | game-70, wild-walkers |
 | 7 | sound/sound.js speaker | library | game-70 |
 | 7 | AudioContext | native | game-68 |
+| 7 | avatar/person.js clamp | native | game-70 |
+| 7 | avatar/person.js hashOf | native | game-70 |
+| 7 | avatar/person.js pack8 | native | game-70 |
+| 7 | avatar/person.js smooth | native | game-70 |
+| 7 | avatar/person.js unpack8 | native | game-70 |
 | 7 | canvas | native | game-68, game-70, game-71, wild-walkers |
 | 7 | canvas.height | native | game-68, game-70, game-71, wild-walkers |
 | 7 | canvas.safeArea | native | game-68, game-70, wild-walkers |
@@ -160,6 +158,7 @@ Games: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (Spawn
 | 7 | gpu.writeTexture | native | game-68 |
 | 7 | haptic | native | game-70 |
 | 7 | having | native | game-68, game-70, game-71, wild-walkers |
+| 7 | lib/sentence.mjs sentence | native | game-70 |
 | 7 | mainCamera | native | game-70, game-71, wild-walkers |
 | 7 | mainCamera.at | native | game-70, wild-walkers |
 | 7 | mainCamera.rotation | native | game-70, game-71, wild-walkers |
@@ -169,6 +168,7 @@ Games: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (Spawn
 | 7 | me.god | native | game-70 |
 | 7 | me.reduceMotion | native | game-70, wild-walkers |
 | 7 | near | native | game-70 |
+| 7 | noise/noise.js noise2 | native | game-70, wild-walkers |
 | 7 | on | native | game-68, game-70, game-71, wild-walkers |
 | 7 | page | native | game-70, wild-walkers |
 | 7 | page.moment | native | game-70, wild-walkers |

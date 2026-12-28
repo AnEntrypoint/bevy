@@ -62,13 +62,19 @@ async function usesOf7(dir, have) {
     for (const [source, name] of importsOf(ast)) {
       const to = world.resolve(source, path), origin = to && world.origin(to);
       if (origin === "game") continue;
-      uses.push({ api: `${to ?? source} ${name}`, is: origin === "ours" ? "native" : origin === "library" ? "library" : "missing" });
+      uses.push({ api: `${to ?? source} ${name}`, is: origin === "ours" ? providedBy(world.module(to).ast, name) : origin === "library" ? "library" : "missing" });
     }
     const free = new Set(scopes.free.keys());
     for (const name of free) if (given.has(name) || have.reference.has(name)) uses.push({ api: name, is: classify(name, have) });
     for (const chain of membersOf(ast, (n) => free.has(n.name) && (given.has(n.name) || have.reference.has(n.name)))) if (have.reference.has(chain[1])) uses.push({ api: chain.slice(0, 2).join("."), is: classify(chain[1], have) });
   }
   return uses;
+}
+
+export function providedBy(ast, name) {
+  const own = new Set(), keeps = ast.body.some((n) => n.type === "ExportAllDeclaration");
+  for (const n of ast.body) if (n.type === "ExportNamedDeclaration") for (const d of n.declaration?.declarations ?? (n.declaration ? [n.declaration] : n.specifiers)) own.add(d.id?.name ?? d.exported?.name);
+  return !keeps || own.has(name) ? "native" : "library";
 }
 
 const texts = (dirs) => dirs.flatMap((d) => sources(d));

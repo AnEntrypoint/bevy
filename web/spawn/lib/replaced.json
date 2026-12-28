@@ -14,5 +14,15 @@
   "lib/physics/rest.js": {
     "file": "web/spawn/lib/physics/rest.js",
     "adds": true
+  },
+  "lib/noise/noise.js": {
+    "file": "web/spawn/lib/noise/noise.js"
+  },
+  "lib/sentence.mjs": {
+    "file": "web/spawn/lib/sentence.mjs"
+  },
+  "lib/avatar/person.js": {
+    "file": "web/spawn/lib/avatar/person.js",
+    "keeps": "lib/avatar/person.library.js"
   }
 }
