@@ -267,7 +267,7 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 
 ### Live game
 
-- The game is published at https://anentrypoint.github.io/bevy/ by `.github/workflows/pages.yml` from the `game-preview` release bundle, without the planet files, after every successful `game-release` run.
+- https://anentrypoint.github.io/bevy/ is bevy's own site, never the oscraft presentation: `.github/workflows/pages.yml` puts the planet page (from `planet-builds`, the released commit or its nearest ancestor) at the root and the game of the `game-preview` bundle, planet included, under `game/`, after every successful `game-release` run.
 - `spawn(..., facing=N)` takes Warcraft III degrees (0 east, 90 north, default 270; map y grows southward). The image keeps it in bits 16-24 of the placement flags as the turn from 270, so a map without it encodes as before. Only structures show it (`shown_heading` in `crates/engine/src/adapter.rs`); the sim's heading and state are unchanged, and a mobile unit's facing has no effect.
 - Lobby state after 0xF0: u8 seat count, u8 pack (0 moba, 1 bota), then the older layout; hero codes index that pack's roster plus 1. A player action is 0xA0, u8 pack, action. 0xE0 and 0xE1 are gone: presence comes from the transport.
 - After the 10 heroes the lobby state holds 10 u8 ready flags. Lobby action 9 leaves the seat, 10 is ready (then u8 0 or 1). Any seated player may use the lobby buttons; a guest's Start waits until every other human is ready, the host's does not. `GAME_PROTOCOL` is 3.

@@ -28,6 +28,8 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Fetch the released game bundle
         env:
           GH_TOKEN: ${{ github.token }}
@@ -38,8 +40,23 @@ jobs:
           echo "${digest#sha256:}  $RUNNER_TEMP/game-bundle.tar.gz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/bundle"
           tar -xzf "$RUNNER_TEMP/game-bundle.tar.gz" -C "$RUNNER_TEMP/bundle"
-      - name: Assemble the site without the planet
-        run: node scripts/assemble-game-site.mjs "$RUNNER_TEMP/bundle" _site
+      - name: Fetch the planet page built from the released commit or its nearest ancestor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          target=$(gh release view game-preview --repo "$GITHUB_REPOSITORY" --json targetCommitish --jq .targetCommitish)
+          gh release view planet-builds --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/builds"
+          planet=$(git rev-list "$target" | sed 's/.*/planet-&.tar.gz/' | grep -m1 -Fxf "$RUNNER_TEMP/builds") || { echo "no planet build in the history of $target"; exit 1; }
+          gh release download planet-builds --repo "$GITHUB_REPOSITORY" --pattern "$planet" --dir "$RUNNER_TEMP"
+          mkdir "$RUNNER_TEMP/planet"
+          tar -xzf "$RUNNER_TEMP/$planet" -C "$RUNNER_TEMP/planet"
+          commit=${planet#planet-}
+          commit=${commit%.tar.gz}
+          git archive "$commit" assets | tar -x -C "$RUNNER_TEMP/planet"
+          echo "PLANET_COMMIT=$commit" >> "$GITHUB_ENV"
+      - name: Assemble the site
+        run: node scripts/assemble-game-site.mjs "$RUNNER_TEMP/bundle" "$RUNNER_TEMP/planet" _site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
