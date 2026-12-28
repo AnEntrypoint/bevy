@@ -335,7 +335,7 @@ class Page {
     stripComments(edits, this.m.comments, this.text);
     this.list(this.ast.body, false);
     walk(this.ast, (n) => { if ((n.type === "ImportDeclaration" || n.type === "ExportNamedDeclaration" || n.type === "ExportAllDeclaration") && n.source) { const to = this.world.resolve(n.source.value, path); if (to) edits.replace(n.source.start, n.source.end, JSON.stringify(this.link(to))); else this.fault(n, `import from "${n.source.value}": no such file`); return false; } return n.type === "Program"; });
-    for (const [name, text, node] of this.wgsl) { const line = node.runtime ? `Object.defineProperty(${name},"wgsl",{get:()=>${text}});` : `${name}.wgsl=${text};`; if (node.kind === "function") this.lines = (this.lines ?? "") + line; else edits.after(node.statement, ";" + line, 0.75); }
+    this.lines = (this.lines ?? "") + placeWgsl(edits, this.wgsl);
     const by = new Map(), take = (name, as, from) => { const list = by.get(from) ?? []; list.push(name === as ? name : `${name} as ${as}`); by.set(from, list); };
     this.core.add("run"); this.core.add("module");
     if (this.sites.length) this.core.add("site");
@@ -354,8 +354,17 @@ class Page {
 
 export function pageModule(options) { return new Page(options).write(); }
 
-export function threadModule({ world, path, names, out, report, provider }) {
+const wgslLine = (name, text, node) => (node.runtime ? `Object.defineProperty(${name},"wgsl",{get:()=>${text}});` : `${name}.wgsl=${text};`);
+
+function placeWgsl(edits, wgsl) {
+  let hoisted = "";
+  for (const [name, text, node] of wgsl) if (node.kind === "function") hoisted += wgslLine(name, text, node); else edits.after(node.statement, ";" + wgslLine(name, text, node), 0.75);
+  return hoisted;
+}
+
+export function threadModule({ world, path, names, out, report, provider, wgsl = [] }) {
   const m = world.module(path), edits = new Edits(m.text), used = new Set();
+  const hoisted = placeWgsl(edits, wgsl);
   let asksLate = false;
   stripComments(edits, m.comments, m.text);
   for (const [name, nodes] of m.scopes.free) if (names[name]) used.add(name);
@@ -367,5 +376,5 @@ export function threadModule({ world, path, names, out, report, provider }) {
       else if (to) edits.replace(n.source.start, n.source.end, JSON.stringify(relative(out(path), out(to)))); else report.push({ path, line: n.loc.start.line, what: n.source.type === "Literal" ? `import from "${n.source.value}": no such file` : "import() of a name that is made as it runs, in a thread" });
     }
   });
-  return (used.size ? `import{${[...used].sort().join(",")}}from${JSON.stringify(relative(out(path), `spawn/${provider}`))};` : "") + (asksLate ? `import{again as $again}from${JSON.stringify(relative(out(path), "spawn/device/again.mjs"))};` : "") + edits.done();
+  return (used.size ? `import{${[...used].sort().join(",")}}from${JSON.stringify(relative(out(path), `spawn/${provider}`))};` : "") + (asksLate ? `import{again as $again}from${JSON.stringify(relative(out(path), "spawn/device/again.mjs"))};` : "") + hoisted + edits.done();
 }

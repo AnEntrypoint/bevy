@@ -54,7 +54,7 @@ export async function build({ world, game, names, rewriteFrom, out, threadOut })
   const wgsl = shaders(world, evaluator, reach.paths, report);
   const rules = new Rules(world, pages, properties, typeFields), turns = rules.settle();
   for (const path of pages) files.set(out(path), pageModule({ world, path, names, rewrites: rewriteFrom, rules, facts: facts.get(path), out, report, unknown, browser: BROWSER, wgsl: wgsl.get(path) ?? [], brings: (to) => reach.brings(to) }));
-  for (const path of reach.paths) if (world.origin(path) === "ours") files.set(out(path), threadModule({ world, path, names: {}, out, report, provider: "" }));
+  for (const path of reach.paths) if (world.origin(path) === "ours") files.set(out(path), threadModule({ world, path, names: {}, out, report, provider: "", wgsl: wgsl.get(path) ?? [] }));
 
   const threadNames = Object.fromEntries(Object.entries(names).filter(([name]) => !WEAK.has(name)));
   const plain = Object.create(world, { replaced: { value: new Map([...world.replaced].filter(([, r]) => r.library)) }, modules: { value: new Map() }, known: { value: new Map() }, names: { value: new Map() } }), threadFiles = new Set();
