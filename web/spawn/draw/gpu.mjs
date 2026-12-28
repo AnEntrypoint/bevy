@@ -5,6 +5,7 @@ import { meshNumber, readMesh, reachOf, partsOf } from "./meshes.mjs";
 import { makeProgram, makeGroup, bufferRow, settlePrograms } from "./programs.mjs";
 import { newId } from "./desk.mjs";
 import { live } from "./frame.mjs";
+import { described } from "./parts.mjs";
 
 const LIMITS = ["maxTextureDimension2D", "maxTextureDimension3D", "maxTextureArrayLayers", "maxSampledTexturesPerShaderStage", "maxStorageBuffersPerShaderStage", "maxStorageTexturesPerShaderStage", "maxUniformBuffersPerShaderStage", "maxStorageBufferBindingSize", "maxBufferSize", "maxColorAttachments", "maxColorAttachmentBytesPerSample", "maxComputeWorkgroupsPerDimension", "maxComputeInvocationsPerWorkgroup", "maxBindingsPerBindGroup"];
 const SHADER_ROOM = 65536, SCORE_RUNS = 4, SCORE_TRIES = 24, SCORE_CLOSE = 0.97, METER_TURNS = 8, SCORE_LONG = 24, SCORE_MOST = 256, SCORE_STEPS = 2384;
@@ -28,6 +29,8 @@ export const gpu = {
   writeTexture,
   readTexture,
   mesh: meshNumber,
+  renderScale: 1,
+  layered: (given) => !!given && described(given).asked === "2d-array",
   readMesh: (n) => Promise.resolve(n).then(readMesh),
   reach: reachOf,
   dirty(array) { if (!isView(array)) throw new TypeError("gpu.dirty takes a typed array of a file's buffers"); },

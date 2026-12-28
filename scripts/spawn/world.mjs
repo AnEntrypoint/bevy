@@ -32,14 +32,14 @@ export class World {
   constructor(game, library, replaced = new Map()) {
     this.game = game; this.library = library; this.replaced = replaced;
     this.files = new Set(gameFiles(game));
-    this.modules = new Map(); this.known = new Map(); this.names = new Map();
+    this.modules = new Map(); this.known = new Map(); this.names = new Map(); this.amended = new Map();
   }
   origin(path) { if (this.files.has(path)) return "game"; const r = this.replaced.get(path); return r ? (r.file ? "ours" : "library") : this.library.has(path) ? "library" : null; }
   librarySource(path) { return this.replaced.get(path)?.library ?? path; }
   has(path) { return this.origin(path) !== null; }
   bytes(path) {
     const origin = this.origin(path);
-    if (origin === "game") return readFileSync(join(this.game, path));
+    if (origin === "game") return this.amended.get(path) ?? readFileSync(join(this.game, path));
     if (origin === "ours") return readFileSync(this.replaced.get(path).file);
     if (origin === "library") return this.library.bytes(this.librarySource(path));
     throw new Error(`${path}: no such file in the game or the library`);

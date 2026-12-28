@@ -315,6 +315,11 @@ export function buildMips(t, layers = null, weighed = /srgb/.test(t.format) && t
   return true;
 }
 
+function saidNow(source) {
+  const { world } = desk.registry; world.table();
+  return [...world.textures.values()].some((said) => said.source === source || (Array.isArray(said.source) && said.source.includes(source)));
+}
+
 export function writeTexture(source, origin, size, data) {
   if (!desk.engine) return;
   let met = false;
@@ -325,7 +330,7 @@ export function writeTexture(source, origin, size, data) {
     else if (isView(source)) sendArray(t, source, origin, size);
     else if (Array.isArray(said)) lay(t, said.filter(Boolean)); else lay(t, [source]);
   }
-  if (!met) throw new Error("gpu.writeTexture: that source is in no file's textures");
+  if (!met && !saidNow(source)) throw new Error("gpu.writeTexture: that source is in no file's textures");
 }
 
 export function readTexture(source) {

@@ -409,8 +409,9 @@ class Program {
       const fail = (why, more) => { throw Object.assign(new Error((item.file.path || "the drawing part's own words") + ":" + (item.line ?? 1) + ": " + item.kind + " " + item.name + ": " + why), more); };
       let to = this.look(name, item.file);
       if (to && to.kind === "var" && /^(storage|uniform)/.test(to.space)) {
-        if (!this.world.buffers.has(name)) fail("'" + name + "' is a buffer of no file (export const buffers)");
-        made.buffers.push([name, to, item, false]); if (this.want.target !== name) continue;
+        const of = !this.world.buffers.has(name) && name.endsWith("_next_") && this.world.buffers.has(name.slice(0, -6)) ? name.slice(0, -6) : name;
+        if (!this.world.buffers.has(of)) { if (!/^uniform/.test(to.space)) fail("'" + name + "' is a buffer of no file (export const buffers)"); this.world.buffers.set(name, this.kernel); }
+        made.buffers.push([name, to, item, false, of]); if (this.want.target !== name) continue;
         if (/^uniform/.test(to.space)) { made.buffers.at(-1)[3] = true; list[i] = name + "_previous"; } else list[i] = "rowsOut_";
         continue;
       }
@@ -794,10 +795,10 @@ class Program {
     for (const [item, bits] of this.stages) {
       const made = this.done.get(item);
       for (const key of made.binds) this.fixed(key, bits);
-      for (const [name, decl, , previous] of made.buffers) {
+      for (const [name, decl, , previous, of = name] of made.buffers) {
         const key = (previous ? "previous " : "buffer ") + name; let b = buffers.get(key);
         const type = this.spell(decl.type, made, decl);
-        if (!b) buffers.set(key, (b = { name: previous ? name + "_previous" : this.want.target === name ? "rowsOut_" : name, of: name, previous, decl, type, rw: false, stages: 0, from: decl }));
+        if (!b) buffers.set(key, (b = { name: previous ? name + "_previous" : this.want.target === name ? "rowsOut_" : name, of, previous, decl, type, rw: false, stages: 0, from: decl }));
         if (b.type !== type) { if (decl.file.path === (this.want.file ?? this.want.part)) { b.type = type; b.decl = decl; } }
         b.stages |= bits; if (!previous && /read_write/.test(decl.space)) b.rw = true;
         for (const to of made.needs) if (!this.stages.has(to)) this.reach([to], bits);

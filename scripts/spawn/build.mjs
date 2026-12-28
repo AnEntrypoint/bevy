@@ -1,5 +1,6 @@
 import { isFunction, walk } from "./ast.mjs";
 import { buffersOf } from "./buffers.mjs";
+import { catchUp } from "./ejected.mjs";
 import { Evaluator, Unknown } from "./evaluate.mjs";
 import { INPUT, PROPERTY_EXPORTS, Reach } from "./reach.mjs";
 import { pageModule, threadModule } from "./rewrite.mjs";
@@ -19,6 +20,7 @@ const template = (text) => "`" + text.replace(/[\\`]/g, "\\$&").replace(/\$\{/g,
 const WEAK = new Set(["WeakMap", "WeakSet", "WeakRef"]);
 
 export async function build({ world, game, names, rewriteFrom, out, threadOut }) {
+  await catchUp(world);
   const evaluator = new Evaluator(world), report = [], unknown = [];
   const reach = await new Reach(world, evaluator, { tools: game.tools, given: game.given }).run();
   report.push(...reach.problems);

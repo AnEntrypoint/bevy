@@ -522,3 +522,23 @@ test("a number that is no thing leaves no trace in what a mesh read", () => {
   const things = [3, 3, 4, 3].map((pick, i) => world.spawn({ bulk: { pick }, at: [1, i, 9, 0] })); step(20); const { track } = parts.get("bulk.js"); assert.deepEqual(faults.slice(mark), []); const first = made; assert.equal(first, new Set(parts.get("bulk.js").rows.values()).size); assert.equal(track.isLoose, false); assert.equal(track.isForeign, false);
   things[1].bulk.pick = 4; step(4); assert.equal(made, first); for (const t of things) world.destroy(t); step(3); draw.part("bulk.js", {}, { game: true }); step(2);
 });
+test("a pass reads its buffer as a uniform and writes it under the _next_ name, and a uniform no file feeds reads as zeros", () => {
+  const exports = { buffers: { eyed_rows: new Float32Array(4) }, passes: [{ label: "settles", target: "eyed_rows", shader: "settles", count: 1 }], shader: "var<uniform> eyed_rows: vec4f;\nvar<uniform> unfed_rows: array<vec4f, 8>;\nvar<storage, read_write> eyed_rows_next_: array<vec4f>;\nfn settles(i: u32) { eyed_rows_next_[0] = eyed_rows + unfed_rows[1]; }" };
+  draw.part("next.js", exports, { game: true }); step(4);
+  assert.deepEqual(faults, []); assert.ok(buffers.get("unfed_rows").id && buffers.get("eyed_rows").previous);
+});
+test("a texture entry is layered when a shader reads it as an array", () => {
+  assert.deepEqual([{ source: ["a.png", "b.png"] }, { source: "a.png", cell: 16 }, { dimension: "2d-array" }, { source: "a.png" }, "a.png", ["a.png"], { source: ["a"], dimension: "3d" }, undefined].map(gpu.layered), [true, true, true, false, false, true, false, false]);
+});
+test("a uniform no file feeds stays bound for every part that reads it, also once its program is kept", () => {
+  const shader = "var<uniform> unfed_drawn: array<vec4f, 8>;\nfn dotted(i: u32) { let seen = unfed_drawn[0]; }";
+  draw.part("unfed-a.js", { passes: [{ label: "dots", shader: "dotted", count: 3 }], shader }, { game: true }); step(4);
+  draw.part("unfed-b.js", { textures: { unfed_out: { size: [4, 4], format: "rgba8unorm" } }, passes: [{ label: "tints", target: "unfed_out", shader: "tints" }], shader: "var<uniform> unfed_drawn: array<vec4f, 8>;\nfn tints(p: Pixel) -> vec4f { return unfed_drawn[1]; }" }, { game: true }); step(4);
+  assert.deepEqual(faults, []); assert.ok(buffers.get("unfed_drawn").id);
+});
+test("a texture may be written in the turn its file arrives, before any frame has laid it", () => {
+  const source = new Uint32Array(16);
+  draw.part("late-source.js", { textures: { lateRows: { format: "rgba32uint", size: [2, 2], source } } }, { game: true });
+  gpu.writeTexture(source);
+  assert.throws(() => gpu.writeTexture(new Uint32Array(4)), /in no file's textures/); step(2); assert.deepEqual(faults, []);
+});

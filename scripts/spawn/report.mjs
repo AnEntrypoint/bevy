@@ -31,6 +31,27 @@ export function unheard(world, paths, events) {
   return out;
 }
 
+export const CLOSED = { gpu: "draw/gpu.mjs" };
+
+export function membersOf(ast, name) {
+  for (const s of ast.body) for (const d of s.declaration?.declarations ?? []) if (d.id.name === name && d.init?.type === "ObjectExpression") return new Set(d.init.properties.map((p) => p.key?.name ?? p.key?.value));
+  return null;
+}
+
+const tolerates = (n) => { const u = n.up; return n.optional || (u?.type === "CallExpression" && u.callee === n && u.optional) || (u?.type === "LogicalExpression" && u.left === n) || (u?.type === "AssignmentExpression" && u.left === n) || (u?.type === "UnaryExpression" && u.operator === "typeof"); };
+
+export function lacking(world, paths, closed) {
+  const out = [], seen = new Set();
+  for (const path of paths) if (world.origin(path) !== "ours") walk(world.module(path).ast, (n) => {
+    if (n.type !== "MemberExpression" || n.computed || n.object.type !== "Identifier" || n.object.binding || !closed.has(n.object.name)) return;
+    const what = n.object.name + "." + n.property.name;
+    if (closed.get(n.object.name).has(n.property.name) || tolerates(n) || seen.has(what)) return;
+    seen.add(what);
+    out.push({ path, line: n.loc.start.line, what: what + ": the engine has no such thing" });
+  });
+  return out;
+}
+
 const place = (x) => (x.line ? `${x.path}:${x.line}` : x.path);
 const list = (items) => items.map((x) => `- \`${place(x)}\` ${x.what}`).join("\n");
 const section = (title, body) => (body ? `## ${title}

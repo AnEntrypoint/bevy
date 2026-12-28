@@ -38,29 +38,31 @@ export class Library {
   }
 }
 
-function worldId(game, given, tokenFile) {
-  if (given) return given;
+function worldIds(game, given, tokenFile) {
+  if (given) return [given];
   const list = join(dirname(tokenFile), "worlds.json");
   if (!existsSync(list)) throw new Error("no world id: give --world <id>, a world your token may read");
   const worlds = Object.entries(JSON.parse(readFileSync(list, "utf8")));
   let remote = "";
   try { remote = execFileSync("git", ["-C", game, "remote", "get-url", "origin"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { remote = ""; }
   const at = remote.match(/\/(@[^/]+\/[^/]+?)(?:\.git)?\s*$/)?.[1], own = at && worlds.find(([name]) => name.endsWith(" " + at));
-  const id = (own ?? worlds[0])?.[1];
-  if (!id) throw new Error("no world id: give --world <id>, a world your token may read");
-  return id;
+  const ids = [...new Set([own, ...worlds].filter(Boolean).map((world) => world[1]))];
+  if (!ids.length) throw new Error("no world id: give --world <id>, a world your token may read");
+  return ids;
 }
 
 const newest = (cache) => { const builds = existsSync(cache) ? readdirSync(cache).filter((name) => existsSync(join(cache, name, NAMES))) : []; return builds.sort((a, b) => statSync(join(cache, b, NAMES)).mtimeMs - statSync(join(cache, a, NAMES)).mtimeMs)[0]; };
 
+const kept = (root) => [...new Set([...JSON.parse(readFileSync(join(root, NAMES), "utf8")), ...listFiles(root).filter((name) => /\.(m?js|wgsl|json|md)$/.test(name))])].sort();
+
 export function openCached(cache) {
   const build = newest(cache);
-  return build ? new Library(join(cache, build), JSON.parse(readFileSync(join(cache, build, NAMES), "utf8")), null, build) : new Library(cache, [], null, "none");
+  return build ? new Library(join(cache, build), kept(join(cache, build)), null, build) : new Library(cache, [], null, "none");
 }
 
 export async function openLibrary({ game, cache, world, tokenFile = join(homedir(), ".spawn", "token"), refresh = false }) {
   const held = newest(cache);
-  if (!existsSync(tokenFile) && !held) return new Library(cache, [], null, "none: no token, so only the game's own files");
+  if (!existsSync(tokenFile)) return held ? openCached(cache) : new Library(cache, [], null, "none: no token, so only the game's own files");
   const current = async () => {
     const page = await ask(`${ORIGIN}/core/_/page`), at = JSON.parse(page.bytes.toString("utf8")).at;
     if (!/^[\w-]+$/.test(at)) throw new Error("the library's build has no name");
@@ -68,19 +70,24 @@ export async function openLibrary({ game, cache, world, tokenFile = join(homedir
   };
   let door = null;
   const eject = async (name) => {
-    door ??= { id: worldId(game, world, tokenFile), token: readFileSync(tokenFile, "utf8").trim() };
-    const answer = await ask(`${ORIGIN}/api/sdk/v1/${encodeURIComponent(door.id)}/agent/verb/eject`, { method: "POST", headers: { authorization: `Bearer ${door.token}`, "content-type": "application/json" }, body: JSON.stringify({ args: [`library/${name}`] }) });
-    if (answer.status === 401 || answer.status === 403) throw new Error(`the library door refused the token in ${tokenFile} (HTTP ${answer.status}): give --world <id> of a world this token was made for`);
+    door ??= { ids: worldIds(game, world, tokenFile), token: readFileSync(tokenFile, "utf8").trim() };
+    let answer;
+    for (;;) {
+      answer = await ask(`${ORIGIN}/api/sdk/v1/${encodeURIComponent(door.ids[0])}/agent/verb/eject`, { method: "POST", headers: { authorization: `Bearer ${door.token}`, "content-type": "application/json" }, body: JSON.stringify({ args: [`library/${name}`] }) });
+      if (answer.status !== 401 && answer.status !== 403) break;
+      if (door.ids.length === 1) throw new Error(`the library door refused the token in ${tokenFile} (HTTP ${answer.status}): give --world <id> of a world this token was made for`);
+      door.ids.shift();
+    }
     try { return JSON.parse(answer.bytes.toString("utf8")); } catch { throw new Error(`library/${name}: the door answered HTTP ${answer.status} and no JSON`); }
   };
-  const build = refresh || !held ? await current() : held, root = join(cache, build), list = join(root, NAMES);
+  const build = await current().catch((error) => { if (refresh || !held) throw error; return held; }), root = join(cache, build), list = join(root, NAMES);
   if (!existsSync(list)) {
     const said = await eject("index"), names = [...new Set([...String(said.text).matchAll(/`library\/([^`\s]+)`/g)].map((m) => m[1]))].sort();
     if (names.length < 100) throw new Error("the library door named too few files");
     keep(list, JSON.stringify(names));
   }
   let same = null;
-  const names = JSON.parse(readFileSync(list, "utf8")), library = new Library(root, names, async (name, path) => {
+  const names = kept(root), library = new Library(root, names, async (name, path) => {
     same ??= current().then((at) => { if (at !== build) throw new Error(`library/${name} is not in the cache of build ${build}, and Spawn is at ${at} now: convert with --refresh`); });
     await same;
     const file = (await eject(name)).files?.[0];

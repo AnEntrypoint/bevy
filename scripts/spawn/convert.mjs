@@ -4,7 +4,7 @@ import { join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as contract from "../../web/spawn/core/contract.mjs";
 import { worldFiles } from "./assets.mjs";
-import { isFunction, walk } from "./ast.mjs";
+import { isFunction, parse, walk } from "./ast.mjs";
 import { build } from "./build.mjs";
 import { openEngine } from "./engine.mjs";
 import { Library, openCached, openLibrary } from "./library.mjs";
@@ -16,7 +16,7 @@ import { startOrder } from "./order.mjs";
 import { pictureUses } from "./pictures.mjs";
 import { FRAME, INPUT } from "./reach.mjs";
 import { readGame } from "./read.mjs";
-import { hostUses, unheard, wantsSql } from "./report.mjs";
+import { CLOSED, hostUses, lacking, membersOf, unheard, wantsSql } from "./report.mjs";
 import { readReplaced } from "./replaced.mjs";
 import { indexPage, pageFiles, provided, worldModule } from "./site.mjs";
 import { World } from "./world.mjs";
@@ -60,7 +60,8 @@ export function gapsOf({ made, game, reach, world, root }) {
     for (const m of head.matchAll(/import\{([^}]*)\}from"([^"]+)"/g)) { const from = posix.normalize(posix.join(posix.dirname(path), m[2])); if (from.startsWith("spawn/")) for (const s of m[1].split(",")) { const k = `${from.slice(6)}\n${s.split(" as ")[0].trim()}`; if (!used.has(k)) used.set(k, path); } }
   }
   for (const [k, path] of used) { const [file, name] = k.split("\n"), all = names(file); if (!all?.has(name)) lacks.push({ path: `web/spawn/${file}`, line: 0, what: all ? `does not export ${name}, which ${path} and maybe others import` : `is not there; ${path} imports ${name} from it` }); }
-  return [...gaps, ...lacks];
+  const closed = new Map(Object.entries(CLOSED).map(([name, file]) => [name, membersOf(parse(readFileSync(join(root, "web/spawn", file), "utf8"), file), name)]));
+  return [...gaps, ...lacks, ...lacking(world, reach.paths, closed)];
 }
 
 export function unread(world, paths) {

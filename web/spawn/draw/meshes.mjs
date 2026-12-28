@@ -169,6 +169,8 @@ function build(f, level) {
   setLevel(f, level, made);
 }
 
+const NOBODY = Object.freeze({});
+
 function setLevel(f, level, made, corner = null) {
   const { p } = f, stride = p.shape.layout.stride, bytes = made.bytes, was = f.levels[level], again = was !== null;
   const s = made.stock ?? twinOf(f, level, made) ?? stockOf(p, made, corner, stride); s.uses++;
@@ -178,7 +180,7 @@ function setLevel(f, level, made, corner = null) {
   finishForm(f);
   for (const parent of f.users) if (parent.id) for (let k = 0; k < parent.levels.length; k++) if (parent.levels[k]) { layCopies(parent, k, parent.corner ?? null); finishForm(parent); }
   if (p.kind === "each") for (const [row, g] of p.rows) if (g === f) p.told.delete(row);
-  if (p.kind !== "chunk") world.emit("meshed", p.fn, p.kind === "each" ? f.of : undefined, level + 1, again);
+  if (p.kind !== "chunk") world.emit("meshed", p.fn, p.kind === "each" ? f.of : NOBODY, level + 1, again);
 }
 function twinOf(f, level, made) {
   if (made.instances.length > 0) return null;
@@ -251,7 +253,7 @@ function buildModel(f) {
   f.levels[0] = l; layCopies(f, 0, null); f.made = true; f.version++;
   const reach = l.reach; f.reach = reach.slice(); desk.forms++; desk.engine.draw_form(f.id, new Float32Array(reach), new Uint32Array([own ? l.buffer : EMPTY, 0, own ? l.count : 0]), new Uint32Array(l.placed.flat()));
   for (const parent of f.users) if (parent.id) for (let k = 0; k < parent.levels.length; k++) if (parent.levels[k]) { layCopies(parent, k, parent.corner ?? null); finishForm(parent); }
-  world.emit("meshed", f.path, p.kind === "each" ? f.of : undefined, 1, false);
+  world.emit("meshed", f.path, p.kind === "each" ? f.of : NOBODY, 1, false);
 }
 onModel(modelCame);
 function modelCame(model) { for (const f of model.forms) if (f.id) order(f, 0, true); model.forms.clear(); }
