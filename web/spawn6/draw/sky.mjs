@@ -14,7 +14,7 @@ import { hourOf, sunWay, isTurning } from "../world/sun.mjs";
 import { RAYS, weaveScreen, screenGroup, dropScreen, seatOf, writeSeats } from "./post.mjs";
 
 const { wgslFn, vec3, vec4, float, uniform, uniformArray, texture, screenCoordinate } = TSL;
-const RAD = Math.PI / 180, BASE_R = [5.802e-3, 13.558e-3, 33.1e-3], BASE_M = 3.996e-3, OZONE = [0.65e-3, 1.881e-3, 0.085e-3], RAY_KM = 8, MIE_KM = 1.2, EARTH = 6360, ROOF = 6450, STEPS = 14, SUN_POWER = 9, MOON_POWER = 5.2 * 0.0075;
+const RAD = Math.PI / 180, BASE_R = [5.802e-3, 13.558e-3, 33.1e-3], BASE_M = 3.996e-3, OZONE = [0.65e-3, 1.881e-3, 0.085e-3], RAY_KM = 8, MIE_KM = 1.2, EARTH = 6360, ROOF = 6450, STEPS = 14, SUN_POWER = 9, MOON_POWER = 5.2 * 0.0075, MOONLIT = 5;
 export const weather = { wet: 0, rain: 0 };
 const mix = (a, b, t) => a + (b - a) * t, clamp = (v, a, b) => Math.min(b, Math.max(a, v)), smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
@@ -172,7 +172,7 @@ export function solve(at, { hour, height = 0, hasTerrain = true, hasLamps = fals
   for (let k = 0; k < 3; k++) sum[k] = edge[k] * 0.35 + over[k] * 0.65;
   const clear = passed(EARTH + 0.05, Math.max(way[1], 0.01), s.rayleigh, s.mie, [0, 0, 0]), most = Math.max(...clear, 1e-4), low = 1 - smooth(8, 40, up), warm = clear.map((v) => mix(1, Math.pow(v / most, 0.8), 0.35 + 0.65 * low)), share = sunShare(up), isShown = at.sun !== null && isLit && !isDark, power = isShown ? (light.intensity ?? 1) * share : 0;
   const cool = [0.56, 0.71, 1].map((v, k) => v * moonPaint[k]), moonPower = isLit && moonOn && !isBare ? 0.05 * moonLight * whole * moonShare(up) : 0, isMoon = power <= 0 && moonPower > 0, cloudShade = hasClouds && isPhysical ? clouds.shadow ?? 1 : 0;
-  put(L.sun, isMoon ? cool.map((v) => v * moonPower * Math.PI) : sunPaint.map((v, k) => v * (isPhysical ? warm[k] : 1) * power * Math.PI)); put(L.to, isMoon ? moonWay : way);
+  put(L.sun, isMoon ? cool.map((v) => v * moonPower * MOONLIT * Math.PI) : sunPaint.map((v, k) => v * (isPhysical ? warm[k] : 1) * power * Math.PI)); put(L.to, isMoon ? moonWay : way);
   const { shadow } = light, isShaded = shadow === undefined || shadow === true || (shadow !== false && shadow?.enabled !== false);
   out[L.shadow] = isShaded ? 1 : 0; out[L.soft] = 1 + 3 * (typeof shadow === "object" ? shadow?.softness ?? 0.3 : 0.3);
   const ambient = at.ambient?.light, a = ambient ? colourOf(ambient.color, [1, 1, 1]).map((v) => v * (ambient.intensity ?? 1)) : [0, 0, 0], hemi = at.hemisphere, power2 = hemi ? hemi.intensity ?? 1 : 0, skyward = hemi ? colourOf(hemi.skyColor, over).map((v) => v * power2) : [0, 0, 0], downward = hemi ? colourOf(hemi.groundColor, earth).map((v) => v * power2) : [0, 0, 0], hasOwn = Boolean(ambient || hemi);

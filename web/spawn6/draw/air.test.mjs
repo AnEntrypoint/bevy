@@ -79,7 +79,7 @@ test("a day is bright and blue, an evening warm, a night dark and lit by the moo
   assert.ok(Math.abs(Math.max(...three(noon, L.sun)) - Math.PI) < 0.4 && noon[L.body] === 1 && noon[L.shadow] === 1);
   assert.ok(dusk[L.sun] > dusk[L.sun + 2] * 1.4);
   assert.equal(night[L.body], 2);
-  assert.ok(night[L.to + 1] > 0.5 && night[L.sun + 2] > night[L.sun] && lum(three(night, L.sun)) < 0.3);
+  assert.ok(night[L.to + 1] > 0.5 && night[L.sun + 2] > night[L.sun] && lum(three(night, L.sun)) < 0.8);
   assert.ok(lum(three(night, L.zenith)) < 0.02);
   assert.ok(lum(three(dark, L.sun)) === 0 && dark[L.body] === 0);
   for (let hour = 0; hour < 24; hour += 0.5) for (const v of at({ timeOfDay: hour, clouds: { density: 0.5 }, fog: { kind: "linear", near: 1, far: 9 } })) assert.ok(Number.isFinite(v), "hour " + hour);

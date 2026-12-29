@@ -99,7 +99,7 @@ fn coat_of(m: i32, uv: vec2f, dx: vec2f, dy: vec2f, table: texture_2d<f32>, albe
   var out: Coat; out.colour = a.rgb; out.lift = 0.5; out.way = vec2f(0.0); out.rough = b.y; out.metal = b.z;
   let at = uv / b.x; let tx = dx / b.x; let ty = dy / b.x;
   if (layer >= 0) {
-    let got = coat_pick(albedo, at, tx, ty, layer, flags).rgb; out.colour *= got; out.lift = dot(got, vec3f(0.3, 0.6, 0.1));
+    let got = coat_pick(albedo, at, tx, ty, layer, flags).rgb; out.colour *= select(got, vec3f(dot(got, vec3f(0.2126, 0.7152, 0.0722))), (flags & 8u) != 0u); out.lift = dot(got, vec3f(0.3, 0.6, 0.1));
     if ((flags & 1u) != 0u) {
       let e = 1.0 / 512.0; let x = dot(coat_pick(albedo, at + vec2f(e, 0.0), tx, ty, layer, flags).rgb, vec3f(0.3, 0.6, 0.1)); let y = dot(coat_pick(albedo, at + vec2f(0.0, e), tx, ty, layer, flags).rgb, vec3f(0.3, 0.6, 0.1));
       out.way = vec2f(out.lift - x, out.lift - y) * 3.0 * b.w; out.rough = clamp(b.y * (1.12 - 0.35 * out.lift), 0.05, 1.0);
@@ -317,6 +317,8 @@ function middlesNear({ clusters, radius, seed = 0 }, x, z, fn) {
   for (let i = cx - reach; i <= cx + reach; i++) for (let k = cz - reach; k <= cz + reach; k++) for (let n = 0; n < clusters; n++) { const h = mixed(mixed(from, i, k), n, 0x51f); fn((i + (h & 65535) / 65536) * wide, (k + (h >>> 16) / 65536) * wide); }
 }
 
+const luminance = (rgb) => 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2], isTinted = (its) => (its.tint ?? its.color ?? null) !== null;
+
 export class GroundSource {
   constructor(ground, place, news) {
     this.ground = ground; this.place = place; this.news = news; this.list = []; this.items = []; this.isVoxel = ground.kind === "voxel"; this.first = this.isVoxel ? 0.5 : 0; this.footing = null; this.firm = [];
@@ -329,7 +331,7 @@ export class GroundSource {
     this.list = this.isVoxel ? own : own.slice(0, MOST_NAMED); this.firm.length = 0;
     const most = 4 * Math.floor(layersNow() / (COVER_LEVELS + (this.isVoxel ? STOREYS * STOREY_LEVELS : 0)));
     this.index = new Map(this.list.map((its, i) => [its.id, i]));
-    this.facts = this.list.map((its) => { const name = its.albedo ?? its.texture, tint = readColour(its.tint ?? its.color ?? null), mean = name ? averageNow(name, this.news, lineOf(place, "terrain.materials." + its.id)) ?? [0.5, 0.5, 0.5] : PLAIN; return { colour: [0, 1, 2].map((c) => tint[c] * mean[c]), drift: { ...(its.macro ? DRIFT : this.isVoxel ? NO_DRIFT : DRIFT), ...its.macro } }; });
+    this.facts = this.list.map((its) => { const name = its.albedo ?? its.texture, tint = readColour(its.tint ?? its.color ?? null), mean = name ? averageNow(name, this.news, lineOf(place, "terrain.materials." + its.id)) ?? [0.5, 0.5, 0.5] : PLAIN; return { colour: [0, 1, 2].map((c) => tint[c] * (name && isTinted(its) ? luminance(mean) : mean[c])), drift: { ...(its.macro ? DRIFT : this.isVoxel ? NO_DRIFT : DRIFT), ...its.macro } }; });
     const { decorations } = terrain, layers = decorations?.layers ?? {}, bindings = decorations?.bindings ?? {}, settings = decorations?.settings ?? {};
     this.settings = settings; this.items = [];
     if (decorations && settings.enabled !== false) for (const name in layers) {
@@ -843,7 +845,7 @@ export class Site {
       if (turn !== this.pictureTurn) return;
       const layerOf = (slot, name) => (name && this.sheets?.[slot] ? this.layersOf[slot].get(name) ?? -1 : -1);
       list.forEach((its, m) => {
-        const tint = readColour(its.tint ?? its.color ?? null), isPictured = Boolean(its.albedo), mean = facts[m].colour, flags = (isPictured && its.pbr !== false && !its.normal ? 1 : 0) | (its.antiTiling === "stochastic" ? 2 : 0) | (its.filter === "pixel" ? 4 : 0);
+        const tint = readColour(its.tint ?? its.color ?? null), isPictured = Boolean(its.albedo), mean = facts[m].colour, flags = (isPictured && its.pbr !== false && !its.normal ? 1 : 0) | (its.antiTiling === "stochastic" ? 2 : 0) | (its.filter === "pixel" ? 4 : 0) | (isTinted(its) ? 8 : 0);
         const layer = layerOf("albedo", its.albedo), rgb = isPictured && layer < 0 ? mean : tint;
         data.set([rgb[0], rgb[1], rgb[2], layer, its.textureScale ?? 2.5, typeof its.roughness === "number" ? its.roughness : 1, its.metalness ?? 0, its.normalStrength ?? 1, mean[0], mean[1], mean[2], 1, layerOf("normals", its.normal), typeof its.roughness === "string" ? layerOf("roughs", its.roughness) : -1, its.roughnessIntensity ?? 1, flags], m * TABLE * 4);
       });

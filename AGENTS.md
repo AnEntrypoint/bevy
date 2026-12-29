@@ -387,6 +387,8 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - A login-link comparison with the live game starts where the account last stood in that room: add `/room:<new name>` to the address for a fresh spot. A local clone can be behind the live game, which shows as differences (`git ls-remote origin HEAD`).
 - The spawn 6 sky (`web/spawn6/draw/sky.mjs`) was fitted to Spawn's pixels at two sun heights (game-28 at 64 degrees, game-25 at 11): `SUN_POWER` 9 high up, 0.78 of that below 10 degrees, the moon kept at its own power. Below the horizon the first 0.02 of view slope scatters as the horizon does, because the fog that follows the sky read a short dark ground path there and drew a dark line.
 - Spawn's page needs a click before a drag turns the camera (the first drag only takes the pointer lock) and it draws game-25's rain only sometimes, so `spawn-compare.cjs` clicks before it drags and hides `navigator.webdriver`.
+- Spawn 6 terrain with a `tint` takes its hue from the tint alone: the texture gives brightness only (flag 8 in `web/spawn6/draw/ground.mjs`; untinted materials keep the texture's colour). Moonlight on surfaces is `MOONLIT` times the moon power the sky and fog use (`sky.mjs`). Both were fitted to screenshots of game-25 (evening) and bush-doof (night, moon intensity 4); no night at the default moon intensity was compared.
+- In comparisons on 2026-12-29 Spawn's own page applied no screen look to bush-doof (its sky was pure black, the converted one carries the look's vignette) and drew little or no distant grass in game-25 and game-28; the cause of either is unknown, and picture quality 'low' in the converted page does not remove its grass.
 
 ## Kaggle timing runs
 
