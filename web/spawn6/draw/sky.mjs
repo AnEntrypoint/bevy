@@ -138,6 +138,7 @@ fn bubbles(p: vec3f, n: f32, seed: f32) -> f32 { let c = floor(p); let f = p - c
 const BINDS = "bind 1 0 2 uniform\nbind 1 1 2 texture f32 2d\nbind 1 2 2 texture f32 2d\nbind 1 3 2 texture f32 3d\nbind 1 4 2 texture f32 2d\ntarget ", WIDE = MAIN_FORMAT + " 15";
 export const STATES = { sky: BINDS + WIDE + "\ndepth " + DEEP_FORMAT + " 0 equal 0 0 0", plain: BINDS + WIDE, noise: "target rgba8unorm 15" };
 
+const HIGH_SUN_SHARE = 0.82, MOONLIT_SURROUND = 0.8, LOW_SUN_SURROUND = 1.2, HIGH_SUN_SURROUND = 0.45;
 const WORDS = 19 * 4, L = { sun: WORDS, to: WORDS + 3, shadow: WORDS + 6, soft: WORDS + 7, sky: WORDS + 8, ground: WORDS + 11, ambient: WORDS + 14, surround: WORDS + 17, fog: WORDS + 18, near: WORDS + 21, far: WORDS + 22, density: WORDS + 23, kind: WORDS + 24, base: WORDS + 25, falloff: WORDS + 26, follows: WORDS + 27, wind: WORDS + 28, blow: WORDS + 30, wet: WORDS + 31, rain: WORDS + 32, share: WORDS + 33, hour: WORDS + 34, night: WORDS + 35, body: WORDS + 36, horizon: WORDS + 37, zenith: WORDS + 40, shade: WORDS + 43, star: WORDS + 44, all: WORDS + 45 };
 const SNAPS = new Set([L.kind, L.follows, L.body, 4 * 2 + 3, 4 * 4 + 3, 4 * 18, 4 * 14 + 3]);
 const colourOf = (given, fallback) => { const [r, g, b] = readColour(given ?? fallback); return [r, g, b]; };
@@ -172,13 +173,13 @@ export function solve(at, { hour, height = 0, hasTerrain = true, hasLamps = fals
   for (let k = 0; k < 3; k++) sum[k] = edge[k] * 0.35 + over[k] * 0.65;
   const clear = passed(EARTH + 0.05, Math.max(way[1], 0.01), s.rayleigh, s.mie, [0, 0, 0]), most = Math.max(...clear, 1e-4), low = 1 - smooth(8, 40, up), warm = clear.map((v) => mix(1, Math.pow(v / most, 0.8), 0.35 + 0.65 * low)), share = sunShare(up), isShown = at.sun !== null && isLit && !isDark, power = isShown ? (light.intensity ?? 1) * share : 0;
   const cool = [0.56, 0.71, 1].map((v, k) => v * moonPaint[k]), moonPower = isLit && moonOn && !isBare ? 0.05 * moonLight * whole * moonShare(up) : 0, isMoon = power <= 0 && moonPower > 0, cloudShade = hasClouds && isPhysical ? clouds.shadow ?? 1 : 0;
-  put(L.sun, isMoon ? cool.map((v) => v * moonPower * MOONLIT * Math.PI) : sunPaint.map((v, k) => v * (isPhysical ? warm[k] : 1) * power * Math.PI)); put(L.to, isMoon ? moonWay : way);
+  put(L.sun, isMoon ? cool.map((v) => v * moonPower * MOONLIT * Math.PI) : sunPaint.map((v, k) => v * (isPhysical ? warm[k] * mix(1, HIGH_SUN_SHARE, smooth(12, 45, up)) : 1) * power * Math.PI)); put(L.to, isMoon ? moonWay : way);
   const { shadow } = light, isShaded = shadow === undefined || shadow === true || (shadow !== false && shadow?.enabled !== false);
   out[L.shadow] = isShaded ? 1 : 0; out[L.soft] = 1 + 3 * (typeof shadow === "object" ? shadow?.softness ?? 0.3 : 0.3);
   const ambient = at.ambient?.light, a = ambient ? colourOf(ambient.color, [1, 1, 1]).map((v) => v * (ambient.intensity ?? 1)) : [0, 0, 0], hemi = at.hemisphere, power2 = hemi ? hemi.intensity ?? 1 : 0, skyward = hemi ? colourOf(hemi.skyColor, over).map((v) => v * power2) : [0, 0, 0], downward = hemi ? colourOf(hemi.groundColor, earth).map((v) => v * power2) : [0, 0, 0], hasOwn = Boolean(ambient || hemi);
   if (isBare && !isPhysical) { put(L.sun, [2.2, 2.2, 2.2]); put(L.to, [0.41, 0.8, 0.44]); out[L.shadow] = 0; a.fill(0.45); }
   put(L.sky, skyward); put(L.ground, downward); put(L.ambient, a);
-  out[L.surround] = at.environmentIntensity ?? (hasOwn ? 0 : isBare && !isPhysical ? 0 : isPhysical ? 0.8 : 0.55 * mix(0.12, 1, smooth(-4, 12, up)));
+  out[L.surround] = at.environmentIntensity ?? (hasOwn ? 0 : isBare && !isPhysical ? 0 : isPhysical ? mix(mix(MOONLIT_SURROUND, LOW_SUN_SURROUND, smooth(-6, 5, up)), HIGH_SUN_SURROUND, smooth(12, 45, up)) : 0.55 * mix(0.12, 1, smooth(-4, 12, up)));
   if (hasClouds) { const grey = bright(sum) * (1 - 0.25 * cover); for (let k = 0; k < 3; k++) edge[k] = mix(edge[k], mix(edge[k], grey * out[4 * 13 + k], 0.6), smooth(0.3, 0.9, cover)); }
   const { fog } = at, isSet = fog?.color !== undefined && fog?.color !== null, day = isPhysical || hour !== null ? mix(0.1, 1, Math.max(smooth(-7, 9, up), 0.25 * moonPower / 0.15)) : 1, haze = isSet ? colourOf(fog.color).map((v) => v * day) : edge;
   put(L.fog, haze); out[L.near] = fog?.near ?? 0; out[L.far] = Math.max((fog?.near ?? 0) + 0.01, fog?.far ?? 1000); out[L.density] = fog?.density ?? 0; out[L.kind] = !fog ? 0 : fog.kind === "linear" ? 1 : 2; out[L.base] = fog?.height?.base ?? 0; out[L.falloff] = fog?.height ? Math.max(0.01, fog.height.falloff ?? 10) : 0; out[L.follows] = fog && !isSet ? 1 : 0; out[L.share] = 1;

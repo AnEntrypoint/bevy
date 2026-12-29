@@ -35,7 +35,8 @@ fn scale_of(n: u32) -> vec3f { let m = world_of(n); return vec3f(length(m[0].xyz
 
 export const LIGHTS = `fn octa(n: vec3f) -> vec2f { let p = n.xz / (abs(n.x) + abs(n.y) + abs(n.z)); let q = select(p, (1.0 - abs(p.yx)) * select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0)), n.y < 0.0); return q * 0.5 + 0.5; }
 fn unocta(uv: vec2f) -> vec3f { let q = uv * 2.0 - 1.0; var n = vec3f(q.x, 1.0 - abs(q.x) - abs(q.y), q.y); if (n.y < 0.0) { let s = select(vec2f(-1.0), vec2f(1.0), n.xz >= vec2f(0.0)); n = vec3f((1.0 - abs(n.z)) * s.x, n.y, (1.0 - abs(n.x)) * s.y); } return normalize(n); }
-fn around(n: vec3f, roughness: f32) -> vec3f { let top = ${ENV_MIPS}.0 - 1.0; let level = clamp(roughness, 0.0, 1.0) * top; let edge = exp2(level) / f32(textureDimensions(surround).x); let uv = octa(n) * (1.0 - edge) + edge * 0.5; return textureSampleLevel(surround, smooth_clamp, uv, 0, level).rgb * scene.sky.w; }
+fn skyward_of(n: vec3f, roughness: f32) -> vec3f { let top = ${ENV_MIPS}.0 - 1.0; let level = clamp(roughness, 0.0, 1.0) * top; let edge = exp2(level) / f32(textureDimensions(surround).x); let uv = octa(n) * (1.0 - edge) + edge * 0.5; return textureSampleLevel(surround, smooth_clamp, uv, 0, level).rgb; }
+fn around(n: vec3f, roughness: f32) -> vec3f { return skyward_of(n, roughness) * scene.sky.w; }
 fn irradiance(n: vec3f) -> vec3f { let up = n.y * 0.5 + 0.5; return textureSampleLevel(surround, smooth_clamp, octa(n) * (31.0 / 32.0) + 0.5 / 32.0, 1, 2.0).rgb * scene.sky.w + mix(scene.ground.rgb, scene.sky.rgb, up) + scene.ambient.rgb; }
 fn shade_tap(layer: i32, p: vec3f) -> f32 { return textureSampleCompareLevel(shades, shade_compare, p.xy, layer, p.z); }
 fn shade_soft(layer: i32, p: vec3f, wide: f32) -> f32 {
@@ -43,7 +44,7 @@ fn shade_soft(layer: i32, p: vec3f, wide: f32) -> f32 {
   let w0 = 3.0 - 2.0 * f; let w1 = 1.0 + 2.0 * f; let u = vec2f((2.0 - f.x) / w0.x - 1.0, f.x / w1.x + 1.0) * t.x; let v = vec2f((2.0 - f.y) / w0.y - 1.0, f.y / w1.y + 1.0) * t.y;
   return (w0.x * w0.y * shade_tap(layer, vec3f(base + vec2f(u.x, v.x), z)) + w1.x * w0.y * shade_tap(layer, vec3f(base + vec2f(u.y, v.x), z)) + w0.x * w1.y * shade_tap(layer, vec3f(base + vec2f(u.x, v.y), z)) + w1.x * w1.y * shade_tap(layer, vec3f(base + vec2f(u.y, v.y), z))) / 16.0;
 }
-fn cloud_shade(p: vec3f) -> f32 { let k = scene.more[18].w; if (k <= 0.0) { return 1.0; } let at = (p.xz + scene.sun_to.xz / max(scene.sun_to.y, 0.1) * (scene.more[19].x - p.y) - scene.more[19].zw) / 6144.0 + 0.5; let off = max(abs(at.x - 0.5), abs(at.y - 0.5)); return 1.0 - k * textureSampleLevel(surround, smooth_clamp, at, 1, 0.0).r * (1.0 - smoothstep(0.4, 0.5, off)); }
+fn cloud_shade(p: vec3f) -> f32 { let k = scene.more[18].w; if (k <= 0.0) { return 1.0; } let at = (p.xz + scene.sun_to.xz / max(scene.sun_to.y, 0.1) * (scene.more[19].x - p.y) - scene.more[19].zw) / 6144.0 + 0.5; let off = max(abs(at.x - 0.5), abs(at.y - 0.5)); let steep = abs(camera.eye.y - p.y) / max(distance(p, camera.eye.xyz), 1e-3); return 1.0 - k * textureSampleLevel(surround, smooth_clamp, at, 1, 0.0).r * (1.0 - smoothstep(0.4, 0.5, off)) * smoothstep(0.002, 0.008, steep); }
 fn sun_shade(position: vec3f, normal: vec3f) -> f32 { let from_ = select(position, shade_from, shade_moved); return sun_lit(from_, normal) * cloud_shade(from_); }
 fn sun_lit(position: vec3f, normal: vec3f) -> f32 {
   if (scene.sun.w <= 0.0) { return 1.0; }
@@ -118,7 +119,7 @@ fn shaded(s: Surface, receives: f32) -> vec3f {
   return sum;
 }
 fn haze_low(position: vec3f) -> f32 { let fall = scene.more[20].y; if (fall <= 0.0) { return 1.0; } return exp2(-max(position.y - scene.more[20].x, 0.0) / fall); }
-fn fog_tint(way: vec3f) -> vec3f { let k = scene.more[20].z; if (k <= 0.0) { return scene.fog.rgb; } return mix(scene.fog.rgb, around(way, 0.6), min(k, 1.0)); }
+fn fog_tint(way: vec3f) -> vec3f { let k = scene.more[20].z; if (k <= 0.0) { return scene.fog.rgb; } return mix(scene.fog.rgb, skyward_of(normalize(vec3f(way.x, max(way.y, 0.04), way.z)), 0.1), min(k, 1.0)); }
 fn haze(position: vec3f) -> f32 { return haze_far(position) * haze_low(position); }
 fn haze_far(position: vec3f) -> f32 { let kind = scene.fogs.w; if (kind == 0.0) { return 0.0; } let away = distance(position, camera.eye.xyz); if (kind == 1.0) { return smoothstep(scene.fogs.x, scene.fogs.y, away) * scene.fog.w; } return (1.0 - exp(-scene.fogs.z * scene.fogs.z * away * away)) * scene.fog.w; }
 fn fogged(color: vec3f, position: vec3f) -> vec3f { return mix(color, fog_tint(normalize(position - camera.eye.xyz + vec3f(0.0, 1e-5, 0.0))), haze(position)); }

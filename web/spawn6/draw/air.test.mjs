@@ -76,7 +76,7 @@ test("a day is bright and blue, an evening warm, a night dark and lit by the moo
   assert.ok(noon[L.zenith + 2] > noon[L.zenith] * 1.6);
   assert.ok(lum(three(noon, L.zenith)) > 0.08 && lum(three(noon, L.zenith)) < 1.5, "zenith " + three(noon, L.zenith));
   assert.ok(lum(three(noon, L.horizon)) > lum(three(noon, L.zenith)));
-  assert.ok(Math.abs(Math.max(...three(noon, L.sun)) - Math.PI) < 0.4 && noon[L.body] === 1 && noon[L.shadow] === 1);
+  assert.ok(Math.abs(Math.max(...three(noon, L.sun)) - 0.82 * Math.PI) < 0.4 && noon[L.body] === 1 && noon[L.shadow] === 1);
   assert.ok(dusk[L.sun] > dusk[L.sun + 2] * 1.4);
   assert.equal(night[L.body], 2);
   assert.ok(night[L.to + 1] > 0.5 && night[L.sun + 2] > night[L.sun] && lum(three(night, L.sun)) < 0.8);

@@ -28,6 +28,7 @@ const { wgslFn, wgsl, attribute, varying, positionGeometry, normalGeometry, posi
 const IDENTITY = new THREE.Matrix4().elements, PLAIN = [1, 1, 1], NO_DRIFT = { scale: 20, hue: 0, value: 0 }, DRIFT = { scale: 20, hue: 10, value: 0.12 };
 const NOWHERE = { x: 0, z: 0 }, EVERYWHERE = { minX: -Infinity, minZ: -Infinity, maxX: Infinity, maxZ: Infinity };
 const FAR_BLADE_PX = [19, 37];
+const DENSE_COVER = 4;
 const UNDER = 0.5, PRESSES = 8, TABLE = 4, COVER_ROW = 6, BLOCK_ROW = GROW_AT + GROW_WIDE, SPOTS = 700, MOST_NAMED = 1024, UNDERGROUND = 64, CAVE_REACH = 90, NEAR_TILES = 5, NEAR_BRICKS = 48, SOON = 60;
 const KEPT = { low: 64, medium: 160, high: 320, ultra: 512 };
 const layersNow = () => desk.limits?.maxTextureArrayLayers ?? 256;
@@ -540,10 +541,10 @@ class Cover {
     shapes = shapes.filter((shape) => shape.positions.length);
     if (!shapes.length) return;
     const tall = Math.max(...shapes.map((shape) => shape.positions.reduce((top, v, i) => (i % 3 === 1 ? Math.max(top, v) : top), 0.01))), most = Array.isArray(item.scale) ? Math.max(...item.scale) : item.scale ?? 1;
-    const reach = Math.min(item.maxDistance ?? settings.maxDistance ?? 200, settings.maxDistance ?? 200, Math.max(12, tall * most * 460), tileWide(COVER_LEVELS - 1) * 6) * (desk.quality === "low" ? 0.6 : desk.quality === "medium" ? 0.8 : 1);
+    const reach = Math.min(item.maxDistance ?? settings.maxDistance ?? 200, settings.maxDistance ?? 200, Math.max(12, tall * most * 460), Math.max(12, Math.max(...shapes.map(broadest)) * most * 0.866 * Math.max(480, desk.high)), tileWide(COVER_LEVELS - 1) * 6) * (desk.quality === "low" ? 0.6 : desk.quality === "medium" ? 0.8 : 1);
     const size_ = Array.isArray(item.scale) ? (Math.min(...item.scale) + most) / 2 : most, pixels = 0.866 * Math.max(480, desk.high), side = shapes.reduce((sum, shape) => sum + sideOf(shape), 0) / shapes.length;
     const whole = Math.min(reach, Math.max(8, Math.sqrt((320000 * share) / (Math.max(density, 1e-4) * triangles * Math.PI)))), wanted = nearFor({ density, tall: tall * size_, side: side * size_ * size_, whole, pixels: pixels * share });
-    const [near, limit] = budgeted(density, wanted, reach, site.source.shareFor(its)), isOwn = shapes[0].isShaped === true, fill = Math.max(1, (whole / wanted) ** 2), slim = (side / tall) * size_ * 5.2 * pixels / 2.2;
+    const [near, farthest] = budgeted(density, wanted, reach, site.source.shareFor(its)), limit = density * side * size_ * size_ < DENSE_COVER ? Math.min(farthest, Math.max(12, whole)) : farthest, isOwn = shapes[0].isShaped === true, fill = Math.max(1, (whole / wanted) ** 2), slim = (side / tall) * size_ * 5.2 * pixels / 2.2;
     const isCut = item.kind === "sprite" || Boolean(layer.material?.texture || layer.material?.alphaTest), from1 = Math.max(10, (Math.max(...shapes.map(broadest)) * size_ * 1.6 * pixels) / 4), thin = isCut ? null : [from1, 2.2 * from1];
     const spec = layer.material ?? (item.kind === "sprite" ? { texture: item.texture, alphaTest: item.alphaTest ?? 0.5, side: "double" } : { color: item.color ?? "#ffffff", side: "double" });
     this.dress = dressWith(spec, { where: this.at, scatter: coverNodes(), shows: "cover", colours: Boolean(shapes[0].colours), surface: Boolean(shapes[0].surface), glow: Boolean(shapes[0].glow), sways: false, ...(item.kind === "sprite" && layer.material ? { picture: "clamp", pictureName: item.texture } : {}) }, (kind) => onCover(kind, !layer.material));
