@@ -156,7 +156,7 @@ fn planet() -> Arc<Planet> {
 
 fn job(seat: Seat, tide_m: f64) -> BedJob {
     let rects = vec![CellRect { low: seat.origin, high: seat.origin + IVec2::new(48, 40) }];
-    BedJob { seat, rects, radius: RADIUS, tide_m, sand: SandChunks::default(), obstacles: Arc::default() }
+    BedJob { seat, rects, radius: RADIUS, tide_m, sand: SandChunks::default(), obstacles: Arc::default(), coast: None }
 }
 
 fn level_of(planet: &Planet, seat: &Seat) -> f64 {

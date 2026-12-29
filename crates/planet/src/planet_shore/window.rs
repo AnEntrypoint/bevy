@@ -523,7 +523,8 @@ pub fn drive_window(
     window.watch(planes.as_ref(), ground.centre, &origin, tide_m, delta_s, radius);
     window.judge(eye, delta_s, radius);
     if let Some((purpose, seat, rects)) = window.plan(eye, tide_m, radius) {
-        let job = BedJob { seat, rects, radius, tide_m, sand: sand.chunks(), obstacles: obstacles.standing() };
+        let coast = window.seated.as_ref().map(|seated| seated.coast);
+        let job = BedJob { seat, rects, radius, tide_m, sand: sand.chunks(), obstacles: obstacles.standing(), coast };
         let (planet, tiles) = (ground.planet.clone(), std::mem::take(&mut window.tiles));
         window.task = Some((purpose, AsyncComputeTaskPool::get().spawn(sliced(build_bed(planet, job, tiles)))));
     }

@@ -13,6 +13,7 @@ use crate::planet_lod::origin::FloatingOrigin;
 use crate::planet_sky::air::AirStorage;
 use crate::planet_veg::gpu::draw::{FrozenAnimation, VegEnvironment};
 use crate::planet_water::world_clock::WorldClockNow;
+use bevy::camera::primitives::{Frustum, Sphere};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::system::SystemParam;
 use bevy::math::{DQuat, DVec3};
@@ -44,6 +45,7 @@ const FALL_S: f32 = 0.9;
 const FALL_RAD: f64 = 1.45;
 const LAG_MOST_S: f64 = 0.1;
 const QUIET_S: f64 = 4.0;
+const SEEN_MARGIN_M: f32 = 3.0;
 const IDLE_S: f64 = 10.0;
 const SEA_NEAR_MM: i32 = 3_000;
 pub const FAR_BELOW_M: f32 = -100.0;
@@ -118,6 +120,7 @@ struct Seated {
     stands: Vec<bool>,
     floor_mm: f64,
     stirred_s: f64,
+    sea: Option<[Texel; 2]>,
     knock: Option<Knock>,
     skin: Skin,
     posed: [Pin; CORNERS],
@@ -363,7 +366,7 @@ impl Seated {
         self.motion = self.frame.turned(speed.clamp_length_max(3.0));
     }
 
-    fn row(&self, now: &WorldClockNow, chart: &Chart, origin: &FloatingOrigin, pushers: &[SoftPusher]) -> [Texel; TEXELS] {
+    fn row(&self, now: &WorldClockNow, chart: &Chart, origin: &FloatingOrigin, pushers: &[SoftPusher], held_sea: Option<[Texel; 2]>) -> [Texel; TEXELS] {
         let mut row = [[0.0; 4]; TEXELS];
         let place = self.thing.root.place;
         let spot = Fine::of(self.thing.root);
@@ -379,7 +382,9 @@ impl Seated {
         let rain = weather::at(now.clock, now.front, place).rain as f32;
         row[at::SEA] = [FAR_BELOW_M, 0.0, 0.0, 0.0];
         row[at::SLOPE] = [0.0, 0.0, self.half_m, (rain * 1.6).min(1.0)];
-        if self.thing.root.height_mm < SEA_NEAR_MM {
+        if let Some([sea, slope]) = held_sea {
+            (row[at::SEA], row[at::SLOPE]) = (sea, slope);
+        } else if self.thing.root.height_mm < SEA_NEAR_MM {
             let (sea, slope) = washed(now, chart, &self.frame, spot, self.height_mm);
             row[at::SEA] = sea;
             row[at::SLOPE][..2].copy_from_slice(&slope);
@@ -643,6 +648,7 @@ fn take_seat(
         stands: vec![true; count],
         floor_mm: start.height,
         stirred_s: 0.0,
+        sea: None,
         knock: None,
         skin,
         posed: cast.pins,
@@ -722,6 +728,7 @@ pub struct Surroundings<'w, 's> {
     frozen: Option<Res<'w, FrozenAnimation>>,
     pushers: Res<'w, SoftPushers>,
     cameras: Query<'w, 's, &'static Transform, With<Camera3d>>,
+    frusta: Query<'w, 's, &'static Frustum, With<Camera3d>>,
     others: Query<'w, 's, (&'static Name, &'static Transform, &'static Visibility), Without<Camera3d>>,
 }
 
@@ -741,6 +748,8 @@ pub fn drive_seats(living: Res<Living>, around: Surroundings, mut scene: ResMut<
     pushers.extend(seen.map(|(_, transform, _)| person(origin.to_world(transform.translation))));
     pushers.extend_from_slice(&around.pushers.0);
 
+    let frustum = around.frusta.iter().next();
+
     scene.turn = (scene.turn + 1) % SLOTS;
     let mut rows: Box<Rows> = Box::new([[[0.0; 4]; TEXELS]; ROWS]);
     let mut awake = 0;
@@ -757,7 +766,12 @@ pub fn drive_seats(living: Res<Living>, around: Surroundings, mut scene: ResMut<
             *fell = (*fell + toward * delta_s as f32 / FALL_S).clamp(0.0, 1.0);
         }
 
-        rows[slot] = seat.row(now, chart, origin, &pushers);
+        let is_seen = frustum.is_none_or(|frustum| {
+            let around_it = Sphere { center: origin.to_local(seat.frame.origin).into(), radius: seat.half_m + SEEN_MARGIN_M };
+            frustum.intersects_sphere(&around_it, false)
+        });
+        rows[slot] = seat.row(now, chart, origin, &pushers, seat.sea.filter(|_| !is_seen));
+        seat.sea = Some([rows[slot][at::SEA], rows[slot][at::SLOPE]]);
         let wash = rows[slot][at::SEA][0];
         let skin = match (seat.thing.kind, seat.skin) {
             (SoftKind::Stranded, Skin::Wet) if wash > 0.03 => Skin::Afloat,
@@ -771,7 +785,7 @@ pub fn drive_seats(living: Res<Living>, around: Surroundings, mut scene: ResMut<
 
         let is_stirred = seat.thing.kind != SoftKind::Stranded || wash > -0.05 || seat.near(&pushers).next().is_some();
         seat.stirred_s = if is_stirred || !out.solver_ready { 0.0 } else { seat.stirred_s + delta_s };
-        if out.solves && !frozen && seat.stirred_s < QUIET_S {
+        if out.solves && !frozen && is_seen && seat.stirred_s < QUIET_S {
             rows[slot][at::STEP] = [steps as f32, (lag_s / STEP_S) as f32, 0.0, 0.0];
             rows[awake][at::MAP][0] = slot as f32;
             awake += 1;

@@ -19,7 +19,7 @@ use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_phase::TrackedRenderPass;
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntry, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, BufferBindingType, BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
-    CompareFunction, DepthBiasState, DepthStencilState, Face, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPipelineDescriptor, ShaderStages, StencilState, TextureFormat, VertexState,
+    CompareFunction, DepthBiasState, DepthStencilState, Face, FragmentState, MultisampleState, PipelineCache, PrimitiveState, RenderPipelineDescriptor, ShaderStages, StencilState, TextureFormat, VertexFormat, VertexState, VertexStepMode,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::view::{ExtractedView, Msaa};
@@ -255,6 +255,21 @@ fn opaque(label: &'static str, shader: Handle<Shader>, entries: [&'static str; 2
     }
 }
 
+fn piece_vertices() -> VertexBufferLayout {
+    VertexBufferLayout::from_vertex_formats(VertexStepMode::Vertex, [VertexFormat::Float32x3, VertexFormat::Float32x3, VertexFormat::Float32x2])
+}
+
+fn body_pipeline(slot: usize, trees: Option<BindGroupLayoutDescriptor>, target: Target) -> Option<RenderPipelineDescriptor> {
+    let buffers = vec![piece_vertices()];
+    let layouts = vec![view_layout(), piece_layout()];
+    match slot {
+        0 => trees.map(|material| opaque("matter_trees", TREE_SHADER, ["vs_matter_tree", "fs_matter_tree"], vec![view_layout(), piece_layout(), material], buffers, None, target)),
+        1 => Some(opaque("matter_rocks", ROCK_SHADER, ["vs_matter_rock", "fs_matter_rock"], layouts, buffers, Some(Face::Back), target)),
+        2 if air::enabled() => Some(opaque("matter_shore", SHORE_SHADER, ["vs_matter_shore", "fs_matter_shore"], layouts, buffers, None, target)),
+        _ => None,
+    }
+}
+
 fn vertex_layout(layout: &MeshVertexBufferLayoutRef) -> Option<VertexBufferLayout> {
     layout.0.get_layout(&[Mesh::ATTRIBUTE_POSITION.at_shader_location(0), Mesh::ATTRIBUTE_NORMAL.at_shader_location(1), Mesh::ATTRIBUTE_UV_0.at_shader_location(2)]).ok()
 }
@@ -354,6 +369,16 @@ fn prepare(
             matter.fleck_count = (frame.flecks.len() / FLECK_BYTES) as u32;
         }
     }
+    let tree_set = sets.iter().find(|set| set.kind == crate::planet_veg::gpu::buffers::VegKind::Tree && set.tiers.len() > 1);
+    let tree_layout = tree_set.and_then(|set| set.material.group2.clone());
+    for slot in 0..matter.bodies.len() {
+        if matter.bodies[slot].is_some_and(|(made_for, _)| made_for == target) {
+            continue;
+        }
+        if let Some(descriptor) = body_pipeline(slot, tree_layout.clone(), target) {
+            matter.bodies[slot] = Some((target, cache.queue_render_pipeline(descriptor)));
+        }
+    }
     if frame.items.is_empty() && frame.wanted.is_empty() {
         return;
     }
@@ -375,28 +400,14 @@ fn prepare(
             }
         }
     }
-    let tree_set = sets.iter().find(|set| set.kind == crate::planet_veg::gpu::buffers::VegKind::Tree && set.tiers.len() > 1);
     matter.tree_group = tree_set.and_then(|set| groups.as_ref().and_then(|groups| groups.0.get(&set.material.shader.id()).cloned()));
-    let tree_layout = tree_set.and_then(|set| set.material.group2.clone());
-    let mut uploaded = |id: AssetId<Mesh>, look: Look| -> bool {
+    let uploaded = |id: AssetId<Mesh>, look: Look| -> bool {
         let Some(mesh) = meshes.get(id) else { return false };
         if allocator.mesh_vertex_slice(&id).is_none() || allocator.mesh_index_slice(&id).is_none() {
             return false;
         }
-        let held = &mut matter.bodies[slot_of(look)];
-        if held.is_none_or(|(made_for, _)| made_for != target) {
-            let Some(buffers) = vertex_layout(&mesh.layout) else { return false };
-            let descriptor = match look {
-                Look::Rock => opaque("matter_rocks", ROCK_SHADER, ["vs_matter_rock", "fs_matter_rock"], vec![view_layout(), piece_layout()], vec![buffers], Some(Face::Back), target),
-                Look::Shore(_) => opaque("matter_shore", SHORE_SHADER, ["vs_matter_shore", "fs_matter_shore"], vec![view_layout(), piece_layout()], vec![buffers], None, target),
-                Look::Tree => {
-                    let Some(material) = tree_layout.clone() else { return false };
-                    opaque("matter_trees", TREE_SHADER, ["vs_matter_tree", "fs_matter_tree"], vec![view_layout(), piece_layout(), material], vec![buffers], None, target)
-                }
-            };
-            *held = Some((target, cache.queue_render_pipeline(descriptor)));
-        }
-        held.is_some_and(|(_, pipeline)| cache.get_render_pipeline(pipeline).is_some())
+        vertex_layout(&mesh.layout).as_ref() == Some(&piece_vertices())
+            && matter.bodies[slot_of(look)].is_some_and(|(made_for, pipeline)| made_for == target && cache.get_render_pipeline(pipeline).is_some())
     };
     let ready: HashSet<AssetId<Mesh>> = frame.wanted.iter().filter(|(id, look)| uploaded(*id, *look)).map(|(id, _)| *id).collect();
     let clip_from_world = view.clip_from_world.unwrap_or_else(|| view.clip_from_view * view.world_from_view.to_matrix().inverse());
