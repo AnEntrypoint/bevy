@@ -7,6 +7,9 @@ const SHORE_AIR_TO_WATER: f32 = 0.7502;
 const SHORE_LEAST_FALL: f32 = 0.3;
 const SHORE_BENT_DEPTH_M: f32 = 3.0;
 const SHORE_SHIFT_MOST: f32 = 0.05;
+const SHORE_STEEP_FROM: f32 = 0.08;
+const SHORE_STEEP_FULL: f32 = 0.3;
+const SHORE_STEEP_LOSS: f32 = 0.8;
 const SHORE_DAMP: vec3<f32> = vec3<f32>(0.72, 0.71, 0.70);
 const SHORE_SIGMA: vec3<f32> = vec3<f32>(1.9, 0.55, 0.45);
 const SHORE_CLOUDY: f32 = 0.8;
@@ -68,7 +71,8 @@ fn shore_ground(seen: vec3<f32>, shored: ShoreSample) -> vec3<f32> {
 }
 
 fn shore_mirror(fresnel: f32, share: f32, shored: ShoreSample) -> f32 {
-  return fresnel * mix(share, max(share, 0.55), shored.weight);
+  let steep = 1.0 - SHORE_STEEP_LOSS * smoothstep(SHORE_STEEP_FROM, SHORE_STEEP_FULL, length(shored.slope)) * shored.weight;
+  return fresnel * steep * mix(share, max(share, 0.55), shored.weight);
 }
 
 fn shore_floor_seen(ray: vec3<f32>, normal: vec3<f32>, up: vec3<f32>, depth: f32) -> vec3<f32> {
