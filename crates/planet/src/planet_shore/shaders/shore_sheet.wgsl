@@ -26,6 +26,8 @@ const LACE_SEEN_M: f32 = 6.0;
 const FOAM_NO_BAR: f32 = 0.86;
 const FOAM_FULL_BAR: f32 = 0.24;
 const FOAM_SOFT: f32 = 0.07;
+const FOAM_SEEN_NEAR: f32 = 0.62;
+const FOAM_SEEN_FAR: f32 = 0.84;
 const FOAM_CLUMP: vec2<f32> = vec2<f32>(3.0, 1.0);
 const FOAM_LUMP: vec2<f32> = vec2<f32>(7.0, 4.0);
 const FOAM_SMALL: vec2<f32> = vec2<f32>(15.0, 8.0);
@@ -53,6 +55,7 @@ const SIGHT_MARGIN_M: f32 = 6.0;
 const LIP_SMOOTH_UP: f32 = 0.75;
 const BODY_FALL_FROM: f32 = 0.2;
 const BODY_FALL_TO: f32 = 0.6;
+const SWELL_THROUGH: f32 = 0.6;
 const EYE_WET_FROM_M: f32 = 0.2;
 const EYE_WET_FULL_M: f32 = 0.4;
 const EYE_HIGH_FROM_M: f32 = 2.5;
@@ -412,7 +415,7 @@ fn drift_at(at: Corners) -> vec2<f32> {
 }
 
 fn foam_on(across: vec2<f32>, along: vec2<f32>, left: vec2<f32>, thrown: f32, eye_m: f32) -> vec2<f32> {
-  let amount = clamp(max(left.x * 1.15 + left.y * 0.62, thrown), 0.0, 1.0) * mix(0.74, 1.0, smoothstep(1.5, 6.0, eye_m));
+  let amount = clamp(max(left.x * 1.15 + left.y * 0.62, thrown), 0.0, 1.0) * mix(FOAM_SEEN_NEAR, FOAM_SEEN_FAR, smoothstep(1.5, 6.0, eye_m));
   if (amount <= 0.004) {
     return vec2<f32>(0.0, 1.0);
   }
@@ -525,7 +528,7 @@ fn shore_fragment(in: ShoreVertexOut, @builtin(front_facing) from_air: bool) -> 
   let close_by = smoothstep(CLOSE_BY_FROM_M, CLOSE_BY_FULL_M, length(in.rel));
   shored.under = shadow * close_by;
   shored.tossed = smoothstep(0.0, 1.0, tossed / (LIP_WHOLE_SHARE * max(tall, 0.3)));
-  shored.through = smoothstep(CLOSE_BY_FROM_M, CLOSE_BY_FULL_M, length(in.rel)) * hold * max(entering * (1.0 - smoothstep(BODY_FALL_FROM, BODY_FALL_TO, fall)), shored.tossed);
+  shored.through = smoothstep(CLOSE_BY_FROM_M, CLOSE_BY_FULL_M, length(in.rel)) * hold * max(SWELL_THROUGH * entering * (1.0 - smoothstep(BODY_FALL_FROM, BODY_FALL_TO, fall)), shored.tossed);
   let focus = -0.6 * clamp(depth, 0.0, 1.5) * surface.w;
   shored.light = 1.0 + focus / (1.0 + abs(focus) / select(0.2, 0.35, focus > 0.0));
 
