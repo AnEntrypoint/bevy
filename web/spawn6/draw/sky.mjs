@@ -14,7 +14,7 @@ import { hourOf, sunWay, isTurning } from "../world/sun.mjs";
 import { RAYS, weaveScreen, screenGroup, dropScreen, seatOf, writeSeats } from "./post.mjs";
 
 const { wgslFn, vec3, vec4, float, uniform, uniformArray, texture, screenCoordinate } = TSL;
-const RAD = Math.PI / 180, BASE_R = [5.802e-3, 13.558e-3, 33.1e-3], BASE_M = 3.996e-3, OZONE = [0.65e-3, 1.881e-3, 0.085e-3], RAY_KM = 8, MIE_KM = 1.2, EARTH = 6360, ROOF = 6450, STEPS = 14, SUN_POWER = 5.2;
+const RAD = Math.PI / 180, BASE_R = [5.802e-3, 13.558e-3, 33.1e-3], BASE_M = 3.996e-3, OZONE = [0.65e-3, 1.881e-3, 0.085e-3], RAY_KM = 8, MIE_KM = 1.2, EARTH = 6360, ROOF = 6450, STEPS = 14, SUN_POWER = 9, MOON_POWER = 5.2 * 0.0075;
 export const weather = { wet: 0, rain: 0 };
 const mix = (a, b, t) => a + (b - a) * t, clamp = (v, a, b) => Math.min(b, Math.max(a, v)), smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
@@ -67,6 +67,7 @@ fn scattered(way: vec3f, height: f32) -> vec3f {
 fn dome(way: vec3f, height: f32) -> vec3f {
   if (sky.rayleigh.w < 0.5) { let up = select(clamp(way.y, 0.0, 1.0), abs(way.y), sky.ground.w < 0.5); return mix(sky.horizon.rgb, sky.zenith.rgb, pow(up, 0.55)); }
   var to = way; let open = sky.ground.w < 0.5; if (open && to.y < 0.02) { to = normalize(vec3f(to.x, 0.02, to.z)); }
+  if (!open && to.y < 0.0) { to.y *= clamp((-to.y - 0.02) / 0.06, 0.0, 1.0); to = normalize(to); }
   var c = scattered(to, height);
   if (!open && way.y < 0.0) { let lit = sky.sun.w * passed(${EARTH}.05, max(sky.sun.y, 0.0)) * max(sky.sun.y, 0.0) + sky.moon.w * max(sky.moon.y, 0.0); c += sky.ground.rgb * lit * 0.3183 * 0.5 * smoothstep(0.0, -0.25, way.y); }
   if (open && way.y < 0.02) { c *= mix(1.0, 0.45, smoothstep(0.02, -0.9, way.y)); }
@@ -151,7 +152,7 @@ export function solve(at, { hour, height = 0, hasTerrain = true, hasLamps = fals
   const isBare = !at.sun && !at.ambient && !at.hemisphere && hour === null && !hasLamps, isLit = isPhysical || hour !== null || Boolean(at.sun), when = hour ?? (isDark ? 0 : 12);
   const way = sunWay(at, when), up = Math.asin(clamp(way[1], -1, 1)) / RAD, moonWay = way.map((v) => -v), moonOn = at.moon?.enabled !== false, moonLight = at.moon?.intensity ?? 1, phase = at.moon?.phase ?? 0.5, whole = (1 - Math.cos(phase * 2 * Math.PI)) / 2;
   const isHosek = sky.model === "hosek" || sky.kind === "hosek", rayleighBy = sky.rayleighCoefficient ?? 1, dust = ((sky.mieCoefficient ?? 0.003) / 0.003) * ((sky.turbidity ?? 2) / 2), paintR = colourOf(sky.rayleighColor ?? sky.skyColor, [1, 1, 1]), paintM = colourOf(sky.mieColor, [1, 1, 1]);
-  const s = { sun: way, moon: moonWay, sunPower: isPhysical && !isDark ? SUN_POWER : 0, moonPower: isPhysical && moonOn ? SUN_POWER * 0.0075 * moonLight * whole * moonShare(up) : 0, rayleigh: BASE_R.map((v, k) => v * rayleighBy * paintR[k]), mie: paintM.map((v) => BASE_M * dust * v), g: clamp(sky.mieDirectionalG ?? 0.8, 0, 0.98) };
+  const s = { sun: way, moon: moonWay, sunPower: isPhysical && !isDark ? SUN_POWER * mix(0.78, 1, smooth(10, 45, up)) : 0, moonPower: isPhysical && moonOn ? MOON_POWER * moonLight * whole * moonShare(up) : 0, rayleigh: BASE_R.map((v, k) => v * rayleighBy * paintR[k]), mie: paintM.map((v) => BASE_M * dust * v), g: clamp(sky.mieDirectionalG ?? 0.8, 0, 0.98) };
   const sunPaint = colourOf(light.color, isHosek ? "#fff3e2" : "#ffffff"), tint = isHosek ? sunPaint.map((v) => v / Math.max(...sunPaint, 1e-3)) : [1, 1, 1], night = smooth(4, 13, -up), isOpen = at.ground === false || (at.ground === undefined && !hasTerrain) || isSpace;
   const earth = colourOf(sky.groundAlbedo ?? (isHosek ? at.hemisphere?.groundColor : undefined), [0.12, 0.11, 0.1]), dim = sky.groundAlbedo || !isHosek ? 1 : 0.4;
   vec(0, ...way, s.sunPower); vec(1, ...moonWay, s.moonPower); vec(2, ...s.rayleigh, isPhysical ? 1 : 0); vec(3, ...s.mie, s.g); vec(4, ...earth.map((v) => v * dim), isOpen ? 0 : 1);

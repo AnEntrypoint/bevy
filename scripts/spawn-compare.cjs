@@ -34,7 +34,7 @@ const VIEWS = [
   ['start', async () => {}],
   ['far', (page) => scroll(page, 10)],
   ['near', (page) => scroll(page, -30)],
-  ['turned', async (page) => { await scroll(page, 6); await drag(page, 400, 0); }],
+  ['turned', async (page) => { await scroll(page, 6); await page.mouse.click(VIEWPORT.width / 2, VIEWPORT.height / 2); await pause(1500); await drag(page, 400, 0); }],
   ['walked', (page, walked) => walk(page, 'KeyW', walked)],
   ['down', (page) => drag(page, 0, 200)],
 ];
@@ -53,7 +53,7 @@ async function signedIn(address) {
 async function look(name, address, out, wait, walked) {
   const profile = path.join(out, 'profile-' + name);
   fs.rmSync(profile, { recursive: true, force: true });
-  const context = await chromium.launchPersistentContext(profile, { executablePath: process.env.GPU_CHROME_BIN || '/usr/bin/chromium', headless: HEADLESS, viewport: VIEWPORT, args: [...CHROME_ARGS, '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
+  const context = await chromium.launchPersistentContext(profile, { executablePath: process.env.GPU_CHROME_BIN || '/usr/bin/chromium', headless: HEADLESS, viewport: VIEWPORT, args: [...CHROME_ARGS, '--disable-blink-features=AutomationControlled', '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
   const said = [], shots = [];
   try {
     const page = await context.newPage();

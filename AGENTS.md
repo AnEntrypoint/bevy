@@ -383,6 +383,8 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - Spawn build o4e5fe95 (2026-12-29) added `cpu("./file.c")`, whose C sources no door hands out: `motion/motion.js` and `boxes/lays.mjs` reach it and the converter reports `cpu: nobody provides it`. Without `--library`, a game that leaves gaps on the current build is converted with the newest cached build that leaves none, and `CONVERSION.md` says so; the door hands out only the current build, so a machine with no such cache fails with exit 2.
 - An offline conversion reads the newest cached library build, which holds only the files some conversion asked for; `web/spawn/lib/physics/game.test.mjs` fails with `not in the library folder` while that build is partial.
 - A login-link comparison with the live game starts where the account last stood in that room: add `/room:<new name>` to the address for a fresh spot. A local clone can be behind the live game, which shows as differences (`git ls-remote origin HEAD`).
+- The spawn 6 sky (`web/spawn6/draw/sky.mjs`) was fitted to Spawn's pixels at two sun heights (game-28 at 64 degrees, game-25 at 11): `SUN_POWER` 9 high up, 0.78 of that below 10 degrees, the moon kept at its own power. Below the horizon the first 0.02 of view slope scatters as the horizon does, because the fog that follows the sky read a short dark ground path there and drew a dark line.
+- Spawn's page needs a click before a drag turns the camera (the first drag only takes the pointer lock) and it draws game-25's rain only sometimes, so `spawn-compare.cjs` clicks before it drags and hides `navigator.webdriver`.
 
 ## Kaggle timing runs
 
