@@ -64,6 +64,12 @@ const FILM_FULL_M: f32 = 0.004;
 const OBSTACLE_FILM_M: f32 = 0.1;
 const OBSTACLE_RAISED_M: f32 = 0.02;
 const TOUCH_REACH: f32 = 1.5;
+const BLOCK: i32 = 8;
+const BLOCK_LANES: i32 = 64;
+
+var<workgroup> tile_water: array<vec4<f32>, 121>;
+var<workgroup> tile_bed: array<f32, 121>;
+var<workgroup> tile_top: array<vec2<f32>, 144>;
 
 fn touching() -> u32 {
   return min(shore.touches, arrayLength(&touches));
@@ -115,6 +121,19 @@ fn cell_of(texel: vec2<u32>) -> vec2<i32> {
 
 fn ground(cell: vec2<i32>) -> f32 {
   return max(textureLoad(bed_map, wrap_cell(clamp_cell(cell)), 0).x, shore.tide - DEPTH_CAP_M);
+}
+
+fn block_cell(group: vec3<u32>, before: i32, side: i32, n: i32) -> vec2<i32> {
+  return shore.origin + vec2<i32>(group.xy) * BLOCK - before + vec2<i32>(n % side, n / side);
+}
+
+fn gather_water(group: vec3<u32>, member: u32, side: i32) {
+  for (var n = i32(member); n < side * side; n += BLOCK_LANES) {
+    let cell = block_cell(group, 1, side, n);
+    tile_water[n] = water_at(cell);
+    tile_bed[n] = ground(cell);
+  }
+  workgroupBarrier();
 }
 
 fn driven_from(first: i32, cell: vec2<i32>) -> f32 {
@@ -191,26 +210,28 @@ fn passing(speed: f32, low: vec2<f32>, high: vec2<f32>) -> f32 {
 }
 
 @compute @workgroup_size(8, 8)
-fn continuity(@builtin(global_invocation_id) id: vec3<u32>) {
+fn continuity(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) lane: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+  gather_water(group, member, 10);
   if (any(vec2<i32>(id.xy) >= vec2<i32>(shore.size))) {
     return;
   }
-  let cell = cell_of(id.xy);
-  let here = water_at(cell);
-  let west = water_at(cell - vec2<i32>(1, 0));
-  let east = water_at(cell + vec2<i32>(1, 0));
-  let south = water_at(cell - vec2<i32>(0, 1));
-  let north = water_at(cell + vec2<i32>(0, 1));
-  let bed = ground(cell);
+  let cell = shore.origin + vec2<i32>(id.xy);
+  let k = (i32(lane.y) + 1) * 10 + i32(lane.x) + 1;
+  let here = tile_water[k];
+  let west = tile_water[k - 1];
+  let east = tile_water[k + 1];
+  let south = tile_water[k - 10];
+  let north = tile_water[k + 10];
+  let bed = tile_bed[k];
   let own = vec2<f32>(here.x, bed);
-  let out_x = passing(here.y, own, vec2<f32>(east.x, ground(cell + vec2<i32>(1, 0))));
-  let in_x = passing(west.y, vec2<f32>(west.x, ground(cell - vec2<i32>(1, 0))), own);
-  let out_y = passing(here.z, own, vec2<f32>(north.x, ground(cell + vec2<i32>(0, 1))));
-  let in_y = passing(south.z, vec2<f32>(south.x, ground(cell - vec2<i32>(0, 1))), own);
+  let out_x = passing(here.y, own, vec2<f32>(east.x, tile_bed[k + 1]));
+  let in_x = passing(west.y, vec2<f32>(west.x, tile_bed[k - 1]), own);
+  let out_y = passing(here.z, own, vec2<f32>(north.x, tile_bed[k + 10]));
+  let in_y = passing(south.z, vec2<f32>(south.x, tile_bed[k - 10]), own);
   var depth = max(here.x - (out_x - in_x + out_y - in_y) * shore.step_s / shore.cell_m + risen(cell, bed), 0.0);
   depth = max(depth - select(0.0, SEEP_M_S * shore.step_s, bed > shore.tide + SEEP_ABOVE_M), 0.0);
   depth = mix(depth, wanted(cell, bed).x, sponge(cell, bed));
-  textureStore(water_out, vec2<i32>(id.xy), vec4<f32>(depth, here.yzw));
+  textureStore(water_out, wrap_cell(cell), vec4<f32>(depth, here.yzw));
 }
 
 struct Patch {
@@ -244,11 +265,13 @@ fn face_speed(speed: f32, along: vec4<f32>, before: f32, after: f32, side_low: f
 }
 
 @compute @workgroup_size(8, 8)
-fn momentum(@builtin(global_invocation_id) id: vec3<u32>) {
+fn momentum(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) lane: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+  gather_water(group, member, 11);
   if (any(vec2<i32>(id.xy) >= vec2<i32>(shore.size))) {
     return;
   }
-  let cell = cell_of(id.xy);
+  let cell = shore.origin + vec2<i32>(id.xy);
+  let at = (i32(lane.y) + 1) * 11 + i32(lane.x) + 1;
   var near: Patch;
   for (var y = -1; y <= 2; y++) {
     for (var x = -1; x <= 2; x++) {
@@ -256,8 +279,8 @@ fn momentum(@builtin(global_invocation_id) id: vec3<u32>) {
         continue;
       }
       let k = slot(x, y);
-      near.cells[k] = water_at(cell + vec2<i32>(x, y));
-      near.beds[k] = ground(cell + vec2<i32>(x, y));
+      near.cells[k] = tile_water[at + y * 11 + x];
+      near.beds[k] = tile_bed[at + y * 11 + x];
     }
   }
   var flux_x: array<f32, 9>;
@@ -325,7 +348,7 @@ fn momentum(@builtin(global_invocation_id) id: vec3<u32>) {
   let celerity = sqrt(GRAVITY * max(here.x, 0.01));
   let onset = smoothstep(BREAK_ONSET, BREAK_FULL, rising / celerity) * smoothstep(0.05, 0.14, here.x) * (1.0 - share);
   let kept = here.w * exp(-shore.step_s * GRAVITY / (BREAK_LIFE * celerity));
-  textureStore(water_out, vec2<i32>(id.xy), vec4<f32>(here.x, u, v, max(kept, onset)));
+  textureStore(water_out, wrap_cell(cell), vec4<f32>(here.x, u, v, max(kept, onset)));
 }
 
 fn old_air(cell: vec2<i32>) -> vec4<f32> {
@@ -364,11 +387,12 @@ fn settled_now(cell: vec2<i32>) -> vec4<f32> {
   return textureLoad(water_in, wrap_cell(clamp_cell(cell)), 0);
 }
 
-fn flowing_now(cell: vec2<i32>) -> vec4<f32> {
-  let here = settled_now(cell);
-  let west = settled_now(cell - vec2<i32>(1, 0));
-  let south = settled_now(cell - vec2<i32>(0, 1));
+fn flow_of(here: vec4<f32>, west: vec4<f32>, south: vec4<f32>) -> vec4<f32> {
   return vec4<f32>(0.5 * (here.y + west.y), 0.5 * (here.z + south.z), here.x, here.w);
+}
+
+fn flowing_now(cell: vec2<i32>) -> vec4<f32> {
+  return flow_of(settled_now(cell), settled_now(cell - vec2<i32>(1, 0)), settled_now(cell - vec2<i32>(0, 1)));
 }
 
 const TORN_SHEARED: vec2<f32> = vec2<f32>(0.6, 0.9);
@@ -409,16 +433,16 @@ fn carry(@builtin(global_invocation_id) id: vec3<u32>) {
   let cell = cell_of(id.xy);
   let flow = flowing_now(cell);
   let speed = length(flow.xy);
-  let heading = flow.xy / max(speed, 0.001);
-  let lip = lip_at(cell);
-  let rolled = flow.xy + heading * (flow.w * 0.6 * sqrt(GRAVITY * flow.z) * smoothstep(0.05, 0.4, speed));
-  let wanted_pace = mix(rolled, lip.xy, lip.z);
   let reach = shore.frame_s / shore.cell_m;
   let own = old_air(cell);
   var fresh = 0.0;
   var lace = own.y;
   var drift = old_drift(cell);
   if (speed > 0.001) {
+    let heading = flow.xy / speed;
+    let lip = lip_at(cell);
+    let rolled = flow.xy + heading * (flow.w * 0.6 * sqrt(GRAVITY * flow.z) * smoothstep(0.05, 0.4, speed));
+    let wanted_pace = mix(rolled, lip.xy, lip.z);
     let aside = i32(ceil(DRIFT_EVEN_M / shore.cell_m));
     let pace = mix(drift.zw, wanted_pace, 1.0 - exp(-shore.frame_s * PACE_RATE));
     let back = vec2<f32>(cell) - pace * reach;
@@ -457,13 +481,13 @@ fn react(@builtin(global_invocation_id) id: vec3<u32>) {
   let cell = cell_of(id.xy);
   let dt = shore.frame_s;
   let aged = max(dt, min(shore.surf_passed, AGED_MOST_S));
-  let flow = flowing_now(cell);
-  let depth = flow.z;
-  let speed = length(flow.xy);
-  let aired = textureLoad(air_in, vec2<i32>(id.xy), 0);
   let here = settled_now(cell);
   let west = settled_now(cell - vec2<i32>(1, 0));
   let south = settled_now(cell - vec2<i32>(0, 1));
+  let flow = flow_of(here, west, south);
+  let depth = flow.z;
+  let speed = length(flow.xy);
+  let aired = textureLoad(air_in, vec2<i32>(id.xy), 0);
   let spreading = clamp((here.y - west.y + here.z - south.z) / shore.cell_m, -4.0, 4.0);
   let wet_now = smoothstep(0.0008, 0.003, depth);
 
@@ -498,12 +522,21 @@ fn react(@builtin(global_invocation_id) id: vec3<u32>) {
   textureStore(drift_out, vec2<i32>(id.xy), textureLoad(drift_in, vec2<i32>(id.xy), 0));
 }
 
-fn smooth_top(tops: ptr<function, array<vec2<f32>, 25>>, x: i32, y: i32) -> vec2<f32> {
+fn top_at(at: vec2<i32>) -> vec2<f32> {
+  let water = settled_now(at);
+  let held = textureLoad(bed_map, wrap_cell(clamp_cell(at)), 0);
+  let bed = max(held.x, shore.tide - DEPTH_CAP_M);
+  let roller = 0.16 * smoothstep(0.0, 1.0, water.w) * min(water.x, 0.6);
+  let full = select(FILM_FULL_M, OBSTACLE_FILM_M, held.w > OBSTACLE_RAISED_M);
+  return vec2<f32>(bed + water.x + roller, smoothstep(DRY_M, full, water.x));
+}
+
+fn smooth_top(middle: i32, x: i32, y: i32) -> vec2<f32> {
   var sum = 0.0;
   var weight = 0.0;
   for (var j = -1; j <= 1; j++) {
     for (var i = -1; i <= 1; i++) {
-      let top = (*tops)[(y + j + 2) * 5 + x + i + 2];
+      let top = tile_top[middle + (y + j) * 12 + x + i];
       let share = f32((2 - abs(i)) * (2 - abs(j))) * top.y;
       sum += share * top.x;
       weight += share;
@@ -513,42 +546,35 @@ fn smooth_top(tops: ptr<function, array<vec2<f32>, 25>>, x: i32, y: i32) -> vec2
 }
 
 @compute @workgroup_size(8, 8)
-fn compose_surface(@builtin(global_invocation_id) id: vec3<u32>) {
+fn compose_surface(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) lane: vec3<u32>, @builtin(local_invocation_index) member: u32) {
+  for (var n = i32(member); n < 144; n += BLOCK_LANES) {
+    tile_top[n] = top_at(block_cell(group, 2, 12, n));
+  }
+  workgroupBarrier();
   if (any(vec2<i32>(id.xy) >= vec2<i32>(shore.size))) {
     return;
   }
-  let cell = cell_of(id.xy);
-  var tops: array<vec2<f32>, 25>;
-  for (var y = -2; y <= 2; y++) {
-    for (var x = -2; x <= 2; x++) {
-      let at = cell + vec2<i32>(x, y);
-      let water = settled_now(at);
-      let bed = ground(at);
-      let roller = 0.16 * smoothstep(0.0, 1.0, water.w) * min(water.x, 0.6);
-      let raised = textureLoad(bed_map, wrap_cell(clamp_cell(at)), 0).w;
-      let full = select(FILM_FULL_M, OBSTACLE_FILM_M, raised > OBSTACLE_RAISED_M);
-      tops[(y + 2) * 5 + x + 2] = vec2<f32>(bed + water.x + roller, smoothstep(DRY_M, full, water.x));
-    }
-  }
-  let here = textureLoad(bed_map, vec2<i32>(id.xy), 0);
-  let middle = smooth_top(&tops, 0, 0);
+  let texel = wrap_cell(shore.origin + vec2<i32>(id.xy));
+  let at = (i32(lane.y) + 2) * 12 + i32(lane.x) + 2;
+  let here = textureLoad(bed_map, texel, 0);
+  let middle = smooth_top(at, 0, 0);
   if (middle.y <= 0.0001) {
-    textureStore(surface_out, vec2<i32>(id.xy), vec4<f32>(here.z - NO_SURFACE_M, 0.0, 0.0, 0.0));
+    textureStore(surface_out, texel, vec4<f32>(here.z - NO_SURFACE_M, 0.0, 0.0, 0.0));
     return;
   }
-  let west = smooth_top(&tops, -1, 0);
-  let east = smooth_top(&tops, 1, 0);
-  let south = smooth_top(&tops, 0, -1);
-  let north = smooth_top(&tops, 0, 1);
+  let west = smooth_top(at, -1, 0);
+  let east = smooth_top(at, 1, 0);
+  let south = smooth_top(at, 0, -1);
+  let north = smooth_top(at, 0, 1);
   let w = select(middle.x, west.x, west.y > 0.0001);
   let e = select(middle.x, east.x, east.y > 0.0001);
   let s = select(middle.x, south.x, south.y > 0.0001);
   let n = select(middle.x, north.x, north.y > 0.0001);
   let slope = vec2<f32>(e - w, n - s) / (2.0 * shore.cell_m);
   let bend = (w + e + s + n - 4.0 * middle.x) / (shore.cell_m * shore.cell_m);
-  let dry_sand = tops[12].y <= 0.0 && here.w <= OBSTACLE_RAISED_M;
+  let dry_sand = tile_top[at].y <= 0.0 && here.w <= OBSTACLE_RAISED_M;
   let level = select(middle.x, min(middle.x, here.z - DRY_SINK_M), dry_sand);
-  textureStore(surface_out, vec2<i32>(id.xy), vec4<f32>(level, slope, bend));
+  textureStore(surface_out, texel, vec4<f32>(level, slope, bend));
 }
 
 @compute @workgroup_size(8, 8)

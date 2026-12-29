@@ -313,6 +313,7 @@ pub struct BedJob {
     pub tide_m: f64,
     pub sand: SandChunks,
     pub obstacles: Arc<Vec<ShoreObstacle>>,
+    pub coast: Option<Coast>,
 }
 
 #[derive(Clone, Debug)]
@@ -365,11 +366,16 @@ async fn filled(planet: &Planet, job: &BedJob, rect: CellRect, tiles: &mut LandC
     let (seat, radius) = (&job.seat, job.radius);
     let mut spots = Vec::with_capacity((rect.width() * (rect.high.y - rect.low.y).max(0)) as usize);
     let mut wanted: HashSet<NodeKey, FixedHasher> = HashSet::default();
+    let mut asked = [None; 2];
     for y in rect.low.y..rect.high.y {
         for x in rect.low.x..rect.high.x {
             let spot = FaceSpot::of(seat.anchor.dir(seat.cell_centre_m(IVec2::new(x, y)), radius));
-            wanted.insert(spot.cell(BED_LEVEL).key);
-            wanted.insert(spot.cell(WATER_MAX_LEVEL).key);
+            for (last, level) in asked.iter_mut().zip([BED_LEVEL, WATER_MAX_LEVEL]) {
+                let key = spot.cell(level).key;
+                if last.replace(key) != Some(key) {
+                    wanted.insert(key);
+                }
+            }
             spots.push(spot);
         }
         if (y - rect.low.y) % ROWS_PER_SLICE == ROWS_PER_SLICE - 1 {
@@ -408,8 +414,11 @@ fn pruned(tiles: &mut LandCache, centre: DVec3, radius: f64) {
     }
 }
 
-async fn coast_around(planet: &Planet, centre: DVec3, radius: f64, tiles: &mut LandCache) -> Coast {
+async fn coast_around(planet: &Planet, centre: DVec3, radius: f64, held: Option<Coast>, tiles: &mut LandCache) -> Coast {
     let (face, low) = Coast::seat(centre, radius);
+    if let Some(coast) = held.filter(|coast| (coast.face, coast.low) == (face, low)) {
+        return coast;
+    }
     let cells: Vec<TileCell> = Coast::spots(face, low, radius).iter().map(|spot| spot.cell(COAST_LEVEL)).collect();
     gather(planet, radius, cells.iter().map(|cell| cell.key).collect(), tiles).await;
     let land: Vec<f64> = cells.iter().map(|cell| cell.level_between(&tiles[&cell.key])).collect();
@@ -436,7 +445,7 @@ pub async fn build_bed(planet: Arc<Planet>, job: BedJob, mut tiles: LandCache) -
         pruned(&mut tiles, centre, radius);
         return (BedOutcome::Inland, tiles);
     }
-    let coast = coast_around(&planet, centre, radius, &mut tiles).await;
+    let coast = coast_around(&planet, centre, radius, job.coast, &mut tiles).await;
     let mut fills = Vec::with_capacity(job.rects.len());
     for rect in &job.rects {
         fills.push(filled(&planet, &job, *rect, &mut tiles).await);
