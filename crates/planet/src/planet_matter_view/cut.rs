@@ -261,7 +261,7 @@ impl Cutter<'_> {
 
     fn needle(&mut self, foot: Vec3, lean: Vec3, length: f32, width: f32) {
         let side = lean.any_orthonormal_vector();
-        let other = lean.cross(side);
+        let other = lean.cross(side) * 0.35;
         let ring = [0.0f32, 2.1, 4.2].map(|turn| foot + (side * turn.cos() + other * turn.sin()) * width - lean * width * 2.0);
         let tip = foot + lean * length;
         for corners in [[ring[0], ring[1], tip], [ring[1], ring[2], tip], [ring[2], ring[0], tip], [ring[2], ring[1], ring[0]]] {
@@ -674,13 +674,14 @@ fn splintered(cutter: &mut Cutter<'_>, points: &[Vec3]) {
         if near.is_empty() {
             continue;
         }
-        let count = (field.fibrous * 56.0) as usize;
+        let count = (field.fibrous * 120.0) as usize;
+        let torn = f64::from(clip.amplitude).min(field.radius_mm * super::field::SPLINTER_MOST_OF_RADIUS);
         for n in 0..count {
             let dice = |salt: i32| super::field::noise(DVec3::new(n as f64 + 0.5, f64::from(salt) + 0.5, 0.5), clip.seed ^ (clip.side << 6));
             let foot = near[((dice(1) * near.len() as f64) as usize).min(near.len() - 1)];
             let lean = field.mould_direction(towards + (DVec3::new(dice(2), dice(3), dice(4)) - 0.5) * 0.28);
-            let length = f64::from(clip.amplitude) * (0.6 + 3.4 * dice(5) * dice(5) * dice(5)) / field.mm_per_unit;
-            let width = (field.step_mm * (0.22 + 0.34 * dice(6))) / field.mm_per_unit;
+            let length = torn * (0.3 + 1.5 * dice(5) * dice(5) * dice(5)) / field.mm_per_unit;
+            let width = (field.step_mm * (0.16 + 0.22 * dice(6))) / field.mm_per_unit;
             needles.push((foot, lean, length as f32, width as f32));
         }
     }

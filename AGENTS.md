@@ -242,6 +242,9 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - The matter view makes its mark, fleck and fire pipelines as soon as the vegetation view exists; made at the first blow or dig they stalled the page 0.5-0.7 s on NVIDIA.
 - `matter_flecks.wgsl` tells fleck kinds apart by their number in `debris.rs`: sand above 4.5, leaf above 5.5.
 - The soft solver runs one workgroup of 256 lanes per awake thing; at 64 lanes the pass took over twice as long (3.4-4.0 ms against 1.7 ms on an RTX 3060 laptop walking the beach, ten things awake).
+- Cut wood that looks black is usually not the albedo: the body-space relief added to the world normal did it on palm faces, so bundled wood uses 0.12. To see which term is at fault, patch the composed WGSL at run time by wrapping `GPUDevice.createShaderModule` in a probe (names survive composition), which avoids a rebuild.
+- Splinter relief is capped at `SPLINTER_MOST_OF_RADIUS` of the bole radius in drawing only; the world clip stays flat.
+- The drawn near palm must stay within 1 cm of the bark the aim meets (`a_near_palm_is_drawn_round_within_a_centimetre_of_the_bark_the_aim_meets`), so do not round it further.
 - The shore has no drop particles (removed on the owner's order); sim binding 10 is the touches.
 - In `compose_surface` a dry cell's level is `sand - DRY_SINK_M`, blended up by its own wetness, and slope and bend fade where there is little water around. Taking a dry cell's level from its wet neighbours made it jump many centimetres a frame along the waterline.
 - The shore's `continuity`, `momentum`, `compose_surface` and `compose_foam` dispatch in cell space (`shore.origin + id`, stored at `wrap_cell`). The first three load their neighbourhood once into workgroup memory, which cut the pass from about 3.3 to 1.6 ms on an RTX 3060 laptop card.

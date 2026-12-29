@@ -104,7 +104,7 @@ fn fs_matter_shore(in: MatterShoreVarying, @builtin(front_facing) front_facing: 
         let cut = matter_wood(index, body, matter_body_direction(index, in.mould_normal), in.uv.y, foot);
         albedo = cut.albedo;
         normal = normalize(normal + matter_relief(body, grain, true) * cut.relief);
-        open = clamp(in.uv.x - SHORE_CUT_UV, 0.1, 1.0);
+        open = clamp(in.uv.x - SHORE_CUT_UV, 0.72, 1.0);
     } else {
         let tone = floor((in.uv.y + 0.5) / SHORE_TONE_STRIDE);
         let along = max(in.uv.y - tone * SHORE_TONE_STRIDE, 0.0);

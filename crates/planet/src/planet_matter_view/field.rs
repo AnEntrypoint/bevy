@@ -12,6 +12,7 @@ const WOOD_STEP_MM: [f64; 2] = [10.0, 40.0];
 const ROCK_STEPS_PER_EXTENT: f64 = 28.0;
 const ROCK_STEP_MM: [f64; 2] = [14.0, 120.0];
 const BARE_RADIUS_MM: f64 = 100.0;
+pub(super) const SPLINTER_MOST_OF_RADIUS: f64 = 0.22;
 
 fn hash(x: i64, y: i64, z: i64, seed: i32) -> f64 {
     let mut h = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca77) ^ (z as u32).wrapping_mul(0xc2b2_ae3d) ^ (seed as u32).wrapping_mul(0x27d4_eb2f);
@@ -180,7 +181,9 @@ impl<'a> Field<'a> {
     fn ragged(&self, clip: &Clip, p: DVec3) -> f64 {
         let q = self.along_grain(p);
         let both = |v: f64| v * 2.0 - 1.0;
-        f64::from(clip.amplitude)
+        let amplitude = f64::from(clip.amplitude);
+        let amplitude = if clip.kind == ClipKind::Splinter { amplitude.min(self.radius_mm * SPLINTER_MOST_OF_RADIUS) } else { amplitude };
+        amplitude
             * match clip.kind {
                 ClipKind::Splinter => {
                     let strand = |size: f64, salt: i32| noise(DVec3::new(q.x / size, 0.5, q.z / size), clip.seed + salt);

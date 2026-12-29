@@ -189,6 +189,22 @@ struct CutLook {
     relief: f32,
 }
 
+fn matter_bundles(at: vec2<f32>) -> vec2<f32> {
+    let base = floor(at - 0.5);
+    var nearest = 9.0;
+    var name = 0.0;
+    for (var n = 0u; n < 4u; n++) {
+        let cell = base + vec2<f32>(f32(n & 1u), f32(n >> 1u));
+        let dice = matter_hash(vec3<f32>(cell, 5.0));
+        let away = distance(cell + 0.5 + (vec2<f32>(dice, fract(dice * 57.31)) - 0.5) * 0.8, at);
+        if (away < nearest) {
+            nearest = away;
+            name = fract(dice * 13.17);
+        }
+    }
+    return vec2<f32>(nearest, name);
+}
+
 fn matter_wood(index: u32, body: vec3<f32>, normal: vec3<f32>, depth: f32, foot: f32) -> CutLook {
     let grain = matter_pieces[index].grain_rays.xyz;
     let arm_from = body - matter_pieces[index].foot_ring.xyz;
@@ -223,33 +239,29 @@ fn matter_wood(index: u32, body: vec3<f32>, normal: vec3<f32>, depth: f32, foot:
         color = mix(color, face * 1.22, smoothstep(0.68, 0.8, ray) * fine * (0.35 + 0.65 * end_on));
     }
     if (bundle > 0.0) {
-        let dots = matter_noise(vec3<f32>(p.x * 0.15, p.y * 0.0035, p.z * 0.15 + warp * 2.0));
-        let shown = mix(0.2, 1.0, smoothstep(0.72, 0.94, end_on));
-        let outer = smoothstep(0.25, 0.9, rad / radius);
-        color = mix(face * 1.18, face * 0.82, smoothstep(0.35, 1.0, rad / radius));
-        color = mix(color, late * 0.8, mix(0.12, smoothstep(0.64, 0.82, dots) * 0.55 * shown, mid) * mix(0.35, 1.0, outer) * bundle);
-        color = mix(color, face * 1.22, smoothstep(0.55, 0.62, dots) * (1.0 - smoothstep(0.62, 0.68, dots)) * fine * 0.35 * shown);
+        let outer = smoothstep(0.25, 0.95, rad / radius);
+        color = mix(face * 1.24, face * 0.86, outer);
+        let fibres = matter_bundles((flat_ + (warp - 0.5) * 7.0) / 9.0);
+        let thick = mix(0.2, 0.38, outer);
+        let dot_ = 1.0 - smoothstep(thick - 0.07, thick + 0.07, fibres.x);
+        let halo = smoothstep(thick, thick + 0.1, fibres.x) * (1.0 - smoothstep(thick + 0.1, thick + 0.24, fibres.x));
+        let shown = mix(0.62, 0.92, smoothstep(0.6, 0.92, end_on));
+        color = mix(color, late * (0.45 + 0.5 * fibres.y), mix(0.22, dot_ * shown, mid) * bundle);
+        color = mix(color, face * 1.38, halo * 0.4 * fine * bundle);
     }
     let streak = matter_noise(vec3<f32>(p.x * 0.2, p.y * 0.0028, p.z * 0.2));
     let hair = matter_noise(vec3<f32>(p.x * 0.45, p.y * 0.01, p.z * 0.45) + 3.0);
     let tuft = matter_noise(vec3<f32>(p.x * 0.065, p.y * 0.008, p.z * 0.065) + 7.0);
     color *= mix(1.0, 0.8 + 0.4 * streak, fine) * mix(1.0, 0.9 + 0.2 * tuft, mid) * mix(1.0, 0.9 + 0.2 * hair, 1.0 - smoothstep(1.0, 2.6, foot));
     let long_ = matter_noise(vec3<f32>(p.x * 0.055 + warp * 1.6, p.y * 0.0026, p.z * 0.055));
-    color *= mix(1.0, 0.72 + 0.56 * long_, 1.0 - end_on);
+    color *= mix(1.0, 0.82 + 0.36 * long_, 1.0 - end_on);
     let torn = 1.0 - smoothstep(0.012, 0.04, abs(matter_noise(vec3<f32>(p.x * 0.075, p.y * 0.004, p.z * 0.075) + 47.0) - 0.5));
     color = mix(color, late * 0.62, torn * 0.2 * mid * (1.0 - end_on));
-    if (bundle > 0.0) {
-        let strand = matter_noise(vec3<f32>(p.x * 0.13 + warp, p.y * 0.0016, p.z * 0.13) + 29.0);
-        let thread = 1.0 - smoothstep(0.015, 0.07, abs(strand - 0.5));
-        color = mix(color, late * 0.7, thread * 0.65 * mid * (1.0 - end_on) * bundle);
-        let pale = 1.0 - smoothstep(0.015, 0.06, abs(strand - 0.68));
-        color = mix(color, face * 1.35, pale * 0.45 * mid * (1.0 - end_on) * bundle);
-    }
     let inward = depth + (matter_noise(p * 0.05) - 0.5) * 9.0;
     color = mix(color, face * 1.16, (1.0 - smoothstep(24.0, 34.0, inward)) * smoothstep(15.0, 21.0, inward));
-    let skin = bark * (0.55 + 0.9 * matter_noise(vec3<f32>(p.x * 0.11, p.y * 0.05, p.z * 0.11)));
+    let skin = bark * (0.75 + 0.5 * matter_noise(vec3<f32>(p.x * 0.11, p.y * 0.05, p.z * 0.11)));
     color = mix(color, skin, 1.0 - smoothstep(9.0, 15.0, inward));
-    return CutLook(color, 0.8 * (1.0 - smoothstep(3.0, 14.0, foot)));
+    return CutLook(color, mix(0.8, 0.12, min(bundle, 1.0)) * (1.0 - smoothstep(3.0, 14.0, foot)));
 }
 
 fn matter_stone(index: u32, body: vec3<f32>, skin: vec3<f32>, depth: f32, foot: f32) -> CutLook {
