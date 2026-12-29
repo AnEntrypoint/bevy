@@ -51,6 +51,12 @@ pub static LATE_SHOPPING: [[&str; 3]; 4] = [
     ["ultimate_scepter", "bloodthorn", "octarine_core"],
     ["sange_and_yasha", "ultimate_scepter", "abyssal_blade"],
 ];
+pub static LUXURY_SHOPPING: [[[&str; 2]; 2]; 4] = [
+    [[BLINK_ITEM, "heart"], ["sange_and_yasha", "assault"]],
+    [[BLINK_ITEM, "butterfly"], ["sange_and_yasha", "satanic"]],
+    [[BLINK_ITEM, "sheepstick"], ["black_king_bar", "shivas_guard"]],
+    [[BLINK_ITEM, "heart"], ["sange_and_yasha", "butterfly"]],
+];
 const ASKS_PER_ITEM: u32 = 8;
 const PART_TRIP_GOLD: i32 = 2000;
 const HOME_SHOP: u8 = 1;
@@ -81,6 +87,7 @@ pub trait BotWorld {
     fn has_room(&self, hero: usize, item: usize) -> bool;
     fn stash_has_room(&self, hero: usize) -> bool;
     fn late_items(&self, hero: usize) -> &'static [&'static str];
+    fn luxury_items(&self, hero: usize) -> &'static [[&'static str; 2]];
     fn may_attack(&self, hero: usize, target: usize) -> bool;
     fn route_point(&self, player: u8, id: u8, step: usize) -> (i32, i32);
     fn hp(&self, u: usize) -> i32;
@@ -186,8 +193,11 @@ impl BotWorld for EngineWorld {
     }
 
     fn late_items(&self, hero: usize) -> &'static [&'static str] {
-        let primary = self.attributed.kind_def(self.type_of[hero]).map(|def| usize::from(def.primary));
-        primary.and_then(|at| LATE_SHOPPING.get(at)).unwrap_or(&LATE_SHOPPING[LATE_SHOPPING.len() - 1])
+        LATE_SHOPPING.get(primary_of(self, hero)).unwrap_or(&LATE_SHOPPING[LATE_SHOPPING.len() - 1])
+    }
+
+    fn luxury_items(&self, hero: usize) -> &'static [[&'static str; 2]] {
+        LUXURY_SHOPPING.get(primary_of(self, hero)).unwrap_or(&LUXURY_SHOPPING[LUXURY_SHOPPING.len() - 1])
     }
 
     fn may_attack(&self, hero: usize, target: usize) -> bool {
@@ -259,6 +269,10 @@ impl BotWorld for EngineWorld {
             .map(|slot| slot as u8)
             .collect()
     }
+}
+
+fn primary_of(w: &EngineWorld, hero: usize) -> usize {
+    w.attributed.kind_def(w.type_of[hero]).map_or(usize::MAX, |def| usize::from(def.primary))
 }
 
 struct Road {
@@ -663,7 +677,13 @@ impl Bots {
     }
 
     pub fn wanted(w: &dyn BotWorld, hero: usize, at: usize) -> Option<&'static str> {
-        SHOPPING.iter().chain(w.late_items(hero)).nth(at).copied()
+        let luxuries = w.luxury_items(hero).iter().map(|[_, bought]| bought);
+        SHOPPING.iter().chain(w.late_items(hero)).chain(luxuries).nth(at).copied()
+    }
+
+    fn replaced_by(w: &dyn BotWorld, hero: usize, at: usize) -> Option<&'static str> {
+        let luxury = at.checked_sub(SHOPPING.len() + w.late_items(hero).len())?;
+        w.luxury_items(hero).get(luxury).map(|&[given_up, _]| given_up)
     }
 
     fn trip_price(w: &dyn BotWorld, hero: usize, shopped: usize) -> Option<i32> {
@@ -681,19 +701,27 @@ impl Bots {
     fn shop(&mut self, w: &dyn BotWorld, index: usize, hero: usize, player: u8, out: &mut Vec<BotCmd>) -> bool {
         let seat = &mut self.seats[index];
         let Some(name) = Self::wanted(w, hero, seat.shopped) else { return false };
-        let Some((item, _)) = w.priced_item(name).filter(|&(item, _)| seat.asks < ASKS_PER_ITEM && !w.holds(hero, item)) else {
+        let replaced = Self::replaced_by(w, hero, seat.shopped);
+        let given_up = replaced.and_then(|old| w.priced_item(old)).filter(|&(old, _)| w.holds(hero, old));
+        let Some((item, _)) = w.priced_item(name).filter(|&(item, _)| {
+            seat.asks < ASKS_PER_ITEM && !w.holds(hero, item) && (replaced.is_none() || given_up.is_some() || w.has_room(hero, item))
+        }) else {
             seat.shopped += 1;
             seat.asks = 0;
             seat.part_asked = None;
             return false;
         };
-        let gold = w.gold(player);
+        let resale = given_up.filter(|_| !w.has_room(hero, item)).map_or(0, |(_, cost)| cost / 2);
+        let gold = w.gold(player) + resale;
         let whole = gold >= w.price_left(hero, item);
+        if replaced.is_some() && !whole {
+            return false;
+        }
         let refused = seat.part_asked.filter(|&(_, asks)| asks >= ASKS_PER_ITEM).map(|(part, _)| part);
         let goods = if whole { Some(item) } else { w.part_for(hero, item, gold).filter(|&part| Some(part) != refused) };
         let Some(goods) = goods else { return false };
         let roomy = w.has_room(hero, goods) || (!whole && w.stash_has_room(hero));
-        let outgrown = if roomy { None } else { Self::ready_item(w, hero, OUTGROWN_ITEM) };
+        let outgrown = if roomy { None } else { Self::ready_item(w, hero, replaced.unwrap_or(OUTGROWN_ITEM)) };
         if outgrown.is_none() && !roomy {
             return false;
         }
@@ -918,7 +946,8 @@ mod tests {
     #[test]
     fn every_item_a_bot_shops_for_is_in_the_catalogue_at_a_price() {
         let w = load_native(IMAGE, RULES, 1024).expect("moba loads");
-        for name in SHOPPING.into_iter().chain(LATE_SHOPPING.into_iter().flatten()) {
+        let luxuries = LUXURY_SHOPPING.into_iter().flatten().flatten();
+        for name in SHOPPING.into_iter().chain(LATE_SHOPPING.into_iter().flatten()).chain(luxuries) {
             let (item, cost) = w.priced_item(name).unwrap_or_else(|| panic!("{name} is not in the catalogue"));
             assert_eq!(w.cat.name(w.cat.items[item].name), name);
             assert!(cost > 0, "{name} costs nothing");
@@ -973,7 +1002,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rich_bot_buys_on_until_six_strong_items_fill_its_slots() {
+    fn a_rich_bot_buys_on_and_trades_its_weakest_items_for_dearer_ones() {
         let (mut w, hero, mut bots) = seated();
         w.add_resources(0, 100_000, 0);
         let (mut bought, mut sold) = (Vec::new(), Vec::new());
@@ -1006,9 +1035,10 @@ mod tests {
         }
         let late = w.late_items(hero);
         assert_eq!(late, LATE_SHOPPING[1], "antimage lives by agility");
-        assert_eq!(sold, [OUTGROWN_ITEM]);
-        assert_eq!(bought[bought.len() - late.len()..], *late);
-        for name in ["phase_boots", BLINK_ITEM, "black_king_bar"].iter().chain(late) {
+        assert_eq!(sold, [OUTGROWN_ITEM, BLINK_ITEM, "sange_and_yasha"]);
+        let dearest: Vec<&str> = w.luxury_items(hero).iter().map(|&[_, bought]| bought).collect();
+        assert_eq!(bought[bought.len() - late.len() - dearest.len()..], *[late, dearest.as_slice()].concat());
+        for name in ["phase_boots", "black_king_bar", late[1], late[2]].iter().chain(&dearest) {
             assert!(BotWorld::ready_item(&w, hero, name).is_some_and(|slot| usize::from(slot) < MAIN_SLOTS), "{name} is worn");
         }
     }
