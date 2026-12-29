@@ -5,7 +5,6 @@ pub const FRAME_WGSL: &str = concat!(include_str!("../../../world/src/wgsl/surf.
 pub const LOOK_WGSL: &str = include_str!("shaders/shore_look.wgsl");
 pub const CUT_WGSL: &str = include_str!("shaders/shore_cut.wgsl");
 pub const SHEET_WGSL: &str = include_str!("shaders/shore_sheet.wgsl");
-pub const SPRAY_WGSL: &str = include_str!("shaders/shore_spray.wgsl");
 pub const SIM_WGSL: &str = include_str!("shaders/shore_sim.wgsl");
 pub const DRIVE_WGSL: &str = include_str!("shaders/shore_drive.wgsl");
 
@@ -62,7 +61,6 @@ pub fn earlier_sea(sim: &str) -> Result<String, String> {
 pub struct ShoreSources {
     pub cut: String,
     pub sheet: String,
-    pub spray: String,
     pub sim: String,
     pub drive: String,
 }
@@ -95,7 +93,6 @@ pub fn sources(far: &str) -> Result<ShoreSources, String> {
     Ok(ShoreSources {
         cut: [hooked.as_str(), FRAME_WGSL, look.as_str(), CUT_WGSL].join("\n"),
         sheet: [hooked.as_str(), FRAME_WGSL, look.as_str(), &air::variant(SHEET_WGSL, living)].join("\n"),
-        spray: [far, FRAME_WGSL, &air::variant(SPRAY_WGSL, living)].join("\n"),
         sim: [FRAME_WGSL, SIM_WGSL].join("\n"),
         drive: [drive.as_str(), FRAME_WGSL, DRIVE_WGSL].join("\n"),
     })

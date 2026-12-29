@@ -8,8 +8,7 @@
 @group(0) @binding(7) var drift_out: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(8) var<storage, read> drive: array<f32>;
 @group(0) @binding(9) var surface_out: texture_storage_2d<rgba32float, write>;
-@group(0) @binding(10) var<storage, read_write> spray: array<Droplet>;
-@group(0) @binding(11) var<storage, read> touches: array<Touch>;
+@group(0) @binding(10) var<storage, read> touches: array<Touch>;
 
 struct Touch {
   at: vec2<f32>,
@@ -18,13 +17,6 @@ struct Touch {
   along: vec2<f32>,
   wet: f32,
   foam: f32,
-}
-
-struct Droplet {
-  place: vec3<f32>,
-  life: f32,
-  velocity: vec3<f32>,
-  span: f32,
 }
 
 const GRAVITY: f32 = 9.81;
@@ -58,7 +50,6 @@ const DRIFT_SQUEEZED_RATE: f32 = 40.0;
 const DRIFT_EVEN_MOST: f32 = 0.5;
 const PACE_RATE: f32 = 10.0;
 const PACE_SHARED: f32 = 0.2;
-const NO_SURFACE_M: f32 = 0.06;
 const DRY_SINK_M: f32 = 0.004;
 const FILM_FULL_M: f32 = 0.004;
 const OBSTACLE_FILM_M: f32 = 0.1;
@@ -559,21 +550,22 @@ fn compose_surface(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgr
   let here = textureLoad(bed_map, texel, 0);
   let middle = smooth_top(at, 0, 0);
   if (middle.y <= 0.0001) {
-    textureStore(surface_out, texel, vec4<f32>(here.z - NO_SURFACE_M, 0.0, 0.0, 0.0));
+    textureStore(surface_out, texel, vec4<f32>(here.z - DRY_SINK_M, 0.0, 0.0, 0.0));
     return;
   }
   let west = smooth_top(at, -1, 0);
   let east = smooth_top(at, 1, 0);
   let south = smooth_top(at, 0, -1);
   let north = smooth_top(at, 0, 1);
-  let w = select(middle.x, west.x, west.y > 0.0001);
-  let e = select(middle.x, east.x, east.y > 0.0001);
-  let s = select(middle.x, south.x, south.y > 0.0001);
-  let n = select(middle.x, north.x, north.y > 0.0001);
-  let slope = vec2<f32>(e - w, n - s) / (2.0 * shore.cell_m);
-  let bend = (w + e + s + n - 4.0 * middle.x) / (shore.cell_m * shore.cell_m);
-  let dry_sand = tile_top[at].y <= 0.0 && here.w <= OBSTACLE_RAISED_M;
-  let level = select(middle.x, min(middle.x, here.z - DRY_SINK_M), dry_sand);
+  let w = mix(middle.x, west.x, min(west.y, 1.0));
+  let e = mix(middle.x, east.x, min(east.y, 1.0));
+  let s = mix(middle.x, south.x, min(south.y, 1.0));
+  let n = mix(middle.x, north.x, min(north.y, 1.0));
+  let near = smoothstep(0.0, 1.0, middle.y);
+  let slope = vec2<f32>(e - w, n - s) * (near / (2.0 * shore.cell_m));
+  let bend = (w + e + s + n - 4.0 * middle.x) * (near / (shore.cell_m * shore.cell_m));
+  let sunk = select(here.z - DRY_SINK_M, middle.x, here.w > OBSTACLE_RAISED_M);
+  let level = mix(sunk, middle.x, tile_top[at].y);
   textureStore(surface_out, texel, vec4<f32>(level, slope, bend));
 }
 
@@ -591,54 +583,4 @@ fn compose_foam(@builtin(global_invocation_id) id: vec3<u32>) {
   }
   textureStore(air_out, vec2<i32>(id.xy), sum / 16.0);
   textureStore(drift_out, vec2<i32>(id.xy), textureLoad(drift_in, vec2<i32>(id.xy), 0));
-}
-
-fn dice(a: u32, b: u32) -> f32 {
-  var h = (a * 1597334673u) ^ (b * 3812015801u);
-  h = (h ^ (h >> 16u)) * 73244475u;
-  h = (h ^ (h >> 16u)) * 73244475u;
-  return f32((h ^ (h >> 16u)) >> 8u) / 16777216.0;
-}
-
-@compute @workgroup_size(64)
-fn fling(@builtin(global_invocation_id) id: vec3<u32>) {
-  if (id.x >= arrayLength(&spray)) {
-    return;
-  }
-  let dt = shore.frame_s;
-  var drop = spray[id.x];
-  let slid = vec2<f32>(shore.previous_origin - shore.origin) * shore.cell_m;
-  let kept = all(abs(slid) < vec2<f32>(2.0 * shore.half_m));
-  let mist = id.x % 4u != 0u;
-  if (drop.life > 0.0 && kept) {
-    let held = exp(-dt * select(0.35, 2.4, mist));
-    let across = mix(shore.wind * select(0.3, 0.9, mist), drop.velocity.xy, held);
-    let fall = drop.velocity.z * held - dt * select(9.81, 2.6, mist);
-    let place = drop.place + vec3<f32>(slid + across * dt, fall * dt);
-    let cell = shore.origin + vec2<i32>(floor(place.xy / shore.cell_m));
-    var life = drop.life - dt;
-    if (!inside(cell, shore.origin)) {
-      life = 0.0;
-    } else if (place.z < ground(cell) + settled_now(cell).x) {
-      life = 0.0;
-    }
-    spray[id.x] = Droplet(place, life, vec3<f32>(across, fall), drop.span);
-    return;
-  }
-  let pick = vec2<f32>(dice(id.x, shore.seed), dice(id.x ^ 0x5bd1e995u, shore.seed)) * f32(shore.size);
-  let cell = shore.origin + min(vec2<i32>(pick), vec2<i32>(shore.size - 1));
-  let flow = flowing_now(cell);
-  let chance = dice(id.x + 77u, shore.seed ^ 0x9e3779b9u);
-  if (flow.z < 0.08 || flow.w < 0.35 + 0.6 * chance) {
-    spray[id.x] = Droplet(vec3<f32>(0.0), 0.0, vec3<f32>(0.0), 0.0);
-    return;
-  }
-  let speed = max(length(flow.xy), 0.01);
-  let away = flow.xy / speed * (0.5 * sqrt(GRAVITY * flow.z));
-  let angle = 6.2831853 * dice(id.x + 13u, shore.seed);
-  let scatter = vec2<f32>(cos(angle), sin(angle)) * (0.2 + 0.5 * chance);
-  let up = mix(0.6, 2.7, dice(id.x + 29u, shore.seed)) * flow.w * smoothstep(0.05, 0.5, flow.z) * select(1.15, 0.75, mist);
-  let span = mix(0.45, 1.25, dice(id.x + 41u, shore.seed));
-  let place = vec3<f32>(pick * shore.cell_m, ground(cell) + flow.z + 0.04);
-  spray[id.x] = Droplet(place, span, vec3<f32>(flow.xy + away + scatter, up), span);
 }

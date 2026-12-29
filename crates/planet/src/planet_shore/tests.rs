@@ -1,7 +1,7 @@
 use super::bed::*;
 use super::chart::{Anchor, CellRect, HALF_M, SPAN_M, Seat, exposed};
 use super::gpu::*;
-use super::material::{CUT_ENTRIES, SHEET_ENTRIES, SPRAY_ENTRIES, sheet_mesh, spray_mesh};
+use super::material::{CUT_ENTRIES, SHEET_ENTRIES, sheet_mesh};
 use super::source::{LOOK_WGSL, SHEET_WGSL, SIM_WGSL, SPLICES, far_text, sources, spliced};
 use super::touch::{BED_WINDOWS_WAITING, ShoreBedWindow, ShoreInbox, ShoreTouch, TOUCHES_PER_FRAME, TOUCHES_WAITING, Touch, chosen};
 use super::twin::{CONSTANTS, smoothstep};
@@ -45,12 +45,10 @@ fn every_shader_is_valid_and_has_the_entry_points_the_pipelines_name() {
     let sources = sources(&far_text()).unwrap();
     checked("cut", &sources.cut, &CUT_ENTRIES);
     checked("sheet", &sources.sheet, &SHEET_ENTRIES);
-    checked("spray", &sources.spray, &SPRAY_ENTRIES);
     checked("drive", &sources.drive, &DRIVE_ENTRIES);
     let sim = checked("sim", &sources.sim, &SIM_ENTRIES);
     for point in &sim.entry_points {
-        let wanted = if point.name == "fling" { [SPRAY_WORKGROUP, 1, 1] } else { [GRID_WORKGROUP, GRID_WORKGROUP, 1] };
-        assert_eq!(point.workgroup_size, wanted, "{}", point.name);
+        assert_eq!(point.workgroup_size, [GRID_WORKGROUP, GRID_WORKGROUP, 1], "{}", point.name);
     }
 }
 
@@ -70,13 +68,13 @@ fn the_params_have_the_layout_the_shader_reads() {
     let module = checked("sim", &sources(&far_text()).unwrap().sim, &[]);
     let (_, shore) = module.types.iter().find(|(_, held)| held.name.as_deref() == Some("Shore")).unwrap();
     let naga::TypeInner::Struct { span, members } = &shore.inner else { panic!("Shore is a struct") };
-    let bytes = shore_params_bytes(&ShoreParams { covers: 7.0, seed: 0x1234_5678, tide: 3.5, ..default() });
+    let bytes = shore_params_bytes(&ShoreParams { covers: 7.0, touches: 0x1234_5678, tide: 3.5, ..default() });
     assert_eq!(bytes.len(), *span as usize);
     let word = |name: &str| {
         let offset = members.iter().find(|member| member.name.as_deref() == Some(name)).unwrap().offset as usize;
         u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
     };
-    assert_eq!((f32::from_bits(word("covers")), f32::from_bits(word("tide")), word("seed")), (7.0, 3.5, 0x1234_5678));
+    assert_eq!((f32::from_bits(word("covers")), f32::from_bits(word("tide")), word("touches")), (7.0, 3.5, 0x1234_5678));
 }
 
 #[test]
@@ -96,10 +94,8 @@ fn every_dispatch_covers_its_texture_and_every_buffer_holds_its_dispatch() {
         assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba32Float);
         assert!(grid_groups(tier.cells()) * GRID_WORKGROUP >= size.width.max(size.height));
         assert_eq!(size.width, size.height);
-        assert_eq!(spray_bytes(tier), tier.droplets() as usize * DROPLET_BYTES);
         assert_eq!(TOUCH_BYTES, (TOUCHES_PER_FRAME * 32) as u64);
         assert_eq!(size_of::<Touch>(), 32);
-        assert!(spray_groups(tier.droplets()) * SPRAY_WORKGROUP >= tier.droplets());
         assert_eq!(tier.cells() % super::chart::SHIFT_CELLS as u32, 0);
         assert_eq!(tier.cells() % tier.sheet_quads(), 0);
         assert!((tier.cell_m() * f64::from(tier.cells()) - SPAN_M).abs() < 1e-9);
@@ -393,8 +389,6 @@ fn the_sheet_covers_the_round_window_without_a_gap() {
             .sum();
         assert!(area > std::f64::consts::PI && area < 3.3, "{tier:?} covers {area}");
     }
-    let droplets = spray_mesh(64);
-    assert_eq!((droplets.count_vertices(), droplets.indices().unwrap().len()), (256, 384));
 }
 
 #[test]
@@ -442,12 +436,6 @@ fn foam_of_any_strength_keeps_its_holes_and_lets_the_water_through() {
 fn the_cells_in_old_foam_are_small_and_weak() {
     let [cell, share] = ["LACE_CELLS_M", "LACE_SHARE"].map(|name| constant(SHEET_WGSL, name));
     assert!((0.03..=0.1).contains(&cell) && share <= 0.2);
-}
-
-#[test]
-fn spray_never_fills_the_view() {
-    let [mist, drop, from, full] = ["MIST_MOST_SHARE", "DROP_MOST_SHARE", "CLOSE_FROM_M", "CLOSE_FULL_M"].map(|name| constant(super::source::SPRAY_WGSL, name));
-    assert!(mist <= 0.05 && drop < mist && from >= 0.9 && full > from);
 }
 
 #[test]

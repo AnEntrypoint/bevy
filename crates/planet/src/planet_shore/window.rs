@@ -16,7 +16,7 @@ use crate::planet_water::world_clock::WorldClockNow;
 use bevy::math::{DVec2, DVec3, IVec2};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
-use jayzee_world::{surf, tide, wind};
+use jayzee_world::{surf, tide};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -414,7 +414,6 @@ impl ShoreWindow {
         let Some(seated) = &self.seated else { return ShoreParams { size: self.tier.cells() as i32, half_m: HALF_M as f32, cell_m: self.tier.cell_m() as f32, ..default() } };
         let seat = &seated.seat;
         let frame = seat.anchor.moved(seat.centre_m(), ground.radius);
-        let blown = wind_over(frame.up, now);
         let (coast_at, coast_turn) = seated.coast.placed(&frame, ground.radius);
         let sea_s = now.seconds() - self.pace.behind_s();
         let waves = surf::breakers(now.clock.seed, sea_s, now.front.climate(now.clock, now.fraction).sea);
@@ -432,15 +431,12 @@ impl ShoreWindow {
             previous_origin: seated.previous_origin,
             pattern: seat.pattern(PATTERN_M).as_vec2(),
             inward: seated.inward.as_vec2(),
-            wind: Vec2::new(blown.dot(frame.east) as f32, blown.dot(frame.north) as f32),
             size: seat.size,
             covers: f32::from(seated.covers()),
             step_s: self.tier.step_s() as f32,
             frame_s: (f64::from(steps) * self.tier.step_s()) as f32,
             time: self.time_s as f32,
             tide: tide_m as f32,
-            spray_gain: self.tier.spray_gain(),
-            seed: self.serial as u32,
             touches: touches as u32,
             surf_passed: passed_s as f32,
             coast_turn,
@@ -473,11 +469,6 @@ impl ShoreWindow {
             seated.due = false;
         }
     }
-}
-
-pub fn wind_over(up: DVec3, now: &WorldClockNow) -> DVec3 {
-    let blown = DVec3::from_array(wind::over(now.clock, now.fraction, now.front, up.to_array()));
-    blown - up * blown.dot(up)
 }
 
 #[allow(clippy::too_many_arguments)]

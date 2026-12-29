@@ -242,6 +242,8 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - The matter view makes its mark, fleck and fire pipelines as soon as the vegetation view exists; made at the first blow or dig they stalled the page 0.5-0.7 s on NVIDIA.
 - `matter_flecks.wgsl` tells fleck kinds apart by their number in `debris.rs`: sand above 4.5, leaf above 5.5.
 - The soft solver runs one workgroup of 256 lanes per awake thing; at 64 lanes the pass took over twice as long (3.4-4.0 ms against 1.7 ms on an RTX 3060 laptop walking the beach, ten things awake).
+- The shore has no drop particles (removed on the owner's order); sim binding 10 is the touches.
+- In `compose_surface` a dry cell's level is `sand - DRY_SINK_M`, blended up by its own wetness, and slope and bend fade where there is little water around. Taking a dry cell's level from its wet neighbours made it jump many centimetres a frame along the waterline.
 - The shore's `continuity`, `momentum`, `compose_surface` and `compose_foam` dispatch in cell space (`shore.origin + id`, stored at `wrap_cell`). The first three load their neighbourhood once into workgroup memory, which cut the pass from about 3.3 to 1.6 ms on an RTX 3060 laptop card.
 - A soft thing outside the camera frustum (3 m margin) is not solved and keeps its last sea sample. The shore keeps its `Coast` while `Coast::seat` is unchanged. The matter view queues its tree, rock and shore body pipelines before the first blow; made on demand, the shore one stalled a frame by about 130 ms.
 - desk1 adds a GPU power-state trap: compare walk timings only between arms in the same `nvidia-smi` pstate (P5 made every pass read up to six times slower).

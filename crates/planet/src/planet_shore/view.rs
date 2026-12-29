@@ -7,7 +7,6 @@ use bevy::prelude::*;
 
 pub const BLOCKS: i32 = 16;
 pub const RUN_UP_M: f64 = 3.0;
-pub const SPRAY_REACH_M: f64 = 6.0;
 pub const LEAD_M: f64 = 4.0;
 
 pub type Planes = [Vec4; 6];
@@ -76,7 +75,7 @@ impl LowestBed {
 
     pub fn sight(&self, planes: &Planes, origin: IVec2, placed: &Placed, eye_origin: DVec3, tide_m: f64) -> Sight {
         let block_m = SPAN_M / f64::from(BLOCKS);
-        let radius = (block_m * block_m * 0.5 + RUN_UP_M * RUN_UP_M).sqrt() + SPRAY_REACH_M;
+        let radius = (block_m * block_m * 0.5 + RUN_UP_M * RUN_UP_M).sqrt();
         let middle = placed.centre + placed.frame.up * tide_m - eye_origin;
         let mut sight = Sight::default();
         for n in 0..BLOCKS * BLOCKS {
