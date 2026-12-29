@@ -1,5 +1,5 @@
 use crate::planet_shore::ShoreTouch;
-use bevy::math::DVec3;
+use bevy::math::{DVec3, Vec3};
 use jayzee_world::place::Place;
 use std::f32::consts::PI;
 
@@ -7,8 +7,14 @@ const WADE_EVERY_MS: f64 = 60.0;
 const WADE_LEAST_MPS: f64 = 0.2;
 const WADE_DEEPEST_MM: i32 = 1_600;
 const STEP_DEEPEST_MM: i32 = 450;
-const BODY_RADIUS_M: f32 = 0.24;
+const BODY_RADIUS_M: f32 = 0.4;
 const FOOT_RADIUS_M: f32 = 0.13;
+const STEP_RADIUS_M: f32 = 0.3;
+const STEP_FOAM: f32 = 0.9;
+const WAKE_PUSH: f32 = 0.35;
+const WAKE_CARRY: f32 = 0.6;
+const WAKE_FOAM_MOST: f32 = 0.85;
+const WAKE_FOAM_FULL_MPS: f32 = 2.2;
 const PLUNGE_RADIUS_M: f32 = 0.38;
 const PLUNGE_LEAST_MPS: f64 = 1.2;
 const FOOTFALL_MPS: f64 = 0.7;
@@ -58,12 +64,12 @@ impl Wader {
             if before.depth_mm <= 0 && fall > PLUNGE_LEAST_MPS {
                 touches.push(ShoreTouch::splash(footing.place, PLUNGE_RADIUS_M, fall as f32));
             } else if steps && footing.depth_mm < STEP_DEEPEST_MM {
-                touches.push(ShoreTouch::splash(footing.place, FOOT_RADIUS_M, (FOOTFALL_MPS + level.length() * 0.3) as f32));
+                touches.push(ShoreTouch { foam: STEP_FOAM, ..ShoreTouch::splash(footing.place, STEP_RADIUS_M, (FOOTFALL_MPS + level.length() * 0.3) as f32) });
             }
             let due = self.waded_ms.is_none_or(|waded| now_ms - waded >= WADE_EVERY_MS);
             if due && footing.depth_mm < WADE_DEEPEST_MM && level.length() > WADE_LEAST_MPS {
                 self.waded_ms = Some(now_ms);
-                touches.push(ShoreTouch::wade(footing.place, BODY_RADIUS_M, level.as_vec3()));
+                touches.push(wake(footing.place, level.as_vec3()));
             }
         } else if let Some(wet_ms) = self.wet_ms.filter(|_| steps) {
             let wet = 1.0 - (now_ms - wet_ms) / DRIES_MS;
@@ -72,6 +78,16 @@ impl Wader {
             }
         }
         touches
+    }
+}
+
+fn wake(place: Place, velocity: Vec3) -> ShoreTouch {
+    let speed = velocity.length();
+    ShoreTouch {
+        push_mps: speed * WAKE_PUSH,
+        velocity: velocity * WAKE_CARRY,
+        foam: (speed / WAKE_FOAM_FULL_MPS).min(1.0) * WAKE_FOAM_MOST,
+        ..ShoreTouch::wade(place, BODY_RADIUS_M, velocity)
     }
 }
 
@@ -94,8 +110,14 @@ mod tests {
     fn wading_pushes_the_water_along_and_every_step_splashes() {
         let touches = walk(&mut Wader::default(), 0.0, 2.0, 1.5, 200);
         let waded = touches.iter().filter(|touch| touch.velocity.x > 0.0).count();
-        let splashed = touches.iter().filter(|touch| touch.foam > 0.0).count();
+        let splashed = touches.iter().filter(|touch| touch.velocity == Vec3::ZERO && touch.foam > 0.0).count();
         assert!((20..=34).contains(&waded) && (4..=6).contains(&splashed), "{waded} {splashed}");
+    }
+
+    #[test]
+    fn a_faster_wader_leaves_more_foam_behind() {
+        let most = |mps: f64| walk(&mut Wader::default(), 0.0, 1.0, mps, 700).iter().map(|touch| touch.foam).fold(0.0, f32::max);
+        assert!(most(0.5) > 0.1 && most(1.5) > 2.0 * most(0.5) && most(6.0) <= WAKE_FOAM_MOST, "{} {}", most(0.5), most(1.5));
     }
 
     #[test]

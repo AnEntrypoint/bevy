@@ -20,14 +20,51 @@ const EDGE_WANDER_M: f32 = 0.3;
 const EDGE_CURL_M: f32 = 0.08;
 const FADED_WEIGHT: f32 = 0.08;
 const FADED_SINK_M: f32 = 1.0;
-const LACE_CELLS_M: f32 = 0.5;
-const FROTH_CLOSE_M: f32 = 0.6;
-const FROTH_FAR_M: f32 = 1.4;
-const FOAM_FULL_BAR: f32 = 0.16;
+const LACE_CELLS_M: f32 = 0.0625;
+const LACE_SHARE: f32 = 0.08;
+const LACE_SEEN_M: f32 = 6.0;
+const FOAM_NO_BAR: f32 = 0.86;
+const FOAM_FULL_BAR: f32 = 0.24;
+const FOAM_SOFT: f32 = 0.07;
+const FOAM_CLUMP: vec2<f32> = vec2<f32>(3.0, 1.0);
+const FOAM_LUMP: vec2<f32> = vec2<f32>(7.0, 4.0);
+const FOAM_SMALL: vec2<f32> = vec2<f32>(15.0, 8.0);
+const FOAM_TINY: vec2<f32> = vec2<f32>(56.0, 33.0);
+const FOAM_SUN_STEP_M: f32 = 0.04;
 const FOAM_THIN_COVER: f32 = 0.62;
 const FOAM_THICK_COVER: f32 = 0.88;
 const FOAM_CLOSE_COVER: f32 = 0.5;
 const BRINK_M: f32 = 0.03;
+const LIP_STEP_M: f32 = 0.03;
+const LIP_CALM: f32 = 0.35;
+const LIP_LEAST_UP: f32 = 0.24;
+const SPLASH_REACH: f32 = 1.1;
+const TIP_RISE: f32 = 0.981;
+const RIM_SHARE: f32 = 0.2;
+const RIM_THICK_M: f32 = 1.2;
+const BODY_LEAST_M: f32 = 0.9;
+const RIM_FOAM: f32 = 0.55;
+const LIP_WHOLE_SHARE: f32 = 0.95;
+const LIP_SHADE_FULL: f32 = 1.2;
+const LANDED_M: f32 = 0.015;
+const LANDED_THICK_M: f32 = 0.05;
+const LEAST_JOIN_M: f32 = 0.000001;
+const SIGHT_MARGIN_M: f32 = 6.0;
+const LIP_SMOOTH_UP: f32 = 0.75;
+const BODY_FALL_FROM: f32 = 0.2;
+const BODY_FALL_TO: f32 = 0.6;
+const EYE_WET_FROM_M: f32 = 0.2;
+const EYE_WET_FULL_M: f32 = 0.4;
+const EYE_HIGH_FROM_M: f32 = 2.5;
+const EYE_HIGH_FULL_M: f32 = 4.0;
+const EYE_CALM_FROM_M: f32 = 1.5;
+const EYE_CALM_FULL_M: f32 = 5.0;
+const EYE_CLEAR_M: f32 = 0.85;
+const EYE_CLEAR_REACH_M: f32 = 1.0;
+const EYE_CLEAR_RISE: f32 = 0.22;
+const EYE_CLEAR_SOFT_M: f32 = 0.45;
+const CLOSE_BY_FROM_M: f32 = 1.5;
+const CLOSE_BY_FULL_M: f32 = 5.5;
 
 struct ShoreVertexOut {
   @builtin(position) clip: vec4<f32>,
@@ -35,6 +72,120 @@ struct ShoreVertexOut {
   @location(1) rel: vec3<f32>,
   @location(2) dir: vec3<f32>,
   @location(3) lift: f32,
+  @location(4) lip: vec2<f32>,
+  @location(5) wave: vec4<f32>,
+  @location(6) froth: vec4<f32>,
+  @location(7) bent: vec4<f32>,
+  @location(8) under: vec3<f32>,
+  @location(9) spot: vec4<f32>,
+  @location(10) crest: vec2<f32>,
+  @location(11) path: vec4<f32>,
+}
+
+struct Lip {
+  across: vec2<f32>,
+  surf: ShoreSurf,
+  hold: f32,
+}
+
+fn uneven_lip(surf: ShoreSurf, across: vec2<f32>) -> ShoreSurf {
+  if (surf.form.thrown <= 0.0) {
+    return surf;
+  }
+  var run = surf;
+  let ridden = across + surf.coast.toward * (surf.behind - surf_ride(surf.coast.slope, surf.due, surf.breaker));
+  let node = shore.coast_at + vec2<f32>(dot(shore.coast_turn.xy, ridden), dot(shore.coast_turn.zw, ridden));
+  run.uneven = surf_uneven(shore.coast_low, node, surf.breaker);
+  run.form.forward += surf.form.tossed * run.uneven;
+  return run;
+}
+
+fn gathered_lip(rest: vec2<f32>) -> Lip {
+  var across = rest;
+  var surf: ShoreSurf;
+  for (var turn = 0; turn < 2; turn++) {
+    let warp_at = shore.pattern + rest;
+    let warp = (shore_noise(warp_at * 0.7 + 13.0, 1024) - 0.5) * 0.8 + (shore_noise(warp_at * 2.2 + 41.0, 2048) - 0.5) * 0.22;
+    surf = shore_surf(across + warp, 0.0);
+    if (turn == 0) {
+      let drawn_in = surf.coast.toward * surf_gathering(surf.behind, surf.breaker * (1.0 - surf.form.thrown), surf.form.gathered * surf.share);
+      if (all(drawn_in == vec2<f32>(0.0))) {
+        break;
+      }
+      across += drawn_in;
+    }
+  }
+  let sea_bed = sampled(shore_bed, corners(across + surf.coast.toward * surf_footing(surf.behind, surf.form.front))).z;
+  return Lip(across, uneven_lip(surf, across), surf.near * smoothstep(SURF_CALM_FROM_M, SURF_CALM_FULL_M, shore.tide - sea_bed));
+}
+
+fn joined(upper: f32, lower: f32, wide: f32) -> f32 {
+  let near = max(wide - abs(upper - lower), 0.0);
+  return max(upper, lower) + near * near / (4.0 * wide);
+}
+
+fn lip_place(spot: vec4<f32>, wave: vec2<f32>, aside: f32) -> vec2<f32> {
+  let behind = spot.x + aside;
+  let form = surf_form(behind, spot.y + aside * spot.z, spot.z, spot.w, wave.x);
+  return vec2<f32>(form.forward + form.tossed * wave.y - behind, form.rise - form.drop);
+}
+
+fn lip_normal(spot: vec4<f32>, wave: vec2<f32>) -> vec2<f32> {
+  let way = lip_place(spot, wave, -LIP_STEP_M) - lip_place(spot, wave, LIP_STEP_M);
+  return normalize(vec2<f32>(-way.y, way.x) + vec2<f32>(0.0, 0.000001));
+}
+
+fn lip_normal_near(surf: ShoreSurf) -> vec2<f32> {
+  if (surf.form.near <= 0.0) {
+    return vec2<f32>(0.0, 1.0);
+  }
+  return lip_normal(vec4<f32>(surf.behind, surf.coast.depth, surf.coast.slope, surf.due), vec2<f32>(surf.breaker, surf.uneven));
+}
+
+fn lip_tip(surf: ShoreSurf, thrown: f32) -> f32 {
+  return surf.form.height * (SURF_REACH * surf.form.thrown * (1.0 + surf.uneven) + SURF_LEAN * surf.form.leaned) * thrown;
+}
+
+fn lip_path(surf: ShoreSurf, thrown: f32) -> vec4<f32> {
+  let top = surf.form.height * (TIP_RISE - SURF_FALL * surf.form.thrown * surf.form.thrown * thrown);
+  return vec4<f32>(surf.behind, surf.form.forward * thrown, lip_tip(surf, thrown), top - surf.form.rise + surf.form.drop * thrown);
+}
+
+fn lip_along(path: vec4<f32>) -> f32 {
+  if (path.x >= 0.0) {
+    return path.y;
+  }
+  return path.x + path.z + length(vec2<f32>(path.z - path.y + path.x, path.w));
+}
+
+fn lip_rim(surf: ShoreSurf, thrown: f32) -> vec3<f32> {
+  var drawn = surf.form;
+  drawn.forward = (surf.form.forward - surf.form.tossed * surf.uneven) * thrown;
+  drawn.tossed = surf.form.tossed * thrown;
+  drawn.thrown = surf.form.thrown * thrown;
+  drawn.leaned = surf.form.leaned * thrown;
+  return clamp(surf_rim_parts(drawn, surf.behind, surf.uneven).yzw, vec3<f32>(-4.0), vec3<f32>(4.0));
+}
+
+fn lip_under(surf: ShoreSurf, thrown: f32) -> vec3<f32> {
+  let tall = max(surf.form.height, 0.05);
+  let tip = lip_tip(surf, thrown);
+  let ahead = surf.form.forward * thrown - surf.behind;
+  return clamp(vec3<f32>((tip - ahead) / max(tall, 0.3), surf.form.rise / tall, -surf.behind / max(surf.form.wide, 0.1)), vec3<f32>(-1.0), vec3<f32>(2.0));
+}
+
+fn lip_shadow(under: vec3<f32>) -> f32 {
+  let covered = smoothstep(0.0, LIP_SHADE_FULL, under.x);
+  let lower = 1.0 - smoothstep(0.7, 0.97, under.y);
+  let front = smoothstep(0.0, 0.3, under.z);
+  return covered * lower * front;
+}
+
+fn lip_splash(surf: ShoreSurf, thrown: f32) -> f32 {
+  let tall = max(surf.form.height, 0.05);
+  let beyond = surf.form.forward * thrown - surf.behind - lip_tip(surf, thrown);
+  let near_landing = smoothstep(-0.8 * tall, 0.0, beyond) * (1.0 - smoothstep(0.1 * tall, SPLASH_REACH * tall, beyond));
+  return near_landing * smoothstep(0.7, 1.0, surf.form.thrown) * smoothstep(0.35, 0.8, surf.form.height);
 }
 
 struct Corners {
@@ -86,25 +237,74 @@ fn drawn_nearer(rel: vec3<f32>) -> f32 {
   return mix(LIFT_NEAR_M, LIFT_FAR_M, smoothstep(LIFT_FROM_M, LIFT_FULL_M, length(rel))) / max(eye_above, LEAST_EYE_M);
 }
 
+fn out_of_view(at: vec3<f32>) -> bool {
+  let m = view.clip_from_world;
+  let across = vec4<f32>(m[0].x, m[1].x, m[2].x, m[3].x);
+  let upward = vec4<f32>(m[0].y, m[1].y, m[2].y, m[3].y);
+  let ahead = vec4<f32>(m[0].w, m[1].w, m[2].w, m[3].w);
+  var planes = array<vec4<f32>, 5>(ahead, ahead + across, ahead - across, ahead + upward, ahead - upward);
+  for (var n = 0; n < 5; n++) {
+    if (dot(planes[n].xyz, at) + planes[n].w < -SIGHT_MARGIN_M * length(planes[n].xyz)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 @vertex
 fn shore_vertex(@location(0) position: vec3<f32>) -> ShoreVertexOut {
-  let across = position.xy * shore.half_m;
+  let rest = position.xy * shore.half_m;
+  let flat_at = shore.centre_in_render + shore.east * rest.x + shore.north * rest.y + shore.up * (shore.tide - dot(rest, rest) / (2.0 * shore.radius));
+  if (out_of_view(flat_at)) {
+    var unseen: ShoreVertexOut;
+    unseen.clip = view.clip_from_world * vec4<f32>(flat_at, 1.0);
+    unseen.across = rest;
+    return unseen;
+  }
+  let lip = gathered_lip(rest);
+  let across = lip.across;
   let reach = length(across) / shore.half_m;
   let at = corners(across);
   let bed = sampled(shore_bed, at).z;
   let weight = shore_weight(reach);
-  let level = mix(shore.tide, sampled(shore_surface, at).x, weight);
+  let level = mix(shore.tide, mix(sampled(shore_surface, at).x, shore.tide + lip.surf.rise, lip.hold), weight);
+  let eye_above_tide = water.cam_alt - shore.tide;
+  let low_eye = smoothstep(EYE_WET_FROM_M, EYE_WET_FULL_M, eye_above_tide) * (1.0 - smoothstep(EYE_HIGH_FROM_M, EYE_HIGH_FULL_M, eye_above_tide));
+  let to_rest = shore.centre_in_render + shore.east * across.x + shore.north * across.y - water.camera_in_render;
+  let eye_flat = length(to_rest - shore.up * dot(to_rest, shore.up));
+  let thrown = lip.hold * weight * lip.surf.share * mix(1.0, smoothstep(EYE_CALM_FROM_M, EYE_CALM_FULL_M, eye_flat), low_eye);
   var height = max(level, bed + FILM_LIFT_M * weight - faded(weight));
   let seen = moist(across) || moist_around(across);
   if (!seen && weight > 0.0) {
     height = bed - BURIED_M;
   }
-  let drop = dot(across, across) / (2.0 * shore.radius);
-  let render_position = shore.centre_in_render + shore.east * across.x + shore.north * across.y + shore.up * (height - drop);
+  height = max(height - lip.surf.form.drop * thrown, min(height, bed + FILM_LIFT_M));
+  let jag_at = shore.pattern + across;
+  let jag_wide = shore_noise(jag_at * 0.8 + 29.0, 1024) - 0.5;
+  let jag_fine = shore_noise(jag_at * 2.6 + 61.0, 2048) - 0.5;
+  let forward = lip.surf.form.forward * thrown * max(1.0 + 0.7 * jag_wide.x + 0.45 * jag_fine.x, 0.3);
+  let out_to = across + lip.surf.coast.toward * forward;
+  var thin = 1.0 - smoothstep(0.03, 0.4, level - bed);
+  if (forward > 0.0) {
+    let under = corners(out_to);
+    let bed_under = sampled(shore_bed, under).z;
+    let level_under = max(mix(shore.tide, sampled(shore_surface, under).x, weight), bed_under);
+    let over = LANDED_M + LANDED_THICK_M * smoothstep(-0.5, 0.0, lip.surf.behind / max(lip.surf.form.front, 0.1));
+    let reaches = smoothstep(0.1, 0.6, forward);
+    height = mix(height, joined(height, level_under + over, max(lip.surf.form.drop * thrown, LEAST_JOIN_M)), reaches);
+    thin = max(thin, (1.0 - smoothstep(0.03, 0.4, level_under - bed_under)) * reaches);
+  }
+  if (low_eye > 0.0) {
+    let ceiling = water.cam_alt - EYE_CLEAR_M + max(eye_flat - EYE_CLEAR_REACH_M, 0.0) * EYE_CLEAR_RISE;
+    let under_eye = max(-joined(-height, -ceiling, EYE_CLEAR_SOFT_M), min(height, bed + FILM_LIFT_M));
+    height = mix(height, under_eye, low_eye);
+  }
+  height = max(height + (jag_wide.y + 0.6 * jag_fine.y) * 0.35 * lip.surf.form.height * thrown, min(height, bed + FILM_LIFT_M));
+  let drop = dot(out_to, out_to) / (2.0 * shore.radius);
+  let render_position = shore.centre_in_render + shore.east * out_to.x + shore.north * out_to.y + shore.up * (height - drop);
   var out: ShoreVertexOut;
   out.clip = view.clip_from_world * vec4<f32>(render_position, 1.0);
-  let thin = (1.0 - smoothstep(0.03, 0.4, level - bed)) * weight;
-  out.clip.z *= 1.0 + thin * drawn_nearer(render_position - water.camera_in_render);
+  out.clip.z *= 1.0 + thin * weight * drawn_nearer(render_position - water.camera_in_render);
   if (shore.covers < 0.5 || reach > 1.05) {
     out.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
@@ -112,11 +312,19 @@ fn shore_vertex(@location(0) position: vec3<f32>) -> ShoreVertexOut {
   out.rel = render_position - water.camera_in_render;
   out.dir = shore.up + (shore.east * across.x + shore.north * across.y) / shore.radius;
   out.lift = height;
+  out.lip = vec2<f32>(lip.hold * weight, weight * lip.surf.share * smoothstep(SURF_CALM_FROM_M, SURF_CALM_FULL_M, shore.tide - bed));
+  out.under = lip_under(lip.surf, thrown);
+  out.path = lip_path(lip.surf, thrown);
+  out.wave = vec4<f32>(lip.surf.form.rise - lip.surf.form.drop * thrown, lip_rim(lip.surf, thrown));
+  out.froth = vec4<f32>(lip.surf.coast.toward, max(lip.surf.form.foam, lip_splash(lip.surf, thrown)), lip.surf.form.wide);
+  out.bent = vec4<f32>(lip_normal_near(lip.surf), lip.surf.form.height, lip.surf.form.tossed * thrown);
+  out.spot = vec4<f32>(lip.surf.behind, lip.surf.coast.depth, lip.surf.coast.slope, lip.surf.due);
+  out.crest = vec2<f32>(lip.surf.breaker, lip.surf.uneven);
   return out;
 }
 
 fn shore_hash(p: vec2<i32>, period: i32) -> vec2<f32> {
-  let q = vec2<u32>(((p % period) + period) % period);
+  let q = vec2<u32>(p & vec2<i32>(period - 1));
   var h = (q.x * 1597334673u) ^ (q.y * 3812015801u);
   h = (h ^ (h >> 15u)) * 2246822519u;
   h = h ^ (h >> 13u);
@@ -155,40 +363,62 @@ fn cell_walls(p: vec2<f32>, period: i32) -> f32 {
   return 1.0 - smoothstep(0.0, 0.42, sqrt(second) - sqrt(first));
 }
 
-fn froth(p: vec2<f32>, eye_m: f32) -> vec2<f32> {
-  let bent = p + (shore_noise(p * 0.5, 512) - 0.5) * 1.3 + (shore_noise(p * 2.0 + 17.0, 2048) - 0.5) * 0.3;
-  let close = 1.0 - smoothstep(FROTH_CLOSE_M, FROTH_FAR_M, eye_m);
-  var walls = 0.72 * cell_walls(bent / (0.25 * LACE_CELLS_M) + 5.0, 8192);
-  if (close < 1.0) {
-    walls = max(walls, (1.0 - close) * cell_walls(bent / LACE_CELLS_M, 2048));
-  }
-  if (close > 0.0) {
-    walls = max(walls, close * cell_walls(bent / (0.0625 * LACE_CELLS_M) + 9.0, 32768));
-  }
-  let grain = shore_noise(bent * 16.0, 16384).x;
-  let broad = shore_noise(p + 31.0, 1024).y;
-  return vec2<f32>(0.5 * walls + 0.27 * broad + 0.23 * grain, grain);
+fn turned(p: vec2<f32>, by: vec2<f32>) -> vec2<f32> {
+  return vec2<f32>(by.x * p.x - by.y * p.y, by.y * p.x + by.x * p.y);
 }
 
-fn foam_at(across: vec2<f32>, fresh: f32, lace: f32, drift: vec4<f32>, eye_m: f32) -> vec2<f32> {
-  let amount = clamp(fresh * 1.15 + lace * 0.62, 0.0, 1.0);
+fn froth(p: vec2<f32>, old: f32, eye_m: f32, least: f32) -> vec2<f32> {
+  let bent = p + (shore_noise(p * 0.5, 512) - 0.5) * 0.5 + (shore_noise(p * 2.0 + 17.0, 2048) - 0.5) * 0.16;
+  let sunward = vec2<f32>(dot(water.sun_dir, shore.east), dot(water.sun_dir, shore.north)) * FOAM_SUN_STEP_M;
+  let crisp = 1.0 - smoothstep(6.0, 20.0, eye_m);
+  let keen = 1.0 - smoothstep(1.5, 5.0, eye_m);
+  let broad = shore_noise(p + 31.0, 1024).y;
+  let clump = shore_noise(turned(bent, FOAM_CLUMP), 1024).x;
+  let lump = shore_noise(turned(bent, FOAM_LUMP), 1024);
+  let coarse = 0.18 * broad + 0.28 * clump + 0.24 * lump.x;
+  let laced = LACE_SHARE * old * (1.0 - smoothstep(0.5 * LACE_SEEN_M, LACE_SEEN_M, eye_m));
+  let most = coarse + 0.09 * (1.0 + crisp) + 0.06 * (1.0 + keen) + 0.6 * laced;
+  if (most <= least) {
+    return vec2<f32>(most, 0.5);
+  }
+  let shaded = shore_noise(turned(bent + sunward, FOAM_LUMP), 1024).x;
+  var small = 0.5;
+  if (crisp > 0.0) {
+    small = shore_noise(turned(bent, FOAM_SMALL), 1024).x;
+  }
+  var tiny = 0.5;
+  if (keen > 0.0) {
+    tiny = shore_noise(turned(bent, FOAM_TINY), 1024).x;
+  }
+  var form = coarse + 0.18 * mix(0.5, small, crisp) + 0.12 * mix(0.5, tiny, keen);
+  if (laced > 0.004) {
+    form += laced * (cell_walls(bent / LACE_CELLS_M, 16384) - 0.4);
+  }
+  return vec2<f32>(form, 0.5 + (lump.x - shaded) * 1.1 + (small - 0.5) * 0.4 * crisp);
+}
+
+fn foam_look(form: vec2<f32>, amount: f32, fresh: f32, eye_m: f32) -> vec2<f32> {
+  let bar = mix(FOAM_NO_BAR, FOAM_FULL_BAR, amount);
+  let cover = smoothstep(bar - FOAM_SOFT, bar + 2.0 * FOAM_SOFT, form.x) * smoothstep(0.004, 0.05, amount);
+  let piled = smoothstep(bar, bar + 0.4, form.x);
+  let thick = mix(FOAM_THIN_COVER, FOAM_THICK_COVER, max(smoothstep(0.15, 0.8, fresh), piled));
+  let seen_through = mix(FOAM_CLOSE_COVER, 1.0, smoothstep(0.3, 1.6, eye_m));
+  let relief = mix(0.66, 0.98, piled) * (0.72 + 0.56 * clamp(form.y, 0.0, 1.0));
+  return vec2<f32>(cover * thick * seen_through, relief);
+}
+
+fn drift_at(at: Corners) -> vec2<f32> {
+  return sampled(shore_drift, at).xy;
+}
+
+fn foam_on(across: vec2<f32>, along: vec2<f32>, left: vec2<f32>, thrown: f32, eye_m: f32) -> vec2<f32> {
+  let amount = clamp(max(left.x * 1.15 + left.y * 0.62, thrown), 0.0, 1.0) * mix(0.74, 1.0, smoothstep(1.5, 6.0, eye_m));
   if (amount <= 0.004) {
     return vec2<f32>(0.0, 1.0);
   }
-  let base = shore.pattern + across;
-  let turn = fract(shore.time / 6.0);
-  let share = abs(2.0 * turn - 1.0);
-  var form = vec2<f32>(0.0);
-  if (all(abs(drift.xy - drift.zw) < vec2<f32>(0.002))) {
-    form = froth(base - drift.xy, eye_m);
-  } else {
-    form = mix(froth(base - drift.xy, eye_m), froth(base - drift.zw, eye_m), share);
-  }
-  let bar = mix(1.0, FOAM_FULL_BAR, amount);
-  let cover = smoothstep(bar, bar + 0.3, form.x) * smoothstep(0.004, 0.05, amount);
-  let thick = mix(FOAM_THIN_COVER, FOAM_THICK_COVER, smoothstep(0.15, 0.8, fresh));
-  let seen_through = mix(FOAM_CLOSE_COVER, 1.0, smoothstep(0.3, 1.6, eye_m));
-  return vec2<f32>(cover * thick * seen_through, 0.8 + 0.26 * form.y);
+  let fresh = max(left.x, thrown);
+  let place = shore.pattern + across + along - drift_at(corners(across));
+  return foam_look(froth(place, clamp(1.0 - 2.0 * fresh, 0.0, 1.0), eye_m, mix(FOAM_NO_BAR, FOAM_FULL_BAR, amount) - FOAM_SOFT), amount, fresh, eye_m);
 }
 
 fn film_depth(across: vec2<f32>, weight: f32) -> f32 {
@@ -197,8 +427,7 @@ fn film_depth(across: vec2<f32>, weight: f32) -> f32 {
 }
 
 @fragment
-fn shore_fragment(in: ShoreVertexOut) -> @location(0) vec4<f32> {
-  let facet = cross(dpdx(in.rel), dpdy(in.rel));
+fn shore_fragment(in: ShoreVertexOut, @builtin(front_facing) from_air: bool) -> @location(0) vec4<f32> {
   let reach = length(in.across) / shore.half_m;
   if (reach > SHORE_EDGE_SHARE) {
     discard;
@@ -216,7 +445,17 @@ fn shore_fragment(in: ShoreVertexOut) -> @location(0) vec4<f32> {
   let still_depth = level - bed.z;
   let edge = 1.0 - smoothstep(0.02, 0.1, still_depth);
   let depth = mix(still_depth, film_depth(in.across + wander * weight, weight), edge) + (shore_noise(base * 4.0, 4096).x - 0.5) * 0.006 * weight;
-  let foam = foam_at(in.across, air.x, air.y, sampled(shore_drift, at), length(in.rel));
+  let hold = clamp(in.lip.x, 0.0, 1.0);
+  let lifted = in.wave.x;
+  let thin = surf_rim_share(in.wave.z, in.wave.w) * (1.0 - smoothstep(0.0, RIM_SHARE, in.wave.y));
+  let shadow = lip_shadow(in.under) * hold;
+  let along = lip_along(in.path) * in.lip.x;
+  let toward = normalize(in.froth.xy + vec2<f32>(0.000001, 0.0));
+  let ahead = clamp(in.froth.z * in.lip.y, 0.0, 1.0);
+  let wide = in.froth.w;
+  let tall = in.bent.z;
+  let tossed = in.bent.w;
+  let foam = foam_on(in.across, toward * along, air.xy, ahead * mix(1.0, RIM_FOAM, thin), length(in.rel));
   let up = normalize(in.dir);
 
   if (depth + faded(weight) <= 0.0) {
@@ -260,15 +499,33 @@ fn shore_fragment(in: ShoreVertexOut) -> @location(0) vec4<f32> {
   }
 
   let basis = tangent_basis(in.dir);
-  let leaning = shore.east * surface.y + shore.north * surface.z;
+  let turned_over = !from_air && water.cam_alt >= in.lift + 0.05;
+  var across_lip = select(normalize(in.bent.xy + vec2<f32>(0.0, 0.000001)), vec2<f32>(0.0, 1.0), turned_over);
+  if (across_lip.y < LIP_SMOOTH_UP) {
+    across_lip = lip_normal(in.spot, in.crest);
+  }
+  let faced = -toward * (across_lip.x / max(across_lip.y, LIP_LEAST_UP));
+  let tilt = mix(surface.yz, faced, hold);
+  let leaning = shore.east * tilt.x + shore.north * tilt.y;
   var shored = shore_none();
   shored.weight = weight;
   shored.depth = max(depth, 0.0);
   shored.slope = vec2<f32>(dot(leaning, basis.ux), dot(leaning, basis.uy));
   shored.cover = foam.x;
-  shored.relief = foam.y;
-  let below_facet = dot(in.rel, facet) * dot(facet, up) > 0.0 && water.cam_alt < in.lift + 0.05;
-  shored.below = select(0.0, 1.0, below_facet);
+  shored.relief = foam.y * (1.0 - 0.6 * shadow * smoothstep(CLOSE_BY_FROM_M, CLOSE_BY_FULL_M, length(in.rel)));
+  shored.calm = hold * LIP_CALM;
+  let outward = normalize(mix(up, (shore.east * toward.x + shore.north * toward.y) * across_lip.x + up * across_lip.y, hold));
+  shored.below = select(0.0, 1.0, !from_air && !turned_over);
+  let ray = normalize(in.rel);
+  let fall = -dot(refract(ray, outward, SHORE_AIR_TO_WATER), up);
+  let entering = smoothstep(0.0, 0.15, -dot(ray, outward));
+  shored.high = clamp(lifted / max(tall, 0.1), 0.0, 1.0);
+  shored.chord = mix(max(3.0 * wide * sqrt(1.0 - shored.high), BODY_LEAST_M), RIM_THICK_M, thin);
+  shored.high = mix(shored.high, 1.0, thin);
+  let close_by = smoothstep(CLOSE_BY_FROM_M, CLOSE_BY_FULL_M, length(in.rel));
+  shored.under = shadow * close_by;
+  shored.tossed = smoothstep(0.0, 1.0, tossed / (LIP_WHOLE_SHARE * max(tall, 0.3)));
+  shored.through = smoothstep(CLOSE_BY_FROM_M, CLOSE_BY_FULL_M, length(in.rel)) * hold * max(entering * (1.0 - smoothstep(BODY_FALL_FROM, BODY_FALL_TO, fall)), shored.tossed);
   let focus = -0.6 * clamp(depth, 0.0, 1.5) * surface.w;
   shored.light = 1.0 + focus / (1.0 + abs(focus) / select(0.2, 0.35, focus > 0.0));
 
