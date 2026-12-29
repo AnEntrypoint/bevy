@@ -376,6 +376,7 @@ const TORN_SQUEEZED: vec2<f32> = vec2<f32>(1.3, 1.9);
 const DRIFT_LEAK_PER_S: f32 = 0.25;
 const TORN_LEAK_PER_S: f32 = 6.0;
 const AGED_MOST_S: f32 = 0.25;
+const TORN_SWIRLED: vec2<f32> = vec2<f32>(0.25, 0.6);
 
 fn foam_sides(east: vec2<f32>, north: vec2<f32>) -> vec2<f32> {
   let a = 1.0 - east.x;
@@ -431,11 +432,14 @@ fn carry(@builtin(global_invocation_id) id: vec3<u32>) {
     fresh = max(carried_air.x, lip.w);
     lace = carried_air.y;
     let span = 2.0 * f32(aside) * shore.cell_m;
-    let sides = foam_sides((east.xy - west.xy) / span, (north.xy - south.xy) / span);
+    let east_drift = (east.xy - west.xy) / span;
+    let north_drift = (north.xy - south.xy) / span;
+    let sides = foam_sides(east_drift, north_drift);
     let rate = DRIFT_EVEN_RATE + DRIFT_STRETCHED_RATE * (1.0 - smoothstep(0.4, 0.8, sides.x)) + DRIFT_SQUEEZED_RATE * smoothstep(1.6, 3.0, sides.y);
     let evened = (around.xy - old_drift(from_cell).xy) * min(1.0 - exp(-shore.frame_s * rate), DRIFT_EVEN_MOST);
     drift = vec4<f32>(drift_from(back).xy + evened + pace * shore.frame_s, mix(pace, around.zw, PACE_SHARED));
-    let torn = max(1.0 - smoothstep(TORN_SHEARED.x, TORN_SHEARED.y, sides.x), smoothstep(TORN_SQUEEZED.x, TORN_SQUEEZED.y, sides.y));
+    let swirled = abs(atan2(north_drift.x - east_drift.y, 2.0 - east_drift.x - north_drift.y));
+    let torn = max(max(1.0 - smoothstep(TORN_SHEARED.x, TORN_SHEARED.y, sides.x), smoothstep(TORN_SQUEEZED.x, TORN_SQUEEZED.y, sides.y)), smoothstep(TORN_SWIRLED.x, TORN_SWIRLED.y, swirled));
     drift = vec4<f32>(drift.xy * exp(-shore.frame_s * (DRIFT_LEAK_PER_S + TORN_LEAK_PER_S * torn)), drift.zw);
   } else {
     fresh = own.x;
