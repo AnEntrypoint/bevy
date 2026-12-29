@@ -1,4 +1,4 @@
-use jayzee_engine::bots::{BotWorld, LATE_SHOPPING, SHOPPING};
+use jayzee_engine::bots::{BotWorld, LATE_SHOPPING, LUXURY_SHOPPING, SHOPPING};
 use jayzee_engine::fixed::from_milli;
 use jayzee_engine::status::effective_speed;
 
@@ -44,7 +44,8 @@ fn every_item_a_bot_shops_for_is_sold_beside_its_home() {
             let (x, y) = f.w.home_of(seat).expect("a home");
             let mut steps = (-3..=3).flat_map(|dx| (-3..=3).map(move |dy| (dx, dy)));
             assert!(steps.any(|(dx, dy)| f.w.set_position(f.caster, x + dx * WHOLE as i32, y + dy * WHOLE as i32)), "the hero stands at the home of seat {seat}");
-            for name in SHOPPING.into_iter().chain(LATE_SHOPPING.into_iter().flatten()) {
+            let luxuries = LUXURY_SHOPPING.into_iter().flatten().flatten();
+            for name in SHOPPING.into_iter().chain(LATE_SHOPPING.into_iter().flatten()).chain(luxuries) {
                 assert!(sold_in_reach(&f.w, f.caster, name), "{name} for seat {seat}");
             }
         }

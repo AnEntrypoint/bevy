@@ -24,7 +24,10 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 
 25. The jelly and cloth solver reads its fixed scene points (posts, rail, stump) from storage and solves the cloth in workgroup memory in /data/workspace/beach commit 2980916, about twice as fast there. Ours still does neither; take both and require the twin test's figures.
 26. Converted games on the integrated GPU show 11-31 pictures a second (game-70, two players, 2026-12-24). Lead: a drawing size that follows the pace and an edge-following enlargement, as in /data/workspace/beach/runtime/{scale,present}.js. Only for a game the speed table shows to be held up by the GPU, and never for a picture the game itself draws small and enlarges in blocks.
-27. Room signalling goes to public relays unsealed, network addresses included, because our copy of wireweave is older than `session-seal.js`. It needs the newer wireweave, which is the owner's to decide.
+27. The vendored wireweave (f7003d8) connects directly first and seals room signalling (7b27be20). No CI run witnesses it: `scripts/direct-witness.cjs` is run by hand, and its `relayed` case tests a TURN server, which `specs/wireweave-direct.md` no longer allows as a shipped path.
+28. The beach walk on `?play=1` has no visual witness for the player's requests of 2026-12-28: foam from wading, stronger waves, believable palm breakage, precise digging and a steady frame rate. Foam on a thrown lip has no test that it runs forward faster than the face below, and short parallel stripes remain in the foam of a breaking wave (they come from the carried drift field).
+29. Converted Spawn 7 games still run 118 library APIs from Spawn's own library (`docs/SPAWN_SUPPORT.md`); the owner's decision of 2026-12-28 is that bevy implements them.
+30. `docs/SPAWN_SPEED.md` is from 4fa1ead6 and one GPU: converted games have changed since, and no game has a list of its remaining costs with causes.
 
 ## Main thread
 
@@ -57,6 +60,7 @@ Ranked by what a viewer sees first, then by measured cost. Every row names its e
 - Loose bodies are stepped by the host only, in a private Avian world, and guests extrapolate from the shared waves; the beach moved them on the GPU, where players could not agree.
 - A client whose state differs from the host's replays or repairs it, instead of staying out of step. Late attacks and casts are dropped instead of firing seconds late.
 - Bots shop at catalogue cost and choose only targets they may attack, unlike `bot_lib.lua`: some stood still or never shopped.
+- A bot whose list is bought trades Blink and then one more item for dearer ones, unlike `bot_lib.lua`: a fed bot sat on 10,315 gold with six items.
 - One hit no longer kills a fountain, unlike oscraft: its health wrapped negative.
 - The game's data packs are fetched per game instead of being compiled into the wasm: a player downloads only the game played.
 - The 24 bota heroes get new skeletons in the packer: the binds in their files cannot be recovered.
