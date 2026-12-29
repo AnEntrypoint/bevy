@@ -218,22 +218,23 @@ const solo = async () => {
   await me.shot('soft');
   await me.use(CHOP, 3000);
   await me.shot('softcut');
-  did.wadingMm = await me.wade(self.yaw, 100, 400, 90000);
+  const sea = self.yaw + Math.PI;
+  did.wadingMm = await me.wade(sea, 100, 400, 90000);
   need(did.wadingMm !== null, 'no place found in water 100 to 400 mm deep');
-  await me.face(self.yaw, -0.15);
+  await me.face(sea, -0.15);
   const shore = () => me.page.evaluate(() => JSON.parse(document.getElementById('app-status')?.dataset.shore || 'null'));
   const shown = await until(async () => { const state = await shore(); return state?.drawn && state.strength > 0.9; }, 20000);
   did.shore = await shore();
   need(shown, 'no near waves at the shore: ' + JSON.stringify(did.shore));
   await me.shot('shore0'); await pause(1700); await me.shot('shore1'); await pause(1700); await me.shot('shore2');
   await me.frames('at the shore', 6000);
-  await me.face(self.yaw, -0.7);
+  await me.face(sea, -0.7);
   await me.shot('swash');
   for (const [i, side] of [1, -1].entries()) {
-    await me.face(self.yaw + side * Math.PI / 2, -0.1);
+    await me.face(sea + side * Math.PI / 2, -0.1);
     await me.shot('along' + 2 * i); await pause(1700); await me.shot('along' + (2 * i + 1));
   }
-  await me.face(self.yaw, -0.1);
+  await me.face(sea, -0.1);
   await me.hands({ ahead: 1 });
   const under = async () => { const state = await me.see(); did.underMm = state.wadingMm; return state.wadingMm > 1750; };
   did.under = await until(under, 25000);
