@@ -75,6 +75,7 @@ export class World {
         if (item.kind === "const_assert") continue;
         if (f.listed !== null && !f.listed.has(name)) continue;
         if (OWN.has(name) && !(f.lib && f.listed !== null)) continue;
+        if (name === "castShadow" && (f.items.has("fragment") || f.items.has("vertex"))) continue;
         out.set(name, item);
       }
       for (const k in f.textures) this.textures.set(k, Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(f.textures[k]), file: { value: f, enumerable: true, writable: true, configurable: true } }));

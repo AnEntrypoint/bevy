@@ -85,7 +85,12 @@ export function writeBuffer(array, offset = 0, count = undefined) {
 
 export const arrayBuffer = (array) => { if (!byArray.has(array)) renewBuffers(); for (const b of buffers.values()) if (!b.id && (b.given === array || b.live)) settle(b); for (const b of byArray.get(array) ?? []) return b; return null; };
 
-export function readBuffer(array, offset = 0, count = undefined) {
+export function readBuffer(array, offset = 0, count = undefined, written = false, then = undefined) {
+  if (then === undefined) return readSoon(array, offset, count);
+  readSoon(array, offset, count).then(typeof then === "function" ? then : undefined).catch((error) => tell(error, "gpu.readBuffer"));
+  return true;
+}
+function readSoon(array, offset, count) {
   return new Promise((done, fails) => {
     const b = arrayBuffer(array); if (!b) return fails(new Error("gpu.readBuffer: that array is in no file's buffers"));
     const wide = array.BYTES_PER_ELEMENT, from = offset * wide, long = Math.min((count ?? array.length - offset) * wide, b.size - from), start = from & ~3, size = ((from + long + 3) & ~3) - start;

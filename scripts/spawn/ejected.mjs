@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { analyse, parse, walk } from "./ast.mjs";
 
 const EJECTED = /^\/\/ ejected from library\/\S+ of Spawn's build /;
@@ -43,11 +44,52 @@ export function caughtUp(kept, now, path = "kept.js") {
   return added.length ? [kept, ...imports.values(), ...added, ""].join("\n") : kept;
 }
 
+const bufferNames = (text, path) => (declared(parse(text, path, []), "buffers")?.properties ?? []).map(keyOf);
+const variable = (text, name) => new RegExp("var\\s*(?:<[^>]*>)?\\s+" + name + "\\s*:[^;`]*;").exec(text)?.[0] ?? null;
+const word = (name) => new RegExp("\\b" + name + "\\b");
+
+function functions(text) {
+  const out = new Map();
+  for (const m of text.matchAll(/^fn\s+(\w+)\s*\(/gm)) {
+    let open = text.indexOf("{", m.index), depth = 0, end = open;
+    for (; end >= 0 && end < text.length; end++) { if (text[end] === "{") depth++; else if (text[end] === "}" && --depth === 0) break; }
+    if (end >= 0 && end < text.length) out.set(m[1], { start: m.index, end: end + 1, text: text.slice(m.index, end + 1) });
+  }
+  return out;
+}
+
+export function rebound(kept, now, provided) {
+  const lost = [...kept.matchAll(/var\s*<\s*(?:uniform|storage)[^>]*>\s*(\w+)\s*:/g)].map((m) => m[1]).filter((name) => !provided.has(name) && !variable(now, name));
+  if (!lost.length) return kept;
+  const mine = functions(kept), theirs = functions(now), stale = new Set(lost);
+  for (let grew = true; grew;) { grew = false; for (const [name, f] of mine) if (!stale.has(name) && [...stale].some((one) => word(one).test(f.text))) { stale.add(name); grew = true; } }
+  const gone = [...lost, ...[...stale].filter((name) => !theirs.has(name))];
+  const swaps = [...mine].filter(([name]) => stale.has(name) && theirs.has(name)).map(([name, f]) => ({ ...f, to: theirs.get(name).text }))
+    .filter((s) => gone.some((one) => word(one).test(s.text)) && !s.to.includes("${") && !s.text.includes("${") && s.text !== s.to);
+  const added = new Set();
+  let out = kept;
+  for (const s of swaps.sort((a, b) => b.start - a.start)) {
+    const needs = [...now.matchAll(/var\s*<\s*(?:uniform|storage)[^>]*>\s*(\w+)\s*:/g)].map((m) => m[1]).filter((name) => word(name).test(s.to) && !variable(kept, name) && !added.has(name));
+    for (const name of needs) added.add(name);
+    out = out.slice(0, s.start) + needs.map((name) => variable(now, name) + "\n").join("") + s.to + out.slice(s.end);
+  }
+  return out;
+}
+
+async function providedBeside(world, path, kept) {
+  const names = new Set(), beside = [...kept.matchAll(/(?:from|import)\s+["'](\.{1,2}\/[^"']+)["']/g)].map((m) => posix.join(posix.dirname(path), m[1]));
+  const theirs = beside.filter((one) => !world.files.has(one) && world.library.has(world.librarySource(one)));
+  await world.library.need(theirs.map((one) => world.librarySource(one)));
+  for (const one of theirs) for (const name of bufferNames(world.library.bytes(world.librarySource(one)).toString("utf8"), one)) names.add(name);
+  for (const one of world.files) if (/\.m?js$/.test(one) && /\bbuffers\b/.test(world.text(one))) try { for (const name of bufferNames(world.text(one), one)) names.add(name); } catch {}
+  return names;
+}
+
 export async function catchUp(world) {
   const ejected = [...world.files].filter((path) => /\.m?js$/.test(path) && world.library.has(world.librarySource(path)) && EJECTED.test(world.text(path)));
   await world.library.need(ejected.map((path) => world.librarySource(path)));
   for (const path of ejected) {
-    const kept = world.text(path), made = caughtUp(kept, world.library.bytes(world.librarySource(path)).toString("utf8"), path);
+    const kept = world.text(path), now = world.library.bytes(world.librarySource(path)).toString("utf8"), made = caughtUp(rebound(kept, now, await providedBeside(world, path, kept)), now, path);
     if (made !== kept) world.amended.set(path, Buffer.from(made));
   }
 }

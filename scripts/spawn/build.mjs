@@ -64,6 +64,7 @@ export async function build({ world, game, names, rewriteFrom, out, threadOut })
     for (const p of set) threadFiles.add(p);
     if (!files.has(out(root))) files.set(out(root), `import${JSON.stringify(relativeOf(out(root), "spawn/device/canvases.mjs"))};\nimport${JSON.stringify(relativeOf(out(root), "spawn/device/started.mjs"))};\nimport${JSON.stringify(relativeOf(out(root), threadOut(root)))};\n`); else report.push({ path: root, line: 1, what: "a thread's file that the page imports too: it would run twice" });
   }
+  await world.library.need([...threadFiles].filter((path) => plain.origin(path) === "library").map((path) => plain.librarySource(path)));
   for (const path of threadFiles) files.set(threadOut(path), threadModule({ world: plain, path, names: threadNames, out: threadOut, report, provider: "device/worker.mjs" }));
   for (const [root, set] of reach.worklets) files.set(out(root), bundle(world, root, set, report));
   return { evaluator, reach, rules, turns, properties, types, facts, files, report, unknown, threadFiles };

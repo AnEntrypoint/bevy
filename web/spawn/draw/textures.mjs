@@ -315,22 +315,26 @@ export function buildMips(t, layers = null, weighed = /srgb/.test(t.format) && t
   return true;
 }
 
-function saidNow(source) {
+const holds = (said, source) => said === source || (Array.isArray(said) && said.includes(source));
+
+function layNew(source) {
+  if ([...textures.values()].some((t) => holds(t.said.source, source))) return;
   const { world } = desk.registry; world.table();
-  return [...world.textures.values()].some((said) => said.source === source || (Array.isArray(said.source) && said.source.includes(source)));
+  if ([...world.textures.values()].some((said) => holds(said.source, source))) addTextures();
 }
 
 export function writeTexture(source, origin, size, data) {
   if (!desk.engine) return;
   let met = false;
+  layNew(source);
   for (const t of textures.values()) {
-    const said = t.said.source; if (said !== source && !(Array.isArray(said) && said.includes(source))) continue;
-    met = true; if (!t.id) continue; if (isView(said)) renew(t);
+    const said = t.said.source; if (!holds(said, source)) continue;
+    met = true; if (!t.id && data !== undefined) begin(t); if (!t.id) continue; if (isView(said)) renew(t);
     if (data !== undefined) { if (isView(data)) sendArray(t, data, origin, size, true); else { const [x = 0, y = 0, z = 0] = origin ?? []; tell(new Error("gpu.writeTexture: its data is a typed array, at " + [x, y, z].join(", ")), t.path); } }
     else if (isView(source)) sendArray(t, source, origin, size);
     else if (Array.isArray(said)) lay(t, said.filter(Boolean)); else lay(t, [source]);
   }
-  if (!met && !saidNow(source)) throw new Error("gpu.writeTexture: that source is in no file's textures");
+  if (!met) throw new Error("gpu.writeTexture: that source is in no file's textures");
 }
 
 export function readTexture(source) {

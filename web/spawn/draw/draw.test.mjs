@@ -542,3 +542,25 @@ test("a texture may be written in the turn its file arrives, before any frame ha
   gpu.writeTexture(source);
   assert.throws(() => gpu.writeTexture(new Uint32Array(4)), /in no file's textures/); step(2); assert.deepEqual(faults, []);
 });
+test("texels written into a texture that no pass has read yet are kept", () => {
+  const source = new Uint8Array(16), sent = [];
+  draw.part("early-sheet.js", { textures: { earlySheet: { format: "rgba8unorm", size: [2, 2], source } } }, { game: true });
+  const real = desk.engine.draw_write_texture; desk.engine.draw_write_texture = (...given) => { sent.push([...given[5]]); return real?.(...given); };
+  try { gpu.writeTexture(source, [1, 0], [1, 1], new Uint8Array([7, 7, 7, 7])); } finally { desk.engine.draw_write_texture = real; }
+  assert.deepEqual(sent.at(-1), [7, 7, 7, 7]);
+});
+test("a buffer read with something to do on arrival does it, and says it was taken", async () => {
+  const rows = new Float32Array(4); draw.part("read-back.js", { buffers: { readBackRows: rows } }, { game: true }); step(1);
+  const real = desk.engine.draw_read_buffer;
+  desk.engine.draw_read_buffer = (id, start, size, done) => { done(new Uint8Array(new Float32Array([1, 2, 3, 4]).buffer, 0, size)); return true; };
+  try {
+    const heard = [];
+    assert.equal(gpu.readBuffer(rows, 0, 4, false, (array) => heard.push(array[3])), true);
+    assert.equal(gpu.readBuffer(rows, 0, 4, false, true), true);
+    await gpu.readBuffer(rows); assert.deepEqual(heard, [4]);
+  } finally { desk.engine.draw_read_buffer = real; }
+});
+test("a part that says it casts no shadow says it of itself and not of every other part", () => {
+  draw.part("own-cast.js", { shader: "fn fragment() -> vec4f { return vec4f(1.0); }\nfn castShadow() -> bool { return false; }" }, { game: true });
+  assert.equal(desk.registry.world.table().get("castShadow")?.file.path === "own-cast.js", false);
+});
