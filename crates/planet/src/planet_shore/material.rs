@@ -13,13 +13,10 @@ use bevy::shader::{Shader, ShaderRef};
 
 pub const CUT_SHADER: Handle<Shader> = uuid_handle!("5f2d90c8-71ab-4e6f-93d4-0c8a1be7f352");
 pub const SHEET_SHADER: Handle<Shader> = uuid_handle!("e83b1a6d-4f07-4c59-b2e8-96d17fa0c435");
-pub const SPRAY_SHADER: Handle<Shader> = uuid_handle!("27c6f4be-d835-41a0-8b9f-e14a5c3d7096");
 const CUT_SHADER_PATH: &str = "shaders/planet/shore_cut.wgsl";
 const SHEET_SHADER_PATH: &str = "shaders/planet/shore_sheet.wgsl";
-const SPRAY_SHADER_PATH: &str = "shaders/planet/shore_spray.wgsl";
 pub const CUT_ENTRIES: [&str; 2] = ["water_vertex", "shored_sea_fragment"];
 pub const SHEET_ENTRIES: [&str; 2] = ["shore_vertex", "shore_fragment"];
-pub const SPRAY_ENTRIES: [&str; 2] = ["spray_vertex", "spray_fragment"];
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct CutSeaMaterial {
@@ -43,16 +40,6 @@ pub struct ShoreSheetMaterial {
     pub foam: Handle<Image>,
     #[texture(5, sample_type = "float", filterable = false, visibility(vertex, fragment))]
     pub trail: Handle<Image>,
-}
-
-#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
-pub struct ShoreSprayMaterial {
-    #[storage(0, read_only)]
-    pub water: Handle<ShaderBuffer>,
-    #[storage(1, read_only)]
-    pub shore: Handle<ShaderBuffer>,
-    #[storage(2, read_only)]
-    pub spray: Handle<ShaderBuffer>,
 }
 
 fn entered(descriptor: &mut RenderPipelineDescriptor, entries: [&'static str; 2]) {
@@ -127,38 +114,6 @@ impl Material for ShoreSheetMaterial {
     }
 }
 
-impl Material for ShoreSprayMaterial {
-    fn vertex_shader() -> ShaderRef {
-        ShaderRef::Handle(SPRAY_SHADER)
-    }
-
-    fn fragment_shader() -> ShaderRef {
-        ShaderRef::Handle(SPRAY_SHADER)
-    }
-
-    fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Blend
-    }
-
-    fn enable_prepass() -> bool {
-        false
-    }
-
-    fn enable_shadows() -> bool {
-        false
-    }
-
-    fn specialize(
-        _pipeline: &MaterialPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialPipelineKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        entered(descriptor, SPRAY_ENTRIES);
-        Ok(())
-    }
-}
-
 const STRIP_QUADS: usize = 7;
 
 pub fn sheet_mesh(quads: u32) -> Mesh {
@@ -186,12 +141,6 @@ pub fn sheet_mesh(quads: u32) -> Mesh {
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions).with_inserted_indices(Indices::U32(indices))
 }
 
-pub fn spray_mesh(droplets: u32) -> Mesh {
-    let positions: Vec<[f32; 3]> = (0..droplets).flat_map(|n| [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|[x, y]| [x, y, n as f32])).collect();
-    let indices: Vec<u32> = (0..droplets).flat_map(|n| [0, 1, 2, 0, 2, 3].map(|corner| n * 4 + corner)).collect();
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD).with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions).with_inserted_indices(Indices::U32(indices))
-}
-
 fn unseen_sea_mesh() -> Mesh {
     Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3])
@@ -215,25 +164,23 @@ pub struct CutSea(pub Handle<CutSeaMaterial>);
 pub fn build(app: &mut App, sources: &ShoreSources) {
     {
         let mut shaders = app.world_mut().resource_mut::<Assets<Shader>>();
-        for (handle, source, path) in [(CUT_SHADER, &sources.cut, CUT_SHADER_PATH), (SHEET_SHADER, &sources.sheet, SHEET_SHADER_PATH), (SPRAY_SHADER, &sources.spray, SPRAY_SHADER_PATH)] {
+        for (handle, source, path) in [(CUT_SHADER, &sources.cut, CUT_SHADER_PATH), (SHEET_SHADER, &sources.sheet, SHEET_SHADER_PATH)] {
             let _ = shaders.insert(handle.id(), Shader::from_wgsl(source.clone(), path));
         }
     }
-    app.add_plugins((MaterialPlugin::<CutSeaMaterial>::default(), MaterialPlugin::<ShoreSheetMaterial>::default(), MaterialPlugin::<ShoreSprayMaterial>::default()));
+    app.add_plugins((MaterialPlugin::<CutSeaMaterial>::default(), MaterialPlugin::<ShoreSheetMaterial>::default()));
 }
 
 pub fn spawn_drawn(world: &mut World, tier: ShoreTier) {
     let water = world.resource::<WaterParamsBuffer>().handle.clone();
     let assets = world.resource::<ShoreAssets>().clone();
-    let (sheet, spray, unseen) = {
+    let (sheet, unseen) = {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
-        (meshes.add(sheet_mesh(tier.sheet_quads())), meshes.add(spray_mesh(tier.droplets())), meshes.add(unseen_sea_mesh()))
+        (meshes.add(sheet_mesh(tier.sheet_quads())), meshes.add(unseen_sea_mesh()))
     };
     let cut = world.resource_mut::<Assets<CutSeaMaterial>>().add(CutSeaMaterial { water: water.clone(), shore: assets.params.clone() });
-    let sheet_look = world.resource_mut::<Assets<ShoreSheetMaterial>>().add(sheet_material(water.clone(), &assets));
-    let spray_look = world.resource_mut::<Assets<ShoreSprayMaterial>>().add(ShoreSprayMaterial { water, shore: assets.params.clone(), spray: assets.spray.clone() });
+    let sheet_look = world.resource_mut::<Assets<ShoreSheetMaterial>>().add(sheet_material(water, &assets));
     world.spawn((Mesh3d(sheet), MeshMaterial3d(sheet_look.clone()), Transform::IDENTITY, NoFrustumCulling, ShoreDrawn));
-    world.spawn((Mesh3d(spray), MeshMaterial3d(spray_look), Transform::IDENTITY, NoFrustumCulling, ShoreDrawn));
     world.spawn((Mesh3d(unseen), MeshMaterial3d(cut.clone()), Transform::IDENTITY, NoFrustumCulling, CutSeaProbe));
     world.insert_resource(CutSea(cut));
     world.insert_resource(SheetLook(sheet_look));

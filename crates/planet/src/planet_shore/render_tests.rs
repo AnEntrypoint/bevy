@@ -1,7 +1,7 @@
 use super::bed::{BedFill, BedJob, BedOutcome, SandChunks, build_bed};
 use super::chart::{Anchor, CellRect, HALF_M, Seat};
 use super::gpu::{DRIVE_SHADER, FIELDS, SIM_SHADER, ShoreAssets, ShoreFrame, ShoreParams, ShoreReport, ShoreTier, ShoreUploads};
-use super::material::{CUT_SHADER, CutSea, SHEET_SHADER, SPRAY_SHADER, SheetLook, ShoreDrawn, ShoreSheetMaterial, fit, sheet_material};
+use super::material::{CUT_SHADER, CutSea, SHEET_SHADER, SheetLook, ShoreDrawn, ShoreSheetMaterial, fit, sheet_material};
 use super::window::{bed_writes, nowhere};
 use super::{ShorePipelinePlugin, ShorePlugin, ShoreState, material};
 use crate::height::{HashVersion, Planet, PlanetConfig};
@@ -223,7 +223,6 @@ fn staged_from(sea: Sea, dir: DVec3, frame: Frame) -> (App, Handle<Image>) {
             covers: 1.0,
             step_s: TIER.step_s() as f32,
             frame_s: (f64::from(steps) * TIER.step_s()) as f32,
-            spray_gain: TIER.spray_gain(),
             ..default()
         };
         for _ in 0..8 {
@@ -234,7 +233,6 @@ fn staged_from(sea: Sea, dir: DVec3, frame: Frame) -> (App, Handle<Image>) {
             pump(&mut app);
             shown.previous_origin = seat.origin;
             shown.time += shown.frame_s;
-            shown.seed += 1;
         }
         app.insert_resource(ShoreFrame { params: shown, steps: 0, serial: frames, ..default() });
     }
@@ -335,7 +333,7 @@ fn every_shore_pipeline_stays_inside_the_default_limits_of_webgpu() {
             PipelineDescriptor::ComputePipelineDescriptor(descriptor) => (&descriptor.shader, &descriptor.layout, vec![ShaderStages::COMPUTE]),
             PipelineDescriptor::MeshPipelineDescriptor(_) => continue,
         };
-        let Some(name) = [(CUT_SHADER, "cut"), (SHEET_SHADER, "sheet"), (SPRAY_SHADER, "spray"), (SIM_SHADER, "sim"), (DRIVE_SHADER, "drive")].into_iter().find(|(held, _)| held == shader).map(|(_, name)| name) else {
+        let Some(name) = [(CUT_SHADER, "cut"), (SHEET_SHADER, "sheet"), (SIM_SHADER, "sim"), (DRIVE_SHADER, "drive")].into_iter().find(|(held, _)| held == shader).map(|(_, name)| name) else {
             continue;
         };
         assert!(layout.len() <= 4, "{name} has {} bind groups", layout.len());
@@ -347,7 +345,7 @@ fn every_shore_pipeline_stays_inside_the_default_limits_of_webgpu() {
         }
         seen.push(name);
     }
-    for name in ["cut", "sheet", "spray", "sim", "drive"] {
+    for name in ["cut", "sheet", "sim", "drive"] {
         assert!(seen.contains(&name), "no {name} pipeline was queued");
     }
 }

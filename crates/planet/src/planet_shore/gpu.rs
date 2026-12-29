@@ -1,6 +1,6 @@
 use super::chart::SPAN_M;
 use super::coast::CoastNodes;
-use super::material::{CUT_SHADER, SHEET_SHADER, SPRAY_SHADER};
+use super::material::{CUT_SHADER, SHEET_SHADER};
 use super::source::ShoreSources;
 use super::swell::held_back;
 use super::touch::{TOUCHES_PER_FRAME, Touch};
@@ -34,10 +34,8 @@ const DRIVE_SHADER_PATH: &str = "shaders/planet/shore_drive.wgsl";
 pub const DRIVE_SIDE: u32 = 81;
 pub const DRIVE_SLABS: u64 = 6;
 pub const DRIVE_ENTRIES: [&str; 2] = ["drive_edges", "drive_before"];
-pub const SIM_ENTRIES: [&str; 7] = ["continuity", "momentum", "carry", "react", "compose_surface", "compose_foam", "fling"];
+pub const SIM_ENTRIES: [&str; 6] = ["continuity", "momentum", "carry", "react", "compose_surface", "compose_foam"];
 pub const GRID_WORKGROUP: u32 = 8;
-pub const SPRAY_WORKGROUP: u32 = 64;
-pub const DROPLET_BYTES: usize = 32;
 const TEXEL_BYTES: u32 = 16;
 pub const TOUCH_BYTES: u64 = (TOUCHES_PER_FRAME * size_of::<Touch>()) as u64;
 const WATER_BINDING: u32 = 40;
@@ -98,17 +96,6 @@ impl ShoreTier {
         }
     }
 
-    pub fn droplets(self) -> u32 {
-        match self {
-            ShoreTier::High => 6144,
-            ShoreTier::Medium => 4096,
-            ShoreTier::Low => 2048,
-        }
-    }
-
-    pub fn spray_gain(self) -> f32 {
-        ShoreTier::High.droplets() as f32 / self.droplets() as f32
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -125,15 +112,12 @@ pub struct ShoreParams {
     pub previous_origin: IVec2,
     pub pattern: Vec2,
     pub inward: Vec2,
-    pub wind: Vec2,
     pub size: i32,
     pub covers: f32,
     pub step_s: f32,
     pub frame_s: f32,
     pub time: f32,
     pub tide: f32,
-    pub spray_gain: f32,
-    pub seed: u32,
     pub touches: u32,
     pub surf_passed: f32,
     pub coast_turn: Vec4,
@@ -191,7 +175,6 @@ const DESTROY_AFTER_FRAMES: u32 = 4;
 #[extract_app(RenderApp)]
 pub struct ShoreAssets {
     pub params: Handle<ShaderBuffer>,
-    pub spray: Handle<ShaderBuffer>,
     pub blank: Handle<Image>,
     pub fields: [Option<Handle<Image>>; FIELDS],
     pub cells: u32,
@@ -204,23 +187,15 @@ pub fn field_image(cells: u32, usage: TextureUsages) -> Image {
     image
 }
 
-pub fn spray_bytes(tier: ShoreTier) -> usize {
-    tier.droplets() as usize * DROPLET_BYTES
-}
-
 impl ShoreAssets {
     pub fn add(world: &mut World, tier: ShoreTier) -> ShoreAssets {
-        let (params, spray) = {
-            let mut buffers = world.resource_mut::<Assets<ShaderBuffer>>();
-            let mut held = |bytes: Vec<u8>, label: &'static str| {
-                let mut buffer = ShaderBuffer::new(bytes, RenderAssetUsages::default());
-                buffer.label = label.into();
-                buffers.add(buffer)
-            };
-            (held(shore_params_bytes(&ShoreParams::default()), "shore_params"), held(vec![0; spray_bytes(tier)], "shore_spray"))
+        let params = {
+            let mut buffer = ShaderBuffer::new(shore_params_bytes(&ShoreParams::default()), RenderAssetUsages::default());
+            buffer.label = "shore_params".into();
+            world.resource_mut::<Assets<ShaderBuffer>>().add(buffer)
         };
         let blank = world.resource_mut::<Assets<Image>>().add(field_image(1, TextureUsages::COPY_DST));
-        ShoreAssets { params, spray, blank, fields: std::array::from_fn(|_| None), cells: tier.cells() }
+        ShoreAssets { params, blank, fields: std::array::from_fn(|_| None), cells: tier.cells() }
     }
 
     pub fn held(&self) -> usize {
@@ -264,7 +239,7 @@ struct Retired(Vec<(u32, Texture)>);
 
 #[derive(Clone, Debug, PartialEq)]
 struct GroupKey {
-    buffers: [BufferId; 2],
+    buffer: BufferId,
     views: [TextureViewId; 10],
 }
 
@@ -276,16 +251,11 @@ struct ShoreGroups {
     back: BindGroup,
     finish: BindGroup,
     cells: u32,
-    droplets: u32,
     textures: Vec<Texture>,
 }
 
 pub fn grid_groups(cells: u32) -> u32 {
     cells.div_ceil(GRID_WORKGROUP)
-}
-
-pub fn spray_groups(droplets: u32) -> u32 {
-    droplets.div_ceil(SPRAY_WORKGROUP)
 }
 
 fn init_pipelines(mut commands: Commands, cache: Res<PipelineCache>, device: Res<RenderDevice>) {
@@ -306,7 +276,6 @@ fn init_pipelines(mut commands: Commands, cache: Res<PipelineCache>, device: Res
                 write(),
                 storage_buffer_read_only_sized(false, None),
                 write(),
-                storage_buffer_sized(false, None),
                 storage_buffer_read_only_sized(false, None),
             ),
         ),
@@ -428,10 +397,10 @@ fn bind_shore(
         return;
     };
     let Some(pipelines) = pipelines.filter(|_| water.is_some()) else { return };
-    let (Some(params), Some(spray)) = (buffers.get(&assets.params), buffers.get(&assets.spray)) else { return };
+    let Some(params) = buffers.get(&assets.params) else { return };
     let Some(found) = handles.iter().map(|handle| images.get(*handle)).collect::<Option<Vec<&GpuImage>>>() else { return };
     let Ok(views) = <[&TextureView; 10]>::try_from(found.iter().map(|image| &image.texture_view).collect::<Vec<_>>()) else { return };
-    let key = GroupKey { buffers: [params.buffer.id(), spray.buffer.id()], views: views.map(|view| view.id()) };
+    let key = GroupKey { buffer: params.buffer.id(), views: views.map(|view| view.id()) };
     if groups.is_some_and(|groups| groups.key == key) {
         return;
     }
@@ -452,7 +421,6 @@ fn bind_shore(
                 drift[1],
                 pipelines.edges.as_entire_binding(),
                 surface,
-                spray.buffer.as_entire_binding(),
                 pipelines.touches.as_entire_binding(),
             )),
         )
@@ -476,7 +444,6 @@ fn bind_shore(
         back: group("shore_back", [water_b, water_a], [air_b, air_a], [drift_b, drift_a]),
         finish: group("shore_finish", [water_a, water_b], [air_a, foam], [drift_a, trail]),
         cells: found[0].texture_descriptor.size.width,
-        droplets: (spray.buffer.size() / DROPLET_BYTES as u64) as u32,
         textures: found.iter().map(|image| image.texture.clone()).collect(),
     });
     report.0.fitted.store(found[0].texture_descriptor.size.width, Ordering::Relaxed);
@@ -527,7 +494,7 @@ fn note_warm(pipelines: Option<Res<ShorePipelines>>, cache: Res<PipelineCache>, 
         return;
     }
     let Some(pipelines) = pipelines else { return };
-    let ready = compiled(&pipelines, &cache).is_some() && [CUT_SHADER, SHEET_SHADER, SPRAY_SHADER].iter().all(|shader| drawable(&cache, shader));
+    let ready = compiled(&pipelines, &cache).is_some() && [CUT_SHADER, SHEET_SHADER].iter().all(|shader| drawable(&cache, shader));
     if ready {
         report.0.warm.store(true, Ordering::Relaxed);
     }
@@ -552,7 +519,7 @@ fn run_shore(
         return;
     }
     let (Some(pipelines), Some(groups)) = (pipelines, groups) else { return };
-    let Some(([continuity, momentum, carry, react, compose_surface, compose_foam, fling], drive)) = compiled(&pipelines, &cache) else { return };
+    let Some(([continuity, momentum, carry, react, compose_surface, compose_foam], drive)) = compiled(&pipelines, &cache) else { return };
     *done = frame.serial;
     let across = grid_groups(groups.cells);
     let mut pass = ctx.command_encoder().begin_compute_pass(&ComputePassDescriptor { label: Some("planet_shore"), timestamp_writes: None });
@@ -567,7 +534,6 @@ fn run_shore(
     dispatch(&mut pass, react, &groups.back, across, across);
     dispatch(&mut pass, compose_surface, &groups.finish, across, across);
     dispatch(&mut pass, compose_foam, &groups.finish, across, across);
-    dispatch(&mut pass, fling, &groups.finish, spray_groups(groups.droplets), 1);
     drop(pass);
     report.0.frames.fetch_add(1, Ordering::Relaxed);
 }

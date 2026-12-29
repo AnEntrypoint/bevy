@@ -263,7 +263,7 @@ fn the_water_the_shore_and_the_ground_validate_with_the_air_and_without_it_know_
     for living in [false, true] {
         let water = water_text(living);
         let shore = sources(&water).expect("every shore hook lands once in either water");
-        for (name, text) in [("water", &water), ("shore cut", &shore.cut), ("shore sheet", &shore.sheet), ("shore spray", &shore.spray), ("shore drive", &shore.drive)] {
+        for (name, text) in [("water", &water), ("shore cut", &shore.cut), ("shore sheet", &shore.sheet), ("shore drive", &shore.drive)] {
             let module = checked(name, text);
             assert_eq!(offset_of_air(&module), living.then(|| WaterParams::min_size().get()), "{name}: the air is written right after the water");
             assert_eq!(text.contains("air_shade("), living, "{name}");

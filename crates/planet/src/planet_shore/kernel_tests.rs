@@ -212,7 +212,7 @@ impl Case {
         });
         let mut held = vec![(0, shore_params_bytes(&self.params)), (8, [bytemuck::cast_slice(&self.edges), &vec![0; self.edges.len() * 8]].concat())];
         if entry == "momentum" {
-            held.push((11, self.touches()));
+            held.push((10, self.touches()));
         }
         let shown = bench.run(entry, &[(1, &bed), (2, &water)], &[3], &held).remove(0);
         self.pool.forget(self.came_from.to_array());
@@ -278,7 +278,7 @@ fn a_wet_body_marks_dry_sand_only_where_it_touched_and_the_mark_dries() {
             touches: touches.len() as u32,
             ..default()
         };
-        let held = [(0, shore_params_bytes(&params)), (11, bytemuck::cast_slice(&bodies).to_vec())];
+        let held = [(0, shore_params_bytes(&params)), (10, bytemuck::cast_slice(&bodies).to_vec())];
         bench.run("react", &[(1, &dry_sand), (2, &nothing), (4, air), (6, &nothing)], &[5, 7], &held).remove(0)
     };
     let foot = Touch { at: [0.0, 0.0], radius: 0.9, push: 0.0, along: [0.0, 0.0], wet: 0.9, foam: 1.0 };
@@ -302,7 +302,7 @@ fn water_that_is_not_shown_yet_gathers_no_foam() {
     let foamy: Texels = vec![[1.0, 1.0, 1.0, 1.0]; CELLS];
     let foam = |strength: f32| {
         let params = ShoreParams { half_m: SIZE as f32 * CELL_M * 0.5, cell_m: CELL_M, origin, previous_origin: origin, size: SIZE, step_s: STEP_S, frame_s: STEP_S, tide: TIDE_M, strength, ..default() };
-        let held = [(0, shore_params_bytes(&params)), (11, bytemuck::cast_slice(&[Touch::default(); TOUCHES_PER_FRAME]).to_vec())];
+        let held = [(0, shore_params_bytes(&params)), (10, bytemuck::cast_slice(&[Touch::default(); TOUCHES_PER_FRAME]).to_vec())];
         let air = bench.run("react", &[(1, &bed), (2, &breaker), (4, &foamy), (6, &still)], &[5, 7], &held).remove(0);
         let middle = air[slot(origin, SIZE / 2, SIZE / 2)];
         (middle[0], middle[1])
@@ -323,7 +323,7 @@ fn foam_ages_by_the_sea_time_that_passed_when_the_water_falls_behind() {
     let foamy: Texels = vec![[1.0, 1.0, 1.0, 1.0]; CELLS];
     let lace = |surf_passed: f32| {
         let params = ShoreParams { half_m: SIZE as f32 * CELL_M * 0.5, cell_m: CELL_M, origin, previous_origin: origin, size: SIZE, step_s: STEP_S, frame_s: STEP_S, surf_passed, tide: TIDE_M, strength: 1.0, ..default() };
-        let held = [(0, shore_params_bytes(&params)), (11, bytemuck::cast_slice(&[Touch::default(); TOUCHES_PER_FRAME]).to_vec())];
+        let held = [(0, shore_params_bytes(&params)), (10, bytemuck::cast_slice(&[Touch::default(); TOUCHES_PER_FRAME]).to_vec())];
         let air = bench.run("react", &[(1, &bed), (2, &water), (4, &foamy), (6, &still)], &[5, 7], &held).remove(0);
         air[slot(origin, SIZE / 2, SIZE / 2)][1]
     };
