@@ -27,6 +27,7 @@ const { TSL } = THREE;
 const { wgslFn, wgsl, attribute, varying, positionGeometry, normalGeometry, positionLocal, positionWorld, vec2, vec3, vec4, float } = TSL;
 const IDENTITY = new THREE.Matrix4().elements, PLAIN = [1, 1, 1], NO_DRIFT = { scale: 20, hue: 0, value: 0 }, DRIFT = { scale: 20, hue: 10, value: 0.12 };
 const NOWHERE = { x: 0, z: 0 }, EVERYWHERE = { minX: -Infinity, minZ: -Infinity, maxX: Infinity, maxZ: Infinity };
+const FAR_BLADE_PX = [19, 37];
 const UNDER = 0.5, PRESSES = 8, TABLE = 4, COVER_ROW = 6, BLOCK_ROW = GROW_AT + GROW_WIDE, SPOTS = 700, MOST_NAMED = 1024, UNDERGROUND = 64, CAVE_REACH = 90, NEAR_TILES = 5, NEAR_BRICKS = 48, SOON = 60;
 const KEPT = { low: 64, medium: 160, high: 320, ultra: 512 };
 const layersNow = () => desk.limits?.maxTextureArrayLayers ?? 256;
@@ -190,7 +191,7 @@ fn tuft_lay(at: vec3f, n: vec3f, tuft: vec2f, bend: f32, own: f32, tall: texture
   if (d.z > 0.0) { size *= smoothstep(d.z * 0.8, d.z, away); }
   if (d.w > 0.0) { size *= 1.0 - smoothstep(d.w * 0.8, d.w, away); }
   if (size <= 0.0) { return; }
-  let lean_far = min(1.0, e.w * near * near * max(rest.y, 1.0)); tuft_far = 1.0 - lean_far;
+  let lean_far = min(1.0, e.w * near * near * max(rest.y, 1.0)); let tall_px = e.x * 0.5 * (b.x + b.y) * camera.projection[1].y * camera.size.y * 0.5 / max(eye, 1e-3); tuft_far = max(1.0 - lean_far, select(1.0 - smoothstep(${FAR_BLADE_PX[0]}.0, ${FAR_BLADE_PX[1]}.0, tall_px), 0.0, camera.projection[3].w > 0.5));
   let up = field_way(tall, feet, k); let big = mix(b.x, b.y, r2.x) * size; let filled = min(1.0 / max(e.w, 1e-4), near * near * rest.y) / keep; let wide = min(2.6, 1.0 / sqrt(max(lean_far, 1e-3))) * clamp(filled, 1.0, 2.0 * clamp(away / max(rest.w, 1.0), 1.0, 2.5));
   var q = at * big; var w = n;
   if (own < 0.5) { q.x *= wide; q.z *= wide; }

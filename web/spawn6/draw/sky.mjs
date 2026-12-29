@@ -107,10 +107,10 @@ export const SKY = COMMON + OCTA + RAYS + ATMOSPHERE + "@fragment fn fragment_(@
 export const AROUND = COMMON + OCTA + ATMOSPHERE + "@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { return vec4f(sky_of(unocta(clamp((p.xy - 0.5) / " + (ENV_SIZE - 1) + ".0, vec2f(0.0), vec2f(1.0))), 0.02, false), 1.0); }";
 const CLOUD = `fn thick_at(p: vec3f, fine: bool) -> f32 {
   let low = (p.y - sky.clouds.z) / sky.clouds.w; if (low <= 0.0 || low >= 1.0) { return 0.0; } let q = vec3f(p.x + sky.drift.x, p.y, p.z + sky.drift.y);
-  let wide = textureSampleLevel(noise_, smooth_repeat, vec3f(q.x, 0.0, q.z) / 14000.0 + vec3f(0.0, 0.31, 0.0), 0.0); let lump = textureSampleLevel(noise_, smooth_repeat, q / vec3f(3600.0, 3000.0, 3600.0), 0.0);
-  let cover = sky.clouds.y; let field = lump.r * 0.68 + wide.r * 0.32 + (lump.g - 0.5) * 0.18; let shape = smoothstep(0.0, 0.12, low) * (1.0 - smoothstep(mix(0.35, 0.8, cover), 1.0, low)); let edge = mix(0.74, 0.18, pow(cover, 0.8)); var d = (field - edge - (1.0 - shape) * 0.28) * 3.4;
+  let wide = textureSampleLevel(noise_, smooth_repeat, vec3f(q.x, 0.0, q.z) / 14000.0 + vec3f(0.0, 0.31, 0.0), 0.0); let lump = textureSampleLevel(noise_, smooth_repeat, q / vec3f(3800.0, 12000.0, 3800.0), 0.0);
+  let cover = sky.clouds.y; let field = lump.r * 0.8 + wide.r * 0.2 + (lump.g - 0.5) * 0.18; let shape = smoothstep(0.0, 0.12, low) * (1.0 - smoothstep(mix(0.35, 0.8, cover), 1.0, low)); let edge = mix(0.72, 0.18, pow(cover, 0.8)); var d = (field - edge - (1.0 - shape) * 0.28) * 3.4;
   if (sky.facts.y > 0.5) { let mark = textureSampleLevel(painted_, smooth_repeat, q.xz / 8192.0, 0.0); d = (max(mark.r, max(mark.g, mark.b)) * mark.a + (lump.r - 0.5) * 0.3 - (1.0 - cover) - (1.0 - shape) * 0.28) * 3.4; }
-  if (d <= 0.0) { return 0.0; } if (fine) { let small = textureSampleLevel(noise_, smooth_repeat, q / 620.0, 0.0); let tiny = textureSampleLevel(noise_, smooth_repeat, q / 210.0, 0.0); d -= (small.b * 0.6 + tiny.b * 0.3) * mix(0.5, 0.2, clamp(d, 0.0, 1.0)); } return clamp(d, 0.0, 1.0);
+  if (d <= 0.0) { return 0.0; } if (fine) { let small = textureSampleLevel(noise_, smooth_repeat, q / 620.0, 0.0); let tiny = textureSampleLevel(noise_, smooth_repeat, q / 210.0, 0.0); d -= (small.b * 0.6 + tiny.b * 0.3) * mix(0.1, 0.04, clamp(d, 0.0, 1.0)); } return clamp(d, 0.0, 1.0);
 }
 `;
 export const CLOUDS = COMMON + OCTA + ATMOSPHERE + CLOUD + `fn lobe(c: f32, g: f32) -> f32 { return (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * c, 1.5); }
@@ -123,12 +123,12 @@ fn reach_at(up: f32, y: f32) -> vec2f { let R = 6360000.0; if (up == 0.0) { retu
   for (var i = 0; i < steps; i++) {
     let t = from_.x + (f32(i) + jitter) * step_; let q = eye + way * t + vec3f(0.0, t * t * (1.0 - way.y * way.y) / (2.0 * R), 0.0); let d = thick_at(q, true); if (d <= 0.0) { continue; }
     var deep_ = 0.0; for (var k = 0; k < 4; k++) { let s = inner * (0.3 + f32(k) * (0.5 + 0.35 * f32(k))); deep_ += thick_at(q + light * s, false) * inner * (0.5 + 0.35 * f32(k)); }
-    let dark = deep_ * 0.0105; let beam = max(exp(-dark), 0.42 * exp(-dark * 0.24)) * (1.0 - 0.55 * exp(-d * 6.0)); let up = clamp((q.y - base) / sky.clouds.w, 0.0, 1.0); let lit = sky.cloud_sun.rgb * beam * face + sky.cloud_sky.rgb * (0.45 + 0.75 * up); let gone = exp(-d * step_ * 0.0125); sum += clear * (1.0 - gone) * lit; away += clear * (1.0 - gone) * t; weight += clear * (1.0 - gone); clear *= gone; if (clear < 0.01) { clear = 0.0; break; }
+    let dark = deep_ * 0.004; let beam = max(exp(-dark), 0.42 * exp(-dark * 0.24)) * (1.0 - 0.55 * exp(-d * 6.0)); let up = clamp((q.y - base) / sky.clouds.w, 0.0, 1.0); let lit = sky.cloud_sun.rgb * beam * face + sky.cloud_sky.rgb * (0.45 + 0.75 * up); let gone = exp(-d * step_ * 0.0125); sum += clear * (1.0 - gone) * lit; away += clear * (1.0 - gone) * t; weight += clear * (1.0 - gone); clear *= gone; if (clear < 0.01) { clear = 0.0; break; }
   }
-  if (weight <= 0.0) { return vec4f(0.0); } let faint = exp(-pow(away / weight / 38000.0, 1.6)) * sky.clouds.x; let cover = 1.0 - clear; return vec4f(sum * sky.cloud_look.rgb * faint, cover * faint);
+  if (weight <= 0.0) { return vec4f(0.0); } let faint = exp(-pow(away / weight / 15000.0, 2.5)) * sky.clouds.x; let cover = 1.0 - clear; return vec4f(sum * sky.cloud_look.rgb * faint, cover * faint);
 }`;
 export const EVEN = COMMON + ATMOSPHERE.split("\nfn ")[0] + `\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let at = vec2i(p.xy); let last = vec2i(textureDimensions(clouds_old)) - 1; var sum = vec4f(0.0); for (var i = 0; i < 9; i++) { sum += textureLoad(clouds_old, clamp(at + vec2i(i % 3, i / 3) - 1, vec2i(0), last), 0); } return sum / 9.0; }`;
-export const SHADOW = COMMON + OCTA + ATMOSPHERE + CLOUD + `@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let at = pass_.a.xy + (p.xy / ${ENV_SIZE}.0 - 0.5) * pass_.a.z; var sum = 0.0; for (var i = 0; i < 6; i++) { sum += thick_at(vec3f(at.x, sky.clouds.z + sky.clouds.w * (f32(i) + 0.5) / 6.0, at.y), false); } return vec4f((1.0 - exp(-sum * sky.clouds.w * 0.0035)) * sky.clouds.x, 0.0, 0.0, 1.0); }`;
+export const SHADOW = COMMON + OCTA + ATMOSPHERE + CLOUD + `@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let at = pass_.a.xy + (p.xy / ${ENV_SIZE}.0 - 0.5) * pass_.a.z; var sum = 0.0; for (var i = 0; i < 6; i++) { sum += thick_at(vec3f(at.x, sky.clouds.z + sky.clouds.w * (f32(i) + 0.5) / 6.0, at.y), false); } return vec4f((1.0 - exp(-sum * sky.clouds.w * 0.0012)) * sky.clouds.x, 0.0, 0.0, 1.0); }`;
 export const NOISE = COMMON + `fn dice(p: vec3f) -> vec3f { var q = fract(p * vec3f(0.1031, 0.1030, 0.0973)); q += dot(q, q.yxz + 33.33); return fract((q.xxy + q.yxx) * q.zyx); }
 fn turned(p: vec3f, n: f32) -> vec3f { return ((p % vec3f(n)) + vec3f(n)) % vec3f(n); }
 fn slope(cell: vec3f, f: vec3f, n: f32, seed: f32) -> f32 { return dot(dice(turned(cell, n) + seed) * 2.0 - 1.0, f); }

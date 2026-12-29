@@ -43,7 +43,7 @@ fn shade_soft(layer: i32, p: vec3f, wide: f32) -> f32 {
   let w0 = 3.0 - 2.0 * f; let w1 = 1.0 + 2.0 * f; let u = vec2f((2.0 - f.x) / w0.x - 1.0, f.x / w1.x + 1.0) * t.x; let v = vec2f((2.0 - f.y) / w0.y - 1.0, f.y / w1.y + 1.0) * t.y;
   return (w0.x * w0.y * shade_tap(layer, vec3f(base + vec2f(u.x, v.x), z)) + w1.x * w0.y * shade_tap(layer, vec3f(base + vec2f(u.y, v.x), z)) + w0.x * w1.y * shade_tap(layer, vec3f(base + vec2f(u.x, v.y), z)) + w1.x * w1.y * shade_tap(layer, vec3f(base + vec2f(u.y, v.y), z))) / 16.0;
 }
-fn cloud_shade(p: vec3f) -> f32 { let k = scene.more[18].w; if (k <= 0.0) { return 1.0; } let at = (p.xz + scene.sun_to.xz / max(scene.sun_to.y, 0.1) * (scene.more[19].x - p.y) - scene.more[19].zw) / 6144.0 + 0.5; return 1.0 - k * textureSampleLevel(surround, smooth_clamp, at, 1, 0.0).r; }
+fn cloud_shade(p: vec3f) -> f32 { let k = scene.more[18].w; if (k <= 0.0) { return 1.0; } let at = (p.xz + scene.sun_to.xz / max(scene.sun_to.y, 0.1) * (scene.more[19].x - p.y) - scene.more[19].zw) / 6144.0 + 0.5; let off = max(abs(at.x - 0.5), abs(at.y - 0.5)); return 1.0 - k * textureSampleLevel(surround, smooth_clamp, at, 1, 0.0).r * (1.0 - smoothstep(0.4, 0.5, off)); }
 fn sun_shade(position: vec3f, normal: vec3f) -> f32 { let from_ = select(position, shade_from, shade_moved); return sun_lit(from_, normal) * cloud_shade(from_); }
 fn sun_lit(position: vec3f, normal: vec3f) -> f32 {
   if (scene.sun.w <= 0.0) { return 1.0; }
