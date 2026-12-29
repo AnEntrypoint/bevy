@@ -170,7 +170,7 @@ fn the_side_of_the_water_is_told_by_the_winding_and_every_triangle_winds_the_sam
 #[test]
 fn a_thrown_lip_never_shows_the_bare_sand_behind_it() {
     let body = &SHEET_WGSL[SHEET_WGSL.find("fn shore_fragment").unwrap()..];
-    assert!(body.contains("shored.through = smoothstep(CLOSE_BY_FROM_M, CLOSE_BY_FULL_M, length(in.rel)) * hold * max(entering * (1.0 - smoothstep(BODY_FALL_FROM, BODY_FALL_TO, fall)), shored.tossed);"));
+    assert!(body.contains("shored.through = smoothstep(CLOSE_BY_FROM_M, CLOSE_BY_FULL_M, length(in.rel)) * hold * max(SWELL_THROUGH * entering * (1.0 - smoothstep(BODY_FALL_FROM, BODY_FALL_TO, fall)), shored.tossed);"));
     assert!(LOOK_WGSL.contains("shift * (1.0 - shored.tossed)"));
     assert!(body.contains("mix(max(3.0 * wide * sqrt(1.0 - shored.high), BODY_LEAST_M), RIM_THICK_M, thin)"));
     assert!(body.contains("if (across_lip.y < LIP_SMOOTH_UP) {"));

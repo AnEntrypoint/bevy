@@ -53,6 +53,7 @@ const SIGHT_MARGIN_M: f32 = 6.0;
 const LIP_SMOOTH_UP: f32 = 0.75;
 const BODY_FALL_FROM: f32 = 0.2;
 const BODY_FALL_TO: f32 = 0.6;
+const SWELL_THROUGH: f32 = 0.6;
 const EYE_WET_FROM_M: f32 = 0.2;
 const EYE_WET_FULL_M: f32 = 0.4;
 const EYE_HIGH_FROM_M: f32 = 2.5;
@@ -525,7 +526,7 @@ fn shore_fragment(in: ShoreVertexOut, @builtin(front_facing) from_air: bool) -> 
   let close_by = smoothstep(CLOSE_BY_FROM_M, CLOSE_BY_FULL_M, length(in.rel));
   shored.under = shadow * close_by;
   shored.tossed = smoothstep(0.0, 1.0, tossed / (LIP_WHOLE_SHARE * max(tall, 0.3)));
-  shored.through = smoothstep(CLOSE_BY_FROM_M, CLOSE_BY_FULL_M, length(in.rel)) * hold * max(entering * (1.0 - smoothstep(BODY_FALL_FROM, BODY_FALL_TO, fall)), shored.tossed);
+  shored.through = smoothstep(CLOSE_BY_FROM_M, CLOSE_BY_FULL_M, length(in.rel)) * hold * max(SWELL_THROUGH * entering * (1.0 - smoothstep(BODY_FALL_FROM, BODY_FALL_TO, fall)), shored.tossed);
   let focus = -0.6 * clamp(depth, 0.0, 1.5) * surface.w;
   shored.light = 1.0 + focus / (1.0 + abs(focus) / select(0.2, 0.35, focus > 0.0));
 
