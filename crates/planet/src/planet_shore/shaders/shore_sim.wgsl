@@ -467,10 +467,10 @@ fn react(@builtin(global_invocation_id) id: vec3<u32>) {
   let leading = smoothstep(0.35, 1.3, speed) * smoothstep(0.004, 0.012, depth) * (1.0 - smoothstep(0.05, 0.13, depth)) * smoothstep(0.1, 1.2, -spreading) * 3.0;
   var fresh = 1.0 - (1.0 - clamp(aired.x, 0.0, 1.0)) * exp(-dt * (rolling + leading) * wet_now);
   var lace = clamp(aired.y, 0.0, 1.0);
-  let settling = fresh * (1.0 - exp(-aged * mix(1.6, 0.42, wet_now)));
+  let settling = fresh * (1.0 - exp(-aged * mix(1.6, 0.9, wet_now)));
   fresh = (fresh - settling) * exp(-dt * max(spreading, 0.0) * 0.5);
   lace = min(lace + settling * 0.75, 1.0);
-  lace *= exp(-aged * mix(0.34, 0.085, wet_now) - dt * 0.45 * max(spreading, 0.0));
+  lace *= exp(-aged * mix(0.34, 0.22, wet_now) - dt * 0.45 * max(spreading, 0.0));
   lace = select(lace, 0.0, lace < 0.002);
   fresh = select(fresh, 0.0, fresh < 0.002);
   let shown = shore.strength > 0.0;
