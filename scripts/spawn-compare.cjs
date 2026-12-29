@@ -7,7 +7,7 @@ const { chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
 const { serve } = require('./static-serve.cjs');
 const { CHROME_ARGS } = require('./kaggle/browser.cjs');
 
-const USAGE = 'usage: spawn-compare.cjs <original address, or login:/@owner/world with SPAWN_TOKEN> <converted site folder> <out folder> [--wait=seconds] [--only=original|converted]';
+const USAGE = 'usage: spawn-compare.cjs <original address, or login:/@owner/world with SPAWN_TOKEN> <converted site folder> <out folder> [--wait=seconds] [--walk=seconds] [--only=original|converted]';
 const VIEWPORT = { width: 960, height: 540 };
 const SETTLE_MS = 6000;
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -35,7 +35,7 @@ const VIEWS = [
   ['far', (page) => scroll(page, 10)],
   ['near', (page) => scroll(page, -30)],
   ['turned', async (page) => { await scroll(page, 6); await drag(page, 400, 0); }],
-  ['walked', (page) => walk(page, 'KeyW', 3000)],
+  ['walked', (page, walked) => walk(page, 'KeyW', walked)],
   ['down', (page) => drag(page, 0, 200)],
 ];
 
@@ -50,7 +50,7 @@ async function signedIn(address) {
   return new URL(link, origin).href;
 }
 
-async function look(name, address, out, wait) {
+async function look(name, address, out, wait, walked) {
   const profile = path.join(out, 'profile-' + name);
   fs.rmSync(profile, { recursive: true, force: true });
   const context = await chromium.launchPersistentContext(profile, { executablePath: process.env.GPU_CHROME_BIN || '/usr/bin/chromium', headless: HEADLESS, viewport: VIEWPORT, args: [...CHROME_ARGS, '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
@@ -63,7 +63,7 @@ async function look(name, address, out, wait) {
     await pause(wait * 1000);
     said.push('adapter ' + await page.evaluate(async () => { const a = await navigator.gpu?.requestAdapter(); return a ? a.info.vendor + ' ' + a.info.architecture : 'none'; }));
     for (const [view, act] of VIEWS) {
-      await act(page);
+      await act(page, walked);
       await pause(SETTLE_MS);
       const file = path.join(out, name + '-' + view + '.png');
       await page.screenshot({ path: file, timeout: 120000 });
@@ -93,13 +93,13 @@ async function sheet(out) {
 async function main(args) {
   const [original, site, out, ...rest] = args;
   if (!original || !site || !out) throw new Error(USAGE);
-  const options = Object.fromEntries(rest.map((word) => /^--(wait|only)=(.+)$/.exec(word)?.slice(1) ?? (() => { throw new Error(word + ' is unknown. ' + USAGE); })()));
-  const wait = Number(options.wait ?? 90);
+  const options = Object.fromEntries(rest.map((word) => /^--(wait|walk|only)=(.+)$/.exec(word)?.slice(1) ?? (() => { throw new Error(word + ' is unknown. ' + USAGE); })()));
+  const wait = Number(options.wait ?? 90), walked = Number(options.walk ?? 3) * 1000;
   fs.mkdirSync(out, { recursive: true });
-  if (options.only !== 'converted') await look('original', original, out, wait);
+  if (options.only !== 'converted') await look('original', original, out, wait, walked);
   if (options.only !== 'original') {
     const files = await serve(path.resolve(site), { keepsSeconds: 600 });
-    try { await look('converted', files.url + '/index.html', out, wait); } finally { await files.close?.(); }
+    try { await look('converted', files.url + '/index.html', out, wait, walked); } finally { await files.close?.(); }
   }
   await sheet(out);
   console.log('RESULT ' + out);

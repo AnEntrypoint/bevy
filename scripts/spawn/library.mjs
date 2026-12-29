@@ -60,6 +60,15 @@ export function openCached(cache) {
   return build ? new Library(join(cache, build), kept(join(cache, build)), null, build) : new Library(cache, [], null, "none");
 }
 
+const born = (path) => { const at = statSync(path); return at.birthtimeMs || at.mtimeMs; };
+
+export function cachedBuilds(cache) {
+  if (!existsSync(cache)) return [];
+  return readdirSync(cache).filter((name) => existsSync(join(cache, name, NAMES))).sort((a, b) => born(join(cache, b)) - born(join(cache, a)));
+}
+
+export const openBuild = (cache, build) => new Library(join(cache, build), kept(join(cache, build)), null, build);
+
 export async function openLibrary({ game, cache, world, tokenFile = join(homedir(), ".spawn", "token"), refresh = false }) {
   const held = newest(cache);
   if (!existsSync(tokenFile)) return held ? openCached(cache) : new Library(cache, [], null, "none: no token, so only the game's own files");

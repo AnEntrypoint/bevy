@@ -7,7 +7,7 @@ import { worldFiles } from "./assets.mjs";
 import { isFunction, parse, walk } from "./ast.mjs";
 import { build } from "./build.mjs";
 import { openEngine } from "./engine.mjs";
-import { Library, openCached, openLibrary } from "./library.mjs";
+import { Library, cachedBuilds, openBuild, openCached, openLibrary } from "./library.mjs";
 import { ROOT, laySite } from "./lay.mjs";
 import { AssetNames } from "./names.mjs";
 import { generationOf } from "./generation.mjs";
@@ -81,8 +81,8 @@ export function unread(world, paths) {
   return found;
 }
 
-export async function prepare(gameDir, said, say = () => {}) {
-  const cache = join(ROOT, "target"), library = await libraryOf(gameDir, said, cache);
+export async function prepare(gameDir, said, say = () => {}, given = null) {
+  const cache = join(ROOT, "target"), library = given ?? await libraryOf(gameDir, said, cache);
   const world = new World(gameDir, library, readReplaced(ROOT));
   const game = readGame(world);
   say(`${game.tools.length} tools, ${game.blocks.length} things in files, library ${library.build}`);
@@ -95,12 +95,29 @@ export async function prepare(gameDir, said, say = () => {}) {
   return { cache, library, world, game, made, reach, out, gaps: gapsOf({ made, game, reach, world, root: ROOT }) };
 }
 
+export async function withoutGaps(gameDir, said, say = () => {}, builds = join(ROOT, "target/spawn-library")) {
+  const current = await prepare(gameDir, said, say);
+  if (!current.gaps.length || said.library) return current;
+  const short = `Spawn's library build ${current.library.build} leaves ${current.gaps.length} thing${current.gaps.length === 1 ? "" : "s"} not carried over (${current.gaps.slice(0, 3).map((g) => `${g.path}:${g.line} ${g.what}`).join("; ")})`;
+  for (const build of cachedBuilds(builds)) {
+    if (build === current.library.build) continue;
+    let older;
+    try { older = await prepare(gameDir, said, () => {}, openBuild(builds, build)); } catch (error) { say(`cached library build ${build} cannot be used: ${error.message}`); continue; }
+    if (older.gaps.length) continue;
+    const fallback = `${short}. Converted with cached build ${build} instead, the newest one here that leaves nothing out`;
+    say(fallback);
+    return { ...older, fallback };
+  }
+  say(`${short}, and no cached library build converts without gaps`);
+  return current;
+}
+
 export async function convert(gameDir, outDir, said, say = () => {}) {
   if (!existsSync(gameDir) || !statSync(gameDir).isDirectory()) throw new Error(`${gameDir}: no such folder`);
   if (generationOf(gameDir) === 6) return (await import("../spawn6/convert.mjs")).convert(gameDir, outDir, said, say);
   setLimits({ atOnce: Number(said["at-once"] ?? 1), rate: said.rate === undefined ? 0 : rateOf(said.rate) });
   const engine = said["without-engine"] ? new Map() : await openEngine({ given: said.engine && resolve(said.engine), root: ROOT, cache: join(ROOT, "target/spawn-engine") });
-  const { cache, library, world, game, made, reach, out, gaps } = await prepare(gameDir, said, say);
+  const { cache, library, world, game, made, reach, out, gaps, fallback } = await withoutGaps(gameDir, said, say);
   const names = new AssetNames(world, made.evaluator), scanned = [...new Set([...reach.paths, ...made.threadFiles, ...[...reach.worklets.values()].flatMap((s) => [...s])])].filter((p) => world.origin(p) !== "ours");
   for (const path of scanned) names.module(path);
   for (const b of game.blocks) names.value(b.props, b.file, b.line, new Set(), 0);
@@ -116,7 +133,7 @@ export async function convert(gameDir, outDir, said, say = () => {}) {
     root: ROOT, gameDir, outDir, said, say, game, world, page: pageFiles(ROOT, gaps, { without: wantsSql(world, reach.paths, made.evaluator) ? [] : ["vendor/sqlite/"] }), engine, made: made.files, names, local: worldFiles(world, scanned, game.blocks).keys(), useOf: pictureUses(world, scanned, game.blocks), gaps,
     isOwn: (path) => world.origin(path) === "game" || path === "world.config.yaml", order, reached: reach.paths, out,
     worldText: () => worldModule({ game, properties: made.properties, types: made.types, reach, absent, out, order }), index: (cover) => indexPage(ROOT, { ...game, cover }), hosts: hostUses(world, reach.paths, made.evaluator),
-    notes: [...unread(world, reach.paths).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...game.problems.filter((p) => !p.runs).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...(Object.keys(absent).length ? [`Properties that code asks for and nothing gives, so their files were left out: ${Object.keys(absent).map((n) => `\`${n}\``).join(", ")}`] : [])],
+    notes: [...(fallback ? [fallback] : []), ...unread(world, reach.paths).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...game.problems.filter((p) => !p.runs).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...(Object.keys(absent).length ? [`Properties that code asks for and nothing gives, so their files were left out: ${Object.keys(absent).map((n) => `\`${n}\``).join(", ")}`] : [])],
     counts: { "library build": library.build, "game files reached": count("game"), "library files reached": count("library"), "files replaced for the engine": count("ours") },
   });
   return { ...laid, made, game, world };
@@ -126,6 +143,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     const said = readArguments(process.argv.slice(2)), { gaps } = await convert(resolve(said._[0]), resolve(said._[1]), said, (line) => console.error(line));
     for (const g of gaps) console.error(`${g.path}:${g.line}: ${g.what}`);
-    if (gaps.length) { console.error(`${gaps.length} not carried over: ${join(resolve(said._[1]), "CONVERSION.md")}`); process.exitCode = 2; }
+    if (gaps.length) { console.error(`CONVERSION FAILED: ${gaps.length} thing${gaps.length === 1 ? "" : "s"} the game uses could not be carried over, so ${resolve(said._[1])} is incomplete. Listed above and in ${join(resolve(said._[1]), "CONVERSION.md")}`); process.exitCode = 2; }
   } catch (error) { console.error(error.message); if (process.env.DEBUG) console.error(error.stack); process.exitCode = 1; }
 }

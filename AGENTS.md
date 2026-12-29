@@ -380,8 +380,9 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - `castShadow` in a file that also has a `fragment` or `vertex` is that part's own answer, never the world's default: one ground saying `false` removed every sun shadow.
 - `gpu.readBuffer(array, offset, count, written, then)` with a fifth argument answers `true` and calls `then`; `gpu.writeTexture` of a texture no pass has read yet makes it first.
 - `node scripts/spawn-compare.cjs <original address> <converted site> <out>` puts both side by side at six views. The public pages refuse an automated guest, so give `login:/@owner/name@dev` with `SPAWN_TOKEN` (the documented one-time login link); `spawn preview` serves only Spawn 7 games. The original is Spawn's live build, the account's saves and the room's weather, so those can differ without a converter fault.
-- Spawn build o4e5fe95 (2026-12-29) added `cpu("./file.c")`, whose C sources no door hands out: `motion/motion.js` and `boxes/lays.mjs` reach it and the converter reports `cpu: nobody provides it`.
+- Spawn build o4e5fe95 (2026-12-29) added `cpu("./file.c")`, whose C sources no door hands out: `motion/motion.js` and `boxes/lays.mjs` reach it and the converter reports `cpu: nobody provides it`. Without `--library`, a game that leaves gaps on the current build is converted with the newest cached build that leaves none, and `CONVERSION.md` says so; the door hands out only the current build, so a machine with no such cache fails with exit 2.
 - An offline conversion reads the newest cached library build, which holds only the files some conversion asked for; `web/spawn/lib/physics/game.test.mjs` fails with `not in the library folder` while that build is partial.
+- A login-link comparison with the live game starts where the account last stood in that room: add `/room:<new name>` to the address for a fresh spot. A local clone can be behind the live game, which shows as differences (`git ls-remote origin HEAD`).
 
 ## Kaggle timing runs
 
