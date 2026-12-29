@@ -312,6 +312,26 @@ fn water_that_is_not_shown_yet_gathers_no_foam() {
     assert!(fresh > 0.5 && lace > 0.5, "shown water lost its foam: {fresh} {lace}");
 }
 
+#[test]
+fn foam_ages_by_the_sea_time_that_passed_when_the_water_falls_behind() {
+    let _serial = render_lock();
+    let bench = Bench::new();
+    let origin = IVec2::new(-13, 21);
+    let bed: Texels = vec![[TIDE_M - 0.5, 0.0, TIDE_M - 0.5, 0.0]; CELLS];
+    let water: Texels = vec![[0.5, 0.0, 0.0, 0.0]; CELLS];
+    let still: Texels = vec![[0.0; 4]; CELLS];
+    let foamy: Texels = vec![[1.0, 1.0, 1.0, 1.0]; CELLS];
+    let lace = |surf_passed: f32| {
+        let params = ShoreParams { half_m: SIZE as f32 * CELL_M * 0.5, cell_m: CELL_M, origin, previous_origin: origin, size: SIZE, step_s: STEP_S, frame_s: STEP_S, surf_passed, tide: TIDE_M, strength: 1.0, ..default() };
+        let held = [(0, shore_params_bytes(&params)), (11, bytemuck::cast_slice(&[Touch::default(); TOUCHES_PER_FRAME]).to_vec())];
+        let air = bench.run("react", &[(1, &bed), (2, &water), (4, &foamy), (6, &still)], &[5, 7], &held).remove(0);
+        air[slot(origin, SIZE / 2, SIZE / 2)][1]
+    };
+    assert_eq!(lace(0.0), lace(STEP_S), "water that keeps time ages its foam by its own steps");
+    assert!(lace(0.2) < lace(STEP_S) - 0.005, "late water kept its foam: {} against {}", lace(0.2), lace(STEP_S));
+    assert_eq!(lace(60.0), lace(0.25), "one frame aged the foam without limit");
+}
+
 fn laid_from(origin: IVec2, texel: impl Fn(i32, i32) -> [f32; 4]) -> Texels {
     let mut texels = vec![[0.0; 4]; CELLS];
     for y in 0..SIZE {

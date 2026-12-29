@@ -375,6 +375,7 @@ const TORN_SHEARED: vec2<f32> = vec2<f32>(0.6, 0.9);
 const TORN_SQUEEZED: vec2<f32> = vec2<f32>(1.3, 1.9);
 const DRIFT_LEAK_PER_S: f32 = 0.25;
 const TORN_LEAK_PER_S: f32 = 6.0;
+const AGED_MOST_S: f32 = 0.25;
 
 fn foam_sides(east: vec2<f32>, north: vec2<f32>) -> vec2<f32> {
   let a = 1.0 - east.x;
@@ -451,6 +452,7 @@ fn react(@builtin(global_invocation_id) id: vec3<u32>) {
   }
   let cell = cell_of(id.xy);
   let dt = shore.frame_s;
+  let aged = max(dt, min(shore.surf_passed, AGED_MOST_S));
   let flow = flowing_now(cell);
   let depth = flow.z;
   let speed = length(flow.xy);
@@ -465,10 +467,10 @@ fn react(@builtin(global_invocation_id) id: vec3<u32>) {
   let leading = smoothstep(0.35, 1.3, speed) * smoothstep(0.004, 0.012, depth) * (1.0 - smoothstep(0.05, 0.13, depth)) * smoothstep(0.1, 1.2, -spreading) * 3.0;
   var fresh = 1.0 - (1.0 - clamp(aired.x, 0.0, 1.0)) * exp(-dt * (rolling + leading) * wet_now);
   var lace = clamp(aired.y, 0.0, 1.0);
-  let settling = fresh * (1.0 - exp(-dt * mix(1.6, 0.42, wet_now)));
+  let settling = fresh * (1.0 - exp(-aged * mix(1.6, 0.42, wet_now)));
   fresh = (fresh - settling) * exp(-dt * max(spreading, 0.0) * 0.5);
   lace = min(lace + settling * 0.75, 1.0);
-  lace *= exp(-dt * (mix(0.34, 0.085, wet_now) + 0.45 * max(spreading, 0.0)));
+  lace *= exp(-aged * mix(0.34, 0.085, wet_now) - dt * 0.45 * max(spreading, 0.0));
   lace = select(lace, 0.0, lace < 0.002);
   fresh = select(fresh, 0.0, fresh < 0.002);
   let shown = shore.strength > 0.0;
