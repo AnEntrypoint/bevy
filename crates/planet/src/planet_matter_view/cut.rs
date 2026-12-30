@@ -312,6 +312,7 @@ struct Skin<'a> {
     origin: Vec3,
     step: f32,
     rays: HashMap<(bool, u32, u32), Vec<(f32, i32)>>,
+    inside: HashMap<[usize; 3], f32>,
 }
 
 impl<'a> Skin<'a> {
@@ -339,7 +340,7 @@ impl<'a> Skin<'a> {
                 extents[index] = [extents[index][0].min(low), extents[index][1].max(high)];
             }
         }
-        Some((Skin { triangles, slabs, extents, origin, step, rays: HashMap::new() }, dims))
+        Some((Skin { triangles, slabs, extents, origin, step, rays: HashMap::new(), inside: HashMap::new() }, dims))
     }
 
     fn point(&self, at: [usize; 3]) -> Vec3 {
@@ -376,31 +377,87 @@ impl<'a> Skin<'a> {
     fn holds(&mut self, at: [usize; 3]) -> bool {
         self.winding(false, at) != 0 && self.winding(true, at) != 0
     }
+
+    fn within(&mut self, at: [usize; 3]) -> f32 {
+        if let Some(held) = self.inside.get(&at) {
+            return *held;
+        }
+        let p = self.point(at);
+        let reach = self.step * 2.0;
+        let slab = at[1] / BLOCK;
+        let near = self.slabs.iter().enumerate().skip(slab.saturating_sub(1)).take(3).flat_map(|(_, held)| held);
+        let mut best = reach * reach;
+        for index in near {
+            let [a, b, c] = self.triangles[*index as usize];
+            if p.cmplt(a.min(b).min(c) - reach).any() || p.cmpgt(a.max(b).max(c) + reach).any() {
+                continue;
+            }
+            best = best.min(closest(p, [a, b, c]).distance_squared(p));
+        }
+        let away = best.sqrt().max(self.step * 0.001);
+        let signed = if self.holds(at) { away } else { -away };
+        self.inside.insert(at, signed);
+        signed
+    }
+}
+
+fn closest(p: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return a + ab * (d1 / (d1 - d3));
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return a + ac * (d2 / (d2 - d6));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        return b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)));
+    }
+    let share = 1.0 / (va + vb + vc);
+    a + ab * (vb * share) + ac * (vc * share)
 }
 
 #[derive(Default)]
 struct Cap {
     points: Vec<Vec3>,
+    inside: Vec<f32>,
     triangles: Vec<[u32; 3]>,
     named: HashMap<(u64, u64), u32>,
 }
 
 impl Cap {
-    fn edge(&mut self, a: (u64, Vec3, f64), b: (u64, Vec3, f64)) -> u32 {
+    fn edge(&mut self, a: (u64, Vec3, f64, f32), b: (u64, Vec3, f64, f32)) -> u32 {
         let (lo, hi) = if a.0 < b.0 { (a, b) } else { (b, a) };
         *self.named.entry((lo.0, hi.0)).or_insert_with(|| {
             let t = (lo.2 / (lo.2 - hi.2)) as f32;
             self.points.push(lo.1 + (hi.1 - lo.1) * t);
+            self.inside.push(lo.3 + (hi.3 - lo.3) * t);
             self.points.len() as u32 - 1
         })
     }
 
-    fn tet(&mut self, corners: [(u64, Vec3, f64); 4]) {
+    fn tet(&mut self, corners: [(u64, Vec3, f64, f32); 4]) {
         let (within, without): (Vec<_>, Vec<_>) = corners.into_iter().partition(|corner| corner.2 >= 0.0);
         if within.is_empty() || without.is_empty() {
             return;
         }
-        let mean = |group: &[(u64, Vec3, f64)]| group.iter().map(|corner| corner.1).sum::<Vec3>() / group.len() as f32;
+        let mean = |group: &[(u64, Vec3, f64, f32)]| group.iter().map(|corner| corner.1).sum::<Vec3>() / group.len() as f32;
         let away = mean(&without) - mean(&within);
         let edges: Vec<_> = match (within.len(), without.len()) {
             (1, _) => without.iter().map(|other| (within[0], *other)).collect(),
@@ -415,6 +472,36 @@ impl Cap {
         for at in 2..ring.len() {
             self.triangles.push([ring[0], ring[at - 1], ring[at]]);
         }
+    }
+
+    fn clipped(self) -> Cap {
+        let mut made = Cap::default();
+        let mut names: HashMap<(u32, u32), u32> = HashMap::new();
+        for triangle in &self.triangles {
+            let mut ring = Vec::with_capacity(4);
+            for at in 0..3 {
+                let (a, b) = (triangle[at], triangle[(at + 1) % 3]);
+                let (first, second) = (self.inside[a as usize], self.inside[b as usize]);
+                if first >= 0.0 {
+                    ring.push(*names.entry((a, a)).or_insert_with(|| {
+                        made.points.push(self.points[a as usize]);
+                        made.points.len() as u32 - 1
+                    }));
+                }
+                if (first >= 0.0) != (second >= 0.0) {
+                    let (lo, hi) = (a.min(b), a.max(b));
+                    ring.push(*names.entry((lo, hi)).or_insert_with(|| {
+                        let (from, to) = (self.inside[lo as usize], self.inside[hi as usize]);
+                        made.points.push(self.points[lo as usize].lerp(self.points[hi as usize], from / (from - to)));
+                        made.points.len() as u32 - 1
+                    }));
+                }
+            }
+            for at in 2..ring.len() {
+                made.triangles.push([ring[0], ring[at - 1], ring[at]]);
+            }
+        }
+        made
     }
 
     fn rims(&self) -> Vec<Vec<u32>> {
@@ -475,15 +562,16 @@ async fn capped(cutter: &Cutter<'_>, wood: &[[Vec3; 3]], pace: &mut Pace) -> Res
                         let [i, j, k] = corner(n);
                         [first[0] + i, first[1] + j, first[2] + k]
                     };
-                    if !(0..8).all(|n| skin.holds(place(n))) {
+                    if !(0..8).any(|n| skin.holds(place(n))) {
                         continue;
                     }
-                    let corners: Vec<(u64, Vec3, f64)> = (0..8)
+                    let corners: Vec<(u64, Vec3, f64, f32)> = (0..8)
                         .map(|n| {
                             let at = place(n);
-                            (at[0] as u64 | (at[1] as u64) << 16 | (at[2] as u64) << 32, skin.point(at), solid(n))
+                            (at[0] as u64 | (at[1] as u64) << 16 | (at[2] as u64) << 32, skin.point(at), solid(n), skin.within(at))
                         })
                         .collect();
+                    pace.spend(4).await;
                     TETS.iter().for_each(|tet| cap.tet(tet.map(|n| corners[n])));
                 }
                 if cap.triangles.len() > cutter.most {
@@ -493,7 +581,8 @@ async fn capped(cutter: &Cutter<'_>, wood: &[[Vec3; 3]], pace: &mut Pace) -> Res
             }
         }
     }
-    Ok(cap)
+    pace.spend(WORK_PER_SLICE).await;
+    Ok(cap.clipped())
 }
 
 fn stitched(cutter: &mut Cutter<'_>, wall: &[(Vec3, u32)], cap: &[(Vec3, u32)]) {
