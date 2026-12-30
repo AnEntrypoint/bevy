@@ -358,6 +358,7 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 ### Checks
 
 - Browsers on this host open visibly on the desktop (owner, 2026-12-24): every check starts them through `scripts/lib/browser-window.cjs`, which goes without a window only where `CI` is set or there is no `DISPLAY`.
+- On desk1 (NVIDIA rendering, display on the other GPU) an empty WebGPU page with a 1536x730 canvas presents only 31-33 fps (p50 29 ms) while the 958x430 floor page holds 60, and shader load up to 600 loops barely moves it, so full-size frame rate there cannot show a speedup: compare GPU pass times (`gputimer=1&labels=1`). On the beach walk at `scale=1` the passes were about 9 ms at 1000 MHz: see-through 3.6 (open sea and near shore water about 2 each), opaque 2.7, shore sim 1.6, soft 0.6.
 
 - Local GPU work runs on the NVIDIA GPU only (2026-12-28: the AMD integrated GPU ran out of memory and took the desktop and every session with it). `scripts/lib/browser-window.cjs` sets the NVIDIA ICD for local Node checks; shell checks take `LOCAL_GPUS`, `PRESENT_FLOOR_GPUS` or `DEFAULT_PAGE_GPUS`, default `nvidia`. `gpu-chrome` itself defaults to AMD.
 
