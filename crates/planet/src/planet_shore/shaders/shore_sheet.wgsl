@@ -12,9 +12,7 @@ const LIFT_FULL_M: f32 = 16.0;
 const LEAST_EYE_M: f32 = 0.3;
 const MOST_NEARER: f32 = 0.25;
 const SLOPE_OVER_M: f32 = 1.0;
-const FILM_SOFT_M: f32 = 0.03;
-const WAVE_STANDS_FROM_M: f32 = 0.05;
-const WAVE_STANDS_FULL_M: f32 = 0.2;
+const FILM_SOFT_M: f32 = 0.09;
 const SEARCH_FROM: i32 = -4;
 const SEARCH_STEP: i32 = 3;
 const SEARCH_SIDE: i32 = 4;
@@ -40,7 +38,8 @@ const FOAM_SUN_STEP_M: f32 = 0.04;
 const FOAM_THIN_COVER: f32 = 0.62;
 const FOAM_THICK_COVER: f32 = 0.88;
 const FOAM_CLOSE_COVER: f32 = 0.5;
-const BRINK_M: f32 = 0.03;
+const DAMP_SPREAD_M: f32 = 0.5;
+const DAMP_WANDER: f32 = 1.2;
 const FOAM_CLIMB: f32 = 0.45;
 const GRAIN_SHIFT_M: f32 = 0.03;
 const WASH_PER_M: f32 = 0.8;
@@ -435,8 +434,19 @@ fn film_depth(across: vec2<f32>, weight: f32) -> f32 {
   return mix(shore.tide, sampled(shore_surface, at).x, weight) - sampled(shore_bed, at).z;
 }
 
+fn damp_reach(across: vec2<f32>, weight: f32, here: f32) -> f32 {
+  var around = 0.0;
+  for (var n = 0; n < 4; n++) {
+    let aside = vec2<f32>(vec2<i32>(n & 1, n >> 1u) * 2 - 1) * DAMP_SPREAD_M;
+    around += sampled(shore_air, corners(across + aside)).z;
+  }
+  let wet = clamp(0.5 * here + 0.125 * around, 0.0, 1.0);
+  let wander = (shore_noise((shore.pattern + across) * 0.9 + 19.0, 1024).x - 0.5) * DAMP_WANDER * wet * (1.0 - wet);
+  return smoothstep(0.0, 1.0, clamp(wet + wander * weight, 0.0, 1.0));
+}
+
 fn damp_sand(in: ShoreVertexOut, up: vec3<f32>, weight: f32, depth: f32, air: vec4<f32>, foam: vec2<f32>) -> vec4<f32> {
-  let wetness = max(clamp(air.z, 0.0, 1.0), smoothstep(-BRINK_M, 0.0, depth));
+  let wetness = damp_reach(in.across, weight, air.z);
 #ifdef VEG_LIVING
   let clear = 1.0 - air_veil_share(length(in.rel));
   let sunlit = air_shade(in.rel + water.camera_in_render) * air_sun_share();
@@ -558,8 +568,7 @@ fn shore_fragment(in: ShoreVertexOut, @builtin(front_facing) from_air: bool) -> 
   flat_in.dir = in.dir;
   flat_in.rel = in.rel * stretch;
   let sea = far_water(flat_in, shored);
-  let stands = smoothstep(WAVE_STANDS_FROM_M, WAVE_STANDS_FULL_M, in.lift - bed.z);
-  let film = max(smoothstep(0.0, FILM_SOFT_M, depth + faded(weight)), stands);
+  let film = smoothstep(0.0, FILM_SOFT_M, depth + faded(weight));
   if (!from_air || film >= 1.0) {
     return sea;
   }
