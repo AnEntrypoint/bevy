@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub const FLECKS_MAX: usize = 1024;
 pub const PUFFS_MAX: usize = 48;
 pub const FLECK_BYTES: usize = 80;
+const FLECK_KIND_AT: usize = 60;
 pub const PUFF_BYTES: usize = 64;
 pub const TIME_WRAP_S: f64 = 4096.0;
 const CHIP: u32 = 0;
@@ -26,6 +27,11 @@ const STEAM: u32 = 1;
 
 pub fn wrapped(seconds: f64) -> f32 {
     seconds.rem_euclid(TIME_WRAP_S) as f32
+}
+
+pub fn solid_flecks(packed: &[u8]) -> usize {
+    let sand = (SAND as f32).to_le_bytes();
+    packed.chunks_exact(FLECK_BYTES).take_while(|fleck| fleck[FLECK_KIND_AT..FLECK_KIND_AT + 4] != sand).count()
 }
 
 pub fn linear(colour: [u8; 3]) -> [f32; 3] {
@@ -142,11 +148,11 @@ impl Debris {
             let pick = dice.next();
             let (kind, size, colour) = if made_of.fibre {
                 if n % 4 == 3 {
-                    (BARK, 0.022 + 0.04 * dice.next(), blend(bark, face, 0.12 * dice.next()))
+                    (BARK, 0.015 + 0.022 * dice.next(), blend(bark, face, 0.12 * dice.next()))
                 } else if pick < 0.3 + 0.4 * made_of.fibrous as f32 / 255.0 {
-                    (SPLINTER, (0.04 + 0.11 * dice.next() * dice.next()) * torn, blend(face, late, 0.5 * dice.next()))
+                    (SPLINTER, (0.022 + 0.045 * dice.next() * dice.next()) * torn, blend(face, late, 0.5 * dice.next()))
                 } else {
-                    (CHIP, 0.022 + 0.05 * dice.next() * dice.next(), blend(face, late, 0.35 * dice.next()))
+                    (CHIP, 0.015 + 0.028 * dice.next() * dice.next(), blend(face, late, 0.35 * dice.next()))
                 }
             } else if pick < 0.55 {
                 (GRIT, 0.004 + 0.007 * dice.next(), blend(face, late, dice.next()))
@@ -209,8 +215,8 @@ impl Debris {
         let (dry, frond) = (linear(DRY_SAND), linear(FROND));
         for n in 0..150 {
             let (kind, reach, size, colour) = match n % 5 {
-                0 => (BARK, dice.next(), 0.04 + 0.08 * dice.next(), bark),
-                1 => (SPLINTER, dice.next(), 0.06 + 0.2 * dice.next() * dice.next(), face),
+                0 => (BARK, dice.next(), 0.025 + 0.04 * dice.next(), bark),
+                1 => (SPLINTER, dice.next(), 0.035 + 0.08 * dice.next() * dice.next(), face),
                 2 => (SAND, dice.next(), 0.012 + 0.02 * dice.next(), dry),
                 _ => (LEAF, 0.72 + 0.36 * dice.next(), 0.1 + 0.22 * dice.next(), frond),
             };
@@ -304,7 +310,8 @@ impl Debris {
         if self.packed_for != Some(origin.position) {
             self.packed_for = Some(origin.position);
             let mut bytes = Vec::with_capacity(self.flecks.len() * FLECK_BYTES);
-            for fleck in &self.flecks {
+            let thrown = |sand: bool| self.flecks.iter().filter(move |fleck| (fleck.kind == SAND) == sand);
+            for fleck in thrown(false).chain(thrown(true)) {
                 Packer(&mut bytes)
                     .f32s(&origin.to_local(fleck.at).to_array())
                     .f32s(&[wrapped(fleck.birth)])
@@ -373,5 +380,16 @@ mod tests {
         assert!(debris.is_empty() && debris.packed(&moved).0.is_empty());
         (0..60).for_each(|seed| debris.burst(&material::of(PALM), &hit(seed)));
         assert_eq!(debris.flecks().count(), FLECKS_MAX);
+    }
+
+    #[test]
+    fn thrown_sand_is_packed_after_every_solid_fleck() {
+        let mut debris = Debris::default();
+        debris.spoil(DVec3::ZERO, Vec3::Y, 0.4, 1, 100.0, 1.0);
+        debris.burst(&material::of(PALM), &hit(2));
+        let sand = debris.flecks().filter(|fleck| fleck.kind == SAND).count();
+        let (packed, _) = debris.packed(&FloatingOrigin::default());
+        assert!(sand > 0 && sand < debris.flecks().count());
+        assert_eq!(solid_flecks(&packed), debris.flecks().count() - sand);
     }
 }

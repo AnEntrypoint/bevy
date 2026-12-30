@@ -164,6 +164,19 @@ fn a_fallen_trunk_and_its_stump_do_not_break_again_by_themselves() {
 }
 
 #[test]
+fn a_palm_chopped_downwards_is_notched_and_stays_whole_above_and_below_the_notch() {
+    let body = shape(PALM, tube(250, 6000, 24, 20));
+    let mut broken = Broken::new(BodyKey(7), PALM);
+    for n in 0..8 {
+        broken.strike(&body, None, [0, 1000, -250], [0, -60, 112], 60, n * 8, wind(0, 0, 0));
+    }
+    assert!(broken.carved_at([0, 990, -235]));
+    for height in [400, 600, 1400, 1800] {
+        assert!(!broken.carved_at([0, height, -235]), "{height} mm");
+    }
+}
+
+#[test]
 fn wind_towards_the_notch_brings_a_tree_down_sooner() {
     let body = shape(HARDWOOD, tube(150, 6000, 24, 20));
     let against = fell(&body, [0, 1000, -150], [0, 1024, 1024]).2;

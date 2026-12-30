@@ -1321,7 +1321,7 @@ impl Broken {
         let wedge = |start: [i32; 3], tip: i32, p: [i32; 3]| {
             let r = [p[0] - start[0], p[1] - start[1], p[2] - start[2]];
             let (s, a, b) = (along(dir, r), along(up, r), along(edge, r));
-            let open = mouth * (tip - s).max(0) / tip + 9;
+            let open = mouth * (tip - s).clamp(0, tip) / tip + 9;
             let slot = open - (a - s * tilt / 1024).abs();
             let blade = half - b.abs() + ((tip - s) >> 1).min(0);
             slot.min(blade).min(tip - s)
