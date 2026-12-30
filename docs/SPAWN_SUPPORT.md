@@ -6,7 +6,7 @@ Games: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (Spawn
 
 | Spawn | native | library | shim | away | missing | all |
 |---|---|---|---|---|---|---|
-| 7 | 61 | 118 | 0 | 0 | 0 | 179 |
+| 7 | 61 | 119 | 0 | 0 | 0 | 180 |
 | 6 | 153 | 0 | 0 | 0 | 0 | 153 |
 
 | Spawn | API | Class | Games |
@@ -92,6 +92,7 @@ Games: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (Spawn
 | 7 | light/now.js ringNow | library | game-70 |
 | 7 | light/now.js SHADES | library | game-70 |
 | 7 | light/now.js shone | library | game-70 |
+| 7 | light/now.js shortLine | library | game-70 |
 | 7 | light/now.js SKIES | library | game-70 |
 | 7 | light/now.js SUNS | library | game-70 |
 | 7 | light/now.js through | library | game-70 |
@@ -163,7 +164,7 @@ Games: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (Spawn
 | 7 | mainCamera.at | native | game-70, wild-walkers |
 | 7 | mainCamera.rotation | native | game-70, game-71, wild-walkers |
 | 7 | me | native | game-68, game-70, game-71, wild-walkers |
-| 7 | me.builds | native | game-68, game-70 |
+| 7 | me.builds | native | game-68, game-70, wild-walkers |
 | 7 | me.fov | native | game-70, wild-walkers |
 | 7 | me.god | native | game-70 |
 | 7 | me.reduceMotion | native | game-70, wild-walkers |
