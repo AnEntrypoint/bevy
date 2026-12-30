@@ -27,6 +27,7 @@ struct FleckVarying {
 const FLECK_WRAP_S: f32 = 4096.0;
 const FLECK_GRAVITY: f32 = 9.81;
 const FLECK_BOUNCES: i32 = 4;
+const SAND_FLECK_OPACITY: f32 = 0.5;
 const BOX_INDEX: array<u32, 36> = array<u32, 36>(0u, 2u, 1u, 1u, 2u, 3u, 4u, 5u, 6u, 5u, 7u, 6u, 0u, 1u, 4u, 1u, 5u, 4u, 2u, 6u, 3u, 3u, 6u, 7u, 0u, 4u, 2u, 2u, 4u, 6u, 1u, 3u, 5u, 3u, 7u, 5u);
 
 fn fleck_dice(seed: f32, n: f32) -> f32 {
@@ -134,12 +135,21 @@ fn vs_fleck(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     return out;
 }
 
-@fragment
-fn fs_fleck(in: FleckVarying) -> @location(0) vec4<f32> {
+fn fleck_colour(in: FleckVarying) -> vec3<f32> {
     let facet = cross(dpdy(in.world), dpdx(in.world));
     var normal = facet / max(length(facet), 0.0000000001);
     normal *= select(-1.0, 1.0, dot(normal, view.eye - in.world) >= 0.0);
     let i = floor(in.grain);
     let streak = fract(sin(dot(i, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.547);
-    return vec4<f32>(matter_veiled(matter_lit(in.colour * (0.78 + 0.44 * streak), normal, 0.0, in.shade), in.clip_position), 1.0);
+    return matter_veiled(matter_lit(in.colour * (0.78 + 0.44 * streak), normal, 0.0, in.shade), in.clip_position);
+}
+
+@fragment
+fn fs_fleck(in: FleckVarying) -> @location(0) vec4<f32> {
+    return vec4<f32>(fleck_colour(in), 1.0);
+}
+
+@fragment
+fn fs_sand_fleck(in: FleckVarying) -> @location(0) vec4<f32> {
+    return vec4<f32>(fleck_colour(in), SAND_FLECK_OPACITY);
 }

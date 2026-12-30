@@ -1,6 +1,6 @@
 use super::body::CHAR_WORDS;
 use super::cut::Look;
-use super::debris::{FLECK_BYTES, FLECKS_MAX};
+use super::debris::{FLECK_BYTES, FLECKS_MAX, solid_flecks};
 use super::fire_gpu::FireFrame;
 use super::marks::{MARK_BYTES, MARK_VERTICES, MARKS_MAX};
 use crate::planet_sky::air::{self, AirBuffer};
@@ -156,7 +156,9 @@ struct Flecks {
     clock: Buffer,
     group: BindGroup,
     pipeline: CachedRenderPipelineId,
+    sand_pipeline: CachedRenderPipelineId,
     target: Target,
+    solid: u32,
     written: Arc<Vec<u8>>,
 }
 
@@ -227,6 +229,16 @@ fn laid(label: &'static str, shader: Handle<Shader>, entries: [&'static str; 2],
     }
     if let Some(fragment) = &mut descriptor.fragment {
         fragment.targets = vec![Some(ColorTargetState { format: target.format, blend: Some(through), write_mask: ColorWrites::ALL })];
+    }
+    descriptor
+}
+
+fn see_through_sand(target: Target) -> RenderPipelineDescriptor {
+    let part = |src_factor, dst_factor| BlendComponent { src_factor, dst_factor, operation: BlendOperation::Add };
+    let over = BlendState { color: part(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha), alpha: part(BlendFactor::Zero, BlendFactor::One) };
+    let mut descriptor = opaque("matter_sand_flecks", FLECK_SHADER, ["vs_fleck", "fs_sand_fleck"], vec![view_layout(), fleck_layout()], Vec::new(), Some(Face::Back), target);
+    if let Some(fragment) = &mut descriptor.fragment {
+        fragment.targets = vec![Some(ColorTargetState { format: target.format, blend: Some(over), write_mask: ColorWrites::ALL })];
     }
     descriptor
 }
@@ -302,7 +314,8 @@ impl Flecks {
             &[BindGroupEntry { binding: 8, resource: buffer.as_entire_binding() }, BindGroupEntry { binding: 9, resource: clock.as_entire_binding() }],
         );
         let pipeline = cache.queue_render_pipeline(opaque("matter_flecks", FLECK_SHADER, ["vs_fleck", "fs_fleck"], vec![view_layout(), fleck_layout()], Vec::new(), None, target));
-        Flecks { buffer, clock, group, pipeline, target, written: Arc::default() }
+        let sand_pipeline = cache.queue_render_pipeline(see_through_sand(target));
+        Flecks { buffer, clock, group, pipeline, sand_pipeline, target, solid: 0, written: Arc::default() }
     }
 }
 
@@ -363,6 +376,7 @@ fn prepare(
         if let Some(flecks) = &mut matter.flecks {
             if !Arc::ptr_eq(&flecks.written, &frame.flecks) {
                 queue.write_buffer(&flecks.buffer, 0, &frame.flecks);
+                flecks.solid = solid_flecks(&frame.flecks) as u32;
                 flecks.written = frame.flecks.clone();
             }
             queue.write_buffer(&flecks.clock, 0, bytemuck::cast_slice(&[frame.seconds, 0.0, 0.0, 0.0]));
@@ -458,12 +472,17 @@ fn append<'w>(world: &'w World, view: Entity, pass: &mut TrackedRenderPass<'w>) 
         pass.set_index_buffer(indices.buffer.slice(..), index_format);
         pass.draw_indexed(indices.range.start..indices.range.start + count, vertices.range.start as i32, item.instance..item.instance + 1);
     }
-    if let (Some(flecks), true) = (&matter.flecks, matter.fleck_count > 0)
-        && let Some(pipeline) = cache.get_render_pipeline(flecks.pipeline)
-    {
-        pass.set_render_pipeline(pipeline);
-        pass.set_bind_group(0, group, &[]);
-        pass.set_bind_group(1, &flecks.group, &[]);
-        pass.draw(0..FLECK_VERTICES, 0..matter.fleck_count);
+    if let Some(flecks) = &matter.flecks {
+        let solid = flecks.solid.min(matter.fleck_count);
+        for (pipeline, instances) in [(flecks.pipeline, 0..solid), (flecks.sand_pipeline, solid..matter.fleck_count)] {
+            if !instances.is_empty()
+                && let Some(pipeline) = cache.get_render_pipeline(pipeline)
+            {
+                pass.set_render_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.set_bind_group(1, &flecks.group, &[]);
+                pass.draw(0..FLECK_VERTICES, instances);
+            }
+        }
     }
 }
