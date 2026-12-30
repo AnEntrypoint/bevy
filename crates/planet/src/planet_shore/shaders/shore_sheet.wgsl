@@ -10,6 +10,11 @@ const LIFT_FAR_M: f32 = 0.35;
 const LIFT_FROM_M: f32 = 3.0;
 const LIFT_FULL_M: f32 = 16.0;
 const LEAST_EYE_M: f32 = 0.3;
+const MOST_NEARER: f32 = 0.25;
+const SLOPE_OVER_M: f32 = 1.0;
+const FILM_SOFT_M: f32 = 0.03;
+const WAVE_STANDS_FROM_M: f32 = 0.05;
+const WAVE_STANDS_FULL_M: f32 = 0.2;
 const SEARCH_FROM: i32 = -4;
 const SEARCH_STEP: i32 = 3;
 const SEARCH_SIDE: i32 = 4;
@@ -36,6 +41,8 @@ const FOAM_THIN_COVER: f32 = 0.62;
 const FOAM_THICK_COVER: f32 = 0.88;
 const FOAM_CLOSE_COVER: f32 = 0.5;
 const BRINK_M: f32 = 0.03;
+const FOAM_CLIMB: f32 = 0.45;
+const GRAIN_SHIFT_M: f32 = 0.03;
 const WASH_PER_M: f32 = 0.8;
 const WASH_RISES_S: f32 = 0.8;
 const WASH_DRAINS_S: f32 = 2.9;
@@ -220,12 +227,18 @@ fn moist_around(across: vec2<f32>) -> bool {
   return false;
 }
 
-fn drawn_nearer(rel: vec3<f32>) -> f32 {
-  let eye_above = -dot(rel, shore.up);
+fn ground_up(across: vec2<f32>, bed: f32) -> vec3<f32> {
+  let eastward = sampled(shore_bed, corners(across + vec2<f32>(SLOPE_OVER_M, 0.0))).z - bed;
+  let northward = sampled(shore_bed, corners(across + vec2<f32>(0.0, SLOPE_OVER_M))).z - bed;
+  return normalize(shore.up * SLOPE_OVER_M - shore.east * eastward - shore.north * northward);
+}
+
+fn drawn_nearer(rel: vec3<f32>, facing: vec3<f32>) -> f32 {
+  let eye_above = -dot(rel, facing);
   if (eye_above <= 0.0) {
     return 0.0;
   }
-  return mix(LIFT_NEAR_M, LIFT_FAR_M, smoothstep(LIFT_FROM_M, LIFT_FULL_M, length(rel))) / max(eye_above, LEAST_EYE_M);
+  return min(mix(LIFT_NEAR_M, LIFT_FAR_M, smoothstep(LIFT_FROM_M, LIFT_FULL_M, length(rel))) / max(eye_above, LEAST_EYE_M), MOST_NEARER);
 }
 
 fn out_of_view(at: vec3<f32>) -> bool {
@@ -272,8 +285,7 @@ fn shore_vertex(@location(0) position: vec3<f32>) -> ShoreVertexOut {
   height = max(height - lip.surf.form.drop * thrown, min(height, bed + FILM_LIFT_M));
   let jag_at = shore.pattern + across;
   let jag_wide = shore_noise(jag_at * 0.8 + 29.0, 1024) - 0.5;
-  let jag_fine = shore_noise(jag_at * 2.6 + 61.0, 2048) - 0.5;
-  let forward = lip.surf.form.forward * thrown * max(1.0 + 0.7 * jag_wide.x + 0.45 * jag_fine.x, 0.3);
+  let forward = lip.surf.form.forward * thrown * max(1.0 + 0.7 * jag_wide.x, 0.3);
   let out_to = across + lip.surf.coast.toward * forward;
   var thin = 1.0 - smoothstep(0.03, 0.4, level - bed);
   if (forward > 0.0) {
@@ -290,12 +302,14 @@ fn shore_vertex(@location(0) position: vec3<f32>) -> ShoreVertexOut {
     let under_eye = max(-joined(-height, -ceiling, EYE_CLEAR_SOFT_M), min(height, bed + FILM_LIFT_M));
     height = mix(height, under_eye, low_eye);
   }
-  height = max(height + (jag_wide.y + 0.6 * jag_fine.y) * 0.35 * lip.surf.form.height * thrown, min(height, bed + FILM_LIFT_M));
+  height = max(height + jag_wide.y * 0.35 * lip.surf.form.height * thrown, min(height, bed + FILM_LIFT_M));
   let drop = dot(out_to, out_to) / (2.0 * shore.radius);
   let render_position = shore.centre_in_render + shore.east * out_to.x + shore.north * out_to.y + shore.up * (height - drop);
   var out: ShoreVertexOut;
   out.clip = view.clip_from_world * vec4<f32>(render_position, 1.0);
-  out.clip.z *= 1.0 + thin * weight * drawn_nearer(render_position - water.camera_in_render);
+  if (seen) {
+    out.clip.z *= 1.0 + thin * weight * drawn_nearer(render_position - water.camera_in_render, ground_up(across, bed));
+  }
   if (shore.covers < 0.5 || reach > 1.05) {
     out.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
@@ -374,11 +388,11 @@ fn froth(p: vec2<f32>, old: f32, eye_m: f32, least: f32) -> vec2<f32> {
   let shaded = shore_noise(turned(bent + sunward, FOAM_LUMP), 1024).x;
   var small = 0.5;
   if (crisp > 0.0) {
-    small = shore_noise(turned(bent, FOAM_SMALL), 1024).x;
+    small = shore_noise(turned(bent + (lump - 0.5) * GRAIN_SHIFT_M, FOAM_SMALL), 1024).x;
   }
   var tiny = 0.5;
   if (keen > 0.0) {
-    tiny = shore_noise(turned(bent, FOAM_TINY), 1024).x;
+    tiny = shore_noise(turned(bent + (lump.yx - 0.5) * GRAIN_SHIFT_M, FOAM_TINY), 1024).x;
   }
   var form = coarse + 0.18 * mix(0.5, small, crisp) + 0.12 * mix(0.5, tiny, keen);
   if (laced > 0.004) {
@@ -421,6 +435,46 @@ fn film_depth(across: vec2<f32>, weight: f32) -> f32 {
   return mix(shore.tide, sampled(shore_surface, at).x, weight) - sampled(shore_bed, at).z;
 }
 
+fn damp_sand(in: ShoreVertexOut, up: vec3<f32>, weight: f32, depth: f32, air: vec4<f32>, foam: vec2<f32>) -> vec4<f32> {
+  let wetness = max(clamp(air.z, 0.0, 1.0), smoothstep(-BRINK_M, 0.0, depth));
+#ifdef VEG_LIVING
+  let clear = 1.0 - air_veil_share(length(in.rel));
+  let sunlit = air_shade(in.rel + water.camera_in_render) * air_sun_share();
+  let damp = wetness * weight * clear * (1.0 - 0.7 * air_damp());
+  let cover = foam.x * weight * 0.9 * clear;
+#else
+  let damp = wetness * weight;
+  let cover = foam.x * weight * 0.9;
+#endif
+  if (max(damp, cover) < 0.004) {
+    return vec4<f32>(0.0);
+  }
+  let screen_uv = clamp(in.clip.xy / water.viewport, vec2<f32>(0.001), vec2<f32>(0.999));
+  let scene = textureSampleLevel(view_transmission_texture, view_transmission_sampler, screen_uv, 0.0).rgb;
+  let shown = scene_linear_to_display_referred(scene, water.exposure, water.aces > 0.5);
+  let ray = normalize(in.rel);
+  let facing = max(dot(-ray, up), 0.0);
+  let mirrored = reflect(ray, up);
+#ifdef VEG_LIVING
+  let clear_sky = mix(SKY_ZENITH, SKY_HORIZON, pow(1.0 - max(dot(mirrored, up), 0.0), 3.0)) + vec3<f32>(1.0, 0.88, 0.65) * (pow(max(dot(mirrored, water.sun_dir), 0.0), 60.0) * 0.5 * sunlit);
+  let sky = mix(clear_sky, air_veil_colour(mirrored), water.air.overcast);
+  let gloss = air.w * weight * clear * (0.02 + 0.55 * pow(1.0 - facing, 5.0));
+#else
+  let sky = mix(SKY_ZENITH, SKY_HORIZON, pow(1.0 - max(dot(mirrored, up), 0.0), 3.0)) + vec3<f32>(1.0, 0.88, 0.65) * (pow(max(dot(mirrored, water.sun_dir), 0.0), 60.0) * 0.5);
+  let gloss = air.w * weight * (0.02 + 0.55 * pow(1.0 - facing, 5.0));
+#endif
+  var toned = mix(shown, shown * SHORE_DAMP, damp);
+  toned = mix(toned, aces_display(sky * 0.7), gloss);
+#ifdef VEG_LIVING
+  let lit = SHORE_FOAM * ((max(dot(up, water.sun_dir), 0.0) * 0.5 * sunlit + 0.4 * air_ambient_share()) * foam.y);
+#else
+  let lit = SHORE_FOAM * ((max(dot(up, water.sun_dir), 0.0) * 0.5 + 0.4) * foam.y);
+#endif
+  toned = mix(toned, aces_display(lit), cover);
+  let changed = display_referred_to_scene_linear(toned, water.exposure, water.aces > 0.5);
+  return vec4<f32>(mix(scene, changed, smoothstep(0.0, 0.05, max(damp, cover))), 1.0);
+}
+
 @fragment
 fn shore_fragment(in: ShoreVertexOut, @builtin(front_facing) from_air: bool) -> @location(0) vec4<f32> {
   let reach = length(in.across) / shore.half_m;
@@ -449,47 +503,16 @@ fn shore_fragment(in: ShoreVertexOut, @builtin(front_facing) from_air: bool) -> 
   let wide = in.froth.w;
   let tall = in.bent.z;
   let tossed = in.bent.w;
-  let foam = foam_on(in.across, air.xy, ahead * mix(1.0, RIM_FOAM, thin), length(in.rel), step(0.0, depth));
+  let laid = in.across - toward * (in.wave.x * FOAM_CLIMB);
+  let foam = foam_on(laid, air.xy, ahead * mix(1.0, RIM_FOAM, thin), length(in.rel), step(0.0, depth));
   let up = normalize(in.dir);
 
   if (depth + faded(weight) <= 0.0) {
-    let wetness = max(clamp(air.z, 0.0, 1.0), smoothstep(-BRINK_M, 0.0, depth));
-#ifdef VEG_LIVING
-    let clear = 1.0 - air_veil_share(length(in.rel));
-    let sunlit = air_shade(in.rel + water.camera_in_render) * air_sun_share();
-    let damp = wetness * weight * clear * (1.0 - 0.7 * air_damp());
-    let cover = foam.x * weight * 0.9 * clear;
-#else
-    let damp = wetness * weight;
-    let cover = foam.x * weight * 0.9;
-#endif
-    if (max(damp, cover) < 0.004) {
+    let dry = damp_sand(in, up, weight, depth, air, foam);
+    if (dry.a <= 0.0) {
       discard;
     }
-    let screen_uv = clamp(in.clip.xy / water.viewport, vec2<f32>(0.001), vec2<f32>(0.999));
-    let scene = textureSampleLevel(view_transmission_texture, view_transmission_sampler, screen_uv, 0.0).rgb;
-    let shown = scene_linear_to_display_referred(scene, water.exposure, water.aces > 0.5);
-    let ray = normalize(in.rel);
-    let facing = max(dot(-ray, up), 0.0);
-    let mirrored = reflect(ray, up);
-#ifdef VEG_LIVING
-    let clear_sky = mix(SKY_ZENITH, SKY_HORIZON, pow(1.0 - max(dot(mirrored, up), 0.0), 3.0)) + vec3<f32>(1.0, 0.88, 0.65) * (pow(max(dot(mirrored, water.sun_dir), 0.0), 60.0) * 0.5 * sunlit);
-    let sky = mix(clear_sky, air_veil_colour(mirrored), water.air.overcast);
-    let gloss = air.w * weight * clear * (0.02 + 0.55 * pow(1.0 - facing, 5.0));
-#else
-    let sky = mix(SKY_ZENITH, SKY_HORIZON, pow(1.0 - max(dot(mirrored, up), 0.0), 3.0)) + vec3<f32>(1.0, 0.88, 0.65) * (pow(max(dot(mirrored, water.sun_dir), 0.0), 60.0) * 0.5);
-    let gloss = air.w * weight * (0.02 + 0.55 * pow(1.0 - facing, 5.0));
-#endif
-    var toned = mix(shown, shown * SHORE_DAMP, damp);
-    toned = mix(toned, aces_display(sky * 0.7), gloss);
-#ifdef VEG_LIVING
-    let lit = SHORE_FOAM * ((max(dot(up, water.sun_dir), 0.0) * 0.5 * sunlit + 0.4 * air_ambient_share()) * foam.y);
-#else
-    let lit = SHORE_FOAM * ((max(dot(up, water.sun_dir), 0.0) * 0.5 + 0.4) * foam.y);
-#endif
-    toned = mix(toned, aces_display(lit), cover);
-    let changed = display_referred_to_scene_linear(toned, water.exposure, water.aces > 0.5);
-    return vec4<f32>(mix(scene, changed, smoothstep(0.0, 0.05, max(damp, cover))), 1.0);
+    return dry;
   }
 
   let basis = tangent_basis(in.dir);
@@ -534,5 +557,15 @@ fn shore_fragment(in: ShoreVertexOut, @builtin(front_facing) from_air: bool) -> 
   flat_in.land_height = mix(bed.y, shore.tide - depth, weight);
   flat_in.dir = in.dir;
   flat_in.rel = in.rel * stretch;
-  return far_water(flat_in, shored);
+  let sea = far_water(flat_in, shored);
+  let stands = smoothstep(WAVE_STANDS_FROM_M, WAVE_STANDS_FULL_M, in.lift - bed.z);
+  let film = max(smoothstep(0.0, FILM_SOFT_M, depth + faded(weight)), stands);
+  if (!from_air || film >= 1.0) {
+    return sea;
+  }
+  let under = damp_sand(in, up, weight, depth, air, foam);
+  if (under.a <= 0.0) {
+    return sea;
+  }
+  return vec4<f32>(mix(under.rgb, sea.rgb, film), sea.a);
 }
