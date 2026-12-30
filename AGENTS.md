@@ -242,6 +242,7 @@ Interfaces: `docs/WORLD_CONTRACT.md`. What the game takes from it: `docs/GAME_EN
 - The matter view makes its mark, fleck and fire pipelines as soon as the vegetation view exists; made at the first blow or dig they stalled the page 0.5-0.7 s on NVIDIA.
 - `matter_flecks.wgsl` tells fleck kinds apart by their number in `debris.rs`: sand above 4.5, leaf above 5.5.
 - The soft solver runs one workgroup of 256 lanes per awake thing; at 64 lanes the pass took over twice as long (3.4-4.0 ms against 1.7 ms on an RTX 3060 laptop walking the beach, ten things awake).
+- The soft solver holds node positions, the held bitmask, pin knots, pushers and the ground patch in workgroup memory (`soft_solve.wgsl`); storage `at.xyz` is written back only at the end of a dispatch. 32x32 positions take 12 KB of the 16 KB every adapter allows, which a test checks per tier.
 - Cut wood that looks black is usually not the albedo: the body-space relief added to the world normal did it on palm faces, so bundled wood uses 0.12. To see which term is at fault, patch the composed WGSL at run time by wrapping `GPUDevice.createShaderModule` in a probe (names survive composition), which avoids a rebuild.
 - Splinter relief is capped at `SPLINTER_MOST_OF_RADIUS` of the bole radius in drawing only; the world clip stays flat.
 - The face of a cut is built from every cell with any corner inside the wood and trimmed at the bark by signed distance (`cut.rs`). Building it only from wholly inside cells left the stitching to span notches with flat, inverted membranes.

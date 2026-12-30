@@ -48,6 +48,18 @@ fn every_shader_is_valid_at_every_tier_and_on_both_backends() {
     }
 }
 
+const WORKGROUP_BYTES_MOST: u32 = 16_384;
+
+#[test]
+fn the_solver_fits_the_workgroup_memory_every_adapter_has() {
+    for tier in SoftTier::ALL {
+        let module = naga::front::wgsl::parse_str(&solve_text(tier)).unwrap();
+        let shared = module.global_variables.iter().filter(|(_, global)| global.space == naga::AddressSpace::WorkGroup);
+        let bytes: u32 = shared.map(|(_, global)| module.types[global.ty].inner.size(module.to_ctx()).next_multiple_of(16)).sum();
+        assert!(bytes > 0 && bytes <= WORKGROUP_BYTES_MOST, "{tier:?} asks for {bytes} bytes");
+    }
+}
+
 #[test]
 fn the_play_key_list_names_every_shader_once_without_defs() {
     let paths: Vec<&str> = gpu::PLAY_SHADER_KEYS.lines().map(|line| line.strip_suffix('\t').unwrap()).collect();
