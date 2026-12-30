@@ -292,6 +292,31 @@ fn a_wet_body_marks_dry_sand_only_where_it_touched_and_the_mark_dries() {
 }
 
 #[test]
+fn a_footfall_in_water_lays_lace_that_is_still_there_seconds_later() {
+    let _serial = render_lock();
+    let bench = Bench::new();
+    let origin = IVec2::new(-13, 21);
+    let bed: Texels = vec![[TIDE_M - 0.5, 0.0, TIDE_M - 0.5, 0.0]; CELLS];
+    let water: Texels = vec![[0.5, 0.0, 0.0, 0.0]; CELLS];
+    let still: Texels = vec![[0.0; 4]; CELLS];
+    let react = |air: &Texels, touches: &[Touch], frame_s: f32| {
+        let mut bodies = [Touch::default(); TOUCHES_PER_FRAME];
+        bodies[..touches.len()].copy_from_slice(touches);
+        let params = ShoreParams { half_m: SIZE as f32 * CELL_M * 0.5, cell_m: CELL_M, origin, previous_origin: origin, size: SIZE, step_s: STEP_S, frame_s, surf_passed: frame_s, tide: TIDE_M, strength: 1.0, touches: touches.len() as u32, ..default() };
+        let held = [(0, shore_params_bytes(&params)), (10, bytemuck::cast_slice(&bodies).to_vec())];
+        bench.run("react", &[(1, &bed), (2, &water), (4, air), (6, &still)], &[5, 7], &held).remove(0)
+    };
+    let foot = Touch { at: [0.0, 0.0], radius: 0.9, push: 0.0, along: [0.0, 0.0], wet: 1.0, foam: 0.9 };
+    let under = slot(origin, SIZE / 2, SIZE / 2);
+    let mut air = react(&still, &[foot], STEP_S);
+    assert!(air[under][1] > 0.8, "the footfall laid {} of lace", air[under][1]);
+    for _ in 0..12 {
+        air = react(&air, &[], 0.25);
+    }
+    assert!(air[under][1] > 0.4, "three seconds after a footfall the lace is {}", air[under][1]);
+}
+
+#[test]
 fn water_that_is_not_shown_yet_gathers_no_foam() {
     let _serial = render_lock();
     let bench = Bench::new();

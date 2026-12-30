@@ -50,6 +50,7 @@ const FILM_FULL_M: f32 = 0.004;
 const OBSTACLE_FILM_M: f32 = 0.1;
 const OBSTACLE_RAISED_M: f32 = 0.02;
 const TOUCH_REACH: f32 = 1.5;
+const TOUCH_LACE: f32 = 1.6;
 const BLOCK: i32 = 8;
 const BLOCK_LANES: i32 = 64;
 
@@ -501,6 +502,7 @@ fn react(@builtin(global_invocation_id) id: vec3<u32>) {
     wet = max(wet, body.wet * smoothstep(0.05, 0.4, mark));
     sheen = max(sheen, body.wet * 0.8 * smoothstep(0.1, 0.6, mark));
     fresh = max(fresh, body.foam * mark * wet_now);
+    lace = max(lace, select(0.0, min(body.foam * mark * wet_now * TOUCH_LACE, 1.0), shown));
   }
   fresh = select(0.0, fresh, shown);
   textureStore(air_out, vec2<i32>(id.xy), vec4<f32>(fresh, lace, wet, sheen));
