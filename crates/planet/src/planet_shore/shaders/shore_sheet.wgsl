@@ -90,6 +90,9 @@ struct ShoreVertexOut {
   @location(8) under: vec3<f32>,
   @location(9) spot: vec4<f32>,
   @location(10) crest: vec2<f32>,
+#ifdef VEG_LIVING
+  @location(11) shade: f32,
+#endif
 }
 
 struct Lip {
@@ -198,10 +201,12 @@ fn corners(across: vec2<f32>) -> Corners {
 }
 
 fn sampled(map: texture_2d<f32>, at: Corners) -> vec4<f32> {
-  let a = textureLoad(map, wrap_cell(clamp_cell(at.low)), 0);
-  let b = textureLoad(map, wrap_cell(clamp_cell(at.low + vec2<i32>(1, 0))), 0);
-  let c = textureLoad(map, wrap_cell(clamp_cell(at.low + vec2<i32>(0, 1))), 0);
-  let d = textureLoad(map, wrap_cell(clamp_cell(at.low + vec2<i32>(1, 1))), 0);
+  let low = wrap_cell(clamp_cell(at.low));
+  let high = wrap_cell(clamp_cell(at.low + vec2<i32>(1, 1)));
+  let a = textureLoad(map, low, 0);
+  let b = textureLoad(map, vec2<i32>(high.x, low.y), 0);
+  let c = textureLoad(map, vec2<i32>(low.x, high.y), 0);
+  let d = textureLoad(map, high, 0);
   return mix(mix(a, b, at.part.x), mix(c, d, at.part.x), at.part.y);
 }
 
@@ -313,6 +318,9 @@ fn shore_vertex(@location(0) position: vec3<f32>) -> ShoreVertexOut {
   if (shore.covers < 0.5 || reach > 1.05) {
     out.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
+#ifdef VEG_LIVING
+  out.shade = air_shade(render_position);
+#endif
   out.across = across;
   out.rel = render_position - water.camera_in_render;
   out.dir = shore.up + (shore.east * across.x + shore.north * across.y) / shore.radius;
@@ -442,7 +450,7 @@ fn damp_sand(in: ShoreVertexOut, up: vec3<f32>, weight: f32, depth: f32, air: ve
   let wetness = damp_reach(in.across, weight, air.z);
 #ifdef VEG_LIVING
   let clear = 1.0 - air_veil_share(length(in.rel));
-  let sunlit = air_shade(in.rel + water.camera_in_render) * air_sun_share();
+  let sunlit = water_cloud_shade * air_sun_share();
   let damp = wetness * weight * clear * (1.0 - 0.7 * air_damp());
   let cover = foam.x * weight * 0.9 * clear;
 #else
@@ -480,11 +488,15 @@ fn damp_sand(in: ShoreVertexOut, up: vec3<f32>, weight: f32, depth: f32, air: ve
 
 @fragment
 fn shore_fragment(in: ShoreVertexOut, @builtin(front_facing) from_air: bool) -> @location(0) vec4<f32> {
+#ifdef VEG_LIVING
+  water_cloud_shade = in.shade;
+#endif
   let reach = length(in.across) / shore.half_m;
   if (reach > SHORE_EDGE_SHARE) {
     discard;
   }
   let weight = shore_weight(reach);
+  water_open_share = select(1.0, 0.0, weight >= 1.0);
   let at = corners(in.across);
   let bed = sampled(shore_bed, at);
   let surface = sampled(shore_surface, at);

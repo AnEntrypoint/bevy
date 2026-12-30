@@ -49,8 +49,12 @@ fn shore_slope(far_slope: vec2<f32>, charts: SeaCharts, rel: vec3<f32>, basis: T
   if (shored.weight <= 0.0) {
     return far_slope;
   }
-  let ripples = wave_slope(charts, rel, basis, 3, SEA_OCTAVES) * (smoothstep(0.02, 0.9, shored.depth) * 0.85 * (1.0 - shored.calm));
-  return mix(far_slope, shored.slope + ripples, shored.weight);
+  let share = smoothstep(0.02, 0.9, shored.depth) * 0.85 * (1.0 - shored.calm);
+  var near = shored.slope;
+  if (share > 0.0) {
+    near += wave_slope(charts, rel, basis, 3, SEA_OCTAVES) * share;
+  }
+  return mix(far_slope, near, shored.weight);
 }
 
 fn scene_from_display(display: vec3<f32>) -> vec3<f32> {

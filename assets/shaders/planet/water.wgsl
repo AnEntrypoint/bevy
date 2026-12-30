@@ -44,7 +44,12 @@ const SLOPE_EPS_M: f32 = 0.25;
 const SLOPE_EPS_LF_M: f32 = 1.25;
 const MARCH_NEAR_M: f32 = 140.0;
 const MARCH_STEPS: i32 = 5;
-const BISECT_MAX: i32 = 5;
+const MARCH_OCTAVES: i32 = 6;
+const MARCH_FINE_M: f32 = 30.0;
+const MARCH_REFINES: f32 = 4.0;
+const MARCH_REFINE_FADE_M: f32 = 40.0;
+const MARCH_LEAST_GAP_M: f32 = 0.001;
+const MARCH_MISS_SHARE: f32 = 0.95;
 const LAND_ABOVE_SEA_DISCARD_M: f32 = 1.0;
 const SKY_ZENITH: vec3<f32> = vec3<f32>(0.15, 0.45, 0.95);
 const SKY_HORIZON: vec3<f32> = vec3<f32>(0.55, 0.75, 1.00);
@@ -109,6 +114,29 @@ fn wave_height(charts: SeaCharts, rel: vec3<f32>) -> f32 {
   }
   return height;
 }
+
+fn march_height(charts: SeaCharts, rel: vec3<f32>) -> f32 {
+  var height = 0.0;
+  for (var i = 0; i < 3; i++) {
+    if (charts.weight[i] > 0.0) {
+      height += charts.weight[i] * (sea_height(charts.face[i], wave_point(charts.face[i], rel), 0, MARCH_OCTAVES, water.amp, water.choppy) - water.sea_mean);
+    }
+  }
+  return height;
+}
+
+var<private> water_open_share: f32 = 1.0;
+
+#ifdef VEG_LIVING
+var<private> water_cloud_shade: f32 = -1.0;
+
+fn cloud_shade(place: vec3<f32>) -> f32 {
+  if (water_cloud_shade >= 0.0) {
+    return water_cloud_shade;
+  }
+  return air_shade(place);
+}
+#endif
 
 fn chart_slope_in_basis(face: u32, slope: vec2<f32>, basis: TangentBasis) -> vec2<f32> {
   let u = water.faces[face].axis_u;
@@ -247,29 +275,43 @@ fn water_fragment(in: WaterVertexOut) -> @location(0) vec4<f32> {
       var t_min = 0.0;
       var t_max = flat_dist * 1.5;
       let step_t = t_max / f32(MARCH_STEPS);
-      var found = 0.0;
+      var gap_min = max(ray_h0, MARCH_LEAST_GAP_M);
+      var gap_max = 0.0;
+      var found = false;
       for (var i = 1; i < MARCH_STEPS + 1; i++) {
         let ti = step_t * f32(i);
-        let gap = ray_h0 + ti * ray_dir_uz - wave_height(charts, ray_dir * ti);
-        if (found < 0.5 && gap < 0.0) {
-          t_min = ti - step_t;
+        let gap = ray_h0 + ti * ray_dir_uz - march_height(charts, ray_dir * ti);
+        if (gap < 0.0) {
           t_max = ti;
-          found = 1.0;
+          gap_max = gap;
+          found = true;
+          break;
         }
+        t_min = ti;
+        gap_min = gap;
       }
-      let bisect_n = i32(clamp(5.0 - (flat_dist - 30.0) / 36.0, 2.0, 5.0));
-      for (var i = 0; i < BISECT_MAX; i++) {
-        if (i < bisect_n) {
-          let t_mid = (t_min + t_max) * 0.5;
-          let gap = ray_h0 + t_mid * ray_dir_uz - wave_height(charts, ray_dir * t_mid);
+      if (found) {
+        let refine_n = i32(clamp(MARCH_REFINES - (flat_dist - MARCH_FINE_M) / MARCH_REFINE_FADE_M, 2.0, MARCH_REFINES));
+        var moved = 0.0;
+        for (var i = 0; i < refine_n; i++) {
+          let t_mid = t_min + (t_max - t_min) * (gap_min / (gap_min - gap_max));
+          let gap = ray_h0 + t_mid * ray_dir_uz - march_height(charts, ray_dir * t_mid);
           if (gap < 0.0) {
             t_max = t_mid;
+            gap_max = gap;
+            gap_min *= select(1.0, 0.5, moved < 0.0);
+            moved = -1.0;
           } else {
             t_min = t_mid;
+            gap_min = gap;
+            gap_max *= select(1.0, 0.5, moved > 0.0);
+            moved = 1.0;
           }
         }
+        t_hit = t_min + (t_max - t_min) * (gap_min / (gap_min - gap_max));
+      } else {
+        t_hit = t_max * MARCH_MISS_SHARE;
       }
-      t_hit = (t_min + t_max) * 0.5;
       hit = ray_dir * t_hit;
     }
     let near_fade = clamp(1.0 - t_hit / 120.0, 0.0, 1.0);
@@ -277,10 +319,10 @@ fn water_fragment(in: WaterVertexOut) -> @location(0) vec4<f32> {
     let near_start = i32(clamp(2.0 - t_hit / 40.0, 0.0, 2.0));
     let near_end = i32(clamp(8.0 - t_hit / 60.0, 6.0, 8.0));
     var slope_w = vec2<f32>(0.0);
-    if (near_fade > 0.0) {
+    if (near_fade * water_open_share > 0.0 && land_height < 0.0) {
       slope_w = wave_slope(charts, hit, basis, near_start, near_end) * near_fade * clamp(-land_height / 6.0, 0.0, 1.0);
     }
-    if (far_fade > 0.0) {
+    if (far_fade * water_open_share > 0.0) {
       slope_w += wave_slope_lf(charts, in.rel, basis) * far_fade;
     }
 #ifdef VEG_LIVING
@@ -292,7 +334,7 @@ fn water_fragment(in: WaterVertexOut) -> @location(0) vec4<f32> {
     let refl_dir = reflect(ray_dir, wn);
     let refl_sun = max(dot(refl_dir, sun), 0.0);
 #ifdef VEG_LIVING
-    let sunlit = air_shade(place) * air_sun_share();
+    let sunlit = cloud_shade(place) * air_sun_share();
     let body_lit = air_ambient_share() * mix(0.55, 1.0, sunlit);
     let clear_refl = mix(SKY_ZENITH, SKY_HORIZON, pow(1.0 - max(dot(refl_dir, uz), 0.0), 3.0))
       + vec3<f32>(1.0, 0.9, 0.7) * (pow(refl_sun, 8.0) * 0.8 * sunlit)
