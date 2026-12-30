@@ -37,6 +37,9 @@ const KELP_DARK: vec3<f32> = vec3<f32>(0.085, 0.064, 0.02);
 const KELP_LIGHT: vec3<f32> = vec3<f32>(0.235, 0.165, 0.048);
 const KELP_EDGE: vec3<f32> = vec3<f32>(0.36, 0.26, 0.075);
 const KELP_SHINE: f32 = 0.14;
+const MAT_GAPS_RIM: f32 = 0.68;
+const MAT_GAPS_CORE: f32 = 0.52;
+const MAT_CORE_V: f32 = 0.8;
 const SHELL_SHINE: f32 = 0.35;
 
 fn shore_kind(uv: vec2<f32>) -> u32 {
@@ -156,7 +159,7 @@ fn shore_albedo(kind: u32, u: f32, v: f32, place: vec3<f32>, wide: f32) -> vec3<
             return mix(body, KELP_EDGE, kelp_thin(u) * 0.6);
         }
         case SHORE_MAT: {
-            return mix(KELP_DARK, KELP_LIGHT, 0.35 * v);
+            return mix(KELP_DARK, KELP_LIGHT, 0.35 + 0.45 * v);
         }
         case SHORE_SHELL: {
             let band = 0.5 + 0.5 * sin(v * 31.0);
@@ -202,7 +205,7 @@ fn shore_fragment(in: ShoreVarying, front_facing: bool, litter: bool) -> vec4<f3
     var strands = 1.0;
     if (is_mat) {
         strands = kelp_strands(in.local_position);
-        if (strands < 0.8 * (1.0 - smoothstep(0.0, 0.55, v))) {
+        if (strands < mix(MAT_GAPS_RIM, MAT_GAPS_CORE, smoothstep(0.0, MAT_CORE_V, v))) {
             discard;
         }
     }

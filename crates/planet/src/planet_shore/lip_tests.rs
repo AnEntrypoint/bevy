@@ -181,8 +181,9 @@ fn a_thrown_lip_never_shows_the_bare_sand_behind_it() {
 #[test]
 fn no_part_of_a_wave_is_ever_cut_out_of_the_sheet() {
     let body = &SHEET_WGSL[SHEET_WGSL.find("fn shore_fragment").unwrap()..];
-    let cuts = ["if (reach > SHORE_EDGE_SHARE) {\n    discard;", "if (max(damp, cover) < 0.004) {\n      discard;"];
+    let cuts = ["if (reach > SHORE_EDGE_SHARE) {\n    discard;", "if (dry.a <= 0.0) {\n      discard;"];
     assert!(cuts.iter().all(|cut| body.contains(cut)));
+    assert!(SHEET_WGSL.contains("if (max(damp, cover) < 0.004) {\n    return vec4<f32>(0.0);"), "only sand with no damp and no foam is left bare");
     assert_eq!(body.matches("discard;").count(), cuts.len(), "a cut in the lip shows the bare ground through it");
 }
 
