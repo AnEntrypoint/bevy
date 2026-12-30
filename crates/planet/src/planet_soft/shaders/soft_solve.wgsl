@@ -49,7 +49,12 @@ const WET_RAIN: f32 = 0.15;
 const WET_OUT: f32 = 0.012;
 const WET_WEIGHT: f32 = 0.6;
 
-var<private> held: vec4<f32>;
+var<workgroup> positions: array<f32, SIDE * SIDE * 3u>;
+var<workgroup> held_bits: array<u32, (SIDE * SIDE + 31u) / 32u>;
+var<workgroup> ties: array<vec4<f32>, PINS>;
+var<workgroup> knots: array<vec3<f32>, PINS>;
+var<workgroup> pushers: array<vec4<f32>, PUSHERS * 2>;
+var<workgroup> floor_heights: array<f32, PATCH_SIDE * PATCH_SIDE>;
 
 fn slot_of(row: u32) -> Slot {
   let origin = texel(row, T_ORIGIN);
@@ -61,18 +66,62 @@ fn slot_of(row: u32) -> Slot {
   );
 }
 
-fn is_held(home: vec4<f32>) -> bool {
-  return home.w < 0.0 && held[u32(-home.w - 0.5)] > 0.5;
+fn is_held(index: u32) -> bool {
+  return ((held_bits[index / 32u] >> (index % 32u)) & 1u) != 0u;
 }
 
 fn mass_share(index: u32) -> f32 {
-  return select(1.0, 0.0, is_held(nodes[index].home));
+  return select(1.0, 0.0, is_held(index));
+}
+
+fn position_of(index: u32) -> vec3<f32> {
+  return vec3<f32>(positions[index * 3u], positions[index * 3u + 1u], positions[index * 3u + 2u]);
+}
+
+fn put_position(index: u32, at: vec3<f32>) {
+  positions[index * 3u] = at.x;
+  positions[index * 3u + 1u] = at.y;
+  positions[index * 3u + 2u] = at.z;
+}
+
+fn neighbour(slot: Slot, column: i32, row: i32) -> u32 {
+  let side = i32(SIDE);
+  let c = select(clamp(column, 0, side - 1), (column + side) % side, slot.wraps);
+  return u32(clamp(row, 0, side - 1) * side + c);
 }
 
 fn node_at(slot: Slot, column: i32, row: i32) -> vec3<f32> {
-  let side = i32(SIDE);
-  let c = select(clamp(column, 0, side - 1), (column + side) % side, slot.wraps);
-  return nodes[slot.base + u32(clamp(row, 0, side - 1) * side + c)].at.xyz;
+  return position_of(neighbour(slot, column, row));
+}
+
+fn gather_fixed(row: u32, slot: Slot, lane: u32) {
+  for (var k = lane; k < u32(PINS); k += LANES) {
+    let tie = texel(row, T_PINS + i32(k));
+    ties[k] = tie;
+    knots[k] = nodes[slot.base + u32(tie.y) * SIDE + u32(tie.x)].home.xyz;
+  }
+  for (var k = lane; k < u32(PUSHERS * 2); k += LANES) {
+    pushers[k] = texel(row, T_PUSHERS + i32(k));
+  }
+  for (var k = lane; k < u32(PATCH_SIDE * PATCH_SIDE); k += LANES) {
+    floor_heights[k] = texel(row, T_PATCH + i32(k / 4u))[k % 4u];
+  }
+}
+
+fn load_nodes(slot: Slot, lane: u32) {
+  for (var i = lane; i < SIDE * SIDE; i += LANES) {
+    put_position(i, nodes[slot.base + i].at.xyz);
+  }
+  for (var word = lane; word < (SIDE * SIDE + 31u) / 32u; word += LANES) {
+    var bits = 0u;
+    for (var bit = 0u; bit < 32u && word * 32u + bit < SIDE * SIDE; bit++) {
+      let home_w = nodes[slot.base + word * 32u + bit].home.w;
+      if (home_w < 0.0 && ties[u32(-home_w - 0.5)].z > 0.5) {
+        bits |= 1u << bit;
+      }
+    }
+    held_bits[word] = bits;
+  }
 }
 
 fn unit_or(v: vec3<f32>, other: vec3<f32>) -> vec3<f32> {
@@ -101,7 +150,7 @@ fn forces(slot: Slot, lane: u32, h: f32) {
   let damping = select(OWN_DAMPING, JELLY_DAMPING, slot.wraps);
   for (var i = lane; i < SIDE * SIDE; i += LANES) {
     let node = nodes[slot.base + i];
-    if (is_held(node.home)) {
+    if (is_held(i)) {
       nodes[slot.base + i].velocity = vec4<f32>(0.0);
       continue;
     }
@@ -109,11 +158,12 @@ fn forces(slot: Slot, lane: u32, h: f32) {
     let r = i32(i / SIDE);
     let n = unit_or(cross(node_at(slot, c + 1, r) - node_at(slot, c - 1, r), node_at(slot, c, r + 1) - node_at(slot, c, r - 1)), vec3<f32>(0.0, 1.0, 0.0));
     let wet = node.at.w;
-    let sunk = smoothstep(-0.02, 0.05, water_depth(slot, node.at.xyz));
+    let at = position_of(i);
+    let sunk = smoothstep(-0.02, 0.05, water_depth(slot, at));
     var v = node.velocity.xyz;
     v.y -= GRAVITY * (1.0 - BUOYANCY * sunk) * h;
 
-    let blown = slot.wind + flutter(slot, node.at.xyz) - slot.motion.xyz - v;
+    let blown = slot.wind + flutter(slot, at) - slot.motion.xyz - v;
     let square_on = dot(blown, n);
     let gale = air_push / (1.0 + wet * WET_WEIGHT) * abs(square_on) * abs(square_on);
     let eased = gale / (1.0 + gale / AIR_PUSH_MOST) / max(abs(square_on), 0.05);
@@ -137,18 +187,18 @@ fn knock(row: u32, slot: Slot, lane: u32) {
   }
   let kick = texel(row, T_KICK).xyz;
   for (var i = lane; i < SIDE * SIDE; i += LANES) {
-    let away = nodes[slot.base + i].at.xyz - where_from.xyz;
+    let away = position_of(i) - where_from.xyz;
     let share = exp(-dot(away, away) / (where_from.w * where_from.w));
-    nodes[slot.base + i].velocity += vec4<f32>(kick * share * mass_share(slot.base + i), 0.0);
+    nodes[slot.base + i].velocity += vec4<f32>(kick * share * mass_share(i), 0.0);
   }
 }
 
 fn advance(slot: Slot, lane: u32, h: f32) {
-  for (var i = slot.base + lane; i < slot.base + SIDE * SIDE; i += LANES) {
-    let node = nodes[i];
-    nodes[i].before = node.at;
-    let moved = select(node.at.xyz + node.velocity.xyz * h, node.home.xyz, is_held(node.home));
-    nodes[i].at = vec4<f32>(moved, node.at.w);
+  for (var i = lane; i < SIDE * SIDE; i += LANES) {
+    let node = nodes[slot.base + i];
+    let at = position_of(i);
+    nodes[slot.base + i].before = vec4<f32>(at, node.at.w);
+    put_position(i, select(at + node.velocity.xyz * h, node.home.xyz, is_held(i)));
   }
 }
 
@@ -183,35 +233,39 @@ fn links(slot: Slot, lane: u32, turn: u32, h: f32) {
     } else if (ca >= side || cb >= side) {
       continue;
     }
-    let a = slot.base + u32(r * side + ca);
-    let b = slot.base + u32((r + offset.y) * side + cb);
-    let rest = select(length(vec2<f32>(offset) * slot.spacing), length(nodes[b].home.xyz - nodes[a].home.xyz), slot.wraps);
+    let a = u32(r * side + ca);
+    let b = u32((r + offset.y) * side + cb);
+    var rest = length(vec2<f32>(offset) * slot.spacing);
+    if (slot.wraps) {
+      rest = length(nodes[slot.base + b].home.xyz - nodes[slot.base + a].home.xyz);
+    }
     let share_a = mass_share(a);
     let share_b = mass_share(b);
-    let d = nodes[b].at.xyz - nodes[a].at.xyz;
+    let at_a = position_of(a);
+    let at_b = position_of(b);
+    let d = at_b - at_a;
     let size = length(d);
     if (share_a + share_b == 0.0 || size < 1e-6) {
       continue;
     }
     let pull = d * ((size - rest) / (size * (share_a + share_b + give)));
-    nodes[a].at += vec4<f32>(pull * share_a, 0.0);
-    nodes[b].at -= vec4<f32>(pull * share_b, 0.0);
+    put_position(a, at_a + pull * share_a);
+    put_position(b, at_b - pull * share_b);
   }
 }
 
-fn ground_height(row: u32, at: vec2<f32>, half_m: f32) -> f32 {
+fn ground_height(at: vec2<f32>, half_m: f32) -> f32 {
   let last = f32(PATCH_SIDE - 1);
   let p = clamp((at / half_m * 0.5 + 0.5) * last, vec2<f32>(0.0), vec2<f32>(last - 0.001));
   let cell = vec2<i32>(floor(p));
   let f = p - floor(p);
-  let near = mix(patch_height(row, cell), patch_height(row, cell + vec2<i32>(1, 0)), f.x);
-  let far = mix(patch_height(row, cell + vec2<i32>(0, 1)), patch_height(row, cell + vec2<i32>(1, 1)), f.x);
+  let near = mix(patch_height(cell), patch_height(cell + vec2<i32>(1, 0)), f.x);
+  let far = mix(patch_height(cell + vec2<i32>(0, 1)), patch_height(cell + vec2<i32>(1, 1)), f.x);
   return mix(near, far, f.y);
 }
 
-fn patch_height(row: u32, cell: vec2<i32>) -> f32 {
-  let index = cell.y * PATCH_SIDE + cell.x;
-  return texel(row, T_PATCH + index / 4)[u32(index % 4)];
+fn patch_height(cell: vec2<i32>) -> f32 {
+  return floor_heights[cell.y * PATCH_SIDE + cell.x];
 }
 
 fn goal_of(slot: Slot, home: vec4<f32>, row: i32) -> vec3<f32> {
@@ -226,24 +280,23 @@ fn goal_of(slot: Slot, home: vec4<f32>, row: i32) -> vec3<f32> {
   return vec3<f32>(home.x * (1.0 - squeeze), home.y - beat * slot.spacing.x * 0.12 * rim, home.z * (1.0 - squeeze));
 }
 
-fn settle(row: u32, slot: Slot, lane: u32) {
+fn settle(slot: Slot, lane: u32) {
   let half_m = slot.slope.z;
   for (var i = lane; i < SIDE * SIDE; i += LANES) {
-    let index = slot.base + i;
-    let node = nodes[index];
-    if (is_held(node.home)) {
+    if (is_held(i)) {
       continue;
     }
-    var p = node.at.xyz;
+    let node = nodes[slot.base + i];
+    var p = position_of(i);
     if (slot.wraps) {
       p = mix(p, goal_of(slot, node.home, i32(i / SIDE)), node.home.w);
     }
     for (var k = 0; k < PUSHERS; k++) {
-      let foot = texel(row, T_PUSHERS + k * 2);
+      let foot = pushers[k * 2];
       if (foot.w <= 0.0) {
         continue;
       }
-      let tall = texel(row, T_PUSHERS + k * 2 + 1).x;
+      let tall = pushers[k * 2 + 1].x;
       let spine = vec3<f32>(foot.x, clamp(p.y, foot.y + foot.w, foot.y + max(tall - foot.w, foot.w)), foot.z);
       let away = p - spine;
       let size = length(away);
@@ -251,18 +304,18 @@ fn settle(row: u32, slot: Slot, lane: u32) {
         p = spine + unit_or(away, vec3<f32>(1.0, 0.0, 0.0)) * foot.w;
       }
     }
-    let floor_y = ground_height(row, p.xz, half_m) + SKIN_M;
+    let floor_y = ground_height(p.xz, half_m) + SKIN_M;
     if (p.y < floor_y) {
       p = vec3<f32>(mix(p.x, node.before.x, GRIP), floor_y, mix(p.z, node.before.z, GRIP));
     }
     if (!slot.wraps) {
       let here = vec2<f32>(f32(i % SIDE), f32(i / SIDE));
       for (var k = 0; k < PINS; k++) {
-        let pin = texel(row, T_PINS + k);
+        let pin = ties[k];
         if (pin.z < 0.5) {
           continue;
         }
-        let knot = nodes[slot.base + u32(pin.y) * SIDE + u32(pin.x)].home.xyz;
+        let knot = knots[k];
         let most = length((here - pin.xy) * slot.spacing) * TETHER_SLACK + TETHER_EXTRA_M;
         let away = p - knot;
         let size = length(away);
@@ -271,39 +324,37 @@ fn settle(row: u32, slot: Slot, lane: u32) {
         }
       }
     }
-    nodes[index].at = vec4<f32>(p, node.at.w);
+    put_position(i, p);
   }
 }
 
 fn gather_speed(slot: Slot, lane: u32, h: f32) {
-  for (var i = slot.base + lane; i < slot.base + SIDE * SIDE; i += LANES) {
-    let v = (nodes[i].at.xyz - nodes[i].before.xyz) / h;
+  for (var i = lane; i < SIDE * SIDE; i += LANES) {
+    let v = (position_of(i) - nodes[slot.base + i].before.xyz) / h;
     let speed = length(v);
-    nodes[i].velocity = vec4<f32>(v * min(1.0, SPEED_MOST / max(speed, 1e-6)), 0.0);
+    nodes[slot.base + i].velocity = vec4<f32>(v * min(1.0, SPEED_MOST / max(speed, 1e-6)), 0.0);
   }
 }
 
 fn soak(slot: Slot, lane: u32) {
-  for (var i = slot.base + lane; i < slot.base + SIDE * SIDE; i += LANES) {
-    let node = nodes[i];
-    let sunk = water_depth(slot, node.at.xyz) > 0.0;
+  for (var i = lane; i < SIDE * SIDE; i += LANES) {
+    let wet = nodes[slot.base + i].at.w;
+    let sunk = water_depth(slot, position_of(i)) > 0.0;
     let wanted = select(slot.slope.w, 1.0, sunk);
-    let rate = select(select(WET_OUT, WET_RAIN, wanted > node.at.w), WET_IN, sunk);
-    nodes[i].at.w = node.at.w + (wanted - node.at.w) * (1.0 - exp(-rate * STEP_S));
+    let rate = select(select(WET_OUT, WET_RAIN, wanted > wet), WET_IN, sunk);
+    nodes[slot.base + i].at.w = wet + (wanted - wet) * (1.0 - exp(-rate * STEP_S));
   }
 }
 
 fn remember(slot: Slot, lane: u32) {
-  for (var i = slot.base + lane; i < slot.base + SIDE * SIDE; i += LANES) {
-    nodes[i].last = nodes[i].at;
+  for (var i = lane; i < SIDE * SIDE; i += LANES) {
+    nodes[slot.base + i].last = vec4<f32>(position_of(i), nodes[slot.base + i].at.w);
   }
 }
 
 fn between(slot: Slot, column: i32, row: i32, share: f32) -> vec3<f32> {
-  let side = i32(SIDE);
-  let c = select(clamp(column, 0, side - 1), (column + side) % side, slot.wraps);
-  let index = slot.base + u32(clamp(row, 0, side - 1) * side + c);
-  return mix(nodes[index].last.xyz, nodes[index].at.xyz, share);
+  let index = neighbour(slot, column, row);
+  return mix(nodes[slot.base + index].last.xyz, position_of(index), share);
 }
 
 fn show(row: u32, slot: Slot, lane: u32, share: f32) {
@@ -317,6 +368,9 @@ fn show(row: u32, slot: Slot, lane: u32, share: f32) {
     textureStore(pose, vec2<i32>(c, line), vec4<f32>(between(slot, c, r, share), nodes[slot.base + i].at.w));
     textureStore(pose, vec2<i32>(c + i32(SIDE), line), vec4<f32>(n, 0.0));
   }
+  for (var i = lane; i < SIDE * SIDE; i += LANES) {
+    nodes[slot.base + i].at = vec4<f32>(position_of(i), nodes[slot.base + i].at.w);
+  }
 }
 
 @compute @workgroup_size(256)
@@ -324,32 +378,32 @@ fn solve(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
   let row = u32(texel(group.x, T_MAP).x);
   let slot = slot_of(row);
   let step = texel(row, T_STEP);
-  held = vec4<f32>(texel(row, T_PINS).z, texel(row, T_PINS + 1).z, texel(row, T_PINS + 2).z, texel(row, T_PINS + 3).z);
   let steps = u32(step.x);
   let h = STEP_S / f32(SUBSTEPS);
+  gather_fixed(row, slot, lane);
+  workgroupBarrier();
+  load_nodes(slot, lane);
+  workgroupBarrier();
   if (steps > 0u) {
     knock(row, slot, lane);
-    storageBarrier();
   }
   for (var n = 0u; n < steps; n++) {
     remember(slot, lane);
-    storageBarrier();
     for (var s = 0u; s < SUBSTEPS; s++) {
       forces(slot, lane, h);
-      storageBarrier();
+      workgroupBarrier();
       advance(slot, lane, h);
-      storageBarrier();
+      workgroupBarrier();
       for (var turn = 0u; turn < LINK_TURNS; turn++) {
         links(slot, lane, turn, h);
-        storageBarrier();
+        workgroupBarrier();
       }
-      settle(row, slot, lane);
-      storageBarrier();
+      settle(slot, lane);
+      workgroupBarrier();
       gather_speed(slot, lane, h);
-      storageBarrier();
     }
     soak(slot, lane);
-    storageBarrier();
   }
+  storageBarrier();
   show(row, slot, lane, step.y);
 }
