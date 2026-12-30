@@ -115,7 +115,12 @@ fn shore_surf(across: vec2<f32>, passed: f32) -> ShoreSurf {
 }
 
 fn wrap_cell(cell: vec2<i32>) -> vec2<i32> {
-  return ((cell % vec2<i32>(shore.size)) + vec2<i32>(shore.size)) % vec2<i32>(shore.size);
+  let size = vec2<i32>(shore.size);
+  if ((shore.size & (shore.size - 1)) == 0) {
+    return cell & (size - 1);
+  }
+  let left = cell % size;
+  return left + (size & (left >> vec2<u32>(31u)));
 }
 
 fn clamp_cell(cell: vec2<i32>) -> vec2<i32> {
