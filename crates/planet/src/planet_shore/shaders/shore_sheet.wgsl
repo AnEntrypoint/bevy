@@ -43,6 +43,8 @@ const FOAM_CLOSE_COVER: f32 = 0.5;
 const DAMP_SPREAD_M: f32 = 0.5;
 const DAMP_WANDER: f32 = 1.2;
 const FOAM_CLIMB: f32 = 0.45;
+const STRANDED_LACE: f32 = 3.8;
+const STRANDED_M: f32 = 0.04;
 const GRAIN_SHIFT_M: f32 = 0.03;
 const LIP_STEP_M: f32 = 0.03;
 const LIP_CALM: f32 = 0.35;
@@ -505,7 +507,7 @@ fn shore_fragment(in: ShoreVertexOut, @builtin(front_facing) from_air: bool) -> 
   let tall = in.bent.z;
   let tossed = in.bent.w;
   let laid = in.across - toward * (in.wave.x * FOAM_CLIMB);
-  let foam = foam_on(laid, sampled(shore_trail, at).xy, air.xy, ahead * mix(1.0, RIM_FOAM, thin), length(in.rel));
+  let foam = foam_on(laid, sampled(shore_trail, at).xy, vec2<f32>(air.x, air.y * mix(STRANDED_LACE, 1.0, smoothstep(0.0, STRANDED_M, depth))), ahead * mix(1.0, RIM_FOAM, thin), length(in.rel));
   let up = normalize(in.dir);
 
   if (depth + faded(weight) <= 0.0) {
