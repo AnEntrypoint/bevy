@@ -43,11 +43,6 @@ const BREAK_FULL: f32 = 0.5;
 const BREAK_LIFE: f32 = 5.0;
 const DRIVE_SIDE: i32 = 81;
 const DRIVE_DEPTH_MIN_M: f32 = 0.5;
-const DRIFT_EVEN_M: f32 = 0.6;
-const DRIFT_EVEN_RATE: f32 = 6.0;
-const DRIFT_STRETCHED_RATE: f32 = 40.0;
-const DRIFT_SQUEEZED_RATE: f32 = 40.0;
-const DRIFT_EVEN_MOST: f32 = 0.5;
 const PACE_RATE: f32 = 10.0;
 const PACE_SHARED: f32 = 0.2;
 const DRY_SINK_M: f32 = 0.004;
@@ -364,16 +359,6 @@ fn air_from(at: vec2<f32>) -> vec4<f32> {
   );
 }
 
-fn drift_from(at: vec2<f32>) -> vec4<f32> {
-  let low = vec2<i32>(floor(at));
-  let part = at - floor(at);
-  return mix(
-    mix(old_drift(low), old_drift(low + vec2<i32>(1, 0)), part.x),
-    mix(old_drift(low + vec2<i32>(0, 1)), old_drift(low + vec2<i32>(1, 1)), part.x),
-    part.y
-  );
-}
-
 fn settled_now(cell: vec2<i32>) -> vec4<f32> {
   return textureLoad(water_in, wrap_cell(clamp_cell(cell)), 0);
 }
@@ -386,22 +371,8 @@ fn flowing_now(cell: vec2<i32>) -> vec4<f32> {
   return flow_of(settled_now(cell), settled_now(cell - vec2<i32>(1, 0)), settled_now(cell - vec2<i32>(0, 1)));
 }
 
-const TORN_SHEARED: vec2<f32> = vec2<f32>(0.6, 0.9);
-const TORN_SQUEEZED: vec2<f32> = vec2<f32>(1.3, 1.9);
-const DRIFT_LEAK_PER_S: f32 = 0.25;
-const TORN_LEAK_PER_S: f32 = 6.0;
+const PACE_SPREAD_M: f32 = 0.6;
 const AGED_MOST_S: f32 = 0.25;
-const TORN_SWIRLED: vec2<f32> = vec2<f32>(0.25, 0.6);
-
-fn foam_sides(east: vec2<f32>, north: vec2<f32>) -> vec2<f32> {
-  let a = 1.0 - east.x;
-  let b = -north.x;
-  let c = -east.y;
-  let d = 1.0 - north.y;
-  let turned_by = length(vec2<f32>(a + d, c - b));
-  let sheared = length(vec2<f32>(a - d, b + c));
-  return 0.5 * vec2<f32>(turned_by - sheared, turned_by + sheared);
-}
 
 fn lip_at(cell: vec2<i32>) -> vec4<f32> {
   let at = clamp((vec2<f32>(cell - shore.origin) + 0.5) / f32(shore.size), vec2<f32>(0.0), vec2<f32>(1.0)) * f32(DRIVE_SIDE - 1);
@@ -428,14 +399,15 @@ fn carry(@builtin(global_invocation_id) id: vec3<u32>) {
   let own = old_air(cell);
   var fresh = 0.0;
   var lace = own.y;
-  var drift = old_drift(cell);
+  let held = old_drift(cell).zw;
+  var paced = vec2<f32>(0.0);
   if (speed > 0.001) {
     let heading = flow.xy / speed;
     let lip = lip_at(cell);
     let rolled = flow.xy + heading * (flow.w * 0.6 * sqrt(GRAVITY * flow.z) * smoothstep(0.05, 0.4, speed));
     let wanted_pace = mix(rolled, lip.xy, lip.z);
-    let aside = i32(ceil(DRIFT_EVEN_M / shore.cell_m));
-    let pace = mix(drift.zw, wanted_pace, 1.0 - exp(-shore.frame_s * PACE_RATE));
+    let aside = i32(ceil(PACE_SPREAD_M / shore.cell_m));
+    let pace = mix(held, wanted_pace, 1.0 - exp(-shore.frame_s * PACE_RATE));
     let back = vec2<f32>(cell) - pace * reach;
     let from_cell = vec2<i32>(floor(back + 0.5));
     let west = old_drift(from_cell - vec2<i32>(aside, 0));
@@ -446,22 +418,12 @@ fn carry(@builtin(global_invocation_id) id: vec3<u32>) {
     let carried_air = air_from(back);
     fresh = max(carried_air.x, lip.w);
     lace = carried_air.y;
-    let span = 2.0 * f32(aside) * shore.cell_m;
-    let east_drift = (east.xy - west.xy) / span;
-    let north_drift = (north.xy - south.xy) / span;
-    let sides = foam_sides(east_drift, north_drift);
-    let rate = DRIFT_EVEN_RATE + DRIFT_STRETCHED_RATE * (1.0 - smoothstep(0.4, 0.8, sides.x)) + DRIFT_SQUEEZED_RATE * smoothstep(1.6, 3.0, sides.y);
-    let evened = (around.xy - old_drift(from_cell).xy) * min(1.0 - exp(-shore.frame_s * rate), DRIFT_EVEN_MOST);
-    drift = vec4<f32>(drift_from(back).xy + evened + pace * shore.frame_s, mix(pace, around.zw, PACE_SHARED));
-    let swirled = abs(atan2(north_drift.x - east_drift.y, 2.0 - east_drift.x - north_drift.y));
-    let torn = max(max(1.0 - smoothstep(TORN_SHEARED.x, TORN_SHEARED.y, sides.x), smoothstep(TORN_SQUEEZED.x, TORN_SQUEEZED.y, sides.y)), smoothstep(TORN_SWIRLED.x, TORN_SWIRLED.y, swirled));
-    drift = vec4<f32>(drift.xy * exp(-shore.frame_s * (DRIFT_LEAK_PER_S + TORN_LEAK_PER_S * torn)), drift.zw);
+    paced = mix(pace, around.zw, PACE_SHARED);
   } else {
     fresh = own.x;
-    drift = vec4<f32>(drift.xy, 0.0, 0.0);
   }
   textureStore(air_out, vec2<i32>(id.xy), vec4<f32>(fresh, lace, own.zw));
-  textureStore(drift_out, vec2<i32>(id.xy), drift);
+  textureStore(drift_out, vec2<i32>(id.xy), vec4<f32>(0.0, 0.0, paced));
 }
 
 @compute @workgroup_size(8, 8)
@@ -582,5 +544,4 @@ fn compose_foam(@builtin(global_invocation_id) id: vec3<u32>) {
     }
   }
   textureStore(air_out, vec2<i32>(id.xy), sum / 16.0);
-  textureStore(drift_out, vec2<i32>(id.xy), textureLoad(drift_in, vec2<i32>(id.xy), 0));
 }
