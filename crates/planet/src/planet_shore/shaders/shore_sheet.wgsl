@@ -34,6 +34,7 @@ const FOAM_CLUMP: vec2<f32> = vec2<f32>(3.0, 1.0);
 const FOAM_LUMP: vec2<f32> = vec2<f32>(7.0, 4.0);
 const FOAM_SMALL: vec2<f32> = vec2<f32>(15.0, 8.0);
 const FOAM_TINY: vec2<f32> = vec2<f32>(56.0, 33.0);
+const FOAM_TINY_CROSS: vec2<f32> = vec2<f32>(16.0, 63.0);
 const FOAM_SUN_STEP_M: f32 = 0.04;
 const FOAM_THIN_COVER: f32 = 0.62;
 const FOAM_THICK_COVER: f32 = 0.88;
@@ -391,7 +392,8 @@ fn froth(p: vec2<f32>, old: f32, eye_m: f32, least: f32) -> vec2<f32> {
   }
   var tiny = 0.5;
   if (keen > 0.0) {
-    tiny = shore_noise(turned(bent + (lump.yx - 0.5) * GRAIN_SHIFT_M, FOAM_TINY), 1024).x;
+    let grain = bent + (lump.yx - 0.5) * GRAIN_SHIFT_M;
+    tiny = 0.5 + (shore_noise(turned(grain, FOAM_TINY), 1024).x + shore_noise(turned(grain, FOAM_TINY_CROSS) + 23.0, 1024).x - 1.0) * 0.707;
   }
   var form = coarse + 0.18 * mix(0.5, small, crisp) + 0.12 * mix(0.5, tiny, keen);
   if (laced > 0.004) {
