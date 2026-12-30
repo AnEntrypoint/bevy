@@ -36,6 +36,8 @@ const FOAM_THIN_COVER: f32 = 0.62;
 const FOAM_THICK_COVER: f32 = 0.88;
 const FOAM_CLOSE_COVER: f32 = 0.5;
 const BRINK_M: f32 = 0.03;
+const FOAM_CLIMB: f32 = 0.45;
+const GRAIN_SHIFT_M: f32 = 0.03;
 const WASH_PER_M: f32 = 0.8;
 const WASH_RISES_S: f32 = 0.8;
 const WASH_DRAINS_S: f32 = 2.9;
@@ -272,8 +274,7 @@ fn shore_vertex(@location(0) position: vec3<f32>) -> ShoreVertexOut {
   height = max(height - lip.surf.form.drop * thrown, min(height, bed + FILM_LIFT_M));
   let jag_at = shore.pattern + across;
   let jag_wide = shore_noise(jag_at * 0.8 + 29.0, 1024) - 0.5;
-  let jag_fine = shore_noise(jag_at * 2.6 + 61.0, 2048) - 0.5;
-  let forward = lip.surf.form.forward * thrown * max(1.0 + 0.7 * jag_wide.x + 0.45 * jag_fine.x, 0.3);
+  let forward = lip.surf.form.forward * thrown * max(1.0 + 0.7 * jag_wide.x, 0.3);
   let out_to = across + lip.surf.coast.toward * forward;
   var thin = 1.0 - smoothstep(0.03, 0.4, level - bed);
   if (forward > 0.0) {
@@ -290,7 +291,7 @@ fn shore_vertex(@location(0) position: vec3<f32>) -> ShoreVertexOut {
     let under_eye = max(-joined(-height, -ceiling, EYE_CLEAR_SOFT_M), min(height, bed + FILM_LIFT_M));
     height = mix(height, under_eye, low_eye);
   }
-  height = max(height + (jag_wide.y + 0.6 * jag_fine.y) * 0.35 * lip.surf.form.height * thrown, min(height, bed + FILM_LIFT_M));
+  height = max(height + jag_wide.y * 0.35 * lip.surf.form.height * thrown, min(height, bed + FILM_LIFT_M));
   let drop = dot(out_to, out_to) / (2.0 * shore.radius);
   let render_position = shore.centre_in_render + shore.east * out_to.x + shore.north * out_to.y + shore.up * (height - drop);
   var out: ShoreVertexOut;
@@ -374,11 +375,11 @@ fn froth(p: vec2<f32>, old: f32, eye_m: f32, least: f32) -> vec2<f32> {
   let shaded = shore_noise(turned(bent + sunward, FOAM_LUMP), 1024).x;
   var small = 0.5;
   if (crisp > 0.0) {
-    small = shore_noise(turned(bent, FOAM_SMALL), 1024).x;
+    small = shore_noise(turned(bent + (lump - 0.5) * GRAIN_SHIFT_M, FOAM_SMALL), 1024).x;
   }
   var tiny = 0.5;
   if (keen > 0.0) {
-    tiny = shore_noise(turned(bent, FOAM_TINY), 1024).x;
+    tiny = shore_noise(turned(bent + (lump.yx - 0.5) * GRAIN_SHIFT_M, FOAM_TINY), 1024).x;
   }
   var form = coarse + 0.18 * mix(0.5, small, crisp) + 0.12 * mix(0.5, tiny, keen);
   if (laced > 0.004) {
@@ -449,7 +450,8 @@ fn shore_fragment(in: ShoreVertexOut, @builtin(front_facing) from_air: bool) -> 
   let wide = in.froth.w;
   let tall = in.bent.z;
   let tossed = in.bent.w;
-  let foam = foam_on(in.across, air.xy, ahead * mix(1.0, RIM_FOAM, thin), length(in.rel), step(0.0, depth));
+  let laid = in.across - toward * (in.wave.x * FOAM_CLIMB);
+  let foam = foam_on(laid, air.xy, ahead * mix(1.0, RIM_FOAM, thin), length(in.rel), step(0.0, depth));
   let up = normalize(in.dir);
 
   if (depth + faded(weight) <= 0.0) {
