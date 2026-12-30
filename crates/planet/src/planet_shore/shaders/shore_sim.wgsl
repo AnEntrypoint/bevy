@@ -372,6 +372,23 @@ fn flowing_now(cell: vec2<i32>) -> vec4<f32> {
 }
 
 const PACE_SPREAD_M: f32 = 0.6;
+const DRIFT_EVEN_M: f32 = 0.6;
+const DRIFT_EVEN_RATE: f32 = 3.0;
+const DRIFT_SLOPE_MOST: f32 = 0.22;
+const DRIFT_EVEN_MOST: f32 = 0.5;
+const DRIFT_LEAK_PER_S: f32 = 0.04;
+const GROUND_FROM_M: f32 = 0.004;
+const GROUND_FULL_M: f32 = 0.035;
+
+fn drift_from(at: vec2<f32>) -> vec4<f32> {
+  let low = vec2<i32>(floor(at));
+  let part = at - floor(at);
+  return mix(
+    mix(old_drift(low), old_drift(low + vec2<i32>(1, 0)), part.x),
+    mix(old_drift(low + vec2<i32>(0, 1)), old_drift(low + vec2<i32>(1, 1)), part.x),
+    part.y
+  );
+}
 const AGED_MOST_S: f32 = 0.25;
 
 fn lip_at(cell: vec2<i32>) -> vec4<f32> {
@@ -387,6 +404,17 @@ fn lip_at(cell: vec2<i32>) -> vec4<f32> {
   return mix(mix(held[0], held[1], part.x), mix(held[2], held[3], part.x), part.y);
 }
 
+fn bounded_drift(cell: vec2<i32>, held: vec2<f32>) -> vec2<f32> {
+  let west = old_drift(cell - vec2<i32>(1, 0)).xy;
+  let east = old_drift(cell + vec2<i32>(1, 0)).xy;
+  let south = old_drift(cell - vec2<i32>(0, 1)).xy;
+  let north = old_drift(cell + vec2<i32>(0, 1)).xy;
+  let apart = abs(shore.inward) * (DRIFT_SLOPE_MOST * shore.cell_m);
+  let under = max(max(west, east), max(south, north)) - apart;
+  let over = min(min(west, east), min(south, north)) + apart;
+  return select(clamp(held, under, max(over, under)), 0.5 * (under + over), under > over);
+}
+
 @compute @workgroup_size(8, 8)
 fn carry(@builtin(global_invocation_id) id: vec3<u32>) {
   if (any(vec2<i32>(id.xy) >= vec2<i32>(shore.size))) {
@@ -400,15 +428,16 @@ fn carry(@builtin(global_invocation_id) id: vec3<u32>) {
   var fresh = 0.0;
   var lace = own.y;
   let held = old_drift(cell).zw;
-  var paced = vec2<f32>(0.0);
-  if (speed > 0.001) {
+  var drift = vec4<f32>(old_drift(cell).xy, 0.0, 0.0);
+  let afloat = smoothstep(GROUND_FROM_M, GROUND_FULL_M, flow.z);
+  if (speed > 0.001 && afloat > 0.0) {
     let heading = flow.xy / speed;
     let lip = lip_at(cell);
     let rolled = flow.xy + heading * (flow.w * 0.6 * sqrt(GRAVITY * flow.z) * smoothstep(0.05, 0.4, speed));
     let wanted_pace = mix(rolled, lip.xy, lip.z);
     let aside = i32(ceil(PACE_SPREAD_M / shore.cell_m));
     let pace = mix(held, wanted_pace, 1.0 - exp(-shore.frame_s * PACE_RATE));
-    let back = vec2<f32>(cell) - pace * reach;
+    let back = vec2<f32>(cell) - pace * afloat * reach;
     let from_cell = vec2<i32>(floor(back + 0.5));
     let west = old_drift(from_cell - vec2<i32>(aside, 0));
     let east = old_drift(from_cell + vec2<i32>(aside, 0));
@@ -418,12 +447,16 @@ fn carry(@builtin(global_invocation_id) id: vec3<u32>) {
     let carried_air = air_from(back);
     fresh = max(carried_air.x, lip.w);
     lace = carried_air.y;
-    paced = mix(pace, around.zw, PACE_SHARED);
+    let wide = i32(ceil(DRIFT_EVEN_M / shore.cell_m));
+    let even = 0.25 * (old_drift(from_cell - vec2<i32>(wide, 0)) + old_drift(from_cell + vec2<i32>(wide, 0)) + old_drift(from_cell - vec2<i32>(0, wide)) + old_drift(from_cell + vec2<i32>(0, wide)));
+    let evened = (even.xy - old_drift(from_cell).xy) * min(1.0 - exp(-shore.frame_s * DRIFT_EVEN_RATE), DRIFT_EVEN_MOST) * afloat;
+    let moved = (drift_from(back).xy + evened + shore.inward * (dot(pace, shore.inward) * afloat * shore.frame_s)) * exp(-shore.frame_s * DRIFT_LEAK_PER_S * afloat);
+    drift = vec4<f32>(moved, mix(pace, around.zw, PACE_SHARED));
   } else {
     fresh = own.x;
   }
   textureStore(air_out, vec2<i32>(id.xy), vec4<f32>(fresh, lace, own.zw));
-  textureStore(drift_out, vec2<i32>(id.xy), vec4<f32>(0.0, 0.0, paced));
+  textureStore(drift_out, vec2<i32>(id.xy), vec4<f32>(bounded_drift(cell, drift.xy), drift.zw));
 }
 
 @compute @workgroup_size(8, 8)
@@ -451,7 +484,7 @@ fn react(@builtin(global_invocation_id) id: vec3<u32>) {
   let settling = fresh * (1.0 - exp(-aged * mix(1.6, 0.9, wet_now)));
   fresh = (fresh - settling) * exp(-dt * max(spreading, 0.0) * 0.5);
   lace = min(lace + settling * 0.75, 1.0);
-  lace *= exp(-aged * mix(0.34, 0.22, wet_now) - dt * 0.45 * max(spreading, 0.0));
+  lace *= exp(-aged * mix(0.13, 0.22, wet_now) - dt * 0.45 * max(spreading, 0.0));
   lace = select(lace, 0.0, lace < 0.002);
   fresh = select(fresh, 0.0, fresh < 0.002);
   let shown = shore.strength > 0.0;
@@ -544,4 +577,5 @@ fn compose_foam(@builtin(global_invocation_id) id: vec3<u32>) {
     }
   }
   textureStore(air_out, vec2<i32>(id.xy), sum / 16.0);
+  textureStore(drift_out, vec2<i32>(id.xy), textureLoad(drift_in, vec2<i32>(id.xy), 0));
 }

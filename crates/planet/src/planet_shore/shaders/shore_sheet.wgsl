@@ -2,6 +2,7 @@
 @group(3) @binding(2) var shore_bed: texture_2d<f32>;
 @group(3) @binding(3) var shore_surface: texture_2d<f32>;
 @group(3) @binding(4) var shore_air: texture_2d<f32>;
+@group(3) @binding(5) var shore_trail: texture_2d<f32>;
 
 const FILM_LIFT_M: f32 = 0.012;
 const BURIED_M: f32 = 2.0;
@@ -34,6 +35,7 @@ const FOAM_CLUMP: vec2<f32> = vec2<f32>(3.0, 1.0);
 const FOAM_LUMP: vec2<f32> = vec2<f32>(7.0, 4.0);
 const FOAM_SMALL: vec2<f32> = vec2<f32>(15.0, 8.0);
 const FOAM_TINY: vec2<f32> = vec2<f32>(56.0, 33.0);
+const FOAM_TINY_CROSS: vec2<f32> = vec2<f32>(16.0, 63.0);
 const FOAM_SUN_STEP_M: f32 = 0.04;
 const FOAM_THIN_COVER: f32 = 0.62;
 const FOAM_THICK_COVER: f32 = 0.88;
@@ -42,9 +44,6 @@ const DAMP_SPREAD_M: f32 = 0.5;
 const DAMP_WANDER: f32 = 1.2;
 const FOAM_CLIMB: f32 = 0.45;
 const GRAIN_SHIFT_M: f32 = 0.03;
-const WASH_PER_M: f32 = 0.8;
-const WASH_RISES_S: f32 = 0.8;
-const WASH_DRAINS_S: f32 = 2.9;
 const LIP_STEP_M: f32 = 0.03;
 const LIP_CALM: f32 = 0.35;
 const LIP_LEAST_UP: f32 = 0.24;
@@ -391,7 +390,8 @@ fn froth(p: vec2<f32>, old: f32, eye_m: f32, least: f32) -> vec2<f32> {
   }
   var tiny = 0.5;
   if (keen > 0.0) {
-    tiny = shore_noise(turned(bent + (lump.yx - 0.5) * GRAIN_SHIFT_M, FOAM_TINY), 1024).x;
+    let grain = bent + (lump.yx - 0.5) * GRAIN_SHIFT_M;
+    tiny = 0.5 + (shore_noise(turned(grain, FOAM_TINY), 1024).x + shore_noise(turned(grain, FOAM_TINY_CROSS) + 23.0, 1024).x - 1.0) * 0.707;
   }
   var form = coarse + 0.18 * mix(0.5, small, crisp) + 0.12 * mix(0.5, tiny, keen);
   if (laced > 0.004) {
@@ -410,22 +410,13 @@ fn foam_look(form: vec2<f32>, amount: f32, fresh: f32, eye_m: f32) -> vec2<f32> 
   return vec2<f32>(cover * thick * seen_through, relief);
 }
 
-fn foam_wash() -> vec2<f32> {
-  var reach = 0.0;
-  for (var n = 0; n < 8; n++) {
-    let since = -shore.waves[n].x;
-    reach += shore.waves[n].y * smoothstep(-WASH_RISES_S, WASH_RISES_S, since) * (1.0 - smoothstep(WASH_RISES_S, WASH_DRAINS_S, since));
-  }
-  return shore.inward * (reach * WASH_PER_M);
-}
-
-fn foam_on(across: vec2<f32>, left: vec2<f32>, thrown: f32, eye_m: f32, moving: f32) -> vec2<f32> {
+fn foam_on(across: vec2<f32>, drift: vec2<f32>, left: vec2<f32>, thrown: f32, eye_m: f32) -> vec2<f32> {
   let amount = clamp(max(left.x * 1.15 + left.y * 0.62, thrown), 0.0, 1.0) * mix(FOAM_SEEN_NEAR, FOAM_SEEN_FAR, smoothstep(1.5, 6.0, eye_m));
   if (amount <= 0.004) {
     return vec2<f32>(0.0, 1.0);
   }
   let fresh = max(left.x, thrown);
-  let place = shore.pattern + across - foam_wash() * moving;
+  let place = shore.pattern + across - drift;
   return foam_look(froth(place, clamp(1.0 - 2.0 * fresh, 0.0, 1.0), eye_m, mix(FOAM_NO_BAR, FOAM_FULL_BAR, amount) - FOAM_SOFT), amount, fresh, eye_m);
 }
 
@@ -514,7 +505,7 @@ fn shore_fragment(in: ShoreVertexOut, @builtin(front_facing) from_air: bool) -> 
   let tall = in.bent.z;
   let tossed = in.bent.w;
   let laid = in.across - toward * (in.wave.x * FOAM_CLIMB);
-  let foam = foam_on(laid, air.xy, ahead * mix(1.0, RIM_FOAM, thin), length(in.rel), step(0.0, depth));
+  let foam = foam_on(laid, sampled(shore_trail, at).xy, air.xy, ahead * mix(1.0, RIM_FOAM, thin), length(in.rel));
   let up = normalize(in.dir);
 
   if (depth + faded(weight) <= 0.0) {

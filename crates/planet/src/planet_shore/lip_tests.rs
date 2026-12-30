@@ -194,7 +194,7 @@ fn foam_is_one_pattern_that_moves_with_the_water_and_is_never_blended_with_anoth
     let on = &SHEET_WGSL[SHEET_WGSL.find("fn foam_on(").unwrap()..];
     let on = &on[..on.find("\n}\n").unwrap()];
     assert_eq!(on.matches("froth(").count(), 1, "two patterns are drawn over each other");
-    assert!(on.contains("let place = shore.pattern + across - foam_wash() * moving;") && !SHEET_WGSL.contains("shore_drift"), "a shift that differs from place to place stretches the foam");
+    assert!(on.contains("let place = shore.pattern + across - drift;") && SIM_WGSL.contains("DRIFT_EVEN_RATE"), "the foam is not carried by the water");
     for source in [SHEET_WGSL, SIM_WGSL] {
         assert!(!source.contains("CYCLE_S") && !source.contains("fract(shore.time"), "the foam starts anew by the clock");
     }
