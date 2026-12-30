@@ -2,7 +2,7 @@ use super::chart::HALF_M;
 use super::coast::tests::{RADIUS, Spot, beach, read};
 use super::gpu::{ShoreParams, ShoreTier, shore_params_bytes};
 use super::material::sheet_mesh;
-use super::source::{DRIVE_WGSL, FRAME_WGSL, LOOK_WGSL, SHEET_WGSL, SIM_WGSL};
+use super::source::{FRAME_WGSL, LOOK_WGSL, SHEET_WGSL, SIM_WGSL};
 use super::tests::constant;
 use crate::offscreen::{headless_app, render_lock};
 use crate::planet_water::world_clock::WorldClockNow;
@@ -193,6 +193,7 @@ fn foam_is_one_pattern_that_moves_with_the_water_and_is_never_blended_with_anoth
     let on = &SHEET_WGSL[SHEET_WGSL.find("fn foam_on(").unwrap()..];
     let on = &on[..on.find("\n}\n").unwrap()];
     assert_eq!(on.matches("froth(").count(), 1, "two patterns are drawn over each other");
+    assert!(on.contains("let place = shore.pattern + across - foam_wash() * moving;") && !SHEET_WGSL.contains("shore_drift"), "a shift that differs from place to place stretches the foam");
     for source in [SHEET_WGSL, SIM_WGSL] {
         assert!(!source.contains("CYCLE_S") && !source.contains("fract(shore.time"), "the foam starts anew by the clock");
     }
@@ -243,75 +244,6 @@ fn no_part_of_a_breaking_wave_turns_dark_or_bright_within_a_few_frames() {
             assert!(most[0] < 0.25 && most[1] < 0.2, "the shade of a {breaker} m wave on {slope} jumps by {} and its body by {} in one frame", most[0], most[1]);
         }
     }
-}
-
-fn pattern_scale(slope: f64, breaker: f64, cell: f64, fps: f64, evens: bool) -> [f64; 2] {
-    let [even_m, even, stretched, squeezed, evened_most, pace_rate, shared, ask_s, rides_on_s] =
-        ["DRIFT_EVEN_M", "DRIFT_EVEN_RATE", "DRIFT_STRETCHED_RATE", "DRIFT_SQUEEZED_RATE", "DRIFT_EVEN_MOST", "PACE_RATE", "PACE_SHARED", "PACE_ASK_S", "LIP_RIDES_ON_S"].map(|name| constant(&[SIM_WGSL, DRIVE_WGSL].concat(), name));
-    let (count, dt, aside) = ((40.0 / cell) as i32, 1.0 / fps, (even_m / cell).ceil() as i32);
-    let breaks = surf::arrival(breaker / surf::BREAK_SHARE, slope);
-    let hang = surf::hang(breaker);
-    let at = |held: &[f64], index: i32| held[index.clamp(0, count - 1) as usize];
-    let read = |held: &[f64], back: f64| {
-        let low = back.floor();
-        at(held, low as i32) * (1.0 - (back - low)) + at(held, low as i32 + 1) * (back - low)
-    };
-    let (mut moved, mut paces) = (vec![0.0f64; count as usize], vec![0.0f64; count as usize]);
-    let mut scale = [f64::MAX, f64::MIN];
-    for frame in (-6.0 * fps) as i32..(6.0 * fps) as i32 {
-        let since = f64::from(frame) * dt;
-        let due = breaks - since;
-        let lip = (surf::ride(slope, due, breaker) - surf::ride(slope, due + ask_s, breaker)) / ask_s;
-        let thrown = eased(-surf::RISE_S, 0.2 * hang, since) * (1.0 - eased(hang, hang + rides_on_s, since));
-        let (old_moved, old_paces) = (moved.clone(), paces.clone());
-        let mut wet = vec![false; count as usize];
-        for index in 0..count {
-            let depth = breaker / surf::BREAK_SHARE - (f64::from(index - count / 2) * cell) * slope;
-            let behind = (surf::arrival(depth, slope) - due) * surf::pace(depth);
-            let form = surf::form(behind, depth, slope, due, breaker);
-            let flow = if depth > 0.02 { surf::pace(depth) * form.rise / (depth + form.rise).max(0.05) } else { 0.0 };
-            let slot = index as usize;
-            if flow.abs() <= 0.001 {
-                paces[slot] = 0.0;
-                continue;
-            }
-            wet[slot] = true;
-            let hold = thrown * eased(0.1, 0.7, 1.0 / (behind / (1.2 * form.wide.max(0.1))).clamp(-12.0, 12.0).cosh().powi(2)) * eased(0.2, 0.55, form.height);
-            let pace = old_paces[slot] + (flow + (lip - flow) * hold - old_paces[slot]) * (1.0 - (-dt * pace_rate).exp());
-            let back = f64::from(index) - pace * dt / cell;
-            let from = (back + 0.5).floor() as i32;
-            let around = |held: &[f64]| 0.25 * (at(held, from + aside) + at(held, from - aside) + 2.0 * at(held, from));
-            let pulled = (1.0 - (at(&old_moved, from + aside) - at(&old_moved, from - aside)) / (2.0 * f64::from(aside) * cell)).abs();
-            let rate = even + stretched * (1.0 - eased(0.4, 0.8, pulled.min(1.0))) + squeezed * eased(1.6, 3.0, pulled.max(1.0));
-            let evened = if evens { (around(&old_moved) - at(&old_moved, from)) * (1.0 - (-dt * rate).exp()).min(evened_most) } else { 0.0 };
-            moved[slot] = read(&old_moved, back) + evened + pace * dt;
-            paces[slot] = pace + (around(&old_paces) - pace) * shared;
-        }
-        for index in aside..count - aside {
-            if since > -5.0 && wet[index as usize] {
-                let pulled = 1.0 - (at(&moved, index + aside) - at(&moved, index - aside)) / (2.0 * f64::from(aside) * cell);
-                scale = [scale[0].min(pulled), scale[1].max(pulled)];
-            }
-        }
-    }
-    scale
-}
-
-#[test]
-fn foam_that_rides_a_lip_is_neither_smeared_nor_crushed() {
-    assert!(SIM_WGSL.contains("let evened = (around.xy - old_drift(from_cell).xy) * min(1.0 - exp(-shore.frame_s * rate), DRIFT_EVEN_MOST);"));
-    assert!(SIM_WGSL.contains("drift = vec4<f32>(drift_from(back).xy + evened + pace * shore.frame_s, mix(pace, around.zw, PACE_SHARED));"));
-    let cell = ShoreTier::High.cell_m();
-    for slope in [0.1, 0.285] {
-        for breaker in [0.9, 1.5] {
-            for fps in [30.0, 60.0] {
-                let [least, most] = pattern_scale(slope, breaker, cell, fps, true);
-                assert!(least > 0.2 && most < 6.0, "the foam of a {breaker} m wave on {slope} at {fps} frames is drawn at {least} to {most} of its scale");
-            }
-        }
-    }
-    let [least, most] = pattern_scale(0.285, 1.5, cell, 30.0, false);
-    assert!(most > 7.0, "foam that is never evened stays between {least} and {most}, so this test shows nothing");
 }
 
 #[test]
