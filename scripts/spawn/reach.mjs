@@ -79,7 +79,7 @@ export class Reach {
       if (out.has(path) || has?.has(path)) continue;
       if (!this.here(path)) { this.missing.add(path); continue; }
       out.add(path);
-      const f = this.read(path), more = [...f.statics, ...(this.brought.get(path) ?? [])];
+      const f = this.read(path), more = [...f.statics, ...f.lazies.filter((p) => this.onlySays(p)), ...(this.brought.get(path) ?? [])];
       for (const name of f.given.keys()) { const p = this.propertyPath(name); if (p && this.isProperty(p)) more.push(p); }
       for (const name of this.required(path)) { const p = this.propertyPath(name); if (p) more.push(p); }
       for (const t of this.typesOf(path)) { const p = this.typeFile(t); if (p) more.push(p); }
@@ -87,6 +87,7 @@ export class Reach {
     }
     return out;
   }
+  onlySays(path) { if (this.world.origin(path) === "ours" || !this.here(path)) return false; const { names } = this.world.module(path).exports; return names.has("shader") && [...names.keys()].every((k) => k === "shader" || k === "listed"); }
   here(path) { if (this.world.origin(path) !== "library") return true; if (this.held.has(path)) return true; if (!this.world.library.here(this.world.librarySource(path))) return false; this.held.add(path); return true; }
   isProperty(path) { if (!this.here(path)) { this.missing.add(path); return false; } return PROPERTY_EXPORTS.concat(DRAW_EXPORTS, "step").some((k) => this.world.module(path).exports.names.has(k)); }
   settled(path, seen = new Set()) {

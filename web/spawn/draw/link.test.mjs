@@ -17,3 +17,14 @@ test('two library files that say one function name keep their own, and the liste
     assert.equal(types(world.findOf('edged_', made.light, null)), 'vec3f,vec3f', order.join());
   }
 });
+
+test('a word of the game replaces a listed library word only when it takes the same things', () => {
+  for (const [mine, wanted] of [['fn edged_(a: vec3f, b: vec3f) -> vec3f { return a + b; }', 'lib/frame/edges.js'], ['fn edged_(at: vec2i, by: f32) -> vec4f { return vec4f(); }', 'light/light.js']]) {
+    const world = new World({ accessor: () => null });
+    world.add('lib/frame/edges.js', ['fn edged_(at: vec2i, by: f32) -> vec4f { return vec4f(by); }'], { listed: ['edged_'] });
+    const light = world.add('light/light.js', [mine]);
+    const frame = world.add('lib/frame/frame.js', ['fn finished_(at: vec2i) -> vec4f { return edged_(at, 1.0); }']);
+    assert.equal(world.findOf('edged_', frame, null).file.path, wanted);
+    assert.equal(world.findOf('edged_', light, null).file.path, 'light/light.js');
+  }
+});

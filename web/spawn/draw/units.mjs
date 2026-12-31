@@ -25,6 +25,7 @@ export const work = { owed: 0, faults: 0 };
 export function drawing() {
   let standIns = 0; const lost = [];
   for (const unit of units) {
+    if (unit.lost !== "" && unit.fault !== null) continue;
     if (unit.lost !== "") lost.push((unit.part?.path ?? unit.p.file) + " in the pass '" + unit.p.label + "'");
     else if (unit.now?.isStandIn && !unit.next?.program.isReady) standIns++;
   }

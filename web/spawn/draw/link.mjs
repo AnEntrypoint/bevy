@@ -78,6 +78,7 @@ export class World {
         if (OWN.has(name) && !(f.lib && f.listed !== null)) continue;
         if (name === "castShadow" && (f.items.has("fragment") || f.items.has("vertex"))) continue;
         if (f.lib && f.listed === null && out.get(name)?.file.listed?.has(name)) continue;
+        if (!f.lib && out.get(name)?.file.listed?.has(name) && shapeOf(out.get(name)) !== shapeOf(item)) continue;
         out.set(name, item);
       }
       for (const k in f.textures) this.textures.set(k, Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(f.textures[k]), file: { value: f, enumerable: true, writable: true, configurable: true } }));
