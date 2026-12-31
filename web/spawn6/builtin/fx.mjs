@@ -147,8 +147,9 @@ export function fx(...pops) {
 const CALLS = {
   cone, sdir: sphereDir, blast, ci: circle, up, grav: gravity, buoy: buoyancy, drag, radial, attract, vortex, force, hdr, rgb, vec3, spin, curl, noise, flick: flicker, fire: firelight, time, floorh: floorHeight, wind,
   orbit: (radius, rps, phase, around, axis) => orbit({ radius, rps, phase, around, axis }), seek,
+  sphereDir, circle, gravity, buoyancy, flicker, firelight, floorHeight,
 };
-const METHODS = { sin: "sin", cos: "cos", abs: "abs", floor: "floor", fract: "fract", sqrt: "sqrt", neg: "neg", norm: "normalize", len: "length", min: "min", max: "max", mix: "mix", cross: "cross", dot: "dot", step: "step", smooth: "smoothstep", mod: "mod", pow: "pow", atan2: "atan2", yaw: "yaw", x: "x", y: "y", z: "z" };
+const METHODS = { sin: "sin", cos: "cos", abs: "abs", floor: "floor", fract: "fract", sqrt: "sqrt", neg: "neg", norm: "normalize", len: "length", min: "min", max: "max", mix: "mix", cross: "cross", dot: "dot", step: "step", smooth: "smoothstep", normalize: "normalize", length: "length", smoothstep: "smoothstep", mod: "mod", pow: "pow", atan2: "atan2", yaw: "yaw", x: "x", y: "y", z: "z" };
 const TOKEN = /oklch\([^)]*\)|\.\.|\d+(?:\.\d+)?|\.\d+|[A-Za-z_][\w-]*|[-+*/()<>,:|$%#@?.;=~^]/y;
 
 class Reader {
@@ -293,7 +294,7 @@ class Reader {
       this.need(")");
       return along({ points: pts ?? points, t: at, around });
     }
-    if (t === "env") { this.need("("); const v = this.value(); this.need(")"); return new Expr("envelope", { keys: v.k === "curve" ? v.keys : [[0, v]] }); }
+    if (t === "env" || t === "envelope") { this.need("("); const v = this.value(); this.need(")"); return new Expr("envelope", { keys: v.k === "curve" ? v.keys : [[0, v]] }); }
     if (t === "entity" || t === "parent") { this.need("("); const n = this.tokens[this.at++]; this.need(")"); return t === "entity" ? entity(n) : parent(n); }
     if (CALLS[t]) return CALLS[t](...(this.take("(") ? this.list(")") : []));
     throw new Error(`${t} is no effect word in ${this.text}`);
@@ -311,15 +312,14 @@ function closing(text, from) {
 const read = (text) => new Reader(text).whole();
 
 function split(text, mark) {
-  const out = [];
-  let depth = 0, from = 0;
+  const out = [], open = [];
+  let from = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
-    if (c === "(" || c === "{" || c === "[") depth++;
-    else if (c === ")" || c === "}" || c === "]") depth--;
-    else if (c === "<") depth++;
-    else if (c === ">" && depth > 0 && text.lastIndexOf("<", i) > Math.max(text.lastIndexOf("(", i), -1)) depth--;
-    else if (depth === 0 && (mark === " " ? /\s/.test(c) : c === mark)) { if (i > from) out.push(text.slice(from, i)); from = i + 1; }
+    if (c === "(" || c === "{" || c === "[" || c === "<") open.push(c);
+    else if (c === ")" || c === "}" || c === "]") open.pop();
+    else if (c === ">") { if (open.at(-1) === "<") open.pop(); }
+    else if (open.length === 0 && (mark === " " ? /\s/.test(c) : c === mark)) { if (i > from) out.push(text.slice(from, i)); from = i + 1; }
   }
   if (from < text.length) out.push(text.slice(from));
   return out.map((s) => s.trim()).filter(Boolean);
@@ -347,9 +347,10 @@ const SLOTS = {
   sprite: ["texture", "blend", "align", "stretch", "soft"],
   light: ["color", "intensity", "radius"],
   rib: ["length", "width", "segments"],
+  ribbon: ["length", "width", "segments"],
   mesh: ["shape", "dims", "align"],
 };
-const MAKERS = { sprite, light, rib: ribbon, mesh };
+const MAKERS = { sprite, light, rib: ribbon, ribbon, mesh };
 
 function sinkIn(text) {
   const [name, body] = inside(text), slots = SLOTS[name];
@@ -405,7 +406,11 @@ function popIn(line) {
     else if (key === "max") def.maxParticles = constant(text);
     else if (key === "inh") for (const part of split(text, ";")) { const c = part.indexOf(":"); def.inherit[c < 0 ? part : part.slice(0, c)] = c < 0 ? parent(part) : read(part.slice(c + 1)); }
     else if (key === "r") def.render = split(text, "+").map(sinkIn);
-    else if (PLAIN[key]) def[PLAIN[key]] = text;
+    else if (PLAIN[key]) {
+      const said = /^bounce\((.*)\)$/.exec(text);
+      def[PLAIN[key]] = said ? "bounce" : text;
+      if (said) def.bounce = read(said[1]);
+    }
     else if (BOUND[key]) def[BOUND[key]] = read(text);
     else { const v = read(text); (key !== "v" && varies(v) ? def.attrs : def.init)[key] = v; }
   }

@@ -326,3 +326,14 @@ test("a swept arc is written for the graphics card too", async () => {
   const birth = words.slice(words.indexOf("fn birth("), words.indexOf("fn tick("));
   assert.match(birth, /step_\(4\.0,1e-6\)/); assert.doesNotMatch(birth, /\?|Math\.|U\./);
 });
+test("smoke that mixes a colour curve with flicker, and a glow of fire light, both run", () => {
+  const script = ["fx", "pop soot rate=40 on=disc(.3).c(.5) life=.7..1.3 v=up(1.1..1.8) size=.01..0.03 acc=curl(.9)+drag(3) col=(<.12,.02,.01>><.05,.03,.03>)*(.3+.7*flick(9,.9)) a=0>.08:.9>.7:.7>0 rot=spin(3) r=sprite(soft-disc,alpha)",
+    "pop halo n=1 at=point().c(1) size=1 col=<1,.5,.16>*firelight(1.2,2)*%dim|1 a=.035 r=sprite(soft-disc,add)",
+    "pop roll rate=12 on=box(11,.05,.3) life=1 v=<0,-.5,1.1> floor=bounce(.05) sz=.2 a=.2 r=sprite(smoke-puff,alpha,soft=1.5)"].join("\n");
+  emit("fx", { script, position: { x: 0, y: 1, z: 0 } }, { id: "soot" });
+  for (let k = 0; k < 20; k++) step();
+  assert.ok(fx.byId.get("soot").state().alive > 1);
+  emit("stopFx", { id: "soot" });
+  for (let k = 0; k < 120; k++) step();
+  quiet();
+});

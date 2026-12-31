@@ -142,9 +142,8 @@ test('the limits close the room to more players, large messages and floods', asy
     const [a, b] = [await open('a'), await open('b')];
     await until(() => b.read().seen.length === 1);
     a.sendAll(new Uint8Array(2000));
-    await until(() => b.read().seen.length === 2);
+    await until(() => b.read().seen.length === 2 && a.socket === null);
     assert.equal(b.heard.length, 0);
-    assert.equal(a.socket, null);
   });
   await withServer({ messagesPerSecond: 20, burstSeconds: 1 }, async ({ open, server }) => {
     const a = await open('a');

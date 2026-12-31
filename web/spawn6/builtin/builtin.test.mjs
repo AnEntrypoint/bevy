@@ -86,3 +86,25 @@ test("an effect written as text is the effect written as code", () => {
   const marked = FX.readProgram("fx\npop spark rate=20 on=disc(.5) v=up(((3*3+4*4)^.5/1.5)~) life=1 col=<2,1,.2> r=sprite(soft-disc,add)"), written = FX.fx(FX.pop("spark", { spawn: { rate: 20, on: FX.disc({ r: 0.5 }) }, init: { v: FX.up(FX.node(3).mul(3).add(FX.node(4).mul(4)).pow(0.5).div(1.5).clamp01()) }, lifetime: 1, color: FX.vec3(2, 1, 0.2), render: FX.sprite({ texture: "soft-disc", blend: "add" }) }));
   assert.deepEqual(JSON.parse(JSON.stringify(marked)), JSON.parse(JSON.stringify(written)));
 });
+test("a curve between colours in brackets ends its value where the next key begins", () => {
+  const read = (rest) => FX.readProgram("fx\npop soot rate=7 " + rest + " r=sprite(soft-disc,alpha)").pops[0];
+  const mixed = read("col=(<.12,.02,.01>><.05,.03,.03>)*(.3+.7*flick(9,.9)) a=0>.08:.9>.7:.7>0 rot=spin(3)");
+  const fade = FX.curve([0, FX.vec3(0.12, 0.02, 0.01)], [1, FX.vec3(0.05, 0.03, 0.03)]);
+  const same = (one, two) => assert.deepEqual(JSON.parse(JSON.stringify(one)), JSON.parse(JSON.stringify(two)));
+  same(mixed.color, fade.mul(FX.node(0.3).add(FX.node(0.7).mul(FX.flicker(9, 0.9)))));
+  same(mixed.alpha, FX.curve([0, 0], [0.08, 0.9], [0.7, 0.7], [1, 0]));
+  same(mixed.rotation, FX.spin(3));
+  same(read("sz=$size*(.5>.25:1>.7:.72>.14) a=1").size, FX.attr("size").mul(FX.curve([0, 0.5], [0.25, 1], [0.7, 0.72], [1, 0.14])));
+  same(read("col=((<1,0,0>><0,1,0>)*2>.5:<0,0,1>><1,1,1>) a=1").color.keys.map((key) => key[0]), [0, 0.5, 1]);
+  const lit = FX.readProgram("fx\npop halo n=1 sz=1 r=light((<1,0,0>><0,1,0>)*2,30>0,12)").pops[0].render[0];
+  assert.deepEqual([lit.color.k, lit.intensity.k, lit.radius.v], ["call", "curve", 12]);
+});
+
+test("a builtin and a sink answer to their long names too", () => {
+  const same = (long, short) => assert.deepEqual(FX.readProgram("fx\npop one n=1 " + long), FX.readProgram("fx\npop one n=1 " + short));
+  same("v=sphereDir() pos=circle() acc=gravity()+buoyancy(2) col=<1,1,1>*firelight(1.2,2) a=flicker(8,.2) sz=floorHeight()", "v=sdir() pos=ci() acc=grav()+buoy(2) col=<1,1,1>*fire(1.2,2) a=flick(8,.2) sz=floorh()");
+  same("a=envelope(0>.2:80>1.7:0) sz=$size.normalize.length.smoothstep(0,1)", "a=env(0>.2:80>1.7:0) sz=$size.norm.len.smooth(0,1)");
+  same("r=ribbon(.5,.05,12)", "r=rib(.5,.05,12)");
+  same("floor=bounce(.05)", "floor=bounce bounce=.05");
+  same("collide=bounce(.3)", "collide=bounce bounce=.3");
+});
