@@ -176,6 +176,25 @@ for (const [name, options] of [['quick', {}], ['slow', slow]]) {
   });
 }
 
+test('everybody who opens the plain link is in the first room, and a world kept from before gives way to the one that runs', async () => {
+  const table = new Table();
+  const first = start(await table.open('first', { schema, blocks }));
+  await table.run(10000);
+  first.memory.set(fileRow(first, 0), 'score', 'points', 5);
+  await table.run(16000);
+  table.kill(first);
+  const host = start(await table.open('host', { schema, blocks }));
+  host.memory.set(fileRow(host, 0), 'score', 'points', 7);
+  await table.run(10000);
+  const back = start(await table.open('back', { schema, blocks, shelf: first.shelf }));
+  assert.equal(back.net.waits(), false);
+  assert.notEqual(await table.until(() => isGuest(back) && host.net.replica.links.size === 1, 20000), Infinity);
+  await table.run(1000);
+  assert.equal(host.net.isHost, true);
+  assert.equal(back.memory.get(fileRow(back, 0), 'score', 'points'), 7);
+  assert.deepEqual([host.net.room.name, back.net.room.name, roomOf(host)], ['main', 'main', 'main']);
+});
+
 test('what a player keeps follows them through a reload and into another room', async () => {
   const { table, host, guest } = await pair();
   guest.memory.set(you(guest), 'score', 'points', 42);
@@ -387,7 +406,38 @@ test('a chat channel that is only read refuses, and rules nobody can keep are re
   host.net.chat.channels = { news: false, all: true };
   assert.match(await host.net.chat.say('hi', 'news'), /only read/);
   assert.equal(await host.net.chat.say('hi', 'all'), null);
-  assert.throws(() => { host.net.chat.channels = { slow: { slow: 5 } }; }, /slow/);
+  assert.throws(() => { host.net.chat.channels = { bad: 'yes' }; }, /bad/);
+});
+
+test('a slow channel makes its players wait, and a channel that waits gives its notes to who arrives, also after all have left', async () => {
+  const table = new Table();
+  const lines = { host: [], guest: [], late: [] };
+  const hearing = async (name, more = {}) => {
+    const page = start(await table.open(name, { schema, blocks, ...more }));
+    page.net.chat.channels = { wall: { waits: true, slow: 3 }, closed: { post: false } };
+    const keep = page.net.chat.keep;
+    const learn = page.net.chat.learn.bind(page.net.chat);
+    page.net.chat.keep = (told) => { lines[name]?.push([told.text, true]); keep(told); };
+    page.net.chat.learn = (told) => { const line = learn(told); if (line) lines[name].push([line.text, line.now]); return line; };
+    return page;
+  };
+  const host = await hearing('host');
+  await table.run(500);
+  const guest = await hearing('guest', { room: roomOf(host) });
+  await table.until(() => isGuest(guest), 20000);
+  assert.equal(await guest.net.chat.say('note one', 'wall'), null);
+  assert.match(await guest.net.chat.say('note two', 'wall'), /wait 3 s/);
+  assert.match(await guest.net.chat.say('x', 'closed'), /only read/);
+  await table.run(1000);
+  assert.deepEqual(lines.host, [['note one', true]]);
+  assert.deepEqual(lines.guest, [['note one', true]]);
+  const late = await hearing('late', { room: roomOf(host) });
+  await table.until(() => isGuest(late), 20000);
+  await table.run(1000);
+  assert.deepEqual(lines.late, [['note one', false]]);
+  for (const page of [host, guest, late]) table.kill(page);
+  const next = await table.open('next', { schema, blocks, shelf: host.shelf });
+  assert.deepEqual(next.net.chat.recall().map((line) => [line.text, line.now]), [['note one', false]]);
 });
 
 test('who runs a line: the holder of a thing, the host for none, and what a loop said itself', async () => {

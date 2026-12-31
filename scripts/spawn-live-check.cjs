@@ -89,6 +89,7 @@ async function main() {
     page.on('requestfinished', (request) => { if (smalls.has(request.url())) previewCameAt = Date.now(); });
     const asSoftware = new URL(site);
     asSoftware.searchParams.set('software', '1');
+    asSoftware.searchParams.set('room', 'check-' + crypto.randomUUID().slice(0, 13));
     await page.goto(asSoftware.href, { waitUntil: 'domcontentloaded', timeout: 120000 });
     const began = Date.now();
     let drawnAt = null, toldAt = 0;

@@ -31,8 +31,8 @@ const decoder = new TextDecoder();
 const better = (a, b) => (a.term !== b.term ? a.term > b.term : a.since !== b.since ? a.since < b.since : a.number < b.number);
 
 export class Session {
-  constructor({ replica, players, transport, build, term, since, world, maxPlayers = 0, arriving = false, events }) {
-    Object.assign(this, { replica, players, transport, build, term, since, world, maxPlayers, arriving, events });
+  constructor({ replica, players, transport, build, term, since, world, maxPlayers = 0, arriving = false, settles = false, events }) {
+    Object.assign(this, { replica, players, transport, build, term, since, world, maxPlayers, arriving, settles, events });
     this.number = replica.number;
     this.peers = new Map();
     this.hosting = true;
@@ -56,7 +56,7 @@ export class Session {
     this.removed = new Set();
     this.whoDue = false;
     this.spectating = false;
-    this.beganAt = this.openAt = null;
+    this.beganAt = this.openAt = this.owedAt = null;
     this.joins = null;
     replica.onNote = (link, kind, bytes) => this.hearNote(link, kind, bytes);
   }
@@ -87,7 +87,26 @@ export class Session {
     if (this.hosting) this.tend(now);
     else this.follow(now);
     if (this.whoDue) this.tellWho();
-    if (this.arriving) this.arrive(now);
+    if (this.arriving) {
+      this.owe(now);
+      this.arrive(now);
+    }
+    if (this.settles) this.settle(now);
+  }
+
+  owe(now) {
+    const { replica } = this;
+    if (!this.hosting && this.owedAt !== null) replica.debt += ((now - this.owedAt) * 60 * replica.memory.scale()) / 1000;
+    this.owedAt = now;
+  }
+
+  settle(now) {
+    if (this.transport.wire) this.openAt ??= now;
+    if (this.hosting && (this.openAt === null || this.wanted !== null || now - this.openAt < NOBODY_HERE_MS)) return;
+    this.settles = false;
+    if (!this.hosting || this.term >= HOME_TERM) return;
+    this.term = HOME_TERM;
+    this.everyone(this.hello());
   }
 
   arrive(now) {
@@ -168,6 +187,7 @@ export class Session {
     else if (message.t === 'full' && peer === this.wanted) this.events.full(message.room);
     else if (message.t === 'removed') this.events.removed();
     else if (message.t === 'who' && peer === this.host) this.hearWho(message);
+    else if (message.t === 'notes' && peer === this.host) for (const told of message.list) this.events.note?.(told);
     else if (message.t === 'told' && peer === this.host && message.epoch === this.replica.up?.epoch) this.arrived();
     else if (message.t === 'card') this.hearCard(its, message);
     else if (message.t === 'bye') this.hearBye(its, message, now);
@@ -182,6 +202,7 @@ export class Session {
       return;
     }
     its.hello = message;
+    if (this.host === its.peer && message.hosting) this.term = message.term;
     if (message.maker) this.replica.makers?.set(message.maker, message.number);
     if (its.link) this.whoDue = true;
     if (this.host === its.peer && !message.hosting) {
@@ -267,6 +288,8 @@ export class Session {
     its.telling = resume ? null : { seq: link.seq + 1, tick: replica.tick };
     this.control(its.peer, { t: 'welcome', at: its.askedAt, epoch, resume, world: this.world, time: now + replica.shift, now: replica.memory.now(), shared: [...this.shared], maxPlayers: this.maxPlayers });
     this.tellWho();
+    const notes = this.events.notes?.() ?? [];
+    if (notes.length > 0) this.control(its.peer, { t: 'notes', list: notes });
   }
 
   hearWelcome(its, message, now) {
@@ -570,7 +593,11 @@ export class Session {
   hearTalk(link, message) {
     let told = message;
     if (this.hosting) {
-      if (message.k === 'chat') told = { ...message, by: message.world ? 0 : link ? link.number : this.number, id: randomId(), time: Date.now() };
+      if (message.k === 'chat') {
+        if (link && !message.world && this.events.admits?.(link.number, message.channel) === false) return;
+        const by = message.world ? 0 : link ? link.number : this.number;
+        told = { ...message, by, name: this.players.byNumber.get(by)?.name ?? '', id: randomId(), time: Date.now() };
+      }
       const bytes = encoder.encode(JSON.stringify(told));
       for (const other of this.replica.links) if (told.k === 'chat' || other !== link) other.note(NOTE_TALK, bytes);
     }

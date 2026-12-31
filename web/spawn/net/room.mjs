@@ -1,4 +1,6 @@
 const NO_CHANNEL = 'general';
+const NOTES_KEPT = 50;
+const CHANNELS_KEPT = 8;
 
 export function makeRoom({ session, go, memory, isBuild }) {
   let solo = false;
@@ -40,21 +42,48 @@ export function makeRoom({ session, go, memory, isBuild }) {
   };
 }
 
-export function makeChat({ session, players }) {
+export function makeChat({ session, players, shelf, clock }) {
   let channels = { [NO_CHANNEL]: true };
+  const saidAt = new Map();
+  const seen = new Set();
+  const stored = shelf?.read('notes');
+  let notes = Array.isArray(stored) ? stored : [];
+  const ruleOf = (name) => {
+    const rule = channels[name];
+    return rule === false ? { post: false } : typeof rule === 'object' ? rule : {};
+  };
+  const refuses = (by, channel) => {
+    const rule = ruleOf(channel);
+    if (rule.post === false) return 'this channel is only read';
+    const left = (saidAt.get(`${by} ${channel}`) ?? -Infinity) + (Number(rule.slow) || 0) * 1000 - clock();
+    return left > 0 ? `wait ${Math.ceil(left / 1000)} s before you say more` : null;
+  };
+  const spoke = (by, channel) => saidAt.set(`${by} ${channel}`, clock());
+  const keep = (told) => {
+    seen.add(told.id);
+    if (ruleOf(told.channel).waits !== true) return;
+    notes.push(told);
+    const own = notes.filter((note) => note.channel === told.channel);
+    if (own.length > NOTES_KEPT) notes.splice(notes.indexOf(own[0]), 1);
+    const names = [...new Set(notes.map((note) => note.channel).reverse())].slice(0, CHANNELS_KEPT);
+    notes = notes.filter((note) => names.includes(note.channel));
+    shelf?.write('notes', notes);
+  };
   return {
     get channels() { return channels; },
     set channels(next) {
       for (const [name, rule] of Object.entries(next ?? {})) {
-        if (typeof rule !== 'boolean') throw new Error(`chat.channels.${name}: post, slow and waits are kept by Spawn's server, which this copy of the game runs without. Say true or false`);
+        if (typeof rule !== 'boolean' && (typeof rule !== 'object' || rule === null)) throw new Error(`chat.channels.${name}: say true, false or { post, slow, waits }`);
       }
       channels = next ?? {};
     },
     async say(text, channel = NO_CHANNEL) {
       const words = String(text).trim();
       if (words === '') return 'there is nothing to say';
-      const rule = channels[channel];
-      if (rule === false) return 'this channel is only read';
+      const by = session().number;
+      const why = refuses(by, channel);
+      if (why !== null) return why;
+      spoke(by, channel);
       session().say({ k: 'chat', text: words.slice(0, 500), channel });
       return null;
     },
@@ -64,9 +93,27 @@ export function makeChat({ session, players }) {
       session().say({ k: 'chat', world: true, text: words.slice(0, 500), channel });
       return null;
     },
-    line(told) {
+    admits(by, channel) {
+      if (refuses(by, channel) !== null) return false;
+      spoke(by, channel);
+      return true;
+    },
+    keep,
+    learn(told) {
+      if (seen.has(told.id)) return null;
+      keep(told);
+      return this.line(told, false);
+    },
+    kept: () => [...notes],
+    recall() {
+      return notes.map((told) => {
+        seen.add(told.id);
+        return this.line(told, false);
+      });
+    },
+    line(told, now = true) {
       const by = players.at(told.by);
-      return { id: told.id, by, name: by?.name ?? '', text: told.text, time: told.time, channel: told.channel, now: true };
+      return { id: told.id, by, name: by?.name || told.name || '', text: told.text, time: told.time, channel: told.channel, now };
     },
   };
 }

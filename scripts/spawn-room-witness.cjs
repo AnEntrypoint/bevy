@@ -410,6 +410,7 @@ async function witness({ site, out, options }) {
   const onRelay = (given) => {
     const to = new URL(given);
     if (relayUrl) to.searchParams.set('relay', relayUrl);
+    if (!to.searchParams.has('room')) to.searchParams.set('room', 'check-' + crypto.randomUUID().slice(0, 13));
     return to.href;
   };
   const address = onRelay(isLive ? served.site.href : served.url + '/index.html');
