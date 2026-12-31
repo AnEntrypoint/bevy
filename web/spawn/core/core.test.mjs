@@ -872,3 +872,23 @@ test('twenty thousand things', async (t) => {
   time_('destroy', () => { for (const thing of havingAt(all, 'at')) destroy(thing); });
   assert.ok(loop < 20, `moving 20000 things took ${loop} ms`);
 });
+
+test('a step that awaits is not entered again until what it waits for has come', async () => {
+  const gates = [], wait = () => new Promise((ok, no) => gates.push({ ok, no })), errors = [];
+  let seen = 0;
+  await begin({ tools: [{ path: 'slow.js' }] }, solo(), null, { still() {}, beat() {}, settle: () => true, fault: (error) => errors.push(error.message) });
+  world.module('slow.js', { step: async () => { seen += 1; await wait(); } }, { game: true });
+  tick();
+  tick();
+  tick();
+  assert.equal(seen, 1);
+  gates.shift().ok();
+  await new Promise((ok) => setImmediate(ok));
+  tick();
+  assert.equal(seen, 2);
+  gates.shift().no(new Error('broke'));
+  await new Promise((ok) => setImmediate(ok));
+  tick();
+  assert.equal(seen, 3);
+  assert.deepEqual(errors, ['broke']);
+});

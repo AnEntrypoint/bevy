@@ -1,5 +1,31 @@
 export const run = { rule: 2, add: 0, thing: null, dt: 0 };
 
+const rest = () => {
+  run.rule = 2;
+  run.add = 0;
+  run.thing = null;
+};
+
+export const held = () => ({ rule: run.rule, thing: run.thing });
+
+export function caught(value, rule, thing) {
+  const wait = Promise.resolve(value).then((ok) => ({ ok }), (error) => ({ error, failed: true }));
+  if (rule !== undefined) {
+    run.rule = rule;
+    run.thing = thing;
+  }
+  return wait;
+}
+
+export function woke(context, got) {
+  run.rule = context.rule;
+  run.thing = context.thing;
+  run.add = 0;
+  queueMicrotask(rest);
+  if (got.failed) throw got.error;
+  return got.ok;
+}
+
 export function adds(value) {
   run.add = 1;
   return value;

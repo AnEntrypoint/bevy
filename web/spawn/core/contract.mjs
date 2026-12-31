@@ -64,6 +64,9 @@ export const rewrites = {
   law: "t.a.f += law(e): run.add = 2: every device computes it, under every rule; never sent, and changed() without a grain does not see it",
   drop: "drop(owner, \"key\") for delete owner.key, of a thing or of anything",
   within: "within(\"key\", owner) for \"key\" in owner, of a thing or of anything",
+  held: "held() -> { rule, thing }: what runs now. await x is woke(held(), await caught(x, rule, thing)), so a line after an await is run by the same device as before it",
+  caught: "caught(value, rule?, thing?) -> promise that never rejects; gives the caller of an async function back the rule it had",
+  woke: "woke(held, got): sets rule and thing as they were, answers the value or throws the error",
   random: "random() for Math.random(): the same on every device by tick, run.thing and the turn of the call",
   site: "site(\"path.js\", line, n) -> one object per place in the source, made once at the top of the file and given first to every ...At call. n: its place in the file",
   havingAt: "core/world.mjs",
@@ -80,7 +83,7 @@ export const rewrites = {
 
 const AT_CALLS = ["havingAt", "changedAt", "goneAt", "nearAt", "intersectingAt", "crossedAt", "typedAt", "spawnAt", "drop", "within", "random"];
 export const rewriteFrom = {
-  run: "core/run.mjs", adds: "core/run.mjs", law: "core/run.mjs", site: "core/run.mjs",
+  run: "core/run.mjs", adds: "core/run.mjs", law: "core/run.mjs", site: "core/run.mjs", held: "core/run.mjs", caught: "core/run.mjs", woke: "core/run.mjs",
   runs: "net/authority.mjs", module: "core/world.mjs", later: "core/world.mjs",
   ...Object.fromEntries(AT_CALLS.map((name) => [name, "core/world.mjs"])),
 };

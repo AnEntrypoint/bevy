@@ -36,9 +36,9 @@ class Page {
   constructor(options) {
     Object.assign(this, options);
     this.m = this.world.module(this.path); this.ast = this.m.ast; this.text = this.m.text; this.edits = new Edits(this.text);
-    this.sites = []; this.waits = new Set(); this.used = new Set(); this.core = new Set(); this.turn = 0; this.touched = new Set();
+    this.sites = []; this.used = new Set(); this.core = new Set(); this.turn = 0; this.touched = new Set();
     const taken = new Set(); for (const b of this.m.scopes.bindings) taken.add(b.name); for (const k of this.m.scopes.free.keys()) taken.add(k);
-    let mark = "$"; while ([...taken].some((n) => n.startsWith(mark) && /^\$+(run|runs|adds|law|drop|within|random|site|module|later|z|m|[rtsgh]\d*|having|changed|gone|near|intersecting|crossed|typed|spawn)(At)?$/.test(n))) mark += "$";
+    let mark = "$"; while ([...taken].some((n) => n.startsWith(mark) && /^\$+(run|runs|adds|law|drop|within|random|site|module|later|held|caught|woke|z|m|[rtsgh]\d*|having|changed|gone|near|intersecting|crossed|typed|spawn)(At)?$/.test(n))) mark += "$";
     this.mark = mark;
   }
   core_(name) { this.core.add(name); return this.mark + name; }
@@ -135,9 +135,15 @@ class Page {
         edits.replace(n.start, n.end, `${this.core_("later")}(${JSON.stringify(to)}, () => ${brings.length ? `Promise.all([import(${JSON.stringify(this.link(to))}), ${brings.map((b) => `import(${JSON.stringify(this.link(b))})`).join(", ")}]).then((m) => m[0])` : `import(${JSON.stringify(this.link(to))})`})`);
         return;
       }
-      case "AwaitExpression": if (this.inTop) { let s = n; while (s.up && s.up.type !== "Program") s = s.up; if (!this.waits.has(s)) { this.waits.add(s); edits.after(s, `;${this.mark}run.rule=3;`, 0.9); } } break;
+      case "AwaitExpression": this.waking(n); break;
     }
     for (const c of children(n)) if (!(c === (n.property ?? n.key) && !n.computed && KEYED.has(n.type))) this.expression(c, on);
+  }
+  waking(n) {
+    const size = n.end - n.start, back = this.entry ? `,${this.entry}` : "";
+    this.edits.at(n.start, `${this.core_("woke")}(${this.core_("held")}(),`, 1, size);
+    this.edits.at(n.start + "await".length, ` ${this.core_("caught")}(`, 1, size);
+    this.edits.at(n.end, `${back}))`, 0, size);
   }
   closes(right, end) { this.edits.at(end, ")", 0, 0); }
   isOwn(n) { n = bare(n); return n.type === "Identifier" && !!n.binding && this.rules.plain(n.binding) || n.type === "ObjectExpression"; }
@@ -156,18 +162,19 @@ class Page {
     this.rules.here = here;
   }
   inner(n, gate) {
-    if (n.async || n.generator) { this.quiet = (this.quiet ?? 0) + 1; for (const p of n.params) this.pattern(p); if (n.body.type === "BlockStatement") for (const s of n.body.body) this.loose(s); else this.expression(n.body, true); this.quiet--; return; }
-    const was = [this.base, this.thing, this.touches, this.inTop, this.quiet, this.keeps];
-    this.keeps = null;
+    if (n.generator) { const entry = this.entry; this.entry = null; this.quiet = (this.quiet ?? 0) + 1; for (const p of n.params) this.pattern(p); if (n.body.type === "BlockStatement") for (const s of n.body.body) this.loose(s); else this.expression(n.body, true); this.quiet--; this.entry = entry; return; }
+    const was = [this.base, this.thing, this.touches, this.inTop, this.quiet, this.keeps, this.entry];
+    this.keeps = null; this.entry = null;
     this.base = this.mark + "r"; this.thing = this.mark + "t"; this.touches = false; this.inTop = false; this.quiet = 0;
     for (const p of n.params) this.pattern(p);
     if (this.waitsForDt(n)) { this.edits.after(n.params.at(-1), `=${this.mark}run.dt`); this.core.add("run"); }
-    const size = n.end - n.start, first = n.params[0], turn = gate && first?.type === "Identifier" && this.rules.effects.has(n), kept = !n.async && this.hasKept(n.body), first_ = kept ? `${this.mark}q` : `${this.mark}r`, keep = `const ${first_}=${this.mark}run.rule,${this.mark}t=${this.mark}run.thing;${kept ? `let ${this.mark}r=${first_};` : ""}try{`, back = `}finally{${this.mark}run.rule=${first_};${this.mark}run.thing=${this.mark}t}`;
+    const size = n.end - n.start, first = n.params[0], turn = gate && first?.type === "Identifier" && this.rules.effects.has(n), kept = this.hasKept(n.body), first_ = kept ? `${this.mark}q` : `${this.mark}r`, waits = n.async && n.body.type === "BlockStatement" && this.hasAwait(n.body), keep = `const ${first_}=${this.mark}run.rule,${this.mark}t=${this.mark}run.thing;${kept ? `let ${this.mark}r=${first_};` : ""}try{`, back = `}finally{${this.mark}run.rule=${first_};${this.mark}run.thing=${this.mark}t}`;
     const head = turn ? `${this.mark}run.rule=${this.mark}runs(${this.mark}run.thing=${first.name});` : "";
     if (turn) { this.core.add("run"); this.core.add("runs"); }
     if (n.body.type === "BlockStatement") {
+      if (waits) this.entry = `${first_},${this.mark}t`;
       this.list(n.body.body, false);
-      if (this.touches || turn) { this.edits.at(n.body.start + 1, keep + head, 1, size); this.edits.at(n.body.end - 1, back, 0, size); this.core.add("run"); }
+      if (this.touches || turn || waits) { this.edits.at(n.body.start + 1, keep + head, 1, size); this.edits.at(n.body.end - 1, back, 0, size); this.core.add("run"); }
     } else {
       const act = this.rules.taint(n.body, this.path) && this.rules.acts(n.body, this.path);
       this.expression(n.body, act);
@@ -177,8 +184,9 @@ class Page {
         this.edits.at(arrow, `{${keep}${head}${act ? `${this.mark}run.rule=2;` : ""}return `, 1, size); this.edits.at(n.end, `;${back}}`, 0, size - 1);
       }
     }
-    [this.base, this.thing, this.touches, this.inTop, this.quiet, this.keeps] = was;
+    [this.base, this.thing, this.touches, this.inTop, this.quiet, this.keeps, this.entry] = was;
   }
+  hasAwait(root) { let found = false; walk(root, (m) => { if (found || (isFunction(m) && m !== root)) return false; if (m.type === "AwaitExpression") found = true; }); return found; }
   hasKept(root) { let found = false; walk(root, (m) => { if (found || (isFunction(m) && m !== root)) return false; if (m.type === "ForOfStatement" && this.rules.keepsRule(m, this.path)) found = true; }); return found; }
   arrowEnd(n) {
     let at = n.body.start;
@@ -328,7 +336,7 @@ class Page {
 
   write() {
     const { edits, mark, path } = this;
-    this.thing = "null"; this.inTop = true; this.rules.here = this.ast; this.touches = false; this.keeps = null;
+    this.thing = "null"; this.entry = null; this.inTop = true; this.rules.here = this.ast; this.touches = false; this.keeps = null;
     const kept = this.hasKept(this.ast);
     this.base = kept ? `${mark}r` : "3";
     if (kept) this.lines = `${this.lines ?? ""}let ${mark}r=3;`;

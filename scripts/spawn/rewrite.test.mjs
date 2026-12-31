@@ -12,7 +12,7 @@ import { Rules } from "./rules.mjs";
 import { World } from "./world.mjs";
 
 const CORE = {
-  "core/run.mjs": 'export const run = { rule: 2, add: 0, thing: null }; export const adds = (v) => { run.add = 1; return v; }; export const law = (v) => { run.add = 2; return v; }; export const site = (path, line, n) => ({ path, line, n });',
+  "core/run.mjs": `export * from "${pathToFileURL(join(import.meta.dirname, "../../web/spawn/core/run.mjs")).href}";`,
   "net/authority.mjs": 'export const mine = new Set(); export const runs = (t) => (t === null || mine.has(t) ? 1 : 0); export const hasAuthority = (t) => mine.has(t);',
   "core/world.mjs": 'import { run } from "./run.mjs"; export const log = []; export const things = []; export const modules = new Map(); export const time = { now: 1, scale: 1 };\n' +
     'export const thing = (name, fields) => { const make = (o, at) => new Proxy(o, { set(q, k, v) { log.push([at + "." + String(k), run.rule, run.add, run.thing?.name ?? null]); run.add = 0; q[k] = v; return true; }, get(q, k) { const v = q[k]; return v && typeof v === "object" && !(v instanceof Set) && k !== "raw" ? (v.view ??= make(v, at + "." + String(k))) : v; } }); const t = make({ name, ...fields }, name); things.push(t); return t; };\n' +
@@ -35,7 +35,9 @@ async function made(files, core = {}, names = contract.names) {
   const got = await build({ world, game: said, names, rewriteFrom: contract.rewriteFrom, out: (p) => `game/world/${p}`, threadOut: (p) => `game/worker/${p}` });
   lay(site, got.files);
   const load = (path) => import(pathToFileURL(join(site, path)).href);
-  return { got, said, load, world: await load("spawn/core/world.mjs"), run: (await load("spawn/core/run.mjs")).run, players: await load("spawn/net/players.mjs"), authority: await load("spawn/net/authority.mjs"), device: await load("spawn/device/device.mjs"), done: () => rmSync(root, { recursive: true, force: true }), text: (path) => got.files.get(`game/world/${path}`) };
+  const { run } = await load("spawn/core/run.mjs");
+  Object.assign(run, { rule: 2, add: 0, thing: null, dt: 0 });
+  return { got, said, load, world: await load("spawn/core/world.mjs"), run, players: await load("spawn/net/players.mjs"), authority: await load("spawn/net/authority.mjs"), device: await load("spawn/device/device.mjs"), done: () => rmSync(root, { recursive: true, force: true }), text: (path) => got.files.get(`game/world/${path}`) };
 }
 
 const PIECE = 'export const schema = { hp: "f32", go: "stick", fire: "button", x: "f32" };\n';
@@ -75,6 +77,50 @@ test("a rule is put back after a return, a throw and a nested call", async () =>
   assert.throws(() => rule.broken()); assert.equal(g.run.rule, 1); assert.equal(g.run.thing, null);
   rule.step(0.1);
   assert.deepEqual(g.world.log.map((l) => [l[0], l[1], l[3]]), [["b.piece.x", 0, "b"], ["a.piece.x", 1, "a"]]);
+  g.done();
+});
+
+const late = 'export const gates = []; export const wait = () => new Promise((ok, no) => gates.push({ ok, no }));\n';
+const next = () => new Promise((ok) => setImmediate(ok));
+
+test("a line after an await runs on the device that ran the line before it", async () => {
+  const g = await made(base('import { wait } from "./wait.js";\nexport async function step() {\n  for (const t of having("piece")) {\n    t.piece.x = 1;\n    await wait();\n    t.piece.x = 2;\n    if (pointer.down) t.piece.hp = 3;\n    t.piece.x = 4;\n  }\n}\nexport async function broken() { for (const t of having("piece")) { try { await wait(); } catch (e) { t.piece.x = 5; } } }\n', { "wait.js": late }), { "device/device.mjs": press });
+  const a = g.world.thing("a", { piece: { hp: 0, x: 0 } }), b = g.world.thing("b", { piece: { hp: 0, x: 0 } });
+  g.authority.mine.add(a);
+  const rule = await g.load("game/world/rule.js"), { gates } = await g.load("game/world/wait.js");
+  g.run.rule = 1;
+  const done = rule.step();
+  assert.deepEqual([g.run.rule, g.run.thing], [1, null]);
+  g.run.rule = 3;
+  gates.shift().ok();
+  await next();
+  assert.deepEqual([g.run.rule, g.run.thing], [2, null]);
+  gates.shift().ok();
+  await done;
+  assert.deepEqual(g.world.log.map((l) => [l[0], l[1], l[3]]), [["a.piece.x", 1, "a"], ["a.piece.x", 1, "a"], ["a.piece.hp", 2, "a"], ["a.piece.x", 1, "a"], ["b.piece.x", 0, "b"], ["b.piece.x", 0, "b"], ["b.piece.hp", 2, "b"], ["b.piece.x", 0, "b"]]);
+  g.world.log.length = 0;
+  g.run.rule = 1; g.run.thing = null;
+  const failed = rule.broken();
+  gates.shift().no(new Error("no"));
+  await next();
+  gates.shift().no(new Error("no"));
+  await failed;
+  assert.deepEqual(g.world.log.map((l) => [l[0], l[1], l[3]]), [["a.piece.x", 1, "a"], ["b.piece.x", 0, "b"]]);
+  g.done();
+});
+
+test("overlapping async steps and arrows keep their own rule, and an await keeps its value", async () => {
+  const g = await made(base('import { wait } from "./wait.js";\nexport const one = async (t) => { const v = await wait(); t.piece.x = v; return (await (v + 1)) + await(v); };\nexport function step() {}\n', { "wait.js": late }));
+  const a = g.world.thing("a", { piece: { x: 0 } });
+  const rule = await g.load("game/world/rule.js"), { gates } = await g.load("game/world/wait.js");
+  g.run.rule = 1; g.run.thing = a;
+  const first = rule.one(a);
+  g.run.rule = 0; g.run.thing = null;
+  const second = rule.one(a);
+  gates.shift().ok(5);
+  gates.shift().ok(7);
+  assert.deepEqual([await first, await second], [11, 15]);
+  assert.deepEqual(g.world.log.map((l) => [l[1], l[3]]), [[1, "a"], [0, null]]);
   g.done();
 });
 

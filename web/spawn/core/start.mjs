@@ -53,19 +53,39 @@ function plan() {
   steps = next.sort((a, b) => a.order - b.order || a.at - b.at || (a.path < b.path ? -1 : 1));
 }
 
+const waiting = new WeakMap();
+
+function holds(step, thing) {
+  return waiting.get(step)?.has(thing) === true;
+}
+
+function waitsOn(its, thing, said) {
+  if (typeof said?.then !== 'function') return;
+  let held = waiting.get(its.step);
+  if (held === undefined) waiting.set(its.step, (held = new Set()));
+  held.add(thing);
+  const ends = () => held.delete(thing);
+  said.then(ends, (error) => {
+    ends();
+    say(error, its.path);
+  });
+}
+
 function stepOne(its, dt) {
   try {
     run.add = 0;
     if (its.each === null) {
+      if (holds(its.step, null)) return;
       run.thing = null;
       run.rule = net.runs(null);
-      its.step(dt);
+      waitsOn(its, null, its.step(dt));
       return;
     }
     for (const thing of world.havingAt(its.site ??= eachSite(its.path), its.each.name)) {
+      if (holds(its.step, thing)) continue;
       run.thing = thing;
       run.rule = net.runs(thing);
-      its.step(thing, dt);
+      waitsOn(its, thing, its.step(thing, dt));
     }
   } catch (error) {
     state.hand = null;
