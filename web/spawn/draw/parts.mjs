@@ -70,6 +70,11 @@ export class Registry {
     return file;
   }
 
+  isNumbered(path) {
+    const f = this.files.get(path); if (!f) return false;
+    f.deep ??= deepNames(textsOf(f)); return f.deep.has("vertexIndex");
+  }
+
   isDeep(name) {
     for (const f of this.files.values()) { f.deep ??= deepNames(textsOf(f)); if (f.deep.has(name)) return true; }
     return false;
