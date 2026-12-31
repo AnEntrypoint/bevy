@@ -2,6 +2,7 @@ import { Refusal } from './refusal.mjs';
 import { again } from '../device/again.mjs';
 
 const APPLIED = 'CREATE TABLE IF NOT EXISTS spawn_applied (n INTEGER PRIMARY KEY, statement TEXT NOT NULL)';
+const ONCE = 'CREATE TABLE IF NOT EXISTS spawn_once (who TEXT, file TEXT, id TEXT, reply TEXT NOT NULL, PRIMARY KEY (who, file, id))';
 const SAVE_AFTER_MS = 1000;
 
 function skip(text, at) {
@@ -81,6 +82,7 @@ export class Tables {
       const db = new Database(bytes);
       db.run('PRAGMA foreign_keys = ON');
       db.run(APPLIED);
+      db.run(ONCE);
       const done = db.exec('SELECT count(*) FROM spawn_applied')[0].values[0][0];
       statementsOf(this.text ?? '').forEach((statement, n) => {
         if (n < done) return;
@@ -97,13 +99,18 @@ export class Tables {
     return this.opening;
   }
 
-  async run(list) {
+  async run(list, once = null) {
     await this.open();
     const { db } = this;
     let rows = [];
     let changes = 0;
     db.run('BEGIN');
     try {
+      const first = once && db.exec('SELECT reply FROM spawn_once WHERE who = ? AND file = ? AND id = ?', once)[0];
+      if (first) {
+        db.run('COMMIT');
+        return JSON.parse(first.values[0][0]);
+      }
       for (const { text, values } of list) {
         const statement = db.prepare(text);
         try {
@@ -116,6 +123,7 @@ export class Tables {
         }
         if (/^\s*(insert|update|delete|replace|with)\b/i.test(text)) changes += db.getRowsModified();
       }
+      if (once) db.run('INSERT INTO spawn_once VALUES (?, ?, ?, ?)', [...once, JSON.stringify({ rows, changes })]);
       db.run('COMMIT');
     } catch (error) {
       try {

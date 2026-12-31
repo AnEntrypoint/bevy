@@ -88,6 +88,8 @@ Inputs: `/data/workspace/game-70` (output `/data/workspace/junkers`) and `/data/
 - A room whose name starts with a dot is not kept in the browser.
 - A chat channel may say `{ post, slow, waits }`: `post: false` is only read, `slow` is seconds between a player's messages, `waits` keeps the last 50 notes in each browser and the host hands them to who arrives. Spawn keeps them on its server, so here they last only as long as some player's browser has them.
 - An invited page runs nothing of the game until the room has arrived (8 s without an answer, 15 s at most), then draws one picture before its first step, because library parts read the main camera there.
+- `{data}` jobs (`core/data.mjs`) keep their streams in the browser (IndexedDB `spawn-data:<id>`): player scope on the player's own device, region, analytics and service on the room's host, so shared data differs between browsers and does not move to a next host. `publish`, `history`, `restore` and reading another world are refused or lost.
+- A `{sql:{durable}}` job keeps its first reply for (player, file, actionId) in the tables themselves.
 - A schema of `{ is: "bool" }` alone is a property with a field named `is`; `isOneValue` in `web/spawn/core/layout.mjs` is the one rule for core and converter.
 - Decoded sounds must carry `peak`, `loudest`, `mean` and `first`. `canvas.faces()` returns the same row object for a font each time. `mainCamera` is the thing itself; its angle is `mainCamera.camera`. Chrome refuses a WGSL function that ends in `discard` without a `return`, so the linker adds one.
 - Pages serves the engine gzipped (28 MB, 5.6 MB on the wire). `files[].at` in `media.json` keeps the original names for matching; `first.media` lists the stored ones.

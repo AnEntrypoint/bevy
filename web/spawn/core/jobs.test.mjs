@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { marks } from './jobs.mjs';
-import { rowOf } from './memory.mjs';
+import { rowOf, state } from './memory.mjs';
 import { run, site } from './run.mjs';
 import { statementsOf, Tables } from './sql.mjs';
 import { lay, fill, tick } from './start.mjs';
@@ -17,7 +17,12 @@ const storeOf = () => {
   const kept = new Map();
   return { getItem: (key) => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) };
 };
+const SIGNED = { self: 'ab', isHost: true, runs: () => 1, grow() {}, made() {}, busy() {}, claim() {} };
 const DONE = { done: 'bool', error: 'text' };
+const streamsShelf = () => {
+  const kept = new Map();
+  return { kept, read: async (key) => kept.get(key) ?? null, write: async (key, value) => { kept.set(key, structuredClone(value)); } };
+};
 
 async function begin(jobs, more = {}) {
   const properties = Object.fromEntries(Object.entries(jobs).map(([name, [schema]]) => [name, { path: `${name}.js`, schema: { ...schema, ...DONE } }]));
@@ -203,4 +208,67 @@ test('a job without done, or of no kind, is refused by its file', async () => {
   const properties = { odd: { path: 'odd.js', schema: { a: 'u8' } } };
   await lay({ name: 'test', tools: [], parts: {}, properties, types: {}, blocks: [], order: ['odd.js'], load: { 'odd.js': async () => module('odd.js', { job: { sql: 'select 1' } }, {}) } }, { net: { runs: () => 1, before() {}, after() {} } });
   await assert.rejects(fill(), /done: "bool"/);
+});
+
+test('data: a save is done once for its actionId, expect is compared, rows are read and watched, and it is kept', async () => {
+  const fields = { patch: 'text', actionId: 'text', expect: 'text', changed: 'u32', conflict: 'bool', revision: 'text', checkpointPhase: 'u32', who: 'text' };
+  const dataShelf = streamsShelf();
+  const jobs = {
+    save: [fields, { data: { scope: 'player', set: 'bag', op: 'save' } }],
+    look: [{ keys: 'text', prefix: 'text', rows: 'text', next: 'text', revision: 'text', who: 'text' }, { data: { scope: 'player', set: 'bag', op: 'get' } }],
+    watch: [{ since: 'text', events: 'text', revision: 'text', reset: 'bool', who: 'text' }, { data: { scope: 'player', set: 'bag', op: 'watch' } }],
+    wall: [{ patch: 'text', area: 'text' }, { data: { scope: 'region', set: 'wall', op: 'save' } }],
+  };
+  const faults = await begin(jobs, { jobs: { dataShelf } });
+  state.net = SIGNED;
+  const make = (name, value) => spawnAt(s, { [name]: value });
+  const first = make('save', { patch: '[["gold",5,"add"],["name","x"]]', actionId: 'a1' });
+  await until(() => first.save.done);
+  assert.equal(first.save.error, '');
+  assert.deepEqual([first.save.changed, first.save.conflict, first.save.revision], [2, false, '1']);
+  const run1 = async (name, value) => {
+    const thing = make(name, value);
+    await until(() => thing[name].done);
+    return thing[name];
+  };
+  const watching = make('watch', { since: '1' });
+  tick();
+  run.rule = 2;
+  const again = await run1('save', { patch: '[["gold",5,"add"],["name","x"]]', actionId: 'a1' });
+  assert.deepEqual([again.changed, again.revision], [2, '1']);
+  assert.equal(watching.watch.done, false);
+  const late = await run1('save', { patch: '[["gold",1,"add"]]', expect: '0' });
+  assert.deepEqual([late.changed, late.conflict, late.revision], [0, true, '1']);
+  const more = await run1('save', { patch: '[["gold",2,"add"],["name",null]]', expect: '1' });
+  assert.deepEqual([more.changed, more.revision], [2, '2']);
+  await until(() => watching.watch.done);
+  assert.deepEqual([watching.watch.events, watching.watch.revision, watching.watch.reset], ['[{"revision":"2","rows":[["gold",7],["name",null]]}]', '2', false]);
+  const seen = await run1('look', { prefix: 'g' });
+  assert.deepEqual([seen.rows, seen.next, seen.revision], ['[["gold",7]]', '', '2']);
+  const bad = await run1('save', { patch: '{}' });
+  assert.equal(bad.error, 'refused');
+  const shared = await run1('wall', { patch: '[["a",1]]', area: 'n' });
+  assert.equal(shared.error, 'refused');
+  assert.deepEqual(faults, []);
+  await begin(jobs, { jobs: { dataShelf } });
+  state.net = SIGNED;
+  const back = await run1('look', {});
+  assert.deepEqual([back.rows, back.revision], ['[["gold",7]]', '2']);
+  state.net = null;
+});
+
+test('sql durable: the same actionId gives its first reply and is not done twice', async () => {
+  const faults = await begin({
+    pay: [{ actionId: 'text', changes: 'u32', rows: 'text' }, { sql: { durable: ['update purse set gold = gold + 1', 'select gold from purse'] } }],
+  }, { database: 'create table purse (gold integer); insert into purse values (0);' });
+  const pay = async (actionId) => {
+    const thing = spawnAt(s, { pay: { actionId } });
+    await until(() => thing.pay.done);
+    return thing.pay;
+  };
+  assert.equal((await pay('one')).rows, '[{"gold":1}]');
+  assert.equal((await pay('one')).rows, '[{"gold":1}]');
+  assert.equal((await pay('two')).rows, '[{"gold":2}]');
+  assert.equal((await pay('')).error, 'refused');
+  assert.deepEqual(faults, []);
 });

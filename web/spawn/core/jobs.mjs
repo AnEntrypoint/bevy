@@ -5,7 +5,7 @@ import { run } from './run.mjs';
 import { changedAt } from './world.mjs';
 
 const { byName, rowOf, state } = memory;
-const KINDS = ['sql', 'playerState', 'check', 'notify', 'savi', 'request', 'odds', 'prompt', 'forget', 'voice', 'milestone', 'stat', 'score', 'rooms', 'say'];
+const KINDS = ['sql', 'data', 'playerState', 'check', 'notify', 'savi', 'request', 'odds', 'prompt', 'forget', 'voice', 'milestone', 'stat', 'score', 'rooms', 'say'];
 const AT_ONCE = 6;
 const WAITS_TICKS = 120;
 const ANSWER_MS = 30000;
@@ -17,6 +17,7 @@ const answers = [];
 const streams = new Map();
 let page = null;
 let tables = null;
+let streamsKept = null;
 let flying = 0;
 
 const seat = () => page;
@@ -24,14 +25,15 @@ const isMine = (thing) => state.net === null || state.net.runs(thing) === 1;
 const isRoom = () => state.net === null || state.net.isHost;
 const numberOf = (player) => player?.number ?? 0;
 
-export function begin({ id = '', database = null, config = {}, toast = () => {}, shelf, kit, store = globalThis.localStorage ?? null, fault }) {
+export function begin({ id = '', database = null, config = {}, toast = () => {}, shelf, dataShelf, kit, store = globalThis.localStorage ?? null, fault }) {
   desks.length = 0;
   answers.length = 0;
   for (const stream of streams.values()) stream.close();
   streams.clear();
   flying = 0;
   tables = null;
-  page = { id, database, config, toast, shelf, kit, store, fault };
+  streamsKept = null;
+  page = { id, database, config, toast, shelf, dataShelf, kit, store, fault };
 }
 
 export function take(name, job, path) {
@@ -165,11 +167,47 @@ async function tablesOf() {
 }
 
 async function sql(desk, thing) {
-  const { job } = desk;
-  if (typeof job.sql === 'object' && !Array.isArray(job.sql)) throw new Refusal('refused', `${desk.path}: the tables of ${Object.keys(job.sql).join()} are on Spawn's server`);
-  const list = [job.sql].flat().map((text) => statement(desk, thing, text));
-  const { rows, changes } = await (await tablesOf()).run(list);
+  let asked = desk.job.sql;
+  let once = null;
+  if (typeof asked === 'object' && !Array.isArray(asked)) {
+    if (!asked?.durable) throw new Refusal('refused', `${desk.path}: the tables of ${Object.keys(asked ?? {}).join()} are on Spawn's server`);
+    const id = String(thing[desk.name].actionId ?? '');
+    if (id === '') throw new Refusal('refused', `${desk.path}: a durable job is done once for its actionId, and it has none`);
+    once = [valueOf(desk, thing, 'me') ?? '', desk.path, id];
+    asked = asked.durable;
+  }
+  const list = [asked].flat().map((text) => statement(desk, thing, text));
+  const { rows, changes } = await (await tablesOf()).run(list, once);
   return { ...rows[0], rows: JSON.stringify(rows), changes };
+}
+
+async function streamsOf() {
+  if (streamsKept === null) {
+    const its = await again(() => import('./data.mjs'));
+    streamsKept ??= { its, streams: new its.Streams({ shelf: page.dataShelf ?? its.pageShelf(page.id) }) };
+  }
+  return streamsKept;
+}
+
+const OF_ONE_PLAYER = 'player';
+const DATA_FIELDS = ['patch', 'actionId', 'expect', 'keys', 'prefix', 'after', 'since', 'waitMs', 'area', 'from'];
+
+async function data(desk, thing) {
+  const asked = Object.fromEntries(DATA_FIELDS.filter((name) => desk.prop.entries.has(name)).map((name) => [name, thing[desk.name][name]]));
+  Object.assign(asked, deep(desk, thing, desk.job.data));
+  const { scope = OF_ONE_PLAYER, set = '', op = 'get' } = asked;
+  if (!['player', 'region', 'analytics', 'service'].includes(scope)) throw new Refusal('refused', `${desk.path}: there is no scope ${scope}`);
+  if (asked.from) throw new Refusal('lost', `${desk.path}: what ${asked.from} publishes is on Spawn's server`);
+  if (scope !== OF_ONE_PLAYER && !desk.prop.server && (op === 'save' || scope === 'analytics')) throw new Refusal('refused', `${desk.path}: only a file that says server = true may do this with ${scope} data`);
+  const owner = scope === OF_ONE_PLAYER ? valueOf(desk, thing, 'me') : String(asked.area ?? '');
+  if (owner === null) throw new Refusal('refused', `${desk.path}: no player is signed for this thing`);
+  const { its, streams } = await streamsOf();
+  const key = JSON.stringify([scope, set, owner]);
+  const phase = { checkpointPhase: its.phaseOf(key) };
+  if (op === 'save') return { ...phase, ...await streams.save(key, asked) };
+  if (op === 'get') return { ...phase, ...await streams.get(key, asked) };
+  if (op === 'watch') return streams.watch(key, asked, !(desk.prop.entries.has('waitMs') && asked.waitMs === 0));
+  throw new Refusal('refused', `${desk.path}: ${op} is done with Spawn's builder tools`);
 }
 
 const marksKey = () => `spawn:${page.id}:marks`;
@@ -251,7 +289,7 @@ async function odds(desk, thing) {
 const away = (what) => (desk) => { throw new Refusal('lost', `${desk.path}: ${what} is on Spawn's server, and this copy has none`); };
 
 const WORK = {
-  sql, request, milestone, stat, score, notify, prompt, odds,
+  sql, data, request, milestone, stat, score, notify, prompt, odds,
   playerState: away('a save made before Spawn 7'),
   savi: away('Savi'),
   voice: away('the voice'),
@@ -273,8 +311,10 @@ const WORK = {
   },
 };
 
+const isOfRoom = (desk) => desk.kind === 'sql' || (desk.kind === 'data' && (desk.job.data?.scope ?? OF_ONE_PLAYER) !== OF_ONE_PLAYER);
+
 function does(desk, thing) {
-  if (desk.kind === 'sql') return isRoom();
+  if (isOfRoom(desk)) return isRoom();
   if (desk.kind !== 'notify') return isMine(thing);
   const target = targetOf(desk, thing);
   const isHere = state.net?.players.here().some((player) => player.number === target);
@@ -313,12 +353,13 @@ function write(desk, thing, fields) {
 
 function start(desk, thing) {
   desk.busy.add(thing);
-  flying += 1;
+  const counts = desk.kind === 'data' && desk.job.data?.op === 'watch' ? 0 : 1;
+  flying += counts;
   const from = seat();
   const grows = (fields) => { if (from === page) answers.push({ desk, thing, fields, tick: state.tick, isLast: false }); };
   const ends = (fields) => {
     if (from !== page) return;
-    flying -= 1;
+    flying -= counts;
     answers.push({ desk, thing, fields, tick: state.tick, isLast: true });
   };
   (async () => WORK[desk.kind](desk, thing, grows))().then((fields) => ends({ error: '', ...fields, done: true }), (error) => {
@@ -332,7 +373,7 @@ function deliver() {
   for (const answer of answers) {
     const { desk, thing, fields, tick, isLast } = answer;
     const row = rowOf(thing);
-    if (row !== 0 && desk.kind !== 'sql' && !isMine(thing) && state.tick - tick < WAITS_TICKS) {
+    if (row !== 0 && !isOfRoom(desk) && !isMine(thing) && state.tick - tick < WAITS_TICKS) {
       state.net.claim(row);
       if (!isMine(thing)) {
         answers[kept] = answer;
