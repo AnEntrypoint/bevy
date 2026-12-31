@@ -71,7 +71,8 @@ export const openBuild = (cache, build) => new Library(join(cache, build), kept(
 
 export async function openLibrary({ game, cache, world, tokenFile = join(homedir(), ".spawn", "token"), refresh = false }) {
   const held = newest(cache);
-  if (!existsSync(tokenFile)) return held ? openCached(cache) : new Library(cache, [], null, "none: no token, so only the game's own files");
+  const stale = (library, why) => Object.assign(library, { stale: `${why}, so this was converted with the cached library build ${library.build}, which may be older than the one Spawn is at now` });
+  if (!existsSync(tokenFile)) return held ? stale(openCached(cache), "There is no Spawn token") : new Library(cache, [], null, "none: no token, so only the game's own files");
   const current = async () => {
     const page = await ask(`${ORIGIN}/core/_/page`), at = JSON.parse(page.bytes.toString("utf8")).at;
     if (!/^[\w-]+$/.test(at)) throw new Error("the library's build has no name");
@@ -89,7 +90,8 @@ export async function openLibrary({ game, cache, world, tokenFile = join(homedir
     }
     try { return JSON.parse(answer.bytes.toString("utf8")); } catch { throw new Error(`library/${name}: the door answered HTTP ${answer.status} and no JSON`); }
   };
-  const build = await current().catch((error) => { if (refresh || !held) throw error; return held; }), root = join(cache, build), list = join(root, NAMES);
+  let unasked = null;
+  const build = await current().catch((error) => { if (refresh || !held) throw error; unasked = error.message; return held; }), root = join(cache, build), list = join(root, NAMES);
   if (!existsSync(list)) {
     const said = await eject("index"), names = [...new Set([...String(said.text).matchAll(/`library\/([^`\s]+)`/g)].map((m) => m[1]))].sort();
     if (names.length < 100) throw new Error("the library door named too few files");
@@ -105,5 +107,5 @@ export async function openLibrary({ game, cache, world, tokenFile = join(homedir
     return file.text.replace(/^\/\/ ejected from [^\n]*\n/, "");
   }, build);
   library.found = (name) => { names.push(name); keep(list, JSON.stringify(names.sort())); };
-  return library;
+  return unasked === null ? library : stale(library, `Spawn could not be asked for its build (${unasked})`);
 }

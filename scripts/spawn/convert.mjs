@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as contract from "../../web/spawn/core/contract.mjs";
+import { sources as writtenSources } from "../../web/spawn/device/cpu.mjs";
 import { worldFiles } from "./assets.mjs";
 import { isFunction, parse, walk } from "./ast.mjs";
 import { build } from "./build.mjs";
@@ -49,6 +50,21 @@ async function libraryOf(game, said, cache) {
   return openLibrary({ game, cache: join(cache, "spawn-library"), world: said.world, tokenFile, refresh: said.refresh });
 }
 
+export function unwritten(world, files) {
+  const found = [];
+  for (const [made, text] of files) {
+    const path = made.match(/^game\/(?:world|worker)\/(.+\.m?js)$/)?.[1];
+    if (!path || !/from"[^"]*spawn\/device\/cpu\.mjs"/.test(String(text).slice(0, String(text).indexOf("\n") >>> 0))) continue;
+    walk(world.module(path).ast, (n) => {
+      if (n.type !== "CallExpression" || n.callee.name !== "cpu") return;
+      const said = n.arguments[0]?.type === "Literal" ? String(n.arguments[0].value) : null;
+      if (said !== null && world.origin(path) === "library" && writtenSources.includes(posix.join(posix.dirname(path), said))) return;
+      found.push({ path, line: n.loc.start.line, what: `cpu(${said === null ? "a name made as the game runs" : JSON.stringify(said)}): no door hands out C sources and bevy has no replacement for this one` });
+    });
+  }
+  return found;
+}
+
 export function gapsOf({ made, game, reach, world, root }) {
   const gaps = [...game.problems.filter((p) => p.runs), ...made.report], names = provided(root), seen = new Set();
   for (const u of made.unknown) if (!seen.has(u.name + u.path)) { seen.add(u.name + u.path); gaps.push({ path: u.path, line: u.line, what: `the name ${u.name}: nobody provides it` }); }
@@ -61,7 +77,7 @@ export function gapsOf({ made, game, reach, world, root }) {
   }
   for (const [k, path] of used) { const [file, name] = k.split("\n"), all = names(file); if (!all?.has(name)) lacks.push({ path: `web/spawn/${file}`, line: 0, what: all ? `does not export ${name}, which ${path} and maybe others import` : `is not there; ${path} imports ${name} from it` }); }
   const closed = new Map(Object.entries(CLOSED).map(([name, file]) => [name, membersOf(parse(readFileSync(join(root, "web/spawn", file), "utf8"), file), name)]));
-  return [...gaps, ...lacks, ...lacking(world, reach.paths, closed)];
+  return [...gaps, ...lacks, ...unwritten(world, made.files), ...lacking(world, reach.paths, closed)];
 }
 
 export function unread(world, paths) {
@@ -114,6 +130,8 @@ export async function withoutGaps(gameDir, said, say = () => {}, builds = join(R
   return prepare(gameDir, said, () => {}, openBuild(builds, newest));
 }
 
+const warningsOf = ({ fallback, library }) => [library.stale, fallback].filter(Boolean);
+
 export async function convert(gameDir, outDir, said, say = () => {}) {
   if (!existsSync(gameDir) || !statSync(gameDir).isDirectory()) throw new Error(`${gameDir}: no such folder`);
   if (generationOf(gameDir) === 6) return (await import("../spawn6/convert.mjs")).convert(gameDir, outDir, said, say);
@@ -135,15 +153,16 @@ export async function convert(gameDir, outDir, said, say = () => {}) {
     root: ROOT, gameDir, outDir, said, say, game, world, page: pageFiles(ROOT, gaps, { without: wantsSql(world, reach.paths, made.evaluator) ? [] : ["vendor/sqlite/"] }), engine, made: made.files, names, local: worldFiles(world, scanned, game.blocks).keys(), useOf: pictureUses(world, scanned, game.blocks), gaps,
     isOwn: (path) => world.origin(path) === "game" || path === "world.config.yaml", order, reached: reach.paths, out,
     worldText: () => worldModule({ game, properties: made.properties, types: made.types, reach, absent, out, order }), index: (cover) => indexPage(ROOT, { ...game, cover }), hosts: hostUses(world, reach.paths, made.evaluator),
-    notes: [...(fallback ? [fallback] : []), ...unread(world, reach.paths).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...game.problems.filter((p) => !p.runs).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...(Object.keys(absent).length ? [`Properties that code asks for and nothing gives, so their files were left out: ${Object.keys(absent).map((n) => `\`${n}\``).join(", ")}`] : [])],
+    notes: [...warningsOf({ fallback, library }).map((w) => `**${w}**`), ...unread(world, reach.paths).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...game.problems.filter((p) => !p.runs).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...(Object.keys(absent).length ? [`Properties that code asks for and nothing gives, so their files were left out: ${Object.keys(absent).map((n) => `\`${n}\``).join(", ")}`] : [])],
     counts: { "library build": library.build, "game files reached": count("game"), "library files reached": count("library"), "files replaced for the engine": count("ours") },
   });
-  return { ...laid, made, game, world };
+  return { ...laid, made, game, world, warnings: warningsOf({ fallback, library }) };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const said = readArguments(process.argv.slice(2)), { gaps } = await convert(resolve(said._[0]), resolve(said._[1]), said, (line) => console.error(line));
+    const said = readArguments(process.argv.slice(2)), { gaps, warnings = [] } = await convert(resolve(said._[0]), resolve(said._[1]), said, (line) => console.error(line));
+    for (const w of warnings) console.error(`WARNING: ${w}`);
     for (const g of gaps) console.error(`${g.path}:${g.line}: ${g.what}`);
     if (gaps.length) { console.error(`CONVERSION FAILED: ${gaps.length} thing${gaps.length === 1 ? "" : "s"} the game uses could not be carried over, so ${resolve(said._[1])} is incomplete. Listed above and in ${join(resolve(said._[1]), "CONVERSION.md")}`); process.exitCode = 2; }
   } catch (error) { console.error(error.message); if (process.env.DEBUG) console.error(error.stack); process.exitCode = 1; }

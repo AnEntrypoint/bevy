@@ -28,6 +28,7 @@ export const names = {
   me: "net/players.mjs",
   room: "net/players.mjs",
   chat: "net/players.mjs",
+  cpu: "device/cpu.mjs",
   gpu: "draw/gpu.mjs",
   parts: "draw/gpu.mjs",
   mainCamera: "draw/gpu.mjs",

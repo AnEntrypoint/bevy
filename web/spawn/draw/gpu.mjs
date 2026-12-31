@@ -9,6 +9,8 @@ import { described } from "./parts.mjs";
 
 const LIMITS = ["maxTextureDimension2D", "maxTextureDimension3D", "maxTextureArrayLayers", "maxSampledTexturesPerShaderStage", "maxStorageBuffersPerShaderStage", "maxStorageTexturesPerShaderStage", "maxUniformBuffersPerShaderStage", "maxStorageBufferBindingSize", "maxBufferSize", "maxColorAttachments", "maxColorAttachmentBytesPerSample", "maxComputeWorkgroupsPerDimension", "maxComputeInvocationsPerWorkgroup", "maxBindingsPerBindGroup"];
 const SHADER_ROOM = 65536, SCORE_RUNS = 4, SCORE_TRIES = 24, SCORE_CLOSE = 0.97, METER_TURNS = 8, SCORE_LONG = 24, SCORE_MOST = 256, SCORE_STEPS = 2384;
+const PACE_SHARE = 0.05, LONGEST_PACE_S = 0.25, SLOW_HZ = 45, RECOVERED_HZ = 55;
+let pace = 1 / 60, isSlow = false;
 
 export let mainCamera = null;
 export let detail = 1;
@@ -19,6 +21,7 @@ export const gpu = {
   eye: null,
   get cameras() { return live.cameras; },
   get benchmark() { return desk.benchmark; },
+  get overBudget() { return isSlow; },
   get features() { return desk.features; },
   get limits() { return desk.limits; },
   get most() { return desk.limits.maxStorageBufferBindingSize ?? 0; },
@@ -37,7 +40,10 @@ export const gpu = {
   shaderWeight(texts, helpers = []) { const shared = (Array.isArray(helpers) ? helpers : [helpers]).reduce((sum, text) => sum + weigh(text), 0); return Array.isArray(texts) ? texts.map(weigh) : weigh(texts) + shared; },
 };
 
-export function settleGpu() { mainCamera = live.mainCamera; detail = desk.detail; }
+export function settleGpu() {
+  mainCamera = live.mainCamera; detail = desk.detail;
+  pace += (Math.min(desk.dt, LONGEST_PACE_S) - pace) * PACE_SHARE; isSlow = isSlow ? pace > 1 / RECOVERED_HZ : pace > 1 / SLOW_HZ;
+}
 
 export function learn(engine) { const said = engine.draw_limits(); LIMITS.forEach((name, i) => { desk.limits[name] = said[i]; }); desk.features = new Set(engine.draw_features()); }
 

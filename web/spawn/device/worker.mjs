@@ -27,6 +27,7 @@ export const me = undefined, mainCamera = undefined, canvas = undefined, AudioCo
 export const room = { name: "" };
 export const detail = 1;
 export const parts = list;
+export { cpu } from "./cpu.mjs";
 
 const inert = { features: new Set(), limits: {} };
 export const gpu = new Proxy(inert, { get: (of, key) => (key in of ? of[key] : typeof key === "symbol" || key === "then" ? undefined : nothing), set: () => true });
