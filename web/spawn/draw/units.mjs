@@ -2,7 +2,7 @@ import { desk, newId, dropId, tell, isView, numberOf } from "./desk.mjs";
 import { bufferOf, previousOf, listOf, buffers, zerosOf } from "./buffers.mjs";
 import { textures, textureOf, copyOf, formatOf, surfacesNeeded, isFiltered } from "./textures.mjs";
 import { standingIn } from "./stand.mjs";
-import { stateOf, makeProgram, isHeavy, makeGroup, bufferRow, viewRow, OVER } from "./programs.mjs";
+import { stateOf, makeProgram, isHeavy, pendingPrograms, allPrograms, makeGroup, bufferRow, viewRow, OVER } from "./programs.mjs";
 import { sampledAs } from "./link.mjs";
 import { isBackdrop } from "./parts.mjs";
 import * as memory from "../core/memory.mjs";
@@ -17,6 +17,17 @@ function isTold({ error, at, since }) {
 }
 export const units = new Set();
 export const work = { owed: 0, faults: 0 };
+
+export function drawing() {
+  let standIns = 0; const lost = [];
+  for (const unit of units) {
+    if (unit.lost !== "") lost.push((unit.part?.path ?? unit.p.file) + " in the pass '" + unit.p.label + "'");
+    else if (unit.now?.isStandIn && !unit.next?.program.isReady) standIns++;
+  }
+  for (const program of allPrograms().values()) if (program.isLost && !lost.includes(program.where)) lost.push(program.where);
+  return { standIns, building: pendingPrograms(), lost };
+}
+globalThis.__spawnDrawing = drawing;
 
 export class Unit {
   constructor(p, part, look, each, pick) { this.p = p; this.part = part; this.look = look; this.each = each; this.pick = pick; this.turns = 0; this.now = null; this.next = null; this.key = ""; this.lost = ""; this.fault = null; this.seen = desk.frame; units.add(this); }

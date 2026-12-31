@@ -18,6 +18,7 @@ import { pictureUses } from "./pictures.mjs";
 import { FRAME, INPUT } from "./reach.mjs";
 import { readGame } from "./read.mjs";
 import { CLOSED, hostUses, lacking, membersOf, unheard, wantsSql } from "./report.mjs";
+import { NEVER_LINKED, unsaidWords } from "./shader-words.mjs";
 import { readReplaced } from "./replaced.mjs";
 import { indexPage, pageFiles, provided, worldModule } from "./site.mjs";
 import { World } from "./world.mjs";
@@ -77,7 +78,13 @@ export function gapsOf({ made, game, reach, world, root }) {
   }
   for (const [k, path] of used) { const [file, name] = k.split("\n"), all = names(file); if (!all?.has(name)) lacks.push({ path: `web/spawn/${file}`, line: 0, what: all ? `does not export ${name}, which ${path} and maybe others import` : `is not there; ${path} imports ${name} from it` }); }
   const closed = new Map(Object.entries(CLOSED).map(([name, file]) => [name, membersOf(parse(readFileSync(join(root, "web/spawn", file), "utf8"), file), name)]));
-  return [...gaps, ...lacks, ...unwritten(world, made.files), ...lacking(world, reach.paths, closed)];
+  return [...gaps, ...lacks, ...unwritten(world, made.files), ...lacking(world, reach.paths, closed), ...unsaid(made.files)];
+}
+
+export function unsaid(files) {
+  const modules = [];
+  for (const [path, text] of files) if (/^game\/(world|worker)\/.+\.m?js$/.test(path)) modules.push({ path: path.replace(/^game\/(world|worker)\//, ""), ast: parse(String(text), path) });
+  return unsaidWords(modules).filter((one) => !NEVER_LINKED.includes(one.name)).map((one) => ({ path: one.path, line: one.line, what: `the shader word ${one.name}: nobody says it` }));
 }
 
 export function unread(world, paths) {

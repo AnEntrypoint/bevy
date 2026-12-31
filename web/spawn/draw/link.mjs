@@ -6,7 +6,7 @@ const OWN = new Set(["vertex", "fragment", "keep", "overlay", "VertexOutput"]);
 const LAST = "lib/frame/words.js";
 const ADDED = { at: "vec3f", thing: "Thing", frontFacing: "bool", pixel: "vec2f", instanceIndex: "u32", normal: "vec3f", flat: "bool", slot: "f32", uv: "vec2f", local: "vec3f", axes: "mat3x3f" };
 const UNSAID = new Map([["irradiance", "openAt"]]);
-const FOLDS = /(_said|_asked)$|^(isEye|isDepth_|isMainCamera)$/;
+const FOLDS = /(_said|_asked)$|^(isEye|isDepth_|isPick_|isMainCamera)$/;
 const NONE = [];
 const ZERO = { roughness: "1.0", metalness: "0.0", emissive: "vec3f(0.0)", alpha: "1.0", air: "false" };
 
@@ -174,13 +174,14 @@ export class World {
     if (name === "isEye") return flags.eye;
     if (name === "isMainCamera") return flags.main;
     if (name === "isDepth_") return flags.depth;
+    if (name === "isPick_") return flags.pick;
     if (name.endsWith("_said")) return this.said(name.slice(0, -5));
     return (this.asked ?? this.asks()).has(name.slice(0, -6));
   }
 
   fold(item, flags) {
     if (!item.names.some((i) => FOLDS.test(item.words[i]))) return item;
-    const key = (flags.eye ? 1 : 0) | (flags.main ? 2 : 0) | (flags.depth ? 4 : 0);
+    const key = (flags.eye ? 1 : 0) | (flags.main ? 2 : 0) | (flags.depth ? 4 : 0) | (flags.pick ? 8 : 0);
     let kept = this.folded.get(item); if (!kept) this.folded.set(item, (kept = []));
     if (kept[key]) return kept[key];
     const list = item.words.slice();
@@ -320,7 +321,7 @@ class Program {
     this.world = world = new Asks(world); this.want = want; this.part = want.part ? world.fileOf(want.part) : null;
     if (want.part && !this.part) throw new Error(want.part + " is no file that draws");
     this.kernel = world.kernel; this.extra = new Map(); this.bindings = new Map(); this.done = new Map(); this.twins = new Map(); this.names = new Map(); this.taken = new Map();
-    this.flags = { eye: (want.eye ?? want.main) === true, main: want.main === true, depth: want.depth === true };
+    this.flags = { eye: (want.eye ?? want.main) === true, main: want.main === true, depth: want.depth === true, pick: want.pick === true };
     this.enables = new Set(); this.added = new Set(); this.wide = new Set(); this.stage = 0; this.stages = new Map();
     this.out = "VertexOutput"; this.consts = new Map();
     this.find = Object.assign((name) => this.look(name, this.part ?? this.kernel), { number: (text) => this.number(text) });
@@ -381,6 +382,12 @@ class Program {
       return { item: this.extra.get(name) };
     }
     if (name.endsWith("_list_") && w.lists.has(name.slice(0, -6))) return { text: name, on: this.bind("list " + name, () => ({ name, resource: "buffer", list: name.slice(0, -6), type: "array<u32>", access: "read" })) };
+    if (name === "linearLevel_") return { text: "linearSampler", bind: "linearSampler" };
+    if (name === "screenOutput_") return { text: "0u" };
+    if (name === "litPixel_") {
+      if (!this.extra.has(name)) this.say("var<private> litPixel_: vec2u;");
+      return { item: this.extra.get(name) };
+    }
     if (name === "rowSize_") {
       if (!this.extra.has(name)) this.say("var<private> row_size_: vec3f; fn rowSize_() -> vec3f { return row_size_; }");
       return { item: this.extra.get(name) };
@@ -738,6 +745,7 @@ class Program {
       }
       if (w.clip) f.push("if (dot(camera.clip.xyz, wld_) + camera.clip.w < 0.0) { discard; }");
       if (cuts) f.push("{ let k_ = Thing(drawnRow_.x); if (has_scissor(k_)) { let cut_ = scissor(k_); let at_ = i_.place_.xy / camera.whole_ * camera.display; if (any(at_ < cut_.xy) || any(at_ >= cut_.xy + cut_.zw)) { discard; } } }");
+      if (this.extra.has("litPixel_")) f.unshift("litPixel_ = vec2u(i_.place_.xy);");
       if (keep) f.push("if (!keep(c_)) { discard; }");
       if (drops) f.push("if (!" + frag.name + "(c_)) { discard; }");
       if (out.fields.length) f.push("var o_: Drawn_;", ...out.lines, "return o_;");
@@ -793,7 +801,7 @@ class Program {
       const decl = this.need(w.tiles, file); void decl;
       this.say("fn vertex_(@builtin(vertex_index) vi_: u32, @builtin(instance_index) ii_: u32) -> @builtin(position) vec4f { let q_ = quad(vi_); let n_ = vec2u(pass_.tiles & 0xffffu, pass_.tiles >> 16u); if (" + w.tiles + "[ii_] == 0u) { return vec4f(2.0, 2.0, 0.0, 1.0); } let p_ = (vec2f(vec2u(ii_ % n_.x, ii_ / n_.x)) + q_) / vec2f(n_); return vec4f(p_.x * 2.0 - 1.0, 1.0 - 2.0 * p_.y, 0.0, 1.0); }");
     } else this.say("fn vertex_(@builtin(vertex_index) vi_: u32) -> @builtin(position) vec4f { return fullscreen(vi_); }");
-    this.say("fn fragment_(@builtin(position) place_: vec4f) -> Drawn_ { let flat_ = ((place_.xy / camera.whole_) - camera.viewport.xy) / camera.viewport.zw; let p_ = " + (w.solid ? "Pixel(vec3f(flat_, (f32(pass_.layer) + 0.5) / f32(max(pass_.tiles, 1u))), vec3u(vec2u(place_.xy), pass_.layer), pass_.layer)" : "Pixel(flat_, vec2u(place_.xy), pass_.layer)") + "; var o_: Drawn_; " + out.lines.join("\n") + " return o_; }");
+    this.say("fn fragment_(@builtin(position) place_: vec4f) -> Drawn_ { let flat_ = ((place_.xy / camera.whole_) - camera.viewport.xy) / camera.viewport.zw; let p_ = " + (w.solid ? "Pixel(vec3f(flat_, (f32(pass_.layer) + 0.5) / f32(max(pass_.tiles, 1u))), vec3u(vec2u(place_.xy), pass_.layer), pass_.layer)" : "Pixel(flat_, vec2u(place_.xy), pass_.layer)") + (this.extra.has("litPixel_") ? "; litPixel_ = vec2u(place_.xy)" : "") + "; var o_: Drawn_; " + out.lines.join("\n") + " return o_; }");
     if (w.tiles) for (const n of ["vertex_"]) this.extra.get(n).file = { ...file, lib: false, items: file.items };
     this.entries = [["vertex_", "@vertex"], ["fragment_", "@fragment"]]; this.reach([this.extra.get("vertex_")], 1); this.reach([this.extra.get("fragment_")], 2);
   }

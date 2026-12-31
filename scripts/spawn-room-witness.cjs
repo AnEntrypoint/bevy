@@ -470,6 +470,11 @@ async function witness({ site, out, options }) {
     for (const [said, count] of [...kinds].slice(0, PROBLEMS_SHOWN)) console.log('SAID ' + seat.name + ' x' + count + ' ' + said.replace(/\s+/g, ' '));
   };
 
+  const builds = async (seat) => {
+    const drawing = await seat.page?.evaluate(() => globalThis.__spawnDrawing?.() ?? null).catch(() => null);
+    if (drawing) check('the graphics device of the ' + seat.name + ' built every part it was asked to draw', drawing.lost.length === 0, drawing.lost.length + ' could not be built' + (drawing.lost.length ? ': ' + drawing.lost.slice(0, PROBLEMS_SHOWN).join(' | ') : ''));
+  };
+
   const playRoom = async () => {
     try {
       await host.open(address, more);
@@ -606,6 +611,7 @@ async function witness({ site, out, options }) {
       for (const seat of [host, joiner]) if (seat.context) pictures.push(await seat.shot('stopped').catch(() => seat.name + ' gave no picture'));
     } finally {
       for (const seat of [host, joiner]) {
+        await builds(seat);
         judge(seat);
         await seat.close();
       }
@@ -622,6 +628,7 @@ async function witness({ site, out, options }) {
     } catch (error) {
       check('the speed of the page was measured', false, String(error.stack ?? error));
     } finally {
+      await builds(seat);
       judge(seat, true);
       await seat.close();
       await files?.close();

@@ -18,4 +18,5 @@ if [ "$level" != none ]; then
   "$binaryen/bin/wasm-opt" "-$level" -g --enable-bulk-memory --enable-reference-types --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-multivalue --enable-simd "$out/spawn_bg.wasm" -o "$out/spawn_bg.wasm"
   WASM_STRIP_SAVE_NAMES="$out/spawn.names" node scripts/wasm-strip.cjs "$out/spawn_bg.wasm" "$out/spawn_bg.wasm" name
 fi
+node scripts/spawn/engine-inputs.mjs > "$out/engine.inputs"
 ls -l "$out/spawn.js" "$out/spawn_bg.wasm"

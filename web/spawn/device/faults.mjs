@@ -42,6 +42,30 @@ export function faultOf(event) {
   fault(event.error ?? event.message, event.error?.stack?.includes("game/world/") ? "" : placeIn(event.filename + ":" + event.lineno));
 }
 
+const LOOKS_EVERY_MS = 2000;
+
+export function stillPlain(drawing) {
+  if (!drawing) return "";
+  if (drawing.standIns === 0) return "";
+  return "Still building: " + drawing.standIns + (drawing.standIns === 1 ? " part is" : " parts are") + " drawn plain for now";
+}
+
+export function tellDrawing(page, drawing) {
+  for (const where of drawing?.lost ?? []) lacks(new Error("never drawn: " + where));
+  const said = stillPlain(drawing);
+  let note = page.getElementById("spawn-plain");
+  if (note === null) {
+    if (said === "") return;
+    note = page.body.appendChild(page.createElement("p"));
+    note.id = "spawn-plain";
+    note.setAttribute("role", "status");
+  }
+  note.textContent = said;
+  note.hidden = said === "";
+}
+
+if (globalThis.document) setInterval(() => { if (document.body) tellDrawing(document, globalThis.__spawnDrawing?.()); }, LOOKS_EVERY_MS)?.unref?.();
+
 const missed = new Set();
 export const asker = () => new Error("asked here");
 export function missing(path, asked = null, said = "the site has no such file") {

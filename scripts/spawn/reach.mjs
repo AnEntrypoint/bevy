@@ -138,17 +138,20 @@ export class Reach {
       for (const p of folders) for (const word of this.listedOf(p) ?? []) if (!this.givers.has(word)) this.givers.set(word, p);
     }
     const said = new Set((this.core ??= coreWords()));
-    for (const p of this.paths) { said.add(propertyOf(p).replace(/[/-]/g, "_")); const listed = this.listedOf(p); for (const word of this.wordsOf(p).says) if (!listed || listed.includes(word)) said.add(word); }
+    const later = new Map();
+    for (const p of this.paths) {
+      said.add(propertyOf(p).replace(/[/-]/g, "_")); const listed = this.listedOf(p), lazy = !this.eager.has(p) && listed !== null && this.world.origin(p) === "library";
+      for (const word of this.wordsOf(p).says) if (!listed || listed.includes(word)) (lazy ? later.set(word, later.get(word) ?? p) : said.add(word));
+    }
     const here = new Set(this.paths), byName = new Map(), stack = [], seen = new Set();
     const add = (p, item) => { if (!seen.has(item)) { seen.add(item); stack.push([p, item]); } };
     for (const p of this.paths) { const listed = this.listedOf(p); for (const item of this.wordsOf(p).items) { if (item.name) byName.set(item.name, [...(byName.get(item.name) ?? []), [p, item]]); if (!listed || item.entry) add(p, item); } }
     let more = false;
     while (stack.length) {
       const [p, { asks }] = stack.pop(), { says } = this.wordsOf(p);
-      for (const word of asks) {
-        for (const [q, item] of byName.get(word) ?? []) add(q, item);
-        const giver = says.has(word) || said.has(word) ? null : this.givers.get(word);
-        if (!giver || here.has(giver) || this.brought.get(p)?.has(giver)) continue;
+      for (const word of asks) {        for (const [q, item] of byName.get(word) ?? []) add(q, item);
+        const lazy = this.eager.has(p) ? later.get(word) : undefined, giver = says.has(word) || said.has(word) ? null : lazy ?? this.givers.get(word);
+        if (!giver || (giver !== lazy && here.has(giver)) || this.brought.get(p)?.has(giver)) continue;
         if (!this.brought.has(p)) this.brought.set(p, new Set());
         this.brought.get(p).add(giver); more = true;
       }
