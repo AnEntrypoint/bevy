@@ -1,7 +1,7 @@
 
 const DAMP_FULL_M: f32 = 0.38;
 const DAMP_NONE_M: f32 = 0.508;
-const DAMP_BY_DEPTH_M = vec2<f32>(0.01, 0.10);
+const DAMP_BY_DEPTH_M = vec2<f32>(0.01, 0.09);
 const DAMP_BY_DEPTH_MOST: f32 = 0.85;
 const SPOIL_M = vec2<f32>(0.005, 0.025);
 const SPOIL_DAMP: f32 = 0.4;
@@ -11,7 +11,7 @@ const DUG_RELIEF: f32 = 1.6;
 const CRUMB_CELLS = vec2<f32>(2048.0, 8192.0);
 const CRUMB_PIXEL_M = vec2<f32>(0.008, 0.05);
 const CRUMB_STEP: f32 = 0.35;
-const HOLLOW_M = vec2<f32>(0.02, 0.10);
+const HOLLOW_M = vec2<f32>(0.02, 0.09);
 const HOLLOW_SKY: f32 = 0.65;
 const DEEP_M = vec2<f32>(0.10, 0.90);
 const DEEP_SKY: f32 = 0.7;
@@ -86,8 +86,8 @@ fn dug_sand(in: VertexOutput, rel: vec3<f32>, px_world: f32, up: vec3<f32>) -> D
     }
     let amount = fresh * near * mix(0.45, 1.0, rim) * mix(1.0, 0.6, damp);
     let across = layers.xyz - up * dot(layers.xyz, up);
-    let tone = mix(vec3<f32>(1.0), DAMP_TONE, damp) * (1.0 + layers.w * 0.22 * amount);
-    return DugSand(tone, fresh, -across * (0.9 * amount), depth);
+    let tone = mix(vec3<f32>(1.0), DAMP_TONE, damp) * (1.0 + (layers.w - 0.5) * 0.45 * amount);
+    return DugSand(tone, fresh, -across * (1.2 * amount), depth);
 }
 
 fn dug_face(up: vec3<f32>, in: VertexOutput) -> vec3<f32> {

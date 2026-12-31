@@ -28,6 +28,7 @@ const FAR: i32 = 1 << 22;
 const SHEAR_MAX: i32 = 1 << 14;
 const SPAN_SCALE: i64 = 8;
 const GAP_MM: i32 = 50;
+const SNAP_MM: i32 = 120;
 const WIND_LEAN_MM: i64 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -779,6 +780,15 @@ impl Broken {
         self.regions.iter_mut().skip(coarse).map(|r| r.cut(centre, reach, &shape)).sum()
     }
 
+    fn nearest(&self, point: [i32; 3]) -> Option<(usize, [i32; 3])> {
+        let away = |p: [i32; 3]| (0..3).map(|k| i64::from(p[k] - point[k]).pow(2)).sum::<i64>();
+        let solid = |r: &Region, at: usize| (r.depth[at] > 0 && r.carve[at] <= 0).then(|| r.point(at));
+        let cells = self.regions.iter().flat_map(|r| (0..r.carve.len()).filter_map(move |at| solid(r, at)));
+        let near = cells.map(|p| (away(p), p)).filter(|&(d, _)| d <= i64::from(SNAP_MM).pow(2));
+        let (_, hit) = near.filter(|&(_, p)| self.solid_at(p)).min()?;
+        Some((self.piece_at(hit), hit))
+    }
+
     fn surface(&self, point: [i32; 3], dir: [i32; 3]) -> Option<(usize, [i32; 3])> {
         let from = stepped(point, dir, -70);
         let first = self.piece_at(point);
@@ -975,14 +985,24 @@ impl Broken {
         let lean = (mix3(self.seed(), self.strikes as i32, tick as i32) % 141) as i32 - 70;
         let tilt = lean + if count % 2 == 1 { -25 } else { 25 };
         let start = [hit[0], div_round(i64::from(hit[1]) + i64::from(level) * 3, 4) as i32, hit[2]];
-        let removed = self.carve(start, mouth.max(half * 2).max(tip) + 90, |p| {
+        let wedge = |start: [i32; 3], tip: i32, p: [i32; 3]| {
             let r = [p[0] - start[0], p[1] - start[1], p[2] - start[2]];
             let (s, a, b) = (along(dir, r), along(up, r), along(edge, r));
-            let open = mouth * (tip - s).max(0) / tip + 9;
-            let wedge = open - (a - s * tilt / 1024).abs();
+            let open = mouth * (tip - s).clamp(0, tip) / tip + 9;
+            let slot = open - (a - s * tilt / 1024).abs();
             let blade = half - b.abs() + ((tip - s) >> 1).min(0);
-            wedge.min(blade).min(tip - s)
-        });
+            slot.min(blade).min(tip - s)
+        };
+        let reach = |tip: i32| mouth.max(half * 2).max(tip) + 90;
+        let mut removed = self.carve(start, reach(tip), |p| wedge(start, tip, p));
+        if removed == 0 {
+            let struck: Vec<[i32; 3]> = self.regions.iter().filter_map(|r| r.cell_at(hit).map(|at| r.point(at))).collect();
+            let tip = struck.iter().map(|c| 2 * along(dir, [0, 1, 2].map(|k| c[k] - hit[k]))).fold(tip, i32::max);
+            removed = self.carve(hit, reach(tip), |p| {
+                let bite = wedge(hit, tip, p);
+                if struck.contains(&p) { bite.max(1) } else { bite }
+            });
+        }
         let cleave = (dir[1].abs() > 600).then(|| Cleave {
             normal: edge,
             advance: div_round(i64::from(power * (256 - m.across * 16).max(40)), 160) as i32 + 20,
@@ -1069,7 +1089,7 @@ impl Broken {
             self.top_mm = extent(shape.triangles.iter())?.1[1];
         }
         let region = self.region_for(shape, point)?;
-        let (piece, hit) = self.surface(point, dir)?;
+        let (piece, hit) = self.surface(point, dir).or_else(|| self.nearest(point))?;
         self.strikes += 1;
         let tough = i64::from(m.toughness) * i64::from(600 + m.moisture) * i64::from(1024 + dir[1].abs());
         let power = div_round(i64::from(energy.min(1000)) * 100 * 600 * 1024, tough).max(1) as i32;
