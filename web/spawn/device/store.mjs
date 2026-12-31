@@ -48,9 +48,15 @@ export const storage = {
   },
 };
 
-const ABREAST = 8, FULL_ABREAST = 2, WHOLE_IN_MEMORY = 248 * 1024 * 1024;
+const ABREAST = 8, FULL_ABREAST = 2, WHOLE_IN_MEMORY = 248 * 1024 * 1024, FULLS_HELD_MOST_MS = 45000;
 const waiting = [], fulls = [], lates = [], orders = new Map(), flying = new Map(), LATE_AFTER_MS = 3000;
-let running = 0, fullsRunning = 0, count = 0, lull = null, isLatePulling = false;
+let running = 0, fullsRunning = 0, count = 0, lull = null, isLatePulling = false, areFullsHeld = globalThis.document !== undefined, holds = null;
+export function frees() {
+  if (!areFullsHeld) return;
+  areFullsHeld = false;
+  clearTimeout(holds);
+  next();
+}
 const isIdle = () => running === 0 && fullsRunning === 0 && waiting.length === 0 && fulls.length === 0 && !isLatePulling;
 function pullsLate() {
   if (!isIdle()) { clearTimeout(lull); lull = null; return; }
@@ -75,7 +81,8 @@ function next() {
     running++;
     fetches(job).then(job.done, job.fails).finally(() => { running--; orders.delete(job.url); next(); });
   }
-  while (waiting.length === 0 && fullsRunning < FULL_ABREAST && fulls.length !== 0) {
+  if (areFullsHeld && holds === null && fulls.length !== 0) holds = setTimeout(frees, FULLS_HELD_MOST_MS);
+  while (!areFullsHeld && waiting.length === 0 && fullsRunning < FULL_ABREAST && fulls.length !== 0) {
     const job = takes(fulls, fullOrderOf);
     fullsRunning++;
     fetches(job).then(job.done, job.fails).finally(() => { fullsRunning--; next(); });

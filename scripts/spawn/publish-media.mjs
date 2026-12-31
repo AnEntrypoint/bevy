@@ -6,8 +6,8 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-const RULES = "2", TAG = "media", SIDE = 2048, WEBP_SIDE = 16383, CLOSE_DB = 40, FAR_STEPS = 24, FAR_SHARE = 0.0005, PREVIEW_FROM = 500000, LATE_FROM = 1e6, PREVIEW_SIDE = 256, PREVIEW_PART = 8, PREVIEW_STEPS = 32, PREVIEW_SHARE = 0.5;
-export const FIRST_PICTURES = 6e6;
+const RULES = "2", TAG = "media", SIDE = 2048, WEBP_SIDE = 16383, CLOSE_DB = 40, FAR_STEPS = 24, FAR_SHARE = 0.0005, PREVIEW_FROM = 500000, FIRST_PREVIEW_FROM = 40000, LATE_FROM = 1e6, PREVIEW_SIDE = 256, PREVIEW_PART = 8, PREVIEW_STEPS = 32, PREVIEW_SHARE = 0.5;
+export const FIRST_PICTURES = 2e6;
 const PREVIEW_RUNGS = [[512 * 512, PREVIEW_SIDE], [362 * 362, PREVIEW_SIDE], [PREVIEW_SIDE * PREVIEW_SIDE, PREVIEW_SIDE], [0, PREVIEW_SIDE], [0, 128], [0, 64]];
 export const isPicture = (path) => /\.(png|jpe?g|webp)$/.test(path);
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -147,8 +147,8 @@ export function smaller(bytes, { kind, halve, normal }) {
   });
 }
 
-export function previewsOf(bytes, about) {
-  if (about.kind === "file" || bytes.length <= PREVIEW_FROM || ![".png", ".webp", ".jpg"].includes(kindOf(bytes))) return null;
+export function previewsOf(bytes, about, isFirst = false) {
+  if (about.kind === "file" || bytes.length <= (isFirst ? FIRST_PREVIEW_FROM : PREVIEW_FROM) || ![".png", ".webp", ".jpg"].includes(kindOf(bytes))) return null;
   return tooled(({ encode, whole: read, put }) => {
     const whole = read(bytes), { width, height } = whole, longest = Math.max(width, height);
     if (longest <= PREVIEW_SIDE) return null;
@@ -299,9 +299,9 @@ export async function publish(root, about) {
   if (faults.length) throw new Error(`${faults.length} of ${said.files.length} files are not there, so the site is not deployed`);
   const startsWith = new Set(said.first.media.map((at) => moved.get(at) ?? at)), sheets = [];
   for (const [at, one] of laidAs) {
-    const bytes = readFileSync(join(root, at)), made = previewsOf(bytes, one);
+    const bytes = readFileSync(join(root, at)), made = previewsOf(bytes, one, startsWith.has(at));
     if (made?.late) previews[at] = { late: true, bytes: bytes.length };
-    else if (made) sheets.push({ at, one, bytes: bytes.length, ...made });
+    else if (made && made.rungs[0].length < bytes.length / 2) sheets.push({ at, one, bytes: bytes.length, ...made });
   }
   const sheeted = new Set(sheets.map((sheet) => sheet.at)), others = [...startsWith].filter((at) => isPicture(at) && !sheeted.has(at) && !previews[at]?.late && existsSync(join(root, at))).reduce((sum, at) => sum + readFileSync(join(root, at)).length, 0);
   const shownFirst = sheets.filter((sheet) => startsWith.has(sheet.at)), rung = rungOf(shownFirst, others);

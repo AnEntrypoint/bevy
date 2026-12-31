@@ -151,6 +151,10 @@ test("large pictures get previews by their area that keep thin parts, a large ta
   assert.deepEqual([made.wide, made.high], [1200, 2400]); assert.ok(sizes[0] > sizes[2] && sizes[2] > sizes[3] && sizes[3] > sizes[5], String(sizes));
   assert.deepEqual(previewsOf(png(600, 600, (x, y) => { const at = (y * 600 + x) * 3; return [grain[at], grain[at + 1], grain[at + 2], 255]; }), { kind: "data", halve: false }), { late: true });
   assert.equal(rungOf([made], 0, 1e9), 0); assert.equal(rungOf([made], 100, 100 + sizes[2]), 2); assert.equal(rungOf([made], 1e9), sizes.length - 1); assert.ok(FIRST_PICTURES > 1e6);
+  const middle = png(300, 300, (x, y) => { const at = (y * 300 + x) * 3; return [grain[at] & 31, grain[at + 1] & 31, grain[at + 2] & 31, 255]; }), colour = { kind: "colour", halve: true };
+  assert.ok(middle.length > 40000 && middle.length < 500000, String(middle.length));
+  assert.equal(previewsOf(middle, colour), null);
+  assert.ok(previewsOf(middle, colour, true).rungs[0].length < middle.length / 2);
 });
 
 test("shrinking by picking keeps a thin opaque part that the middle of its block misses", () => {

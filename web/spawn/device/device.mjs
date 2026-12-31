@@ -3,7 +3,7 @@ import { makeWorker, FontFace } from "./natives.mjs";
 import { glass, canvas, pendings, mount, measure, looksWhole } from "./glass.mjs";
 import { makeHand } from "./hand.mjs";
 import { makeTyping } from "./typing.mjs";
-import { storage, files, setFiled } from "./store.mjs";
+import { storage, files, setFiled, frees } from "./store.mjs";
 import { AudioContext, Audio, wakeSound, soundSeen, makeHaptic } from "./sound.mjs";
 import { own, touches } from "./me.mjs";
 import { faultOf, reasonOf } from "./faults.mjs";
@@ -177,6 +177,6 @@ export function settle(isWhole = true, error = null) {
   try { typing.settle(globalThis.performance.now()); } catch (error) { fault(error); }
   try { reader.settle(globalThis.performance.now()); } catch (error) { fault(error); }
   const whole = looksWhole(seconds, wired.now(), fault);
-  if (!shown && whole) { shown = true; loading.done(); requestAnimationFrame(measure); } else if (!shown && glass.making) prepares(globalThis.performance.now(), glass.left);
+  if (!shown && whole) { shown = true; loading.done(); frees(); requestAnimationFrame(measure); } else if (!shown && glass.making) prepares(globalThis.performance.now(), glass.left);
   return broken < MOST_BROKEN;
 }
