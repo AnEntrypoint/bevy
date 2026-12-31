@@ -70,7 +70,7 @@ export class World {
     if (this.globals !== null) return this.globals;
     const out = (this.globals = new Map());
     const files = [...this.files.values()].sort((a, b) => a.rank - b.rank || a.order - b.order);
-    this.textures.clear(); this.buffers.clear(); this.lists.clear();
+    this.textures.clear(); this.buffers.clear(); this.lists.clear(); this.surfaces.clear();
     for (const f of files) {
       for (const [name, item] of f.items) {
         if (item.kind === "const_assert") continue;
@@ -82,6 +82,7 @@ export class World {
       for (const k in f.textures) this.textures.set(k, Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(f.textures[k]), file: { value: f, enumerable: true, writable: true, configurable: true } }));
       for (const k of f.buffers) this.buffers.set(k, f);
       for (const k of f.lists) this.lists.set(k, f);
+      for (const k in f.surfaces) this.surfaces.set(k, f.surfaces[k]);
     }
     return out;
   }
@@ -147,7 +148,7 @@ export class World {
     return stampOf(this.findOf(name, kind === "loose" ? { ...file, lib: false } : file, beside));
   }
   textureOf(name) { this.table(); return this.textures.get(name); }
-  surfaceOf(name, file, part) { return file.surfaces?.[name] ?? part?.surfaces?.[name] ?? this.surfaces.get(name); }
+  surfaceOf(name, file, part) { this.table(); return file.surfaces?.[name] ?? part?.surfaces?.[name] ?? this.surfaces.get(name); }
   recalls(entries) { for (const one of entries) { const had = this.linked.get(one.want) ?? []; if (had.length < MOST_ANSWERS) this.linked.set(one.want, [...had, one]); } }
   isAnswered(questions, answers) { for (let i = 0; i < questions.length; i++) if (this.answer(questions[i]) !== answers[i]) return false; return true; }
 

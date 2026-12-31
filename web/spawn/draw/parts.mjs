@@ -128,7 +128,7 @@ export class Registry {
     const fn = this.fnOf(p);
     if (p.entry === "fragment" || p.entry === "overlay") return (p.kind = "draw");
     if (!fn && p.pass.camera !== undefined && p.file.startsWith("lib/")) return (p.kind = "draw");
-    if (!fn) throw new Error(p.file + ": the pass '" + p.label + "' names fn " + p.entry + " and no shader says it");
+    if (!fn) throw Object.assign(new Error(p.file + ": the pass '" + p.label + "' names fn " + p.entry + " and no shader says it"), { isUnsaid: p.file.startsWith("lib/") });
     if (fn.params.some((x) => x.type === "Pixel") || (fn.params.length === 0 && p.targets.length > 0 && !this.world.buffers.has(p.targets[0]))) return (p.kind = "screen");
     const first = fn.params[0];
     if (first && !first.builtin && first.name !== "" && this.world.findOf(first.type, fn.file, null)?.kind === "struct" && fn.returns !== first.type || first?.type === "VertexOutput") return (p.kind = "draw");

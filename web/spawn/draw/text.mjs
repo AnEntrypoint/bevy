@@ -165,9 +165,28 @@ export function parse(text, where) {
   return { items, directives };
 }
 
+const ASSIGNS = new Set(["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "++", "--"]), OPENS_STATEMENT = new Set([";", "{", "}"]);
+function isAssigned(w, name, from) {
+  for (let j = from; j < w.length; j++) {
+    if (w[j] !== name || !OPENS_STATEMENT.has(w[j - 1])) continue;
+    let k = j + 1;
+    while (w[k] === "." || w[k] === "[") k = w[k] === "." ? k + 2 : closes(w, k) + 1;
+    if (ASSIGNS.has(w[k]) || (w[k] === ">" && w[k + 1] === ">=") || (w[k] === "<" && w[k + 1] === "<=")) return true;
+  }
+  return false;
+}
+function writableLets(w) {
+  for (let i = 0; i < w.length; i++) {
+    if (w[i] !== "let" || !isName(w[i + 1])) continue;
+    const given = w.indexOf("=", i + 2);
+    if (given > 0 && w[given + 1] !== "&" && isAssigned(w, w[i + 1], given)) w[i] = "var";
+  }
+}
+
 function described(item) {
   const w = item.words;
   if (item.kind === "fn") {
+    writableLets(w);
     const open = 2, shut = closes(w, open), body = w.indexOf("{", shut);
     item.body = body;
     item.params = parted(w, open + 1, shut).map(([a, b]) => {

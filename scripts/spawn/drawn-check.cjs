@@ -10,6 +10,7 @@ const { serve } = require('../static-serve.cjs');
 const VIEWPORT = { width: 960, height: 540 };
 const EVERY_MS = 10000;
 const HOLDS_MS = 20000;
+const AT_LEAST_MS = 120000;
 const DARK_SHARE = 0.92;
 const FEWEST_COLOURS = 48;
 const SOFTWARE = /swiftshader|llvmpipe|lavapipe/i;
@@ -58,7 +59,7 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
       say(Math.round((Date.now() - begun) / 1000) + ' s ' + (drawing ? drawing.standIns + ' plain, ' + drawing.building + ' building, ' + drawing.lost.length + ' lost' : 'the page does not say what it draws') + (missing ? ', ' + missing : ''));
       const whole = drawing !== null && drawing.standIns === 0 && drawing.building === 0;
       wholeSince = whole ? wholeSince || Date.now() : 0;
-      if (wholeSince && Date.now() - wholeSince >= HOLDS_MS) break;
+      if (wholeSince && Date.now() - wholeSince >= HOLDS_MS && Date.now() - begun >= AT_LEAST_MS) break;
     }
     const shot = await page.screenshot();
     fs.writeFileSync(path.join(out, 'drawn.png'), shot);

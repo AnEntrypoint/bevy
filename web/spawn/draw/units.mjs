@@ -10,7 +10,7 @@ import { world } from "../core/world.mjs";
 
 const SCREENS = new Set(["surface", "display"]), USAGE = 508, PATIENCE = 60, UNSAID_MS = 60000;
 const awayFiles = () => { const { load, order = [] } = world.given ?? {}; if (!load) return []; const first = new Set(order); return Object.keys(load).filter((path) => !first.has(path) && !world.modules.has(path)); };
-function isTold({ error, at, since }) {
+export function isTold({ error, at, since }) {
   if (desk.frame - at <= PATIENCE) return false; if (!error.isUnsaid) return true; if (world.coming > 0) return false;
   const away = awayFiles(); if (away.length === 0) return true; if (performance.now() - Math.max(since, world.cameAt) < UNSAID_MS) return false;
   if (!error.isAsked) { error.isAsked = true; error.message += " (" + away.length + " files of the game were not asked for yet, one of them may say it)"; } return true;

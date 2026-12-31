@@ -2,7 +2,7 @@ import { desk, isView } from "./desk.mjs";
 import { writeBuffer, readBuffer } from "./buffers.mjs";
 import { writeTexture, readTexture, tellList } from "./textures.mjs";
 import { meshNumber, readMesh, reachOf, partsOf } from "./meshes.mjs";
-import { makeProgram, makeGroup, bufferRow, settlePrograms } from "./programs.mjs";
+import { makeProgram, makeGroup, bufferRow, settlePrograms, pendingPrograms } from "./programs.mjs";
 import { newId } from "./desk.mjs";
 import { live } from "./frame.mjs";
 import { described } from "./parts.mjs";
@@ -42,7 +42,7 @@ export const gpu = {
 
 export function settleGpu() {
   mainCamera = live.mainCamera; detail = desk.detail;
-  pace += (Math.min(desk.dt, LONGEST_PACE_S) - pace) * PACE_SHARE; isSlow = isSlow ? pace > 1 / RECOVERED_HZ : pace > 1 / SLOW_HZ;
+  if (pendingPrograms() === 0) pace += (Math.min(desk.dt, LONGEST_PACE_S) - pace) * PACE_SHARE; isSlow = isSlow ? pace > 1 / RECOVERED_HZ : pace > 1 / SLOW_HZ;
 }
 
 export function learn(engine) { const said = engine.draw_limits(); LIMITS.forEach((name, i) => { desk.limits[name] = said[i]; }); desk.features = new Set(engine.draw_features()); }

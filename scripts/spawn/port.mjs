@@ -95,19 +95,17 @@ export async function port(given, repo, say = console.error) {
   const source = sourceOf(given), work = join(ROOT, "target/spawn-port", source.name), out = join(work, "site");
   const game = fetched(source);
   mkdirSync(work, { recursive: true });
-  convertTo(game, out, repo ? "remote" : "all");
-  const found = unpublishable(out, tokens());
-  if (found.length) throw stop("not published:\n" + found.join("\n"));
+  convertTo(game, out, "all");
   const { drawnCheck } = createRequire(import.meta.url)("./drawn-check.cjs");
   const local = await drawnCheck(out, join(work, "drawn-local"), { say });
   if (!repo || local.code !== 0) return { address: out, ...local };
-  let site = out, address = out;
-  {
-    site = join(work, "published");
-    const commit = publish(out, repo, site);
-    say("pushed " + commit + " to " + repo);
-    address = await served(repo, commit, site);
-  }
+  const slim = join(work, "slim"), site = join(work, "published");
+  convertTo(game, slim, "remote");
+  const found = unpublishable(slim, tokens());
+  if (found.length) throw stop("not published:\n" + found.join("\n"));
+  const commit = publish(slim, repo, site);
+  say("pushed " + commit + " to " + repo);
+  const address = await served(repo, commit, site);
   const drawn = await drawnCheck(address, join(work, "drawn"), { say });
   return { address, ...drawn };
 }

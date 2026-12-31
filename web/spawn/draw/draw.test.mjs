@@ -542,6 +542,16 @@ test("a texture may be written in the turn its file arrives, before any frame ha
   gpu.writeTexture(source);
   assert.throws(() => gpu.writeTexture(new Uint32Array(4)), /in no file's textures/); step(2); assert.deepEqual(faults, []);
 });
+test("a surface another file names is known to a shader that says its name", () => {
+  draw.part("skins-of.js", { surfaces: { slabOfAnother: "slab.pbr.json" } }, { game: true });
+  draw.part("wears.js", { textures: { wears_out: { size: [4, 4], format: "rgba8unorm" } }, passes: [{ label: "wears", target: "wears_out", shader: "fn wears(p: Pixel) -> vec4f { return textureSampleLevel(surfaces_color, repeatSampler, p.uv, slabOfAnother, 0.0); }" }] }, { game: true });
+  step(4); assert.deepEqual(faults, []); draw.part("wears.js", {}, { game: true }); draw.part("skins-of.js", {}, { game: true }); step(2);
+});
+test("writing a texture's size array asks for it to be measured again", () => {
+  const size = [2, 2];
+  draw.part("grows.js", { textures: { grows: { format: "rgba8unorm", size } } }, { game: true });
+  step(2); size[0] = 4; gpu.writeTexture(size); step(2); assert.equal(textures.get("grows").w === 4 || textures.get("grows").id === 0, true); assert.deepEqual(faults, []); draw.part("grows.js", {}, { game: true }); step(2);
+});
 test("texels written into a texture that no pass has read yet are kept", () => {
   const source = new Uint8Array(16), sent = [];
   draw.part("early-sheet.js", { textures: { earlySheet: { format: "rgba8unorm", size: [2, 2], source } } }, { game: true });

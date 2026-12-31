@@ -334,7 +334,7 @@ export function writeTexture(source, origin, size, data) {
     else if (isView(source)) sendArray(t, source, origin, size);
     else if (Array.isArray(said)) lay(t, said.filter(Boolean)); else lay(t, [source]);
   }
-  if (!met) throw new Error("gpu.writeTexture: that source is in no file's textures");
+  if (!met && !(data === undefined && [...textures.values()].some((t) => t.said.size === source))) throw new Error("gpu.writeTexture: that source is in no file's textures");
 }
 
 export function readTexture(source) {
