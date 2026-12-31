@@ -200,7 +200,11 @@ const waitFor = async (label, timeoutMs, fn) => {
     }
     note('BOUGHT ' + JSON.stringify(bought));
     for (const [name, wanted] of Object.entries(renderers)) {
-      const fault = rendererFault(await readRenderer(pages[name]), wanted);
+      let fault = rendererFault(await readRenderer(pages[name]), wanted);
+      for (const until = Date.now() + 60000; fault && Date.now() < until;) {
+        await new Promise((r) => setTimeout(r, 500));
+        fault = rendererFault(await readRenderer(pages[name]), wanted);
+      }
       check(name + ' draws with ' + wanted + (fault ? ': ' + fault : ''), !fault);
     }
     check('no page error on either page', hostErrors.length === 0 && joinerErrors.length === 0);

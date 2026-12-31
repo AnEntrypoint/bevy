@@ -40,6 +40,7 @@ async function three(server) {
   const table = new Table();
   const schema = schemaOf(server);
   const host = start(await table.open('host', { schema, blocks }));
+  await table.run(10000);
   const guest = start(await table.open('guest', { schema, blocks, room: roomOf(host) }));
   const third = start(await table.open('third', { schema, blocks, room: roomOf(host) }));
   assert.notEqual(await table.until(() => isGuest(guest) && isGuest(third), 20000), Infinity);
