@@ -15,6 +15,7 @@ export function layoutOf(attributes, begins) {
 
 const blendWords = (part) => [part?.operation ?? "add", part?.srcFactor ?? "one", part?.dstFactor ?? "zero"].join(" ");
 export const OVER = { color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" }, alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha" } };
+export const blendOf = (said) => (typeof said === "object" ? said : said ? OVER : null);
 const face = (f) => [f?.compare ?? "always", f?.failOp ?? "keep", f?.depthFailOp ?? "keep", f?.passOp ?? "keep"].join(" ");
 
 function resourceLine(row) {

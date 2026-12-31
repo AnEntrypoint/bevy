@@ -2,7 +2,7 @@ import { desk, broken, newId, dropId, tell, isView, numberOf } from "./desk.mjs"
 import { bufferOf, previousOf, listOf, buffers, zerosOf } from "./buffers.mjs";
 import { textures, textureOf, copyOf, formatOf, surfacesNeeded, isFiltered } from "./textures.mjs";
 import { standingIn } from "./stand.mjs";
-import { stateOf, makeProgram, pendingPrograms, allPrograms, makeGroup, bufferRow, viewRow, OVER } from "./programs.mjs";
+import { stateOf, makeProgram, pendingPrograms, allPrograms, makeGroup, bufferRow, viewRow, OVER, blendOf } from "./programs.mjs";
 import { sampledAs } from "./link.mjs";
 import { isBackdrop } from "./parts.mjs";
 import * as memory from "../core/memory.mjs";
@@ -102,9 +102,9 @@ function make(unit) {
   const targets = want.targets.map((t) => ({ format: t.format })), depthName = depthOf(p);
   let look;
   if (kind === "compute") look = { compute: true };
-  else if (kind === "screen") { const pipeline = pass.pipeline ?? {}; if (pipeline.blend) for (const t of targets) if (blends(t.format)) t.blend = pipeline.blend; look = { targets, pipeline: { ...pipeline, topology: undefined, cullMode: "none", depthCompare: "always" }, depth: targets.length === 0 && depthName ? formatOf(textures.get(depthName)) : null }; }
+  else if (kind === "screen") { const pipeline = pass.pipeline ?? {}, blend = blendOf(pipeline.blend); if (blend) for (const t of targets) if (blends(t.format)) t.blend = blend; look = { targets, pipeline: { ...pipeline, topology: undefined, cullMode: "none", depthCompare: "always" }, depth: targets.length === 0 && depthName ? formatOf(textures.get(depthName)) : null }; }
   else {
-    const own = unit.look?.blend ? { blend: OVER, ...(part.e.pipeline ?? {}) } : (part.e.pipeline ?? {}), pipeline = { ...own, ...(pass.pipeline ?? {}) }, isOver = p.entry === "overlay", blend = want.store ? null : pipeline.blend === undefined ? (isOver ? OVER : null) : pipeline.blend;
+    const own = unit.look?.blend ? { blend: OVER, ...(part.e.pipeline ?? {}) } : (part.e.pipeline ?? {}), pipeline = { ...own, ...(pass.pipeline ?? {}) }, isOver = p.entry === "overlay", blend = want.store ? null : pipeline.blend === undefined ? (isOver ? OVER : null) : blendOf(pipeline.blend);
     if (blend) { for (const t of targets) if (blends(t.format)) t.blend = blend; if (pipeline.depthWriteEnabled === undefined) pipeline.depthWriteEnabled = false; }
     if (want.backdrop) pipeline.depthCompare = "less-equal";
     const quads = part.kind === "quads", isEach = want.each === true;
@@ -114,7 +114,7 @@ function make(unit) {
   for (const row of linked.groups[1]) if (row.resource === "storage texture" && !registry.stored.has(row.texture)) registry.stored.add(row.texture);
   const where = (part?.path ?? p.file) + " in the pass '" + p.label + "'", program = makeProgram(stateOf(linked, look), linked.wgsl, where);
   const made = { program, isPacked: want.packs !== undefined, rows: linked.groups[1], round: linked.round, group: 0, held: null, gen: -1, copies: [], olds: [], writes: [], usesCamera: linked.groups[0].some((b) => b.name === "camera" || b.name === "cameras_"), isClocked: /\bcamera\.(time|dt)\b|\bpass_\.(dt|me)\b/.test(linked.wgsl), reads: linked.groups[1].map((r) => r.texture ?? r.buffer ?? r.list).filter(Boolean) };
-  const isSolid = kind !== "compute" && kind !== "screen" && !unit.pick && part.kind !== "quads" && targets.length > 0 && !targets.some((t) => t.blend);
+  const isSolid = kind !== "compute" && kind !== "screen" && !unit.pick && part.kind !== "quads" && targets.length > 0 && !blendOf(look.pipeline?.blend) && !targets.some((t) => t.blend);
   made.since = performance.now(); made.standIn = null;
   made.plain = !isSolid || program.isReady ? null : () => {
     const wgsl = standingIn(linked.wgsl);

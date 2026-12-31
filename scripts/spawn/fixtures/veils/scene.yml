@@ -1,0 +1,22 @@
+floor:
+  block: true
+  at: [1, 0, -.5, 0]
+  size: [16, 1, 16]
+  color: [.55, .06, 140]
+
+blue box:
+  block: true
+  at: [1, -1, 1, -1]
+  size: [3, 2, 1.4]
+  color: [.6, .16, 255]
+
+gold box:
+  block: true
+  at: [1, 2, 1, -1]
+  size: [1.6, 2, 1.6]
+  color: [.8, .15, 90]
+
+pane:
+  veil: true
+  at: [1, 0, 2, 5]
+  size: [8, 6, .02]

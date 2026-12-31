@@ -1,0 +1,4 @@
+name: Veils
+description: A floor and boxes behind a see-through pane.
+engine:
+  core: 2
