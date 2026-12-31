@@ -344,7 +344,12 @@ class PopPlan {
       if (on.shape === "disc") { const turn = g.let(g.roll() + "*" + TAU), r = g.let("Math.sqrt(" + g.roll() + ")*" + far(on.r) + "+" + far(on.jitter, 0) + "*(" + g.roll() + "*2-1)"); at = ["Math.cos(" + turn + ")*" + r, lift, "Math.sin(" + turn + ")*" + r]; }
       else if (on.shape === "sphere") { const way = g.direction(), r = g.let("Math.cbrt(" + g.roll() + ")*" + far(on.radius)); at = way.map((v, k) => v + "*" + r + (k === 1 ? "+" + lift : "")); }
       else if (on.shape === "box") { const half = Array.isArray(on.halfExtents) ? on.halfExtents : [on.halfExtents, on.halfExtents, on.halfExtents]; at = [0, 1, 2].map((k) => "(" + g.roll() + "*2-1)*" + far(half[k] ?? half[0]) + (k === 1 ? "+" + lift : "")); }
-      else if (on.shape === "arc") { const turn = g.let("(" + g.roll() + "-0.5)*" + far(on.angle, 180) + "*" + Math.PI / 180), r = far(on.radius); at = ["Math.sin(" + turn + ")*" + r, lift, "-Math.cos(" + turn + ")*" + r]; }
+      else if (on.shape === "arc") {
+        const roll = g.roll(), sweep = on.sweep === undefined ? null : g.one(on.sweep), since = data.rate ? "(Math.max(0,E[0]-" + g.num(data.window?.[0] ?? 0) + ")%" + g.num(this.life?.[1] || FOREVER) + ")" : "0";
+        const share = sweep === null ? roll : g.let(roll + "+U.step(" + sweep + ",1e-6)*((" + since + "/Math.max(" + sweep + ",1e-6))%1-" + roll + ")");
+        const turn = g.let("(" + share + "-0.5)*" + far(on.angle, Math.PI / 2)), r = on.thickness === undefined ? far(on.radius) : g.let(far(on.radius) + "+(" + g.roll() + "-0.5)*" + far(on.thickness));
+        at = ["Math.sin(" + turn + ")*" + r, lift, "Math.cos(" + turn + ")*" + r];
+      }
       else if (on.shape === "line") { const t = g.let("(" + g.roll() + "-0.5)*" + far(on.length)), axis = on.axis ?? [1, 0, 0]; at = [0, 1, 2].map((k) => t + "*" + far(axis[k], 0) + (k === 1 ? "+" + lift : "")); }
       else if (on.shape === "point") at = ["0", lift, "0"];
       else if (on.shape === "path") {

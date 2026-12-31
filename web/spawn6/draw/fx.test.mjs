@@ -286,3 +286,43 @@ test("every shader made here is written for the checker", () => {
     quiet();
   });
 });
+
+const placed = (on, stream, seconds) => {
+  const id = "arc" + ++serial;
+  emit("fx", { script: "fx\npop a " + stream + " on=" + on + " r=sprite(soft-disc)", seed: 3, position: { x: 0, y: 0, z: 0 } }, { id });
+  for (let k = 0; k < Math.round(seconds * 60); k++) step();
+  const effect = fx.byId.get(id), [crowd] = effect.crowds, at = [];
+  for (let i = 0; i < crowd.top; i++) if (crowd.L[i]) { const [x, y, z] = crowd.D.subarray(i * crowd.S, i * crowd.S + 3); at.push({ y, r: Math.hypot(x, z), turn: Math.atan2(x, z) }); }
+  emit("destroyFx", { id }); emit("stopFx", { id });
+  return at;
+};
+const spread = (at, key) => [Math.min(...at.map((p) => p[key])), Math.max(...at.map((p) => p[key]))];
+const about = (got, want, by) => assert.ok(Math.abs(got[0] - want[0]) < by && Math.abs(got[1] - want[1]) < by, got + " is not " + want);
+const HALF = Math.PI / 2;
+const onProcessor = (run) => () => { const had = desk.limits; desk.limits = { ...had, maxStorageBuffersPerShaderStage: 4 }; try { run(); } finally { desk.limits = had; } };
+
+test("arc is placed as Spawn places it: radians about +z, one unit and a quarter turn by default", async () => {
+  const { arc } = await import("../builtin/fx.mjs");
+  assert.deepEqual([arc().radius.v, arc().angle.v, arc().thickness, arc().sweep, arc({ r: 3 }).radius.v, arc(6, 90).angle.v], [1, HALF, undefined, undefined, 1, HALF]);
+  const bare = placed("arc()", "n=500", 0.2);
+  about(spread(bare, "r"), [1, 1], 1e-4); about(spread(bare, "turn"), [-HALF / 2, HALF / 2], 0.05);
+  about(spread(placed("arc(3,3.14159)", "n=500", 0.2), "turn"), [-HALF, HALF], 0.05);
+  about(spread(placed("arc(3,1.5708,1)", "n=500", 0.2), "r"), [2.5, 3.5], 0.05);
+  about(spread(placed("arc(3).c(2)", "n=50", 0.2), "y"), [2, 2], 1e-4);
+  quiet();
+});
+test("arc sweep is the seconds the emission takes to cross the arc, kept within one lifetime", onProcessor(() => {
+  const start = placed("arc(4,3.14159,0,4)", "n=300", 1);
+  about(spread(start, "turn"), [-HALF, -HALF], 0.03);
+  about(spread(placed("arc(4,3.14159,0,8)", "rate=300 life=30", 3.4), "turn"), [-HALF, -HALF + Math.PI * 3.4 / 8], 0.08);
+  about(spread(placed("arc(4,3.14159,0,20)", "rate=200 life=2", 7), "turn"), [-HALF, -HALF + Math.PI / 10], 0.08);
+  about(spread(placed("arc(4,3.14159,0,2)", "rate=200 life=8", 6), "turn"), [-HALF, HALF], 0.08);
+  about(spread(placed("arc(4,3.14159,0,-4)", "rate=200 life=2", 3), "turn"), [-HALF, HALF], 0.08);
+  quiet();
+}));
+test("a swept arc is written for the graphics card too", async () => {
+  const { simWords } = await import("./swarm.mjs"), { readProgram } = await import("../builtin/fx.mjs");
+  const plan = fx.planOf(readProgram("fx\npop a rate=200 life=2 on=arc(4,3.14159,1,4) r=sprite(soft-disc)"), {}), { words } = simWords(plan.pops[0], plan);
+  const birth = words.slice(words.indexOf("fn birth("), words.indexOf("fn tick("));
+  assert.match(birth, /step_\(4\.0,1e-6\)/); assert.doesNotMatch(birth, /\?|Math\.|U\./);
+});

@@ -77,13 +77,13 @@ class Shape {
 }
 const shape = (name, defaults) => (opts = {}) => {
   const out = { ...defaults, ...opts };
-  for (const key of ["r", "radius", "length", "angle", "jitter", "lift"]) if (out[key] !== undefined) out[key] = node(out[key]);
+  for (const key of ["r", "radius", "length", "angle", "thickness", "sweep", "jitter", "lift"]) if (out[key] !== undefined) out[key] = node(out[key]);
   return new Shape(name, out);
 };
 export const disc = shape("disc", { r: 1, jitter: 0, lift: 0 });
 export const sphere = shape("sphere", { radius: 1, lift: 0 });
 export const box = shape("box", { halfExtents: [1, 1, 1], lift: 0 });
-export const arc = shape("arc", { radius: 1, angle: 180, lift: 0 });
+export const arc = shape("arc", { radius: 1, angle: Math.PI / 2, lift: 0 });
 export const line = shape("line", { length: 1, axis: [1, 0, 0], lift: 0 });
 export const point = shape("point", { lift: 0 });
 export const path = (points, { lift = 0, plane = "xz", size = 1, viewBox = null } = {}) => new Shape("path", { points: pointsOf(points), lift: node(lift), plane, size, viewBox });
@@ -335,7 +335,7 @@ function shapeIn(text) {
   if (name === "disc") return disc({ r: a[0] ?? 1, lift });
   if (name === "sphere") return sphere({ radius: a[0] ?? 1, lift });
   if (name === "box") return box({ halfExtents: a.length === 1 ? [a[0], a[0], a[0]] : a, lift });
-  if (name === "arc") return arc({ radius: a[0] ?? 1, angle: a[1] ?? 180, lift });
+  if (name === "arc") return arc({ radius: a[0] ?? 1, angle: a[1] ?? Math.PI / 2, thickness: a[2], sweep: a[3], lift });
   if (name === "line") return line({ length: a[0] ?? 1, axis: a.length > 1 ? a.slice(1, 4) : [1, 0, 0], lift });
   if (name === "point") return point({ lift });
   if (name === "path") { const { pts, points, ...rest } = literal(body); return path(pts ?? points, { ...rest, lift }); }
