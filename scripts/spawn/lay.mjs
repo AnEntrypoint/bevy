@@ -109,7 +109,7 @@ export default { id: ${JSON.stringify(id)}, build: ${JSON.stringify(build)}, nam
   }
   files.set(".nojekyll", "");
   files.set(".github/workflows/pages.yml", workflow(assets.later.length > 0));
-  const later = assets.later.map((f) => { const name = f.names[0].replace(/(\.rig| \S+)$/, ""); return { ...f, ...(names.found.get(name) ?? names.found.get(name.replace(/\.pbr\.json$/, ""))) }; });
+  const later = assets.later.map((f) => { const name = f.names[0].replace(/(\.rig|\.clip\.\d+| \S+)$/, ""); return { ...f, ...(names.found.get(name) ?? names.found.get(name.replace(/\.pbr\.json$/, ""))) }; });
   const first = firstFiles({ files, media, cover, eager: order, out, names: names.found }), sizes = new Map(later.filter((f) => f.bytes !== null).map((f) => [f.at, f.bytes]));
   files.set("game/load.mjs", "");
   if (files.get("index.html")) files.set("index.html", pageAhead(files, first.code));

@@ -10,7 +10,7 @@ const CODE = /\.(m?js|cjs|ya?ml|py|cpp|c|h|ts|html|sh)$/, WORDS = /\.(md|txt|bin
 const DOCUMENT = /\.(md|markdown|txt|rst|adoc|pdf|docx?)$/i;
 const namedIn = (text, file) => (DOCUMENT.test(file) ? ['"', "'", "`"].some((q) => text.includes(q + file + q)) : text.includes(file));
 const MAKER_NOTES = /^(workshop\/|[^/]*\.md$|architecture\.txt$|mods\/.*\.md(\.txt)?$)|(^|\/)(AGENTS|CLAUDE)(\.md)?(\.txt)?$/i;
-const extensionOf = (name) => { const bare = name.replace(/[?#].*$/, ""); return /\.pbr\.json$/.test(bare) ? ".json" : extname(bare).toLowerCase().replace(/[^.\w]/g, "") || ".bin"; };
+const extensionOf = (name) => { const bare = name.replace(/[?#].*$/, ""); return /\.clip\.\d+$/.test(bare) ? ".bin" : /\.pbr\.json$/.test(bare) ? ".json" : extname(bare).toLowerCase().replace(/[^.\w]/g, "") || ".bin"; };
 
 export function worldFiles(world, paths, blocks) {
   const wanted = new Map(), held = [...world.files].filter((p) => !CODE.test(p)), said = [];
@@ -70,7 +70,7 @@ export async function fetchAssets(names, { cache, offline = false, remote = fals
   all.sort((a, b) => heavy(a) - heavy(b));
   let done = 0;
   const clock = setInterval(() => say(`${done} of ${all.length} assets`), 20000);
-  try { await each(all, async (name) => {
+  const one = async (name) => {
     try {
       const url = `${ORIGIN}/core/_/${name}`;
       if (!/\.pbr\.json$/.test(name)) {
@@ -102,7 +102,20 @@ export async function fetchAssets(names, { cache, offline = false, remote = fals
       }
       sets.add((media[name] = lay(Buffer.from(JSON.stringify(set)), ".json")));
     } catch (error) { if (!sidecars.has(name) && !maybe.has(name)) failed.push({ name, why: error.message }); }
-  }); } finally { clearInterval(clock); }
+  };
+  const clipsOf = async (name) => {
+    try {
+      const glb = name.slice(0, -".rig".length), bytes = await door(name, `${ORIGIN}/core/_/${name}`);
+      for (let k = 0; k < (bytes ? JSON.parse(bytes.toString("utf8")).clips?.length ?? 0 : 0); k++) clips.push(`${glb}.clip.${k}`);
+    } catch (error) { failed.push({ name, why: "its clips are not known: " + error.message }); }
+  };
+  const clips = [];
+  try {
+    await each(all, one);
+    await each(all.filter((name) => name.endsWith(".glb.rig") && (!offline || held(name))), clipsOf);
+    all.push(...clips);
+    await each(clips, one);
+  } finally { clearInterval(clock); }
   return { media: Object.fromEntries(Object.entries(media).sort(([a], [b]) => (a < b ? -1 : 1))), files, missing, failed, previews, later: [...later.values()].sort((a, b) => (a.at < b.at ? -1 : 1)), sets: [...sets].sort() };
 }
 export { extensionOf };
