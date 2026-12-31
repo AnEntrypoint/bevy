@@ -205,7 +205,7 @@ function drawingOf(p, storing, budget) {
       const add = (id, look, name) => { used.add(name); let u = s.units.get(name); if (!u) s.units.set(name, (u = new Unit(p, part, look, false, false))); u.look = look; const each = part.isCopied || part.isLoose ? name + "|each" : null; let alone = null; if (each && part.e.instances === undefined) { used.add(each); alone = s.units.get(each); if (!alone) s.units.set(each, (alone = new Unit(p, part, look, true, false))); alone.look = look; } s.entries.push({ id, unit: u, alone, part }); };
       if (!subbed) add(part.id, null, part.path); for (const [k, sub] of part.subs) add(sub.id, sub.look, part.path + "|" + k);
       const blend = { ...(part.e.pipeline ?? {}), ...(p.pass.pipeline ?? {}) };
-      if (isOver) s.overs.push(part.id); else if (isBackdrop(blend)) s.backs.push(part.id); else { if (!part.blend) s.solids.push(part.id); if (colours && (part.blend || part.mixes)) s.overs.push(part.id); }
+      if (isOver) s.overs.push(part.id); else if (isBackdrop(blend)) { if (colours || blend.stencilFront || blend.stencilBack) s.backs.push(part.id); } else { if (!part.blend) s.solids.push(part.id); if (colours && (part.blend || part.mixes)) s.overs.push(part.id); }
     }
     for (const [name, u] of s.units) if (!used.has(name)) { u.drop(); s.units.delete(name); }
     s.solids = new Uint32Array(s.solids); s.overs = new Uint32Array(s.overs); s.backs = new Uint32Array(s.backs); s.live = s.entries.filter((e) => hasLiveCount(e.part.e));

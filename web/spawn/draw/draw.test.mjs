@@ -631,3 +631,13 @@ test("a change of passes is given up when one of its programs is stuck, and noth
     assert.deepEqual(faults, []);
   } finally { performance.now = now; engine.draw_program_state = was; desk.benchmark = bench; step(3); }
 });
+
+test("a backdrop leaves nothing in a depth pass, so what rests there stays kept", () => {
+  const cubes = desk.registry.passes.find((p) => p.label === "still").pass.camera[0];
+  draw.part("firmament.js", { vertexCount: 3, pipeline: { depthWriteEnabled: false, depthCompare: "always" }, shader: "struct VertexOutput { @builtin(position) to: vec4f }\nfn vertex(v: VertexInput, k: Thing) -> VertexOutput { return VertexOutput(vec4f(0.0, 0.0, 1.0, 1.0)); }\nfn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }, { game: true });
+  draw.part("dusk.js", { textures: { duskDepth: { format: "depth32float", size: [64, 64] } }, passes: [{ label: "dusk", shader: "casts", target: "duskDepth", camera: [cubes, (thing, view) => { view.at.y += 9; view.rotation.x = -90; view.size.x = view.size.y = 8; view.size.z = 20; view.fov = 0; }], moving: false }] }, { game: true });
+  step(8); assert.deepEqual(faults, []);
+  const kept = frameNow.kept; step(1);
+  assert.equal(frameNow.kept, kept); assert.ok(kept >= 1);
+  const its = globalThis.__spawnDrawing(); assert.equal(its.building, 0);
+});
