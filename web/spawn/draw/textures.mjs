@@ -4,6 +4,7 @@ import { generic, makeGroup, bufferRow, viewRow, drawPass, drawCorners } from ".
 import { sampledAs } from "./link.mjs";
 import { files } from "../device/device.mjs";
 import { goLean, isLean, isWorth, leanPicture } from "./lean.mjs";
+import { bitmapFrom } from "../device/vector.mjs";
 
 export const textures = new Map();
 const USE = { from: 1, to: 2, read: 4, store: 8, draw: 16 };
@@ -24,7 +25,7 @@ const sizes = (t, promise) => { t.sizing = (t.sizing ?? 0) + 1; return fly(promi
 
 export function fly(promise) { const one = promise.finally(() => flying.delete(one)); flying.add(one); return one; }
 
-const decoded = (bytes, path, more = {}) => createImageBitmap(new Blob([bytes], { type: /\.svg/.test(path) ? "image/svg+xml" : "" }), { premultiplyAlpha: "none", colorSpaceConversion: "none", ...more });
+const decoded = (bytes, path, more = {}) => bitmapFrom(bytes, { premultiplyAlpha: "none", colorSpaceConversion: "none", ...more });
 export const comings = new Map();
 export const pauses = [5000, 15000, 45000, 120000, 300000, 600000];
 const laters = new Set(); let hears = false;

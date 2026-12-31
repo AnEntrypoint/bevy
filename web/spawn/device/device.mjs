@@ -2,6 +2,7 @@ import { site } from "./site.mjs";
 import { makeWorker, FontFace } from "./natives.mjs";
 import { glass, canvas, pendings, mount, measure, looksWhole } from "./glass.mjs";
 import { makeHand } from "./hand.mjs";
+import { bitmapFrom } from "./vector.mjs";
 import { makeTyping } from "./typing.mjs";
 import { storage, files, setFiled, frees } from "./store.mjs";
 import { AudioContext, Audio, wakeSound, soundSeen, makeHaptic } from "./sound.mjs";
@@ -74,6 +75,7 @@ export const document = globalThis.document ?? { fonts: globalThis.fonts };
 export const Worker = makeWorker(fault);
 
 export function createImageBitmap(source, ...more) {
+  if (source?.type === "image/svg+xml" && more.length < 2) return source.arrayBuffer().then((held) => bitmapFrom(new Uint8Array(held), more[0]));
   if (source !== canvas) return globalThis.createImageBitmap(source, ...more);
   const how = typeof more[more.length - 1] === "object" ? more[more.length - 1] : {}, { hud, ...rest } = how;
   if (glass.capture) return glass.capture({ hud: hud !== false, ...rest });

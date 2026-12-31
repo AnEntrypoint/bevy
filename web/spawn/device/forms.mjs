@@ -1,3 +1,5 @@
+import { bitmapFrom } from "./vector.mjs";
+
 const FORM = /^(side|contain|cover)=(\d+)(?:x(\d+))?$/, NEARLY = 0.8;
 export function formOf(query) {
   for (const word of query.split("&")) {
@@ -21,7 +23,7 @@ function fronted(wide, high, bytes) {
 const open = new Map();
 function borrow(name, bytes) {
   let it = open.get(name);
-  if (it === undefined) open.set(name, (it = { users: 0, picture: globalThis.createImageBitmap(new Blob([bytes])) }));
+  if (it === undefined) open.set(name, (it = { users: 0, picture: bitmapFrom(bytes) }));
   it.users++;
   return it;
 }
