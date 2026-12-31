@@ -601,3 +601,33 @@ test("a see-through part whose program is still being built is never drawn plain
     assert.ok(own.length > 0); assert.deepEqual(own.filter((u) => u.now?.isStandIn), []);
   } finally { engine.draw_program_state = was; step(3); }
 });
+
+test("a change of the chosen passes keeps the old ones drawn until the new ones are built", () => {
+  const was = engine.draw_program_state, bench = desk.benchmark; let isSlowToBuild = true;
+  engine.draw_program_state = (id) => (isSlowToBuild && /coarsely/.test(live[2].get(id).wgsl) ? 0 : was(id));
+  try {
+    const target = { format: "rgba8unorm", size: [8, 8] };
+    draw.part("choice.js", { textures: { fineOut: target, coarseOut: target }, passes: [{ label: "fine", shader: "finely", target: "fineOut", slower: 0.5 }, { label: "coarse", shader: "coarsely", target: "coarseOut", quicker: 0.5 }], shader: "fn finely(p: Pixel) -> vec4f { return vec4f(p.uv, 0.0, 1.0); }\nfn coarsely(p: Pixel) -> vec4f { return vec4f(p.uv, 1.0, 1.0); }" }, { game: true });
+    const into = () => frames.at(-1).passes.map((w) => (w[19] ? w[20] : 0)), drawsFine = () => textures.get("fineOut").id > 0 && into().includes(textures.get("fineOut").id), drawsCoarse = () => textures.get("coarseOut").id > 0 && into().includes(textures.get("coarseOut").id);
+    desk.benchmark = 1; step(4); assert.ok(drawsFine()); assert.ok(!drawsCoarse());
+    desk.benchmark = 0; step(4); assert.ok(drawsFine()); assert.ok(!drawsCoarse());
+    isSlowToBuild = false; step(4); assert.ok(drawsCoarse()); assert.ok(!drawsFine());
+    assert.deepEqual(faults, []);
+  } finally { engine.draw_program_state = was; desk.benchmark = bench; step(3); }
+});
+
+test("a change of passes is given up when one of its programs is stuck, and nothing is left building", () => {
+  const was = engine.draw_program_state, bench = desk.benchmark, now = performance.now.bind(performance); let later = 0;
+  performance.now = () => now() + later;
+  engine.draw_program_state = (id) => (/endlessly/.test(live[2].get(id).wgsl) ? 0 : was(id));
+  try {
+    const target = { format: "rgba8unorm", size: [8, 8] };
+    draw.part("stuck.js", { textures: { keptOut: target, hungOut: target }, passes: [{ label: "kept", shader: "keeping", target: "keptOut", slower: 0.5 }, { label: "hung", shader: "endlessly", target: "hungOut", quicker: 0.5 }], shader: "fn keeping(p: Pixel) -> vec4f { return vec4f(p.uv, 0.0, 1.0); }\nfn endlessly(p: Pixel) -> vec4f { return vec4f(p.uv, 1.0, 1.0); }" }, { game: true });
+    const into = () => frames.at(-1).passes.map((w) => (w[19] ? w[20] : 0)), drawsInto = (name) => textures.get(name).id > 0 && into().includes(textures.get(name).id);
+    desk.benchmark = 1; step(4); desk.benchmark = 0; step(4);
+    assert.ok(drawsInto("keptOut")); assert.ok(globalThis.__spawnDrawing().building > 0);
+    later = 31000; step(4);
+    assert.ok(drawsInto("keptOut")); assert.ok(!drawsInto("hungOut")); assert.equal(globalThis.__spawnDrawing().building, 0);
+    assert.deepEqual(faults, []);
+  } finally { performance.now = now; engine.draw_program_state = was; desk.benchmark = bench; step(3); }
+});

@@ -2,7 +2,7 @@ import { desk, isView } from "./desk.mjs";
 import { writeBuffer, readBuffer } from "./buffers.mjs";
 import { writeTexture, readTexture, tellList } from "./textures.mjs";
 import { meshNumber, readMesh, reachOf, partsOf } from "./meshes.mjs";
-import { compileGate } from "./pace.mjs";
+import { compileGate, slowness } from "./pace.mjs";
 import { glass } from "../device/glass.mjs";
 import { makeProgram, makeGroup, bufferRow, settlePrograms, pendingPrograms } from "./programs.mjs";
 import { newId } from "./desk.mjs";
@@ -11,9 +11,8 @@ import { described } from "./parts.mjs";
 
 const LIMITS = ["maxTextureDimension2D", "maxTextureDimension3D", "maxTextureArrayLayers", "maxSampledTexturesPerShaderStage", "maxStorageBuffersPerShaderStage", "maxStorageTexturesPerShaderStage", "maxUniformBuffersPerShaderStage", "maxStorageBufferBindingSize", "maxBufferSize", "maxColorAttachments", "maxColorAttachmentBytesPerSample", "maxComputeWorkgroupsPerDimension", "maxComputeInvocationsPerWorkgroup", "maxBindingsPerBindGroup"];
 const SHADER_ROOM = 65536, SCORE_RUNS = 4, SCORE_TRIES = 24, SCORE_CLOSE = 0.97, METER_TURNS = 8, SCORE_LONG = 24, SCORE_MOST = 256, SCORE_STEPS = 2384;
-const PACE_SHARE = 0.05, LONGEST_PACE_S = 0.05, SLOW_HZ = 45, RECOVERED_HZ = 55;
-const steady = compileGate();
-let pace = 1 / 60, isSlow = false;
+const steady = compileGate(), judge = slowness();
+let isSlow = false, isBuilt = false;
 
 export let mainCamera = null;
 export let detail = 1;
@@ -45,7 +44,7 @@ export const gpu = {
 
 export function settleGpu() {
   mainCamera = live.mainCamera; detail = desk.detail;
-  desk.isSteady = steady(pendingPrograms() > 0 || !glass.drawn || glass.making, desk.dt); if (desk.isSteady) pace += (Math.min(desk.dt, LONGEST_PACE_S) - pace) * PACE_SHARE; isSlow = isSlow ? pace > 1 / RECOVERED_HZ : pace > 1 / SLOW_HZ;
+  isBuilt ||= glass.drawn && !glass.making; desk.isSteady = steady(pendingPrograms() > 0 || !isBuilt, desk.dt); if (desk.isSteady) isSlow = judge(desk.dt);
 }
 
 export function learn(engine) { const said = engine.draw_limits(); LIMITS.forEach((name, i) => { desk.limits[name] = said[i]; }); desk.features = new Set(engine.draw_features()); }

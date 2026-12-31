@@ -58,6 +58,7 @@ export function makeProgram(state, wgsl, where, isLight = false) {
 }
 
 function begin(one) {
+  one.from = performance.now();
   const fault = desk.engine.draw_program(one.id, one.state, one.wgsl);
   if (fault !== undefined && fault !== null && !again(one)) { one.done = true; one.isLost = true; one.fault = fault; tell(new Error(fault), one.where); }
   else waiting.add(one);
@@ -68,9 +69,17 @@ function again(one) {
   const wgsl = mend(one.wgsl); if (wgsl === one.wgsl) return false; const fault = desk.engine.draw_program(one.id, one.state, wgsl); if (fault !== undefined && fault !== null) return false; waiting.add(one); return true;
 }
 export const isHeavy = (one) => !one.isLight && one.wgsl.length > HEAVY_WGSL;
-const hasRoom = (one) => !isHeavy(one) || [...waiting].filter(isHeavy).length < HEAVY_AT_ONCE;
-const HEAVY_WGSL = 65536, HEAVY_AT_ONCE = 4, waiting = new Set(), queued = [];
-export const pendingPrograms = () => waiting.size + queued.length;
+const hasRoom = (one) => !isHeavy(one) || [...waiting].filter((other) => isHeavy(other) && !other.isShelved).length < HEAVY_AT_ONCE;
+const HEAVY_WGSL = 65536, HEAVY_AT_ONCE = 4, STUCK_MS = 30000, waiting = new Set(), queued = [];
+export const pendingPrograms = () => [...waiting].filter((one) => !one.isShelved).length + queued.length;
+export const isStuck = (one) => !one.done && waiting.has(one) && performance.now() - one.from > STUCK_MS;
+export function shelve(programs) {
+  for (const one of programs) {
+    if (one.done) continue;
+    if (waiting.has(one)) one.isShelved = true;
+    else { queued.splice(queued.indexOf(one), 1); known.delete(one.key); dropId("program", one.id); }
+  }
+}
 export const allPrograms = () => known;
 export function settlePrograms() {
   for (const one of waiting) {

@@ -88,7 +88,7 @@ export function settleUnit(unit, budget) {
 const PLAIN_AFTER_MS = 500;
 function fallBack(unit) {
   const next = unit.next;
-  if (next.plain === null || (unit.now !== null && (!unit.now.isStandIn || unit.now === next.standIn)) || performance.now() - next.since < PLAIN_AFTER_MS) return;
+  if (unit.isWarm || next.plain === null || (unit.now !== null && (!unit.now.isStandIn || unit.now === next.standIn)) || performance.now() - next.since < PLAIN_AFTER_MS) return;
   next.standIn ??= next.plain();
   if (next.standIn === null) { next.plain = null; return; }
   if (unit.now) letGo(unit.now);
