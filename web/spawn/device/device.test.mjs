@@ -417,6 +417,14 @@ test("the picture is whole once drawn, made and nothing is pending", () => {
   delete globalThis.requestAnimationFrame; delete globalThis.document;
 });
 
+test("an unfinished picture, model or shader holds the reveal and is named", async () => {
+  const { unfinished, countsOf } = await import("./whole.mjs");
+  const drawing = { standIns: 0, building: 2, lost: [], waiting: 0, textures: { all: 3, left: ["floor"] }, models: { all: 1, left: ["door.glb"] } };
+  assert.deepEqual(unfinished(drawing, false, 0, 0), ["texture floor", "model door.glb", "2 shaders"]);
+  assert.equal(countsOf(drawing, 0), "Textures 2 of 3 · Models 0 of 1 · Shaders left 2");
+  assert.deepEqual(unfinished({ ...drawing, building: 0, textures: { all: 3, left: [] }, models: { all: 1, left: [] } }, false, 0, 0), []);
+});
+
 test("a ttf font of the store is found by its name and by its address in a face's source, and sharing is the browser's own", async (t) => {
   setSite({ id: "t", media: { "cdn/value.f6.ttf": "media/f6.ttf" } });
   t.after(() => { setSite({}); delete globalThis.FontFace; delete globalThis.navigator.canShare; });

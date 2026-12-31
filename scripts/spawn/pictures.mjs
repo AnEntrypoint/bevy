@@ -32,6 +32,21 @@ export function shapeReads(texts) {
   return (key) => (shapes.has(key) ? "depth" : cuts.has(key) ? "cut" : null);
 }
 
+function listings(blocks, paths, texts) {
+  const counts = new Map();
+  const visit = (value) => {
+    if (typeof value === "string") { if (/^\s*[{[]/.test(value)) try { visit(JSON.parse(value)); } catch { return; } return; }
+    if (value === null || typeof value !== "object") return;
+    for (const [key, held] of Object.entries(value)) {
+      const at = paths.findIndex((path) => path === key || path.endsWith("/" + key));
+      if (at < 0 || !Array.isArray(held)) { visit(held); continue; }
+      for (const name of held) if (typeof name === "string" && texts[at].includes(name)) counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  };
+  for (const block of blocks) visit(block.props);
+  return counts;
+}
+
 export function pictureUses(world, paths, blocks) {
   const texts = paths.map((path) => world.module(path).text), said = blocks.map((b) => JSON.stringify(b.props)), tables = new Map();
   for (const path of paths) walk(world.module(path).ast, (n) => {
@@ -51,10 +66,10 @@ export function pictureUses(world, paths, blocks) {
     })));
     return sampled.get(key);
   };
-  const shapeOf = shapeReads(texts);
+  const shapeOf = shapeReads(texts), listed = listings(blocks, paths, texts);
   return (name) => {
     if (!PICTURE.test(name.replace(/[?#].*$/, ""))) return { kind: "file", halve: false, normal: false };
-    const uses = tables.get(name) ?? [], times = [...texts, ...said].reduce((sum, text) => sum + text.split(name).length - 1, 0);
+    const uses = tables.get(name) ?? [], times = [...texts, ...said].reduce((sum, text) => sum + text.split(name).length - 1, 0) - (listed.get(name) ?? 0);
     const known = uses.length > 0 && uses.length === times, colour = known && uses.every((u) => u.colour && !DATA.test(u.key));
     return { kind: colour ? "colour" : "data", halve: known && uses.every((u) => onlySampled(u.key)), normal: uses.some((u) => /norma?l/i.test(u.key)), shape: uses.map((u) => shapeOf(u.key)).sort((a, b) => (b === "depth") - (a === "depth") || (b === "cut") - (a === "cut"))[0] ?? null };
   };

@@ -4,6 +4,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
 #spawn-loading > div { padding: clamp(24px, 6vmin, 64px); max-width: 38rem; }
 #spawn-loading h1 { margin: 0 0 8px; font-size: clamp(26px, 6vmin, 48px); line-height: 1.1; text-wrap: balance; }
 #spawn-loading p { margin: 0 0 12px; text-wrap: pretty; }
+#spawn-counts { font-size: 14px; font-variant-numeric: tabular-nums; }
+#spawn-stuck button { margin: 0 8px 8px 0; }
 #spawn-coming { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-variant-numeric: tabular-nums; }
 #spawn-coming progress { appearance: none; -webkit-appearance: none; width: min(100%, 20rem); height: 4px; border: 0; border-radius: 2px; overflow: hidden; background: #ffffff33; }
 #spawn-coming progress::-webkit-progress-bar { background: transparent; }
@@ -28,8 +30,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
 #spawn-panel li.earned { outline: 1px solid #9ec5ff; }
 #spawn-notes { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: grid; gap: 8px; width: min(92vw, 32rem); pointer-events: none; }
 #spawn-lost { position: fixed; left: 50%; top: calc(64px + env(safe-area-inset-top)); transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; width: min(92vw, 32rem); padding: 10px 14px; border-radius: 8px; background: #14161aee; }
-#spawn-lost p { margin: 0; }
-#spawn-missing { position: fixed; z-index: 2; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(92vw, 40rem); margin: 0; padding: 10px 14px; border-radius: 8px; background: #6e1f1fee; color: #fff; overflow-wrap: anywhere; pointer-events: none; }
+#spawn-lost p { margin: 0; }#spawn-missing { position: fixed; z-index: 2; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(92vw, 40rem); margin: 0; padding: 10px 14px; border-radius: 8px; background: #6e1f1fee; color: #fff; overflow-wrap: anywhere; pointer-events: none; }
 #spawn-plain { position: fixed; z-index: 2; left: 50%; top: calc(12px + env(safe-area-inset-top)); transform: translateX(-50%); margin: 0; padding: 6px 12px; border-radius: 8px; background: #14161acc; color: #fff; font-size: 13px; pointer-events: none; }
 #spawn-plain[hidden] { display: none; }
 #spawn-notes p { margin: 0; padding: 10px 14px; border-radius: 8px; background: #14161aee; overflow-wrap: anywhere; }

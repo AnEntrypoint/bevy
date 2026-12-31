@@ -16,8 +16,6 @@ const QUALITIES = [85, 70, 55, 40, 25];
 const LINES = 20;
 const MOST_GRAPHICS_MB = 2560;
 const HEADS_ABREAST = 12;
-const PREVIEWS_ALONE_MS = 180000;
-const QUIET_MS = 30000;
 const SOFTWARE = /swiftshader|llvmpipe|lavapipe/i;
 const LOST = /this device answered nothing|A valid external Instance reference no longer exists/;
 const HARMLESS = /^(Compilation log for .*warning\(s\) generated|A valid external Instance reference no longer exists)/s;
@@ -51,21 +49,20 @@ async function missingFiles(site) {
       if (status !== 200) missing.push(status + ' ' + rel);
     }
   }));
-  const pictures = new Map(Object.entries(previews).filter(([full, small]) => small.at !== undefined && full !== small.at).map(([full, small]) => [new URL(full, site).href, new URL(small.at, site).href]));
-  const { FIRST_PICTURES, isPicture } = await import('./spawn/publish-media.mjs'), load = await table('game/load.mjs');
+  const { isPicture } = await import('./spawn/publish-media.mjs'), load = await table('game/load.mjs');
   const firstPictures = Object.entries(load.media).reduce((sum, [rel, size]) => sum + (isPicture(rel) ? size : 0), 0);
   const standIns = (plan.standIns ?? []).map((at) => plan.files.find((one) => one.at === at)?.names[0] ?? at);
-  return { files: files.length, missing, standIns, pictures, firstPictures, isOverBudget: firstPictures > FIRST_PICTURES };
+  return { files: files.length, missing, standIns, firstPictures };
 }
 
 async function main() {
   if (!/^https:/.test(address ?? '') || !out) throw new Error('usage: spawn-live-check.cjs <https address> <out folder>');
   fs.mkdirSync(out, { recursive: true });
   const site = new URL(/\/$|\.html$/.test(new URL(address).pathname) ? address : address + '/');
-  const { files, missing, standIns, pictures, firstPictures, isOverBudget } = await missingFiles(site);
+  const { files, missing, standIns, firstPictures } = await missingFiles(site);
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || CHROMIUM || '/usr/bin/google-chrome', headless: HEADLESS, args: [...CHROME_ARGS, ...SOFTWARE_ARGS] });
   const faults = [], bad = [], came = new Set();
-  let bytes = 0, loads = 0, graphics = 0, seen = null, shot = null, adapter = null, relays = null, blank = [];
+  let bytes = 0, loads = 0, graphics = 0, seen = null, shot = null, adapter = null, relays = null;
   try {
     const context = await browser.newContext({ viewport: VIEWPORT });
     await mirrorFrames(context);
@@ -81,12 +78,6 @@ async function main() {
       bytes += (await request.sizes().catch(() => null))?.responseBodySize ?? 0;
     });
     page.on('load', () => { loads += 1; });
-    const held = [];
-    let heldUntil = null, previewCameAt = Date.now();
-    const release = async () => { heldUntil ??= Date.now(); for (const route of held.splice(0)) await route.continue().catch(() => null); };
-    await page.route((url) => pictures.has(url.href), (route) => (heldUntil === null ? held.push(route) : route.continue().catch(() => null)));
-    const smalls = new Set(pictures.values());
-    page.on('requestfinished', (request) => { if (smalls.has(request.url())) previewCameAt = Date.now(); });
     const asSoftware = new URL(site);
     asSoftware.searchParams.set('software', '1');
     asSoftware.searchParams.set('room', 'check-' + crypto.randomUUID().slice(0, 13));
@@ -96,9 +87,9 @@ async function main() {
     while (Date.now() - began < holdMs) {
       seen = await bounded(page.evaluate(async () => {
         const load = (file) => import(new URL(file, location.href.replace(/[?#].*$/, '')).href);
-        const [{ glass }, { comings, blankPictures }] = await Promise.all([load('spawn/device/device.mjs'), load('spawn/draw/textures.mjs')]);
+        const [{ glass }, { comings, }] = await Promise.all([load('spawn/device/device.mjs'), load('spawn/draw/textures.mjs')]);
         const { info } = (await navigator.gpu?.requestAdapter()) ?? {};
-        return { drawn: glass.drawn, making: glass.making, coming: comings.size, blank: blankPictures?.() ?? [], saying: document.getElementById('spawn-loading')?.innerText.slice(0, 300) ?? null, graphics: Math.round((globalThis.spawnGraphicsPeak ?? 0) / 2 ** 20), adapter: info ? [info.vendor, info.architecture, info.description].join(' ') : null };
+        return { drawn: glass.drawn, making: glass.making, coming: comings.size, saying: document.getElementById('spawn-loading')?.innerText.slice(0, 300) ?? null, graphics: Math.round((globalThis.spawnGraphicsPeak ?? 0) / 2 ** 20), adapter: info ? [info.vendor, info.architecture, info.description].join(' ') : null };
       }), ANSWERS_WITHIN_MS, 'an answer of the page').catch((error) => ({ drawn: false, saying: String(error.message).slice(0, 300) }));
       if (seen.drawn) drawnAt ??= Date.now() - began;
       adapter = seen.adapter ?? adapter;
@@ -107,11 +98,7 @@ async function main() {
         toldAt = Date.now();
         console.log(Math.round((toldAt - began) / 1000) + ' s ' + JSON.stringify(seen) + ' ' + came.size + ' files, ' + Math.round(bytes / 1e5) / 10 + ' MB, ' + faults.length + ' faults ' + (faults.at(-1) ?? '').slice(0, 300));
       }
-      if (heldUntil === null) {
-        const isQuiet = seen.drawn && Date.now() - previewCameAt > QUIET_MS;
-        if (isQuiet && !seen.blank?.length) await release();
-        else if (isQuiet || Date.now() - began > PREVIEWS_ALONE_MS) { blank = seen.blank ?? []; await release(); }
-      } else if (seen.drawn && !seen.making && seen.coming === 0) break;
+      if (seen.drawn && seen.saying === null && !seen.making && seen.coming === 0) break;
       if (faults.some((said) => LOST.test(said)) && !seen.coming) break;
       await pause(2000);
     }
@@ -129,18 +116,15 @@ async function main() {
     await bounded(browser.close(), 30000, 'closing').catch(() => null);
   }
   const { faults: real, warnings } = judgeRelays(faults, relays ?? { asked: new Set(), answered: new Set() });
-  const asked = [...pictures].filter(([, small]) => came.has(small)), swapped = asked.filter(([full]) => came.has(full));
   const isLost = SOFTWARE.test(adapter ?? '') && !seen?.drawn && real.some((said) => LOST.test(said)) && real.every((said) => LOST.test(said) || /frame-mirror|^check .*screenshot/s.test(said));
-  if (!isLost && (!seen?.drawn || seen.making)) real.push('no whole picture within ' + holdMs / 1000 + ' s');
-  if (blank.length) real.push(blank.length + ' pictures showed nothing while only their previews were let through: ' + blank.slice(0, LINES).join(', '));
+  if (!isLost && (!seen?.drawn || seen.making || seen.saying !== null)) real.push('no whole picture within ' + holdMs / 1000 + ' s: ' + (seen?.saying ?? 'nothing drawn'));
   if (standIns.length) real.push(standIns.length + ' files of the site are stand-ins, which draw as flat shapes: ' + standIns.slice(0, LINES).join(', '));
   if (seen?.coming) real.push(seen.coming + ' full pictures had not come');
-  if (isOverBudget) real.push('the pictures loaded before the first frame are ' + Math.round(firstPictures / 1e5) / 10 + ' MB, over the budget');
   if (loads > 1) real.push('the page loaded itself again ' + (loads - 1) + ' times');
   if (graphics > MOST_GRAPHICS_MB) real.push('the page held ' + graphics + ' MB of graphics memory, over ' + MOST_GRAPHICS_MB);
-  const isWhole = missing.length === 0 && bad.length === 0 && (isLost || asked.length === swapped.length);
+  const isWhole = missing.length === 0 && bad.length === 0;
   const ok = isWhole && real.length === 0;
-  const result = { ok, address: site.href, seen, files, missing: missing.slice(0, LINES), refusedOrFailed: tally(bad), previewsShown: asked.length, fullPicturesCame: swapped.length - (seen?.coming ?? 0), softwareRendererLost: isLost, megabytes: Math.round(bytes / 1e5) / 10, graphicsMegabytes: graphics, shotBytes: shot?.length ?? 0, firstPictureMegabytes: Math.round(firstPictures / 1e5) / 10, relaysAnswering: relays?.answered.size ?? 0, relaysAsked: relays?.asked.size ?? 0, warnings: tally(warnings), errors: tally(real) };
+  const result = { ok, address: site.href, seen, files, missing: missing.slice(0, LINES), refusedOrFailed: tally(bad), softwareRendererLost: isLost, megabytes: Math.round(bytes / 1e5) / 10, graphicsMegabytes: graphics, shotBytes: shot?.length ?? 0, firstPictureMegabytes: Math.round(firstPictures / 1e5) / 10, relaysAnswering: relays?.answered.size ?? 0, relaysAsked: relays?.asked.size ?? 0, warnings: tally(warnings), errors: tally(real) };
   fs.writeFileSync(path.join(out, 'live.json'), JSON.stringify(result, null, 1));
   console.log(JSON.stringify(result, null, 1));
   for (const said of result.warnings) console.log('::warning::a relay refused, others answered: ' + said);

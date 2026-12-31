@@ -1,10 +1,11 @@
 import { desk, broken, newId, dropId, tell, isView, numberOf } from "./desk.mjs";
 import { bufferOf, previousOf, listOf, buffers, zerosOf } from "./buffers.mjs";
-import { textures, textureOf, copyOf, formatOf, surfacesNeeded, isFiltered } from "./textures.mjs";
+import { pictureState, textures, textureOf, copyOf, formatOf, surfacesNeeded, isFiltered } from "./textures.mjs";
 import { standingIn } from "./stand.mjs";
 import { stateOf, makeProgram, pendingPrograms, allPrograms, makeGroup, bufferRow, viewRow, OVER, blendOf } from "./programs.mjs";
 import { sampledAs } from "./link.mjs";
 import { isBackdrop } from "./parts.mjs";
+import { modelState } from "./models.mjs";
 import * as memory from "../core/memory.mjs";
 import { world } from "../core/world.mjs";
 
@@ -31,7 +32,7 @@ export function drawing() {
   }
   for (const program of allPrograms().values()) if (program.isLost && !lost.includes(program.where)) lost.push(program.where);
   for (const [error, frame] of untold) if (frame < desk.frame - 2) untold.delete(error);
-  return { standIns, building: pendingPrograms(), lost, waiting: untold.size + world.coming, faults: [...broken] };
+  return { standIns, building: pendingPrograms(), lost, waiting: untold.size + world.coming, textures: pictureState(), models: modelState(), faults: [...broken] };
 }
 globalThis.__spawnDrawing = drawing;
 

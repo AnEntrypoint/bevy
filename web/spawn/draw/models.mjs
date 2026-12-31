@@ -11,6 +11,12 @@ export const models = new Map();
 export const MODEL = { normal: "float32x3", uv: "float32x2", slot: "uint32", color: "float32x4", weights: "unorm8x4", joints: "uint16x4" };
 const KNOWN = new Set(["KHR_materials_emissive_strength", "KHR_mesh_quantization", "KHR_materials_unlit", "KHR_texture_basisu", "KHR_materials_specular", "KHR_materials_ior", "KHR_materials_clearcoat", "KHR_materials_sheen", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_pbrSpecularGlossiness", "EXT_texture_webp", PACKED_FACES, ...PACKED_VIEWS]);
 
+export function modelState() {
+  const left = [];
+  for (const [path, model] of models) if (!model.is) left.push(model.is === false ? path + " (did not load)" : path);
+  return { all: models.size, left };
+}
+
 let came = () => {};
 export const onModel = (fn) => { came = fn; };
 export function modelOf(path) {

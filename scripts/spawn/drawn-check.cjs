@@ -56,6 +56,15 @@ async function leftBehind(page, note) {
   return [];
 }
 
+function unfinishedAt({ at, screen }) {
+  if (at === null) return ['never revealed: the loading screen still says ' + screen.replace(/\s+/g, ' ')];
+  const is = at.drawing;
+  if (is === null) return [];
+  const left = [...(is.textures?.left ?? []).map((name) => 'texture ' + name), ...(is.models?.left ?? []).map((path) => 'model ' + path), ...is.lost.map((where) => 'shader ' + where)];
+  if (is.standIns || is.building) left.push(is.standIns + ' stand-ins, ' + is.building + ' shaders to build');
+  return left.length ? ['revealed before it was complete: ' + left.slice(0, 20).join(', ')] : [];
+}
+
 async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHIN_MS || 1200000), say = () => {} } = {}) {
   fs.mkdirSync(out, { recursive: true });
   const files = /^https?:/.test(site) ? null : await serve(path.resolve(site));
@@ -68,6 +77,14 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
     page.on('response', (answer) => { if (answer.status() >= 400) failed.add(answer.status() + ' ' + answer.url()); });
     page.on('requestfailed', (asked) => { const why = asked.failure()?.errorText; if (why !== 'net::ERR_ABORTED') failed.add(why + ' ' + asked.url()); });
     page.on('pageerror', (error) => faults.add('thrown: ' + String(error.message).slice(0, 300)));
+    await page.addInitScript(() => {
+      new MutationObserver((_, seen) => {
+        const at = document.getElementById('spawn-loading');
+        if (!at?.dataset.done) return;
+        seen.disconnect();
+        globalThis.__atReveal = { drawing: globalThis.__spawnDrawing?.() ?? null };
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-done'] });
+    });
     await page.bringToFront();
     await page.goto(address, { timeout: withinMs });
     const adapter = await page.evaluate(async () => { const one = await navigator.gpu?.requestAdapter(); return one ? [one.info?.vendor, one.info?.architecture, one.info?.description].join(' ') : ''; });
@@ -83,6 +100,7 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
       wholeSince = whole ? wholeSince || Date.now() : 0;
       if (wholeSince && Date.now() - wholeSince >= HOLDS_MS) break;
     }
+    const reveal = await page.evaluate(() => ({ at: globalThis.__atReveal ?? null, screen: document.getElementById('spawn-loading')?.innerText.slice(0, 500) ?? '' }));
     const shot = await page.screenshot();
     fs.writeFileSync(path.join(out, 'drawn.png'), shot);
     const seen = await look(judge, shot), lines = [];
@@ -92,6 +110,7 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
       for (const where of drawing.lost) lines.push('never drawn: ' + where);
       for (const fault of drawing.faults ?? []) faults.add(fault);
     }
+    lines.push(...unfinishedAt(reveal));
     if (missing) lines.push(missing);
     const notes = [];
     lines.push(...(await leftBehind(page, (line) => { notes.push(line); say(line); })));

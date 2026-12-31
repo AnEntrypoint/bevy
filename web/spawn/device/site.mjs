@@ -27,12 +27,14 @@ export function placeOf(path) {
   return { url: siteUrl("game/world/" + name.split("/").map(encodeURIComponent).join("/")), name, query, missing: name.startsWith("cdn/") };
 }
 export const mediaUrl = (path) => placeOf(path).url;
+let isHeld = false;
+export const holdsPreviews = (to) => { isHeld = to; };
 export function previewOf(path) {
-  if (String(path).includes("?")) return null;
+  if (isHeld || String(path).includes("?")) return null;
   const { name } = placeOf(path), is = site.previews[site.media[name] ?? name];
   return is === undefined || is.at === undefined ? null : { path: is.at, wide: is.wide, high: is.high, ...(is.cells ? { cells: true } : {}), ...(is.bytes ? { bytes: is.bytes } : {}) };
 }
-export const isLate = (path) => { const { name } = placeOf(path); return site.previews[site.media[name] ?? name]?.late === true; };
+export const isLate = (path) => { if (isHeld) return false; const { name } = placeOf(path); return site.previews[site.media[name] ?? name]?.late === true; };
 export const inSite = (path) => site.media[placeOf(path).name] !== undefined;
 export function codeUrl(path) {
   path = String(path);

@@ -17,6 +17,14 @@ const canDraw = (format) => !NO_TARGET.test(format) && (format !== "rg11b10ufloa
 const mipsFor = (w, h) => 1 + Math.floor(Math.log2(Math.max(w, h, 1)));
 const flying = new Set();
 export const pendingPictures = () => flying.size;
+export function pictureState() {
+  let all = 0; const left = [];
+  for (const [name, t] of textures) {
+    if (t.own || !t.id || ![t.asked].flat().some(isFile)) continue;
+    all++; if (t.isFailed || t.isLost) left.push(name + " (did not load)"); else if (t.isFull !== true || t.waiting || t.sizing > 0) left.push(name);
+  }
+  return { all, left };
+}
 export function isComing(name, isWhole) {
   const t = textures.get(name); if (!t?.id || t.own || !(isFile(t.asked) || (Array.isArray(t.asked) && t.asked.some(isFile)))) return false;
   if (t.isLost || (t.waiting && isBesideLost(t))) return false; return Boolean(t.waiting) || (isWhole ? t.isFull !== true || t.mipDue || t.sizing > 0 : t.isFull !== true && !t.isLaid);
@@ -172,7 +180,7 @@ function comesLate(t, list, k, full) {
   swapPicture(t, k, full);
 }
 function begin(t) {
-  shed(t); t.isFull = false; t.isLate = false; t.isLost = false; t.alone = null; t.plains = null; const turn = (t.turn = (t.turn ?? 0) + 1); const source = t.said.source; t.asked = source; t.paint = paintOf(source); t.packed = null;
+  shed(t); t.isFull = false; t.isFailed = false; t.isLate = false; t.isLost = false; t.alone = null; t.plains = null; const turn = (t.turn = (t.turn ?? 0) + 1); const source = t.said.source; t.asked = source; t.paint = paintOf(source); t.packed = null;
   if (source === undefined) { const [w, h, d] = sizeNow(t); make(t, w, h, d, mipped(t, w, h, false)); return; }
   if (isView(source)) { const [w, h, d] = sizeNow(t); make(t, w, h, d, mipped(t, w, h, false)); sendArray(t, source); return; }
   if (typeof source === "string" && /\.(mp4|webm|mov|m4v)(\?|$)/i.test(source)) { hold(t); film(t, source); return; }
@@ -188,7 +196,7 @@ function begin(t) {
     t.isLate = true; reads().then(lays, (error) => { tell(error, t.path + ": textures." + t.name); if (isMine()) { t.isLost = true; keepsAsking(0, reads, isMine, lays); } }); return;
   }
   if (!t.isWhole && isLean() && isPlain(t, list) && !isPreviewed(joinPath(t.path, list[0]))) { t.isDeep = isReadDeep(t); const name = joinPath(t.path, list[0]), isMine = () => textures.get(t.name) === t && t.turn === turn; fly(leanPicture(name, t.isDeep).then((its) => { if (!isMine()) return; if (its) arrive(t, (to) => layPacked(to, its)); else { t.isWhole = true; begin(t); } }, (error) => { tell(error, t.path + ": textures." + t.name); if (isMine()) { t.isWhole = true; begin(t); } })); return; }
-  const isValues = !/srgb/.test(t.format), early = new Map(), isMine = () => textures.get(t.name) === t && t.turn === turn, fails = (error) => { if (isMine()) t.isFull = true; tell(error, t.path + ": textures." + t.name); };
+  const isValues = !/srgb/.test(t.format), early = new Map(), isMine = () => textures.get(t.name) === t && t.turn === turn, fails = (error) => { if (isMine()) t.isFull = t.isFailed = true; tell(error, t.path + ": textures." + t.name); };
   if (isFile(source) && desk.registry.readBeside(t.name) && !isPreviewed(joinPath(t.path, source))) {
     const path = joinPath(t.path, source), small = files.preview(path), lays = (full) => { if (isMine()) { t.isLost = false; arrive(t, (to) => lay(to, [full])); } full.close(); }, reads = () => bitmapOf(path, small ? () => {} : null, isValues, t.name);
     fly(reads().then(lays, (error) => { fails(error); if (isMine()) { t.isLost = true; keepsAsking(0, reads, isMine, lays); } }).catch(fails)); return;
@@ -443,9 +451,9 @@ function paint(c, n, layer, maps) {
 }
 
 const boxes = new Map();
-export function blit(from, to, x, y, w, h) {
-  const program = generic("lay", to.format); if (!program.isReady) return false;
-  const key = [from.id, from.gen, x, y, w, h].join(" ") + to.format; let one = boxes.get(key);
+export function blit(from, to, x, y, w, h, kind = "lay") {
+  const program = generic(kind, to.format); if (!program.isReady) return false;
+  const key = [from.id, from.gen, x, y, w, h, kind].join(" ") + to.format; let one = boxes.get(key);
   if (!one) { if (boxes.size > 32) { for (const old of boxes.values()) { dropId("group", old.group); dropId("buffer", old.box); } boxes.clear(); } one = { box: ownBuffer(new Float32Array([x, y, w, h])), group: newId("group") }; makeGroup(one.group, program, [viewRow(0, from.id, "2d", 0, 1, 0, 1), bufferRow(1, one.box)]); boxes.set(key, one); }
   return drawPass({ viewport: [x, y, w, h], colours: [{ id: to.id, load: true }], items: [drawCorners(program, one.group)] });
 }

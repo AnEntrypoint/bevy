@@ -1,5 +1,6 @@
 import "./canvases.mjs";
 import * as device from "./device.mjs";
+import { holdsPreviews } from "./site.mjs";
 import { bring, Lost, needs } from "./progress.mjs";
 import { refusalOf } from "./adapter.mjs";
 import { notFetched } from "./again.mjs";
@@ -14,6 +15,7 @@ async function run() {
   await needs(["game/site.mjs", "game/load.mjs", "game/media.mjs", "game/previews.mjs"]);
   const { load, ...site } = (await import("../../game/site.mjs")).default;
   setSite(site);
+  holdsPreviews(true);
   begin(document.getElementById("spawn-canvas"));
   await bring(load);
   const [{ start }, world] = await Promise.all([import("../core/start.mjs"), import("../../game/world.mjs")]);

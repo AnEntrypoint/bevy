@@ -1,10 +1,11 @@
-import { site } from "./site.mjs";
+import { site, holdsPreviews } from "./site.mjs";
 import { makeWorker, FontFace } from "./natives.mjs";
-import { glass, canvas, pendings, mount, measure, looksWhole } from "./glass.mjs";
+import { glass, canvas, pendings, mount, measure, settles, showAnyway } from "./glass.mjs";
+import { countsOf } from "./whole.mjs";
 import { makeHand } from "./hand.mjs";
 import { bitmapFrom } from "./vector.mjs";
 import { makeTyping } from "./typing.mjs";
-import { storage, files, setFiled, frees } from "./store.mjs";
+import { storage, files, setFiled } from "./store.mjs";
 import { AudioContext, Audio, wakeSound, soundSeen, makeHaptic } from "./sound.mjs";
 import { own, touches } from "./me.mjs";
 import { faultOf, reasonOf } from "./faults.mjs";
@@ -150,11 +151,11 @@ export function begin(element) {
 }
 
 const MOST_BROKEN = 90;
-const SLOW_PICTURE_MS = 1000;
-let shown = false, isOpen = false, broken = 0, preparingFrom = 0;
-function prepares(now, left) {
-  preparingFrom ||= now;
-  if (now - preparingFrom > SLOW_PICTURE_MS) loading.say("Preparing the picture" + (left > 0 ? ": " + left + " parts left, this can take several minutes" : ""));
+let shown = false, isOpen = false, broken = 0;
+function reveals(drawing) {
+  const left = settles(drawing, wired.now(), fault);
+  if (left.length > 0) return loading.holds?.(left, countsOf(drawing, glass.left), globalThis.performance.now(), showAnyway);
+  shown = true; holdsPreviews(false); loading.done(); requestAnimationFrame(measure);
 }
 let why = null;
 function broke() {
@@ -171,6 +172,8 @@ function measured(now) {
 }
 export function beat(now) { measured(now); hand.beat(now); }
 export function still(now) { measured(now); hand.still(now); }
+export const revealed = () => shown;
+
 export function settle(isWhole = true, error = null) {
   isOpen = false;
   if (error !== null) why = error;
@@ -178,7 +181,6 @@ export function settle(isWhole = true, error = null) {
   if (isWhole) broken = 0; else broke();
   try { typing.settle(globalThis.performance.now()); } catch (error) { fault(error); }
   try { reader.settle(globalThis.performance.now()); } catch (error) { fault(error); }
-  const whole = looksWhole(seconds, wired.now(), fault);
-  if (!shown && whole) { shown = true; loading.done(); frees(); requestAnimationFrame(measure); } else if (!shown && glass.making) prepares(globalThis.performance.now(), glass.left);
+  if (!shown) reveals(globalThis.__spawnDrawing?.());
   return broken < MOST_BROKEN;
 }

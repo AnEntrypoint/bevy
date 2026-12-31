@@ -2,6 +2,7 @@ import { siteUrl } from "./site.mjs";
 import { loading } from "./shell.mjs";
 import { asks } from "./lasting.mjs";
 import { PAUSES } from "./again.mjs";
+import { unpacks, forgets } from "./parcel.mjs";
 
 const STALLED_MS = 45000, LOOK_MS = 5000, TENTH = 1e5, ABREAST = 4, AGAIN_AFTER_MS = 60000;
 const GLUE = "spawn/engine/spawn.js", AGAIN = "spawn-again", HELD = "spawn-held:";
@@ -43,6 +44,8 @@ export const browser = {
   now: () => performance.now(),
   every: (ms, run) => { const timer = setInterval(run, ms); return () => clearInterval(timer); },
   glue: () => import("../engine/spawn.js"),
+  unpacks,
+  forgets,
   recall: (name) => quietly(() => localStorage.getItem(name)),
   keep: (name, text) => quietly(() => localStorage.setItem(name, text)),
   link(url) {
@@ -157,9 +160,13 @@ async function bringMedia(paths, amount, show, its) {
 
 export async function bring(load, its = browser) {
   if (!load) return;
-  const amount = new Amount(load), show = () => loading.comes(amount), code = Object.keys(load.code ?? {}), late = [];
+  const parts = load.pack?.parts ?? [], show = () => loading.comes(amount), code = Object.keys(load.code ?? {}), late = [];
+  let amount = new Amount(parts.length ? { page: load.page, code: Object.fromEntries(parts.map((part) => [part.at, part.packed])), media: load.media } : load);
   const came = (path) => { amount.came(path); show(); };
   show();
+  if (parts.length === 0) await its.forgets?.();
+  else if (await its.unpacks?.(load.pack, (at, share) => { if (share === true) amount.ends(at); else amount.streams(at, share); show(); })) for (const part of parts) came(part.at);
+  else amount = new Amount(load);
   const glue = code.includes(GLUE) ? needs([GLUE], its, came) : Promise.resolve();
   const modules = needs(code.filter((path) => path !== GLUE), its, came);
   if (load.engine) late.push(bringEngine(load.engine, glue, amount, show, its));

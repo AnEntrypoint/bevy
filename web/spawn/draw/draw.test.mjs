@@ -653,3 +653,12 @@ test("a mesh is offered to the engine for welding unless its part reads the corn
   assert.deepEqual(asked, [6]);
   engine.draw_weld = was; engine.draw_see = see;
 });
+
+test("a lower render resolution draws the surface smaller and leaves the display whole", async () => {
+  const { setOwn } = await import("../device/me.mjs");
+  const size = (name) => { const t = textures.get(name); return t && [t.w, t.h]; };
+  step(2); const whole = size("the display");
+  setOwn({ renderScale: 0.5 }); step(2);
+  assert.deepEqual(size("the display"), whole); assert.deepEqual(size("the surface"), whole.map((v) => Math.round(v / 2)));
+  setOwn({ renderScale: 1 }); step(2); assert.deepEqual(faults.filter((f) => String(f).includes("surface")), []);
+});

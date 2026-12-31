@@ -1,10 +1,10 @@
 import { facesHere } from "./natives.mjs";
+import { unfinished } from "./whole.mjs";
 
 export const glass = { element: null, drawn: false, making: false, laid: 0, holding: false, opened: false, share: 0, capture: null };
 
 const counters = new Set();
-let painted = false, drawnAt = 0;
-const PAINTED_AT_LATEST = 12;
+let painted = false;
 const sameRow = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 let safeArea = [0, 0, 0, 0], cutouts = [], covers = null, probe = null, width = 0, height = 0;
 const cursor = { get cursor() { return glass.element?.style.cursor ?? "default"; }, set cursor(to) { if (glass.element && glass.element.style.cursor !== to) glass.element.style.cursor = to; } };
@@ -73,9 +73,11 @@ export function mount(element, coveredBy) {
   measure();
 }
 
-export function looksWhole(seconds, worldNow, faulted) {
-  if (painted || !glass.drawn) return painted;
-  drawnAt ||= seconds || 1e-9;
-  if ((!glass.making && pendings(false, worldNow, undefined, faulted) === 0) || seconds - drawnAt > PAINTED_AT_LATEST) painted = true;
-  return painted;
+export const showAnyway = () => { painted = true; };
+
+export function settles(drawing, worldNow, faulted) {
+  if (painted) return [];
+  const left = glass.drawn ? unfinished(drawing, glass.making, glass.left, pendings(false, worldNow, undefined, faulted)) : ["the first picture", ...unfinished(drawing, false, 0, 0)];
+  if (left.length === 0) painted = true;
+  return left;
 }

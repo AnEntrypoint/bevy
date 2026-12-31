@@ -7,6 +7,7 @@ import * as world from './world.mjs';
 const { state } = memory;
 const TICK = 1 / 60;
 const MOST_TICKS = 5;
+export const WARM_TICKS = 120;
 const FIRST = new Set(['input/input.js', 'frame/frame.js']);
 const LAST = 'physics/physics.js';
 
@@ -17,6 +18,7 @@ let net = null;
 let draw = null;
 let steps = [];
 let stepsAt = -1;
+let warmed = 0;
 let debt = 0;
 let lastMs = 0;
 let begun = false;
@@ -104,15 +106,19 @@ function rest() {
 export function tick() {
   if (stepsAt !== world.world.news) plan();
   const dt = TICK * state.scale;
-  state.tick += 1;
-  state.now += dt;
+  const isStill = warmed >= WARM_TICKS && device?.revealed?.() === false && !(net.players?.here?.().length > 1);
+  if (!isStill) {
+    warmed += 1;
+    state.tick += 1;
+    state.now += dt;
+  }
   world.world.ticking = true;
   run.dt = dt;
   const wasHeld = isHeld || net.waits?.() === true;
   net.before();
   memory.look();
   isHeld = net.waits?.() === true;
-  if (!wasHeld && !isHeld) {
+  if (!isStill && !wasHeld && !isHeld) {
     for (const its of steps) stepOne(its, dt);
     rest();
     world.emit('tick', state.tick, dt);
@@ -189,6 +195,7 @@ export async function lay(given, parts) {
   world.world.fault = say;
   world.world.given = given;
   stepsAt = -1;
+  warmed = 0;
   for (const { path, schema, dynamic = [] } of Object.values(given.properties)) {
     const unread = dynamic.filter((name) => name !== 'moment' && (schema !== undefined || dynamic.includes('schema')));
     if (unread.length > 0) throw new Error(`${path}: its ${unread.join(' and ')} cannot be read before the game runs. Write it out, so that the memory can be laid ahead of the first step`);

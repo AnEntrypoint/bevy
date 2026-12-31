@@ -28,7 +28,8 @@ export const heard = (fn) => {
   return () => hearers.delete(fn);
 };
 
-const starts = { lookSensitivity: 1, invertY: false, fov: 0 };
+const starts = { lookSensitivity: 1, invertY: false, fov: 0, renderScale: 1 };
+export const RENDER_SCALES = [1, 0.83, 0.67, 0.5];
 export const isFixed = (name) => (site.settings.fixed ?? []).includes(name);
 function setting(name) {
   if (!isFixed(name) && kept[name] !== undefined) return kept[name];
@@ -49,6 +50,7 @@ export const own = {
   get lookSensitivity() { return setting("lookSensitivity"); },
   get invertY() { return setting("invertY"); },
   get fov() { return setting("fov"); },
+  get renderScale() { const said = +setting("renderScale"); return said >= RENDER_SCALES.at(-1) && said < 1 ? said : 1; },
   get reduceMotion() { return setting("reduceMotion"); },
   get reduceFlashing() { return setting("reduceFlashing"); },
   god: false, builds: false, mods: false,

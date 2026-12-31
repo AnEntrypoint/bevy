@@ -6,6 +6,7 @@ import { extensionOf, fetchAssets } from "./assets.mjs";
 import { parse, walk } from "./ast.mjs";
 import { literal } from "./literal.mjs";
 import { sha } from "./net.mjs";
+import { packOf } from "./pack.mjs";
 import { loadOf, loadSums, loadText } from "./publish-media.mjs";
 import { reportText } from "./report.mjs";
 import { buildOf, ignoreList, publisher, readme, workflow, writeSite } from "./site.mjs";
@@ -45,6 +46,11 @@ export function pageAhead(files, code) {
   const room = [...closure(files, ROOM)].filter((path) => files.has(path) && !here.has(path)).map((path) => `<link rel="modulepreload" fetchpriority="low" href="${path}">\n`);
   if (files.has(RELAYS)) room.push(`<link rel="preload" as="script" fetchpriority="low" href="${RELAYS}">\n`);
   return page.replace("</head>", () => `${paths.map((path) => `<link rel="modulepreload" href="${path}">\n`).join("")}${room.join("")}</head>`);
+}
+
+export function packable(files, code) {
+  const page = String(files.get("index.html") ?? ""), ahead = closure(files, [...saidIn(page, MAIN), ...TABLES]);
+  return code.filter((path) => /\.(m?js|wasm)$/.test(path) && files.has(path) && !ahead.has(path));
 }
 
 export function firstFiles({ files, media, cover, eager, out, names }) {
@@ -112,10 +118,12 @@ export default { id: ${JSON.stringify(id)}, build: ${JSON.stringify(build)}, nam
   const later = assets.later.map((f) => { const name = f.names[0].replace(/(\.rig|\.clip\.\d+| \S+)$/, ""); return { ...f, ...(names.found.get(name) ?? names.found.get(name.replace(/\.pbr\.json$/, ""))) }; });
   const first = firstFiles({ files, media, cover, eager: order, out, names: names.found }), sizes = new Map(later.filter((f) => f.bytes !== null).map((f) => [f.at, f.bytes]));
   files.set("game/load.mjs", "");
-  if (files.get("index.html")) files.set("index.html", pageAhead(files, first.code));
-  const load = loadOf({ ...first, media: first.media.map((at) => assets.previews[at]?.at ?? at) }, (path) => files.get(path) ?? null, sizes), sums = loadSums(load);
-  files.set("game/load.mjs", loadText(loadOf({ code: first.code, media: Object.keys(load.media) }, (path) => files.get(path) ?? null, new Map())));
-  if (later.length) for (const [path, text] of publisher(root, { ...assets, first })) files.set(path, text);
+  const packed = files.get("index.html") && files.has("spawn/device/keeper.js") ? packOf(files, packable(files, first.code), join(root, "target/spawn-pack")) : null;
+  if (packed) { for (const [path, bytes] of packed.files) files.set(path, bytes); files.set("spawn-sw.js", files.get("spawn/device/keeper.js")); }
+  if (files.get("index.html")) files.set("index.html", pageAhead(files, packed ? [] : first.code));
+  const load = loadOf({ ...first, media: first.media }, (path) => files.get(path) ?? null, sizes), sums = loadSums(load);
+  files.set("game/load.mjs", loadText({ ...loadOf({ code: first.code, media: Object.keys(load.media) }, (path) => files.get(path) ?? null, new Map()), ...(packed ? { pack: packed.pack } : {}) }));
+  if (later.length) for (const [path, text] of publisher(root, { ...assets, first: { ...first, ...(packed ? { pack: packed.pack } : {}) } })) files.set(path, text);
   const ignored = ignoreList(assets.later);
   if (ignored) files.set(".gitignore", ignored);
   files.set("README.md", readme(game));

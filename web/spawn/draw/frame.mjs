@@ -12,6 +12,7 @@ import * as memory from "../core/memory.mjs";
 import * as world from "../core/world.mjs";
 import * as players from "../net/players.mjs";
 import { canvas, glass, picks } from "../device/device.mjs";
+import { own } from "../device/me.mjs";
 
 const SLOTS = 512, SLOT_WORDS = 64, MOST_EYES = 4, FIRST_WAIT_MS = 20000, CLEAR = [0, 0, 0, 0];
 const slotBytes = new ArrayBuffer(SLOTS * SLOT_WORDS * 4), slotU = new Uint32Array(slotBytes), slotF = new Float32Array(slotBytes), slotAll = new Uint8Array(slotBytes);
@@ -91,8 +92,8 @@ export const live = { main: mains[0], mainCamera: null, cameras: [], covered: fa
 
 function lookOut(n, thing, css, rect) {
   const view = mains[n], size = heightAsked(), wide = desk.screenWide * rect[2], high = desk.screenHigh * rect[3];
-  if (size === null) { desk.wide = Math.max(1, Math.round(wide)); desk.high = Math.max(1, Math.round(high)); desk.squares = false; }
-  else { const [w, h] = size; desk.high = Math.max(1, Math.round(h)); desk.wide = Math.max(1, Math.round(w > 0 ? w : (h * wide) / high)); desk.squares = true; }
+  if (size === null) { const scale = own.renderScale; desk.wide = Math.max(1, Math.round(wide * scale)); desk.high = Math.max(1, Math.round(high * scale)); desk.squares = false; desk.isScaled = scale < 1; }
+  else { desk.isScaled = false; const [w, h] = size; desk.high = Math.max(1, Math.round(h)); desk.wide = Math.max(1, Math.round(w > 0 ? w : (h * wide) / high)); desk.squares = true; }
   desk.glassWide = css[0] * rect[2]; desk.glassHigh = css[1] * rect[3];
   if (thing) readThing(view, thing); else view.isShut = true;
   view.resolution = { x: desk.wide, y: desk.high }; if (view.isShut) { view.fov = view.fov > 0 ? view.fov : 1; view.at.space = 1; }
@@ -503,7 +504,7 @@ export function draw(seconds, dt) {
     const main = mains[i], steps = []; if (i > 0) written.clear(), written.add(display.id + ":0"); desk.glassWide = css[0] * rects[i][2]; desk.glassHigh = css[1] * rects[i][3];
     for (const p of passOrder) { let step = null; try { step = plan(p, main, i, screen, storing, linking); } catch (error) { tell(error, p.file + " in the pass '" + p.label + "'"); } if (step) { steps.push(step); if (p.targets.includes("surface") || p.targets.includes("display")) shown = true; } }
     desk.engine.draw_rows(); camera(FIXED.main, main); for (const step of steps) encode(step, screen);
-    if (apart) { const [x, y, w, h] = placeOf(rects[i], surface); if (i === 0) { written.add(display.id + ":0"); drawPass({ colours: [{ id: display.id }], items: [] }); } blit(surface, display, x, y, w, h); } if (alike) flush();
+    if (apart) { const [x, y, w, h] = placeOf(rects[i], surface); if (i === 0) { written.add(display.id + ":0"); drawPass({ colours: [{ id: display.id }], items: [] }); } blit(surface, display, x, y, w, h, desk.isScaled ? "grow" : "lay"); } if (alike) flush();
   }
   desk.glassWide = css[0]; desk.glassHigh = css[1]; glassView(overGlass); { const steps = []; for (const p of passOrder) { let step = null; try { step = plan(p, mains[0], null, screen, storing, linking); } catch (error) { tell(error, p.file + " in the pass '" + p.label + "'"); } if (step) { steps.push(step); shown = true; } } desk.engine.draw_rows(); camera(FIXED.glass, overGlass); for (const step of steps) encode(step, screen); }
   for (const p of desk.registry.passes) { const s = states.get(p.pass); if (s && s.isWhole === false && p.pass.spared !== true) whole = false; }

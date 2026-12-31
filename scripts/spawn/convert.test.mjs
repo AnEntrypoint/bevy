@@ -18,6 +18,8 @@ import { readGame } from "./read.mjs";
 import { writeSite } from "./site.mjs";
 import { functionToWgsl } from "./wgsl.mjs";
 import { World } from "./world.mjs";
+import { brotliDecompressSync } from "node:zlib";
+import { filesIn } from "../../web/spawn/device/parcel.mjs";
 
 const lay = (files) => { const root = mkdtempSync(join(tmpdir(), "spawn-convert-")); for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); } return root; };
 const opened = (files, library = {}) => { const game = lay(files), held = lay(library), world = new World(game, Library.local(held)); return { game, world, evaluator: new Evaluator(world), done: () => { rmSync(game, { recursive: true }); rmSync(held, { recursive: true }); } }; };
@@ -30,7 +32,10 @@ test("the small fixture converts, and only parts of the page itself may lack", a
   const page = readFileSync(join(out, "index.html"), "utf8");
   assert.doesNotMatch(page, /\{\{|(?:src|href)="\//);
   const ahead = [...page.matchAll(/<link rel="modulepreload" href="([^"]+)"/g)].map((m) => m[1]), { default: load } = await import(join(out, "game/load.mjs"));
-  assert.deepEqual([...new Set(ahead)].sort(), [...Object.keys(load.code), "game/load.mjs"].sort()); assert.equal(new Set(ahead).size, ahead.length);
+  const packed = load.pack.parts.flatMap((part) => filesIn(brotliDecompressSync(readFileSync(join(out, part.at)))));
+  for (const file of packed) assert.ok(readFileSync(join(out, file.path)).equals(Buffer.from(file.bytes)), file.path);
+  assert.deepEqual([...new Set([...ahead, ...packed.map((file) => file.path).filter((path) => !path.endsWith(".wasm"))])].sort(), [...Object.keys(load.code), "game/load.mjs"].sort()); assert.equal(new Set(ahead).size, ahead.length);
+  assert.ok(packed.every((file) => !ahead.includes(file.path)) && existsSync(join(out, "spawn-sw.js")));
   const room = [...page.matchAll(/<link rel="(\w+)"(?: as="script")? fetchpriority="low" href="([^"]+)"/g)].map((m) => m[2]);
   for (const path of ["shell/net.mjs", "shell/seat-key.mjs", "vendor/wireweave/src/dtag.js", "vendor/xstate/dist/xstate.esm.js", "vendor/nostr-tools/nostr.bundle.js"]) assert.ok(room.includes(path) && existsSync(join(out, path)), path);
   assert.ok(room.every((path) => !ahead.includes(path)));

@@ -1,5 +1,5 @@
 import { site } from "./site.mjs";
-import { own, setOwn, isFixed, volumes, touches, canRoll, newLook, heard, saved } from "./me.mjs";
+import { own, setOwn, isFixed, volumes, touches, canRoll, newLook, heard, saved, RENDER_SCALES } from "./me.mjs";
 import { setLevels, isMuted, setMuted } from "./sound.mjs";
 import { boardsOf, marksOf } from "./boards.mjs";
 import { fault, faults } from "./faults.mjs";
@@ -120,6 +120,7 @@ export async function openSettings() {
     choice.onchange = () => setOwn({ fov: (+choice.value * Math.PI) / 180 });
     rows.push(row("Field of view", choice));
   }
+  if (!isFixed("renderScale")) { const choice = el("select"); for (const s of RENDER_SCALES) choice.append(new Option(s === 1 ? "Full" : Math.round(s * 100) + "%", s)); choice.value = own.renderScale; choice.onchange = () => setOwn({ renderScale: +choice.value }); rows.push(row("Render resolution", choice)); }
   if (!isFixed("invertY")) rows.push(tick("Invert up and down", own.invertY, (is) => setOwn({ invertY: is })));
   if (!isFixed("reduceMotion")) rows.push(tick("Reduce motion", own.reduceMotion, (is) => setOwn({ reduceMotion: is })));
   if (!isFixed("reduceFlashing") && !isFixed("flashing")) rows.push(tick("Reduce flashes", own.reduceFlashing, (is) => setOwn({ reduceFlashing: is })));
@@ -160,11 +161,13 @@ function goSlowly() {
 }
 
 const LOADING = "Loading the game", BUILDING = "Building the world";
-let coming = null, saying = LOADING;
+const STALL_MS = 90000, NAMED = 8;
+let coming = null, saying = LOADING, counting = null, stuck = null, moved = "", movedAt = 0, came = 0;
 const says = (text) => { const at = document.getElementById("spawn-saying"); if (at && at.textContent !== text) at.textContent = text; };
 export const loading = {
   say(text) { saying = text; if (coming === null) says(text); },
   comes({ isWhole, share, line }) {
+    came = share;
     if (isWhole) {
       if (coming === null) return;
       coming.box.remove();
@@ -183,6 +186,20 @@ export const loading = {
     }
     if (share > coming.bar.value) coming.bar.value = share;
     if (coming.words.textContent !== line) coming.words.textContent = line;
+  },
+  holds(left, counts, now, anyway) {
+    const at = globalThis.document?.getElementById("spawn-saying");
+    if (!at) return;
+    if (coming === null) says("Preparing the game");
+    if (counting === null) { counting = el("p", { id: "spawn-counts" }); counting.setAttribute("role", "status"); (coming?.box ?? at).after(counting); }
+    if (counting.textContent !== counts) counting.textContent = counts;
+    const mark = came + " " + left.join();
+    if (mark !== moved) { moved = mark; movedAt = now; stuck?.remove(); stuck = null; return; }
+    if (stuck !== null || now - movedAt < STALL_MS) return;
+    const more = left.length > NAMED ? " and " + (left.length - NAMED) + " more" : "";
+    stuck = el("div", { id: "spawn-stuck" }, el("p", { textContent: "Loading has not moved for " + STALL_MS / 1000 + " seconds. Still waiting for: " + left.slice(0, NAMED).join(", ") + more + "." }), el("button", { type: "button", textContent: "Try again", onclick: () => location.reload() }), el("button", { type: "button", textContent: "Show the unfinished game", onclick: anyway }));
+    stuck.setAttribute("role", "alert");
+    counting.after(stuck);
   },
   done() { const at = document.getElementById("spawn-loading"); if (!at || at.dataset.done || at.dataset.failed) return; at.dataset.done = "1"; setTimeout(() => at.remove(), 400); if (button) button.hidden = false; },
   fail(title, text = "", way = "") {

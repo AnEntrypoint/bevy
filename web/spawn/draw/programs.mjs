@@ -1,6 +1,7 @@
 import { desk, newId, dropId, tell } from "./desk.mjs";
 import { FORMATS, sampledAs } from "./link.mjs";
 import { mend } from "./mend.mjs";
+import { unmixed } from "./unmixed.mjs";
 
 const PENDING = 0, READY = 1;
 const known = new Map();
@@ -52,7 +53,7 @@ export function makeProgram(state, wgsl, where, isLight = false) {
   if (one) { one.used = desk.frame; return one; }
   one = { id: newId("program"), done: false, isReady: false, isLost: false, where, key, used: desk.frame, groups: 0 };
   known.set(key, one);
-  one.isLight = isLight; one.state = state; one.wgsl = wgsl;
+  one.isLight = isLight; one.state = state; one.wgsl = unmixed(wgsl);
   if (hasRoom(one)) begin(one); else queued.push(one);
   return one;
 }
@@ -95,11 +96,12 @@ export function sweepPrograms(inUse) { for (const [key, one] of known) if (one.d
 const CORNER = "@vertex fn vertex_(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0); }\n";
 const TEXT = {
   mip: "@group(1) @binding(0) var source_: texture_2d<f32>;\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let most = vec2i(textureDimensions(source_)) - 1; let at = 2 * vec2i(p.xy); var sum = vec4f(0.0); var plain = vec4f(0.0); for (var k = 0; k < 4; k++) { let c = textureLoad(source_, min(at + vec2i(k & 1, k >> 1), most), 0); sum += vec4f(c.rgb * c.a, c.a); plain += c; } if (WEIGHED && sum.a > 0.0) { return vec4f(sum.rgb / sum.a, sum.a * 0.25); } return plain * 0.25; }",
+  grow: "@group(0) @binding(4) var smooth_: sampler;\n@group(1) @binding(0) var source_: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> box: vec4f;\nfn at_(p: vec2f, n: vec2f) -> vec4f { return textureSampleLevel(source_, smooth_, p / n, 0.0); }\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let n = vec2f(textureDimensions(source_)); let s = clamp((p.xy - box.xy) / box.zw, vec2f(0.0), vec2f(1.0)) * n; let t = floor(s - 0.5) + 0.5; let f = s - t; let w0 = f * (-0.5 + f * (1.0 - 0.5 * f)); let w1 = 1.0 + f * f * (-2.5 + 1.5 * f); let w2 = f * (0.5 + f * (2.0 - 1.5 * f)); let w3 = f * f * (-0.5 + 0.5 * f); let w12 = w1 + w2; let m = t + w2 / w12; let low = t - 1.0; let high = t + 2.0; let sum = at_(vec2f(m.x, low.y), n) * (w12.x * w0.y) + at_(vec2f(low.x, m.y), n) * (w0.x * w12.y) + at_(m, n) * (w12.x * w12.y) + at_(vec2f(high.x, m.y), n) * (w3.x * w12.y) + at_(vec2f(m.x, high.y), n) * (w12.x * w3.y); let smoothed = sum / (w12.x * (w0.y + w12.y + w3.y) + w12.y * (w0.x + w3.x)); let a = at_(t, n); let b = at_(t + vec2f(1.0, 0.0), n); let c = at_(t + vec2f(0.0, 1.0), n); let d = at_(t + 1.0, n); let sharpened = smoothed + 0.25 * (smoothed - 0.25 * (a + b + c + d)); return clamp(sharpened, min(a, min(b, min(c, d))), max(a, max(b, max(c, d)))); }",
   lay: "@group(0) @binding(4) var smooth_: sampler;\n@group(1) @binding(0) var source_: texture_2d<f32>;\n@group(1) @binding(1) var<uniform> box: vec4f;\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let n = vec2f(textureDimensions(source_)); let at = clamp((p.xy - box.xy) / box.zw, vec2f(0.0), vec2f(1.0)) * n; let wide = max(n / box.zw, vec2f(1e-5)); let mid = floor(at - 0.5) + 0.5; let sharp = mid + clamp((at - mid - 0.5) / min(wide, vec2f(1.0)) + 0.5, vec2f(0.0), vec2f(1.0)); return textureSampleLevel(source_, smooth_, sharp / n, 0.0); }",
   surfaceColor: "@group(0) @binding(4) var smooth_: sampler;\n@group(1) @binding(0) var color: texture_2d<f32>;\n@group(1) @binding(1) var height: texture_2d<f32>;\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let uv = p.xy / SIDE; return vec4f(textureSampleLevel(color, smooth_, uv, 0.0).rgb, textureSampleLevel(height, smooth_, uv, 0.0).r); }",
   surfaceNormal: "@group(0) @binding(4) var smooth_: sampler;\n@group(1) @binding(0) var normal: texture_2d<f32>;\n@group(1) @binding(1) var rough: texture_2d<f32>;\n@group(1) @binding(2) var metal: texture_2d<f32>;\n@fragment fn fragment_(@builtin(position) p: vec4f) -> @location(0) vec4f { let uv = p.xy / SIDE; return vec4f(textureSampleLevel(normal, smooth_, uv, 0.0).xy, textureSampleLevel(rough, smooth_, uv, 0.0).r, 1.0 - textureSampleLevel(metal, smooth_, uv, 0.0).r); }",
 };
-const BINDS = { mip: ["texture f32 2d"], lay: ["texture f32 2d", "uniform"], surfaceColor: ["texture f32 2d", "texture f32 2d"], surfaceNormal: ["texture f32 2d", "texture f32 2d", "texture f32 2d"] };
+const BINDS = { mip: ["texture f32 2d"], lay: ["texture f32 2d", "uniform"], grow: ["texture f32 2d", "uniform"], surfaceColor: ["texture f32 2d", "texture f32 2d"], surfaceNormal: ["texture f32 2d", "texture f32 2d", "texture f32 2d"] };
 
 export function generic(kind, format, more = {}) {
   let text = CORNER + TEXT[kind]; for (const name in more) text = text.replaceAll(name, () => String(more[name]));
