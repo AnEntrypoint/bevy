@@ -81,7 +81,7 @@ function looks(text) {
   return { skin, hair, shirt: "hsl(" + hue + " 52% 48%)", legs: "hsl(" + ((hue + 150) % 360) + " 22% 30%)", back: "hsl(" + ((hue + 200) % 360) + " 38% 82%)", long: next() > 0.5, wide: 0.92 + next() * 0.16 };
 }
 const ID = /^[0-9a-f]{16}$/;
-export const avatars = { load: () => import(siteUrl("game/world/avatar/dice.js")) };
+export const avatars = { load: () => (site.person === false ? Promise.resolve({}) : import(siteUrl("game/world/avatar/dice.js"))) };
 let seeded = "", seededFor = null, seeding = Promise.resolve();
 const rolls = () => Promise.resolve().then(avatars.load).then((m) => (typeof m.roll === "function" ? m.roll : null)).catch(() => null);
 const personOf = (roll, of) => JSON.stringify(roll(hash(of)));

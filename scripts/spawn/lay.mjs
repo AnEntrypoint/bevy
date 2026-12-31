@@ -98,7 +98,7 @@ export async function laySite({ root, gameDir, outDir, said, say, game, world, p
   files.set("game/site.mjs", `import media from "./media.mjs";
 import previews from "./previews.mjs";
 import load from "./load.mjs";
-export default { id: ${JSON.stringify(id)}, build: ${JSON.stringify(build)}, name: ${JSON.stringify(game.name)}, description: ${JSON.stringify(game.description)}, settings: ${literal(game.settings)}, lasting: ${assets.later.length === 0}, media, previews, load };
+export default { id: ${JSON.stringify(id)}, build: ${JSON.stringify(build)}, name: ${JSON.stringify(game.name)}, description: ${JSON.stringify(game.description)}, settings: ${literal(game.settings)}, person: ${files.has("game/world/avatar/dice.js")}, lasting: ${assets.later.length === 0}, media, previews, load };
 `);
   const maker = accountOf(gameDir);
   if (maker) {
