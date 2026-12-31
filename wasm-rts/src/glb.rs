@@ -92,6 +92,11 @@ fn collect(node: &gltf::Node, parent: Mat4, blob: &[u8], load_context: &mut Load
                 metallic: pbr.metallic_factor(),
                 perceptual_roughness: pbr.roughness_factor(),
                 double_sided: material.double_sided(),
+                alpha_mode: match material.alpha_mode() {
+                    gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
+                    gltf::material::AlphaMode::Mask => AlphaMode::Mask(material.alpha_cutoff().unwrap_or(0.5)),
+                    gltf::material::AlphaMode::Blend => AlphaMode::Blend,
+                },
                 ..default()
             };
             let mesh_handle = load_context.add_labeled_asset(format!("mesh{}-{index}", mesh.index()), built);
