@@ -849,11 +849,11 @@ fn terrain_mesh(row: &PatchRow) -> Mesh {
 
 const SHOVEL_STROKES: usize = 12;
 const SHALLOW_STROKES: usize = 2;
-const PIT_RADIUS_M: f64 = 0.37;
+const PIT_RADIUS_M: f64 = 0.28;
 const PIT_FLOOR_SHARE_MOST: f64 = 0.92;
 const PIT_WALL_SHARE_MOST: f64 = 0.68;
 const DAMP_GREEN_SHARE_MOST: f64 = 0.95;
-const WALL_RINGS_M: [f64; 2] = [0.2, 0.28];
+const WALL_RINGS_M: [f64; 2] = [0.13, 0.18];
 const UNDUG_RING_M: f64 = 0.9;
 const FLAT_SAND_M: f64 = 1.8;
 const STRIPE_STEP_M: f64 = 0.1;

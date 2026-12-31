@@ -148,11 +148,11 @@ impl Debris {
             let pick = dice.next();
             let (kind, size, colour) = if made_of.fibre {
                 if n % 4 == 3 {
-                    (BARK, 0.022 + 0.04 * dice.next(), blend(bark, face, 0.12 * dice.next()))
+                    (BARK, 0.015 + 0.022 * dice.next(), blend(bark, face, 0.12 * dice.next()))
                 } else if pick < 0.3 + 0.4 * made_of.fibrous as f32 / 255.0 {
-                    (SPLINTER, (0.04 + 0.11 * dice.next() * dice.next()) * torn, blend(face, late, 0.5 * dice.next()))
+                    (SPLINTER, (0.022 + 0.045 * dice.next() * dice.next()) * torn, blend(face, late, 0.5 * dice.next()))
                 } else {
-                    (CHIP, 0.022 + 0.05 * dice.next() * dice.next(), blend(face, late, 0.35 * dice.next()))
+                    (CHIP, 0.015 + 0.028 * dice.next() * dice.next(), blend(face, late, 0.35 * dice.next()))
                 }
             } else if pick < 0.55 {
                 (GRIT, 0.004 + 0.007 * dice.next(), blend(face, late, dice.next()))
@@ -215,8 +215,8 @@ impl Debris {
         let (dry, frond) = (linear(DRY_SAND), linear(FROND));
         for n in 0..150 {
             let (kind, reach, size, colour) = match n % 5 {
-                0 => (BARK, dice.next(), 0.04 + 0.08 * dice.next(), bark),
-                1 => (SPLINTER, dice.next(), 0.06 + 0.2 * dice.next() * dice.next(), face),
+                0 => (BARK, dice.next(), 0.025 + 0.04 * dice.next(), bark),
+                1 => (SPLINTER, dice.next(), 0.035 + 0.08 * dice.next() * dice.next(), face),
                 2 => (SAND, dice.next(), 0.012 + 0.02 * dice.next(), dry),
                 _ => (LEAF, 0.72 + 0.36 * dice.next(), 0.1 + 0.22 * dice.next(), frond),
             };

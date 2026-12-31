@@ -225,9 +225,13 @@ fn leaning_palm(yaw: f64) -> Shape {
 }
 
 fn felled_palm(body: &Shape) -> (Broken, u64) {
-    let cut = section(&body.triangles, 1100, None).unwrap();
+    felled_palm_at(body, 1100)
+}
+
+fn felled_palm_at(body: &Shape, height: i32) -> (Broken, u64) {
+    let cut = section(&body.triangles, height, None).unwrap();
     let mut broken = Broken::new(BodyKey(7), PALM);
-    let bark = [cut.centre[0], 1100, cut.centre[1] - cut.radius];
+    let bark = [cut.centre[0], height, cut.centre[1] - cut.radius];
     let split = (0..60).find_map(|n| broken.strike(body, None, bark, [0, 0, 127], 60, n * 7, calm()).and_then(|blow| blow.split)).expect("sixty blows fell a palm");
     (broken, split.tick + 400)
 }
@@ -619,9 +623,9 @@ fn touching_wood_costs_no_more_than_a_step_did_and_two_peers_agree() {
 #[test]
 fn no_flame_burns_between_two_pieces() {
     let mut mixed = 0;
-    for turn in 0..5 {
+    for (turn, height) in (0..5).flat_map(|turn| [1100, 1350].map(|height| (turn, height))) {
         let body = leaning_palm(0.2 + 0.7 * f64::from(turn));
-        let (felled, tick) = felled_palm(&body);
+        let (felled, tick) = felled_palm_at(&body, height);
         let broken = fallen_moved(&felled, 3000);
         let stance = Stance { broken: &broken, tick };
         let mut fire = Burn::new(&body);
@@ -646,7 +650,7 @@ fn no_flame_burns_between_two_pieces() {
             (whole, apart)
         };
         let (whole, apart) = flames(Burn::emitters_on);
-        assert_eq!(whole, apart, "turn {turn}");
+        assert_eq!(whole, apart, "turn {turn}, cut at {height} mm");
         let (whole, apart) = flames(emitters_before);
         mixed += usize::from(whole != apart);
     }
