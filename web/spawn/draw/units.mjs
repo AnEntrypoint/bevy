@@ -104,7 +104,7 @@ function settleGroup(unit) {
       if (row.list) { const having = havingOf(row.list, file); if (having) ({ id, gen } = listOf(row.list, having)); }
       else if (row.buffer === "modelLook_") id = unit.look?.modelLook_ ?? 0;
       else {
-        const least = (row.least ??= leastOf(row, file)), b = bufferOf(row.buffer, least) ?? (row.access === "uniform" ? zerosOf(row.buffer) : null);
+        const least = (row.least ??= leastOf(row, file)), b = bufferOf(row.buffer, least) ?? (row.access === "uniform" || row.isLowered ? zerosOf(row.buffer) : null);
         if (b && row.previous) { const old = previousOf(row.buffer, least); made.olds.push([b.id, old.id]); ({ id, gen } = old); } else if (b) ({ id, gen } = b);
         if (row.access === "read_write") { made.writes.push(row.buffer); if (b) b.isWritten = true; }
       }

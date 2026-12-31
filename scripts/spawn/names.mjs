@@ -5,15 +5,19 @@ const NAME = /(?<=^|["'(,=[]|(?:url\(|src=)\s*)\/?cdn\/[\w.%/@+-]+(?:\?[^\s"'`()
 const isStart = (n) => (n.type === "TemplateLiteral" ? n.quasis[0].value.cooked : n.type === "Literal" && typeof n.value === "string" ? n.value : "") ?? "";
 const EXTENSION = /\.\w{2,5}(?:\.pbr\.json|\.rig)?(?:\?.*)?$/;
 
+const INTRODUCED = /(?:["']|url\(|src=)\s*$/;
+const inProse = (s, at) => at > 0 && !INTRODUCED.test(s.slice(Math.max(0, at - 16), at)) && s.trim().split(/\s+/, 13).length > 12;
+
 export class AssetNames {
   constructor(world, evaluator) { this.world = world; this.evaluator = evaluator; this.found = new Map(); this.open = []; }
-  add(name, path, line) {
+  add(name, path, line, mention = false) {
     name = name.replace(/^\//, "").replace(/[.,;:]+$/, "");
     if (!EXTENSION.test(name)) return false;
-    if (!this.found.has(name)) this.found.set(name, { path, line });
+    const had = this.found.get(name);
+    if (!had || had.mention && !mention) this.found.set(name, mention ? { path, line, mention } : { path, line });
     return true;
   }
-  text(text, path, line) { for (const m of text.matchAll(NAME)) this.add(m[0], path, line); }
+  text(text, path, line) { for (const m of text.matchAll(NAME)) this.add(m[0], path, line, inProse(text, m.index)); }
 
   module(path) {
     const m = this.world.module(path), begins = [];
@@ -21,7 +25,7 @@ export class AssetNames {
       const line = n.loc.start.line;
       if (n.type === "Literal" && typeof n.value === "string") this.text(n.value, path, line);
       if (n.type === "TemplateLiteral") {
-        n.quasis.forEach((q, i) => { const s = q.value.cooked ?? "", last = i === n.quasis.length - 1; for (const f of s.matchAll(NAME)) if (last || f.index + f[0].length < s.length) this.add(f[0], path, line); if (!last && /(?<![\w./-])\/?cdn\/[\w.%/-]*$/.test(s)) begins.push(n); });
+        n.quasis.forEach((q, i) => { const s = q.value.cooked ?? "", last = i === n.quasis.length - 1; for (const f of s.matchAll(NAME)) if (last || f.index + f[0].length < s.length) this.add(f[0], path, line, inProse(s, f.index)); if (!last && /(?<![\w./-])\/?cdn\/[\w.%/-]*$/.test(s)) begins.push(n); });
       }
       if (n.type === "BinaryExpression" && n.operator === "+" && !(n.up?.type === "BinaryExpression" && n.up.operator === "+" && n.up.left === n)) { let l = n; while (l.type === "BinaryExpression" && l.operator === "+") l = l.left; if (/^\/?cdn\/[\w.%/-]*$/.test(isStart(l)) && isStart(l) !== "" ) begins.push(n); }
     });

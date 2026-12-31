@@ -6,7 +6,7 @@ import { makeTyping } from "./typing.mjs";
 import { storage, files, setFiled } from "./store.mjs";
 import { AudioContext, Audio, wakeSound, soundSeen, makeHaptic } from "./sound.mjs";
 import { own, touches } from "./me.mjs";
-import { faultOf } from "./faults.mjs";
+import { faultOf, reasonOf } from "./faults.mjs";
 import { open, opens, menu, fault, faults, inShell, covers, mountShell, loading, toast, fullscreen, share, moment, away } from "./shell.mjs";
 
 export { FontFace, canvas, glass, pendings, storage, files, AudioContext, Audio, open, opens, menu, fault, faults, own, toast, fullscreen, share, loading };
@@ -144,16 +144,16 @@ export function begin(element) {
 const MOST_BROKEN = 90;
 const SLOW_PICTURE_MS = 1000;
 let shown = false, isOpen = false, broken = 0, preparingFrom = 0;
-function prepares(now) {
+function prepares(now, left) {
   preparingFrom ||= now;
-  if (now - preparingFrom > SLOW_PICTURE_MS) loading.say("Preparing the picture");
+  if (now - preparingFrom > SLOW_PICTURE_MS) loading.say("Preparing the picture" + (left > 0 ? ": " + left + " parts left, this can take several minutes" : ""));
 }
 let why = null;
 function broke() {
   if ((broken += 1) !== MOST_BROKEN) return;
   const said = why instanceof Error ? (why.stack?.includes(why.message) ? why.stack : why.name + ": " + why.message + "\n" + (why.stack ?? "")) : String(why ?? "no error was caught");
   globalThis.console.error("the game stops: " + MOST_BROKEN + " frames in a row did not end, the last one by " + said);
-  loading.fail("The game has stopped.");
+  loading.fail("The game has stopped.", reasonOf(why ?? "no error was caught"));
 }
 function measured(now) {
   if (isOpen && now !== seconds) broke();
@@ -170,6 +170,6 @@ export function settle(isWhole = true, error = null) {
   if (isWhole) broken = 0; else broke();
   try { typing.settle(globalThis.performance.now()); } catch (error) { fault(error); }
   const whole = looksWhole(seconds, wired.now(), fault);
-  if (!shown && whole) { shown = true; loading.done(); requestAnimationFrame(measure); } else if (!shown && glass.making) prepares(globalThis.performance.now());
+  if (!shown && whole) { shown = true; loading.done(); requestAnimationFrame(measure); } else if (!shown && glass.making) prepares(globalThis.performance.now(), glass.left);
   return broken < MOST_BROKEN;
 }

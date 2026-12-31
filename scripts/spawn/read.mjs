@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { YamlError, readYaml } from "./yaml.mjs";
 
-const WORLD = "world.yml", CONFIG = "world.config.yaml";
+const WORLD = "world.yml", CONFIG = "world.config.yaml", IMPORT_RECORD = "world.facts.yaml";
 const isMap = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const CONFIG_KEYS = new Set(["name", "description", "cover", "settings", "places", "engine", "borrowing", "achievements", "leaderboards"]);
 const SERVER_KEYS = { sell: "a shop needs Spawn's server" };
@@ -38,7 +38,7 @@ export function readGame(world) {
   }
 
   for (const path of world.files) {
-    if (!/\.ya?ml$/.test(path) || path === WORLD || path === CONFIG) continue;
+    if (!/\.ya?ml$/.test(path) || path === WORLD || path === CONFIG || path === IMPORT_RECORD) continue;
     if (posix.basename(path) === "part.yml") {
       const folder = posix.dirname(path), part = list(path, folder);
       parts[folder] = part.found.map((t) => t.path); scopes.push(folder);

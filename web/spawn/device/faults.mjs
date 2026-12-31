@@ -11,6 +11,23 @@ export function placeIn(stack, where = "") {
   return own === undefined ? where : own[1] + ":" + own[2] + where.slice(own[1].length);
 }
 
+export const reasonOf = (error, where = "") => [placeIn(error?.stack, where), String(error?.message ?? error)].filter((part) => part !== "").join(": ").slice(0, 400);
+
+export const lacking = [];
+export function lacks(error, where = "") {
+  const said = reasonOf(error, where), page = globalThis.document;
+  if (lacking.includes(said) || lacking.length > MOST) return;
+  lacking.push(said);
+  if (!page?.body) return;
+  let note = page.getElementById("spawn-missing");
+  if (note === null) {
+    note = page.body.appendChild(page.createElement("p"));
+    note.id = "spawn-missing";
+    note.setAttribute("role", "alert");
+  }
+  note.textContent = "Part of this game is missing (" + lacking.length + "): " + lacking[0];
+}
+
 export function fault(error, where = "") {
   const message = String(error?.message ?? error), from = placeIn(error?.stack, String(where)), said = from === "" ? message : from + ": " + message;
   if (told.has(said) || faults.length > MOST) return;
@@ -35,5 +52,6 @@ export function missing(path, asked = null, said = "the site has no such file") 
     const error = new Error(path + ": " + said);
     if (asked?.stack) error.stack = asked.stack.replace(/^.*asked here/, () => "Error: " + error.message);
     fault(error);
+    lacks(error);
   }, MISSING_AFTER_MS);
 }

@@ -99,6 +99,12 @@ function lookOut(n, thing, css, rect) {
   const shut = view.isShut; view.isShut = false; view.settle(); view.isShut ||= shut; return view;
 }
 
+function hasNoCamera(asked) {
+  if (asked === undefined || typeof asked === "function" || typeof asked === "string") return false;
+  const things = Array.isArray(asked) ? asked[0] : asked;
+  return typeof things?.[Symbol.iterator] === "function" && things[Symbol.iterator]().next().done === true;
+}
+
 function chosen(p) {
   const { pass } = p, { benchmark } = desk;
   if (pass.quicker !== undefined && benchmark > numberOf(pass.quicker, desk.detail)) return false;
@@ -211,6 +217,7 @@ function plan(p, main, eye, screen, storing, budget) {
   if (isDisplay ? eye !== null : eye === null) return null;
   if (eye > 0 && (kind === "compute" || pass.camera !== undefined) && !(s.one?.now?.usesCamera && pass.mainCamera)) return null;
   if (live.covered && glass.drawn && kind !== "compute" && !isDisplay && pass.camera === undefined) return say(p, false);
+  if (kind === "draw" && hasNoCamera(pass.camera)) return say(p, false);
   const its = kind === "draw" ? drawingOf(p, storing, budget) : singleOf(p, budget); if (kind !== "draw" && !its.isReady) { if (kind === "compute") foretell(p, its.one); return say(p, false); }
   if (kind === "compute" && making.size > 0 && pass.ran !== true && (making.has(p.file) || its.one.now.rows.some((row) => making.has(row.buffer)))) { foretell(p, its.one); return say(p, false); }
   if (its.isReady && lacks(p, its, kind)) { if (kind === "compute") foretell(p, its.one); return say(p, false); }
@@ -444,7 +451,7 @@ export function draw(seconds, dt) {
   afterSee(); for (const take of desk.afterFrame.splice(0)) take();
   const isLate = performance.now() - begunAt > FIRST_WAIT_MS; if (shown && (glass.drawn || (whole && desk.owed === 0) || isLate)) { desk.engine.draw_show(display.id); glass.drawn = true; }
   desk.calls = flush(); dropLoose(); pointed(screen); remember(count, eyes);
-  const owes = work.owed + pendingPrograms() + pendingPictures() + (desk.owed ?? 0); glass.making = owes > 0; glass.holding = false; if (pendingPictures() < laidWas) glass.laid++; laidWas = pendingPictures(); desk.most = Math.max(desk.most ?? 0, owes); glass.share = desk.most === 0 ? 1 : 1 - owes / desk.most; if (owes === 0) desk.most = 0;
+  const owes = work.owed + pendingPrograms() + pendingPictures() + (desk.owed ?? 0); glass.left = owes; glass.making = owes > 0; glass.holding = false; if (pendingPictures() < laidWas) glass.laid++; laidWas = pendingPictures(); desk.most = Math.max(desk.most ?? 0, owes); glass.share = desk.most === 0 ? 1 : 1 - owes / desk.most; if (owes === 0) desk.most = 0;
   if (comings.size > 0 && desk.frame % 30 === 0) orderComings(orderOf);
   if (desk.frame % 600 === 0) sweepPrograms(new Set([...units].flatMap((u) => [u.now?.program, u.next?.program])));
 }

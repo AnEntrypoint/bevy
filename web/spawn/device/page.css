@@ -19,6 +19,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
 #spawn-notes { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: grid; gap: 8px; width: min(92vw, 32rem); pointer-events: none; }
 #spawn-lost { position: fixed; left: 50%; top: calc(64px + env(safe-area-inset-top)); transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; width: min(92vw, 32rem); padding: 10px 14px; border-radius: 8px; background: #14161aee; }
 #spawn-lost p { margin: 0; }
+#spawn-missing { position: fixed; z-index: 2; left: 50%; bottom: calc(12px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(92vw, 40rem); margin: 0; padding: 10px 14px; border-radius: 8px; background: #6e1f1fee; color: #fff; overflow-wrap: anywhere; pointer-events: none; }
 #spawn-notes p { margin: 0; padding: 10px 14px; border-radius: 8px; background: #14161aee; overflow-wrap: anywhere; }
 #spawn-panel { box-sizing: border-box; width: min(94vw, 26rem); max-height: 90vh; max-height: 90dvh; overflow: auto; border: 0; border-radius: 12px; padding: 20px; background: #1f2329; color: inherit; }
 #spawn-panel::backdrop { background: #0008; }

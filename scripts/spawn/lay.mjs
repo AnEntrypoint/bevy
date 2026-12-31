@@ -89,7 +89,7 @@ export async function laySite({ root, gameDir, outDir, said, say, game, world, p
   if (game.cover) { if (!media[game.cover] && world.files.has(game.cover)) own(game.cover); cover = media[game.cover] ?? (/^https:\/\//.test(game.cover) ? game.cover : ""); }
   for (const f of assets.failed) gaps.push({ ...names.found.get(f.name.replace(/\.(rig|pbr\.json)$/, "")), ...names.found.get(f.name), what: `${f.name}: ${f.why}` });
   const missing = assets.missing.map((name) => ({ ...names.found.get(name), what: name }));
-  for (const m of missing) if (isOwn(m.path)) gaps.push({ ...m, what: `${m.what}: the asset store has none` });
+  for (const m of missing) if (!m.mention && isOwn(m.path)) gaps.push({ ...m, what: `${m.what}: the asset store has none` });
   files.set("game/media.mjs", `export default ${JSON.stringify(media, null, 1)};\n`);
   files.set("game/previews.mjs", `export default ${JSON.stringify(assets.previews, null, 1)};\n`);
   files.set("game/world.mjs", worldText({ media }));

@@ -55,6 +55,7 @@ async function look(name, address, out, wait, walked) {
   fs.rmSync(profile, { recursive: true, force: true });
   const context = await chromium.launchPersistentContext(profile, { executablePath: process.env.GPU_CHROME_BIN || '/usr/bin/chromium', headless: HEADLESS, viewport: VIEWPORT, args: [...CHROME_ARGS, '--disable-blink-features=AutomationControlled', '--mute-audio', '--autoplay-policy=no-user-gesture-required'] });
   const said = [], shots = [];
+  let lacking = '';
   try {
     const page = await context.newPage();
     page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) said.push(message.type() + ' ' + message.text().slice(0, 600)); });
@@ -69,12 +70,13 @@ async function look(name, address, out, wait, walked) {
       await page.screenshot({ path: file, timeout: 120000 });
       shots.push(file);
     }
+    if (name === 'converted') lacking = await page.evaluate(() => document.getElementById('spawn-missing')?.textContent ?? '');
   } finally {
     fs.writeFileSync(path.join(out, name + '.log'), said.join('\n') + '\n');
     await context.close();
     fs.rmSync(profile, { recursive: true, force: true });
   }
-  return shots;
+  return lacking;
 }
 
 async function sheet(out) {
@@ -96,13 +98,15 @@ async function main(args) {
   const options = Object.fromEntries(rest.map((word) => /^--(wait|walk|only)=(.+)$/.exec(word)?.slice(1) ?? (() => { throw new Error(word + ' is unknown. ' + USAGE); })()));
   const wait = Number(options.wait ?? 90), walked = Number(options.walk ?? 3) * 1000;
   fs.mkdirSync(out, { recursive: true });
+  let lacking = '';
   if (options.only !== 'converted') await look('original', original, out, wait, walked);
   if (options.only !== 'original') {
     const files = await serve(path.resolve(site), { keepsSeconds: 600 });
-    try { await look('converted', files.url + '/index.html', out, wait, walked); } finally { await files.close?.(); }
+    try { lacking = await look('converted', files.url + '/index.html', out, wait, walked); } finally { await files.close?.(); }
   }
   await sheet(out);
   console.log('RESULT ' + out);
+  if (lacking) throw new Error('FAIL ' + lacking);
 }
 
 main(process.argv.slice(2)).then(() => process.exit(0), (error) => { console.error(String(error.stack ?? error)); process.exit(1); });

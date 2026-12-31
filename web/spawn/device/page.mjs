@@ -3,6 +3,7 @@ import * as device from "./device.mjs";
 import { bring, Lost, needs } from "./progress.mjs";
 import { refusalOf } from "./adapter.mjs";
 import { notFetched } from "./again.mjs";
+import { reasonOf } from "./faults.mjs";
 
 const { setSite, begin, loading, fault } = device;
 
@@ -22,5 +23,5 @@ async function run() {
 }
 run().catch((error) => {
   fault(error);
-  loading.fail(error instanceof Lost || notFetched(error) ? "The game did not load: check the connection." : "The game did not start.");
+  loading.fail(error instanceof Lost || notFetched(error) ? "The game did not load: check the connection." : "The game did not start.", reasonOf(error));
 });

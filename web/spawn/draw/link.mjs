@@ -97,6 +97,12 @@ export class World {
     return got;
   }
 
+  beneath(top) {
+    let out;
+    for (const f of [...this.files.values()].sort((a, b) => a.rank - b.rank || a.order - b.order)) if (f.rank < top.file.rank && (f.listed === null || f.listed.has(top.name))) out = f.items.get(top.name) ?? out;
+    return out;
+  }
+
   findOf(name, file, part) {
     if (part && OWN.has(name)) { const own = part.items.get(name); if (own) return own; }
     const own = file.items.get(name);
@@ -222,6 +228,7 @@ class Asks {
   words(name) { return this.says.get(name) ?? null; }
   surfaceOf(name, file, part) { this.note("surface", name, file.path, part?.path); return this.world.surfaceOf(name, file, part); }
   sized(name, many) { this.note("sized", name, "" + many); return this.world.sized(name, many); }
+  beneath(top) { return this.world.beneath(top); }
   findOf(name, file, part) {
     if (part !== this.part) { this.part = part; this.found.clear(); }
     let of = this.found.get(file); if (of === undefined) this.found.set(file, (of = new Map())); if (of.has(name)) return of.get(name);
@@ -311,7 +318,7 @@ class Program {
   constructor(world, want) {
     this.world = world = new Asks(world); this.want = want; this.part = want.part ? world.fileOf(want.part) : null;
     if (want.part && !this.part) throw new Error(want.part + " is no file that draws");
-    this.kernel = world.kernel; this.extra = new Map(); this.bindings = new Map(); this.done = new Map(); this.names = new Map(); this.taken = new Map();
+    this.kernel = world.kernel; this.extra = new Map(); this.bindings = new Map(); this.done = new Map(); this.twins = new Map(); this.names = new Map(); this.taken = new Map();
     this.flags = { eye: (want.eye ?? want.main) === true, main: want.main === true, depth: want.depth === true };
     this.enables = new Set(); this.added = new Set(); this.wide = new Set(); this.stage = 0; this.stages = new Map();
     this.out = "VertexOutput"; this.consts = new Map();
@@ -445,6 +452,7 @@ class Program {
           else if (this.extra.has("it_") && many === to.params.length - 1 && to.params.at(-1).type === "Thing") { list[end] = ", it_)"; made.needs.add(this.extra.get("it_")); this.usesIt = true; }
         }
       }
+      if (to.kind === "fn" && list[i + 1] === "(") to = this.underneath(item, to);
       made.needs.add(to); text = this.nameOf(to);
       if (list[i + 1] === "(" && to.kind === "struct") {
         const args = parted(list, i + 2, closes(list, i + 1)).length;
@@ -515,8 +523,25 @@ class Program {
   nameOf(item) {
     let name = this.names.get(item); if (name) return name;
     name = item.name; let n = 1;
-    while (this.taken.has(name)) { const was = this.taken.get(name); if (was !== item && item.kind === was.kind && joined(was.words) === joined(item.words) && was.file === item.file) break; name = item.name + "_" + ++n + "_"; }
+    while (this.taken.has(name)) { const was = this.taken.get(name); if (was !== item && item.kind === was.kind && was.isUnder === item.isUnder && joined(was.words) === joined(item.words) && was.file === item.file) break; name = item.name + "_" + ++n + "_"; }
     this.taken.set(name, item); this.names.set(item, name); return name;
+  }
+
+  leadsTo(item, top, seen = new Set()) {
+    if (item === top) return true;
+    if (item.kind !== "fn" || seen.has(item)) return false;
+    seen.add(item);
+    return item.names.some((i) => { const to = this.look(item.words[i], item.file); return to?.kind === "fn" && this.leadsTo(to, top, seen); });
+  }
+
+  underneath(item, to) {
+    const top = this.look("lit", this.kernel);
+    if (top === undefined || (item !== top && !item.isUnder)) return to;
+    if (to === top) return this.world.beneath(top) ?? to;
+    if (!this.leadsTo(to, top)) return to;
+    let twin = this.twins.get(to);
+    if (twin === undefined) this.twins.set(to, (twin = { ...to, isUnder: true }));
+    return twin;
   }
 
   reach(roots, bit) {
@@ -816,6 +841,10 @@ class Program {
     for (const [key, b] of this.bindings) { if (b.group === 0) fixed.push(b); else rows.push(b); void key; }
     rows.sort((a, b) => (a.key < b.key ? -1 : 1));
     rows.forEach((b, i) => { b.group = 1; b.binding = i; });
+    for (const bit of [1, 2, 4]) {
+      const held = rows.filter((b) => b.access === "uniform" && b.stages & bit);
+      for (const b of held.slice(UNIFORMS - COMMON_UNIFORMS)) { b.access = "read"; b.isLowered = true; }
+    }
     for (const b of [...fixed, ...rows]) {
       const space = b.resource === "buffer" ? (b.access === "uniform" ? "<uniform>" : "<storage, " + b.access + ">") : "";
       out.push("@group(" + b.group + ") @binding(" + b.binding + ") var" + space + " " + b.name + ": " + joined(renamed(words(b.type).words)) + ";"); groups[b.group].push(b);
@@ -864,6 +893,7 @@ class Program {
   }
 }
 
+const UNIFORMS = 12, COMMON_UNIFORMS = 4;
 const HELD = new Set(("NULL Self abstract active alignas alignof as asm asm_fragment async attribute auto await become cast catch class co_await co_return co_yield coherent column_major common compile compile_fragment concept const_cast consteval constexpr constinit crate debugger decltype delete demote demote_to_helper do dynamic_cast enum explicit export extends extern external fallthrough filter final finally friend from fxgroup get goto groupshared highp impl implements import inline instanceof interface layout lowp macro macro_rules match mediump meta mod module move mut mutable namespace new nil noexcept noinline nointerpolation non_coherent noncoherent noperspective null nullptr of operator package packoffset partial pass patch pixelfragment precise precision premerge priv protected pub public readonly ref regardless register reinterpret_cast require resource restrict self set shared sizeof smooth snorm static static_assert static_cast std subroutine super target template this thread_local throw trait try type typedef typeid typename typeof union unless unorm unsafe unsized use using varying virtual volatile wgsl where with writeonly yield").split(" "));
 const renamed = (list) => (list.some((x) => HELD.has(x)) ? list.map((x) => (HELD.has(x) ? x + "_kept" : x)) : list);
 

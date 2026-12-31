@@ -96,11 +96,13 @@ export async function prepare(gameDir, said, say = () => {}, given = null) {
 }
 
 export async function withoutGaps(gameDir, said, say = () => {}, builds = join(ROOT, "target/spawn-library")) {
-  const current = await prepare(gameDir, said, say);
+  let current = await prepare(gameDir, said, say);
   if (!current.gaps.length || said.library) return current;
-  const short = `Spawn's library build ${current.library.build} leaves ${current.gaps.length} thing${current.gaps.length === 1 ? "" : "s"} not carried over (${current.gaps.slice(0, 3).map((g) => `${g.path}:${g.line} ${g.what}`).join("; ")})`;
+  const { build: newest } = current.library;
+  const short = `Spawn's library build ${newest} leaves ${current.gaps.length} thing${current.gaps.length === 1 ? "" : "s"} not carried over (${current.gaps.slice(0, 3).map((g) => `${g.path}:${g.line} ${g.what}`).join("; ")})`;
+  current = null;
   for (const build of cachedBuilds(builds)) {
-    if (build === current.library.build) continue;
+    if (build === newest) continue;
     let older;
     try { older = await prepare(gameDir, said, () => {}, openBuild(builds, build)); } catch (error) { say(`cached library build ${build} cannot be used: ${error.message}`); continue; }
     if (older.gaps.length) continue;
@@ -109,7 +111,7 @@ export async function withoutGaps(gameDir, said, say = () => {}, builds = join(R
     return { ...older, fallback };
   }
   say(`${short}, and no cached library build converts without gaps`);
-  return current;
+  return prepare(gameDir, said, () => {}, openBuild(builds, newest));
 }
 
 export async function convert(gameDir, outDir, said, say = () => {}) {

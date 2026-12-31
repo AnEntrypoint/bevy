@@ -926,7 +926,8 @@ export function on(name, fn, path = null) {
     for (let row = 1; row < state.high; row += 1) if (things[row]) homed(things[row]);
     return hearer;
   }
-  if (name === 'made' || name === 'asks' || name === 'end') return hearer;
+  if (name === 'end') return undefined;
+  if (name === 'made' || name === 'asks') return hearer;
   hearers.set(name, [...(hearers.get(name) ?? []), hearer]);
   world.onHeard?.(name, hearer);
   return hearer;

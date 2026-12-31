@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fault, faults, faultOf, missing, placeIn } from "./faults.mjs";
+import { fault, faults, faultOf, lacking, lacks, missing, placeIn, reasonOf } from "./faults.mjs";
 import { loading } from "./shell.mjs";
 import { setSite } from "./site.mjs";
 import * as device from "./device.mjs";
@@ -65,6 +65,13 @@ test("a failure is one sentence with a button, the first stands, and the game dr
   assert.equal(at.dataset.done, undefined);
 });
 
+test("the reason of a failure names the game file and says what broke", () => {
+  const error = new TypeError("x.of is not iterable");
+  error.stack = "TypeError: x.of is not iterable\n    at http://h/game/world/motion/stored.js:52:74";
+  assert.equal(reasonOf(error), "motion/stored.js:52: x.of is not iterable");
+  assert.equal(reasonOf("plain words"), "plain words");
+});
+
 test("faults never reach the player's page", (t) => {
   hears(t);
   const { texts } = pageOf(t);
@@ -93,4 +100,17 @@ test("a flood of different faults ends with one line", (t) => {
   for (let i = 0; i < 400; i++) fault("at " + i);
   assert.match(lines.at(-1), /the rest are not told/);
   assert.equal(faults.length, 201);
+});
+
+test("a part that cannot be made is said on the screen, once each, and counted", (t) => {
+  const made = [], page = { documentElement: {}, body: { appendChild: (note) => { made.push(note); return note; } }, getElementById: (id) => made.find((note) => note.id === id) ?? null, createElement: () => ({ setAttribute() {} }) };
+  globalThis.document = page;
+  t.after(() => { delete globalThis.document; });
+  lacking.length = 0;
+  lacks(new Error("no colour"), "a.js");
+  lacks(new Error("no colour"), "a.js");
+  lacks(new Error("no mesh"), "b.js");
+  assert.equal(made.length, 1);
+  assert.equal(made[0].textContent, "Part of this game is missing (2): a.js: no colour");
+  assert.equal(lacking.length, 2);
 });

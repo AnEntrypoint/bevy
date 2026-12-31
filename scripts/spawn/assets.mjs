@@ -9,6 +9,7 @@ export const REMOTE_FROM = 256 * 1024;
 const CODE = /\.(m?js|cjs|ya?ml|py|cpp|c|h|ts|html|sh)$/, WORDS = /\.(md|txt|bin)$/, HEAVY = /\.(png|glb|gltf|hdr|exr|wav|mp4|webm)([?#].*)?$/;
 const DOCUMENT = /\.(md|markdown|txt|rst|adoc|pdf|docx?)$/i;
 const namedIn = (text, file) => (DOCUMENT.test(file) ? ['"', "'", "`"].some((q) => text.includes(q + file + q)) : text.includes(file));
+const MAKER_NOTES = /^(workshop\/|[^/]*\.md$|architecture\.txt$|mods\/.*\.md(\.txt)?$)|(^|\/)(AGENTS|CLAUDE)(\.md)?(\.txt)?$/i;
 const extensionOf = (name) => { const bare = name.replace(/[?#].*$/, ""); return /\.pbr\.json$/.test(bare) ? ".json" : extname(bare).toLowerCase().replace(/[^.\w]/g, "") || ".bin"; };
 
 export function worldFiles(world, paths, blocks) {
@@ -23,7 +24,7 @@ export function worldFiles(world, paths, blocks) {
     });
   }
   for (const b of blocks) said.push([b.file, JSON.stringify(b.props)]);
-  for (const file of held) {
+  for (const file of held.filter((p) => !MAKER_NOTES.test(p))) {
     const folder = file.includes("/") ? file.slice(0, file.lastIndexOf("/") + 1) : null;
     for (const [path, text] of said) {
       if (namedIn(text, file) || (WORDS.test(file) && folder && (text.includes(`"${folder}"`) || text.includes(`'${folder}'`)))) { if (!wanted.has(file)) wanted.set(file, { path, line: 0 }); break; }

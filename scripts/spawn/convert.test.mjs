@@ -103,6 +103,12 @@ test("a document a sentence only mentions is not shipped, one the game names is"
   g.done();
 });
 
+test("what a maker keeps for an agent is not shipped though a list of files names it, unless the game reads it", () => {
+  const notes = ["AGENTS.md", "docs/CLAUDE.md.txt", "design.md", "architecture.txt", "workshop/card.json", "mods/kit/skills/make.md"];
+  const g = opened({ "a.js": `export const all = ${JSON.stringify(notes)};\nexport const read = () => files.bytes("help.md");\n`, ...Object.fromEntries(notes.map((path) => [path, "n"])), "help.md": "h" });
+  assert.deepEqual([...worldFiles(g.world, ["a.js"], []).keys()], ["help.md"]);
+});
+
 test("a busy door is asked again, an empty answer is a missing asset", async () => {
   let asked = 0;
   const server = createServer((_, answer) => { asked++; if (asked === 1) { answer.writeHead(503); answer.end(); } else { answer.writeHead(200); answer.end("ok"); } });
