@@ -293,7 +293,7 @@ const WORK = {
   playerState: away('a save made before Spawn 7'),
   savi: away('Savi'),
   voice: away('the voice'),
-  check: (desk, thing) => ({ checked: filled(desk, thing, desk.job.check) }),
+  check: async (desk, thing) => ({ checked: await (await again(() => import('../device/check.mjs'))).check(filled(desk, thing, desk.job.check)) }),
   forget: async (desk, thing) => {
     const name = filled(desk, thing, desk.job.forget);
     (await again(() => import('./minds.mjs'))).forget(name);

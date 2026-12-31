@@ -1,12 +1,13 @@
 export const LEAST_S = 3, MOST_S = 30, KEPT = 8;
-const RATE = 4e6, FRAMES = 30;
+const RATE = 4e6, FRAMES = 30, LIVE_MOST = 2;
 const TYPES = ["video/webm;codecs=vp8", "video/webm", "video/mp4"];
 
 export const secondsOf = (after) => Math.min(MOST_S, Math.max(LEAST_S, Number(after) || 0));
+export const beforeOf = (before, after) => Math.min(MOST_S - secondsOf(after), Math.max(0, Number(before) || 0));
 
-export function makeMoments({ source, shelf, Recorder = globalThis.MediaRecorder, later = setTimeout }) {
-  const list = [];
-  let recording = false;
+export function makeMoments({ source, shelf, Recorder = globalThis.MediaRecorder, later = setTimeout, cancel = clearTimeout, now = () => performance.now() }) {
+  const list = [], rolls = [];
+  let taking = null, stream = null, span = 0, turning = null;
   const ready = shelf.read().then((kept) => { list.unshift(...kept.slice(-KEPT)); }, () => {});
   async function lay(moment) {
     await ready;
@@ -14,25 +15,62 @@ export function makeMoments({ source, shelf, Recorder = globalThis.MediaRecorder
     list.splice(0, list.length - KEPT);
     await shelf.write(list.slice()).catch(() => {});
   }
-  function record(title, before, after) {
+  function release() {
+    if (taking !== null || rolls.length !== 0 || stream === null) return;
+    for (const track of stream.getTracks()) track.stop();
+    stream = null;
+  }
+  function leaves(roll) {
+    if (taking === roll) taking = null;
+    const at = rolls.indexOf(roll);
+    if (at >= 0) rolls.splice(at, 1);
+    release();
+  }
+  function begins() {
     const canvas = source();
-    if (recording || typeof Recorder !== "function" || typeof canvas?.captureStream !== "function") return null;
-    const type = TYPES.find((t) => Recorder.isTypeSupported?.(t)), parts = [];
-    let stream, recorder;
+    if (typeof Recorder !== "function" || typeof canvas?.captureStream !== "function") return null;
+    const type = TYPES.find((t) => Recorder.isTypeSupported?.(t)), roll = { parts: [], title: null, at: now() };
     try {
-      stream = canvas.captureStream(FRAMES);
-      recorder = new Recorder(stream, { videoBitsPerSecond: RATE, ...(type ? { mimeType: type } : {}) });
-    } catch { return null; }
-    const release = () => { recording = false; for (const track of stream.getTracks()) track.stop(); };
-    recorder.ondataavailable = (event) => { if (event.data.size > 0) parts.push(event.data); };
-    recorder.onerror = release;
-    recorder.onstop = () => {
-      release();
-      if (parts.length > 0) lay({ title: String(title ?? ""), clip: new Blob(parts, { type: recorder.mimeType || type || "video/webm" }) });
-    };
-    try { recorder.start(); } catch { release(); return null; }
-    recording = true;
-    later(() => { if (recorder.state !== "inactive") recorder.stop(); }, secondsOf(after) * 1000);
+      stream ??= canvas.captureStream(FRAMES);
+      roll.recorder = new Recorder(stream, { videoBitsPerSecond: RATE, ...(type ? { mimeType: type } : {}) });
+      const { recorder, parts } = roll;
+      recorder.ondataavailable = (event) => { if (event.data.size > 0) parts.push(event.data); };
+      recorder.onerror = () => leaves(roll);
+      recorder.onstop = () => {
+        leaves(roll);
+        if (roll.title !== null && parts.length > 0) lay({ title: roll.title, clip: new Blob(parts, { type: recorder.mimeType || type || "video/webm" }) });
+      };
+      recorder.start();
+    } catch { release(); return null; }
+    return roll;
+  }
+  const stops = (roll) => { if (roll.recorder.state !== "inactive") roll.recorder.stop(); };
+  function rollsOne() {
+    const roll = begins();
+    if (roll !== null) rolls.push(roll);
+  }
+  function turns() {
+    turning = later(turns, span * 1000);
+    if (taking !== null) { if (rolls.length === 0) rollsOne(); return; }
+    while (rolls.length >= LIVE_MOST) stops(rolls.shift());
+    rollsOne();
+  }
+  function widens(before) {
+    if (before <= span) return;
+    span = before;
+    if (turning !== null) cancel(turning);
+    if (rolls.length === 0) turns(); else turning = later(turns, span * 1000);
+  }
+  const reaching = (before) => rolls.findLast((roll) => now() - roll.at >= before * 1000) ?? rolls[0];
+  function record(title, before, after) {
+    if (taking !== null) return null;
+    const back = beforeOf(before, after), had = back > 0 ? reaching(back) : undefined, roll = had ?? begins();
+    if (roll === null) return null;
+    if (had !== undefined) rolls.splice(rolls.indexOf(had), 1);
+    roll.title = String(title ?? "");
+    taking = roll;
+    later(() => stops(roll), secondsOf(after) * 1000);
+    widens(back);
     return null;
   }
   return { record, ready, list: () => list.slice(), find: (title) => list.findLast((m) => m.title === title) };

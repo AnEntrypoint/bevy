@@ -106,6 +106,29 @@ test("a press waits for its pick and keeps its lift until it is told", () => {
   assert.equal(pointer.down, false);
 });
 
+test("every pointer whose thing is read gets its own pick in turn, and only the first one's answer frees a press", () => {
+  const s = setup({ coarse: true }), { pointer, pointers, picks, page } = s.hand;
+  s.fire("pointerdown", { pointerType: "touch", pointerId: 1, clientX: 10, clientY: 10 });
+  s.fire("pointerdown", { pointerType: "touch", pointerId: 2, clientX: 200, clientY: 10 });
+  s.beat();
+  assert.equal(picks.wanted, false);
+  assert.deepEqual([pointer.thing, pointers[1].thing, pointers[1].at], [null, null, null]);
+  const asked = [];
+  for (let i = 0; i < 4; i++) {
+    s.beat();
+    asked.push(picks.x);
+    picks.answer(picks.serial, picks.x === 10 ? 11 : 22, picks.x === 10 ? 1 : 2, 1, picks.x, picks.y, 0);
+  }
+  assert.deepEqual([...new Set(asked)].sort((a, b) => a - b), [10, 200]);
+  assert.ok(asked.every((x, i) => i === 0 || x !== asked[i - 1]));
+  assert.deepEqual([pointer.thing, pointers[0].thing, pointers[1].thing, pointers[1].at.x, pointers[1].instanceIndex], [11, 11, 22, 200, 2]);
+  s.fire("pointerup", { pointerType: "touch", pointerId: 2 });
+  s.fire("pointerdown", { pointerType: "touch", pointerId: 3, clientX: 300, clientY: 10 });
+  s.beat(); s.beat();
+  assert.equal(pointers[1].thing, null);
+  assert.equal(page.picked(), true);
+});
+
 test("a press whose pick never comes goes on by itself", () => {
   const s = setup();
   s.hand.page.picked(1);
@@ -412,5 +435,5 @@ test("a player's words: name, id and settings", () => {
   const { own } = device;
   assert.match(own.id, /^[0-9a-f]{16}$/);
   assert.match(own.name, /^\w+ \w+$/);
-  assert.deepEqual([own.guest, own.person, own.god, own.lookSensitivity, own.fov], [true, "", false, 1, 0]);
+  assert.deepEqual([own.guest, own.person, own.god, own.lookSensitivity, own.fov], [true, "{}", false, 1, 0]);
 });

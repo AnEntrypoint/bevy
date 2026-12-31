@@ -3,9 +3,19 @@ import { asker, missing } from "./faults.mjs";
 
 const levels = { all: 1, music: 1, voice: 1 }, buses = new Set(), dials = new Set(), players = new Set(), contexts = new Set();
 const near = (param, to, context) => param.setTargetAtTime(to, context.currentTime, 0.03);
+const MUTE = "spawn-mute";
+let muted = false;
+try { muted = globalThis.localStorage?.getItem(MUTE) === "1"; } catch { muted = false; }
+const overall = () => (muted ? 0 : levels.all);
+export const isMuted = () => muted;
+export function setMuted(is) {
+  muted = !!is;
+  try { if (muted) globalThis.localStorage?.setItem(MUTE, "1"); else globalThis.localStorage?.removeItem(MUTE); } catch {}
+  setLevels({});
+}
 export function setLevels(said) {
   Object.assign(levels, said);
-  for (const { gain, context } of buses) near(gain.gain, levels.all, context);
+  for (const { gain, context } of buses) near(gain.gain, overall(), context);
   for (const { gain, context, name } of dials) near(gain.gain, levels[name], context);
   for (const audio of players) audio.level();
 }
@@ -17,7 +27,7 @@ export function wakeSound() {
 export function soundSeen(visible) { if (visible && pressed) wakeSound(); }
 
 function dialled(node, name) {
-  if (node.dialled === name) return;
+  if (node.dialled !== undefined) return;
   const context = node.context, dial = GainNode ? new GainNode(context, { gain: levels[name] }) : null;
   const join = AudioNode.prototype.connect, part = AudioNode.prototype.disconnect;
   Object.defineProperties(node, {
@@ -62,7 +72,7 @@ export const AudioContext = Native && class AudioContext extends Native {
   constructor(options) {
     super(options);
     const speaker = super.destination, bus = super.createGain();
-    bus.gain.value = levels.all;
+    bus.gain.value = overall();
     bus.connect(speaker);
     Object.defineProperty(bus, "maxChannelCount", { get: () => speaker.maxChannelCount || 2 });
     this.#bus = bus;
@@ -82,12 +92,17 @@ export const AudioContext = Native && class AudioContext extends Native {
       return buffer;
     } catch (error) { fails?.(error); throw error; }
   }
-  createGain() {
-    const node = super.createGain();
-    for (const name of ["music", "voice"]) Object.defineProperty(node, name, { configurable: true, get: () => node.dialled === name, set(is) { if (is) dialled(node, name); } });
-    return node;
-  }
 };
+if (AudioContext && globalThis.AudioNode) {
+  for (const name of ["music", "voice"]) Object.defineProperty(globalThis.AudioNode.prototype, name, {
+    configurable: true,
+    get() { return this.dialled === name; },
+    set(is) {
+      if (!(this.context instanceof AudioContext)) Object.defineProperty(this, name, { configurable: true, enumerable: true, writable: true, value: is });
+      else if (is) dialled(this, name);
+    },
+  });
+}
 
 const NativeAudio = globalThis.Audio;
 export const Audio = NativeAudio && function Audio(path) {
@@ -96,8 +111,10 @@ export const Audio = NativeAudio && function Audio(path) {
   audio.preload = "auto";
   if (path !== undefined) audio.src = mediaUrl(path);
   const volume = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume");
-  let asked = 1, inGraph = false;
-  audio.level = () => volume.set.call(audio, inGraph ? asked : asked * levels.all);
+  let asked = 1, inGraph = false, group = null;
+  audio.level = () => volume.set.call(audio, inGraph ? asked : asked * overall() * (group === null ? 1 : levels[group]));
+  for (const name of ["music", "voice"]) Object.defineProperty(audio, name, { get: () => group === name, set(is) { if (is) group = name; else if (group === name) group = null; audio.level(); } });
+  Object.defineProperty(audio, "group", { get: () => group });
   Object.defineProperty(audio, "volume", { get: () => asked, set(to) { asked = +to; audio.level(); } });
   audio.graphed = () => { inGraph = true; audio.level(); };
   const from = asker();
@@ -109,7 +126,12 @@ export const Audio = NativeAudio && function Audio(path) {
 };
 if (AudioContext) {
   const source = Native.prototype.createMediaElementSource;
-  AudioContext.prototype.createMediaElementSource = function (audio) { audio.graphed?.(); return source.call(this, audio); };
+  AudioContext.prototype.createMediaElementSource = function (audio) {
+    audio.graphed?.();
+    const node = source.call(this, audio);
+    if (audio.group) dialled(node, audio.group);
+    return node;
+  };
 }
 
 const TOUCHES = { selection: 8, light: 10, soft: 12, rigid: 14, medium: 18, heavy: 32, success: [12, 60, 24], warning: [24, 60, 24], error: [30, 50, 30, 50, 30] };

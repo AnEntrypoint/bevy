@@ -6,8 +6,9 @@ const landingOf = (type) => (type === "mouse" ? LANDS_MOUSE : type === "pen" ? L
 
 export function makeHand(device) {
   const { size, inShell, typing, camera, place, ray, pads, coarse } = device;
-  let seconds = 0, freed = false, landing = 0, landedAt = 0, waitMode = 0, usualWait = 0, pressSerial = 0, answered = 0, tap = null, canceled = 0, locked = false, watchedAt = -Infinity;
-  let touch = coarse(), touchSaid = false, seen = null, seenThing = null, seenIndex = 0;
+  let seconds = 0, freed = false, landing = 0, landedAt = 0, waitMode = 0, usualWait = 0, pressSerial = 0, answered = 0, tap = null, canceled = 0, locked = false;
+  let touch = coarse(), touchSaid = false, firstAnswered = 0, target = 0, targetSerial = 0, targetAt = 0;
+  const seen = new Array(POINTERS).fill(null), seenThing = new Array(POINTERS).fill(null), seenIndex = new Array(POINTERS).fill(0), watched = new Array(POINTERS).fill(-Infinity), askedFor = new Map();
 
   const queues = Array.from({ length: POINTERS }, () => []), owners = new Array(POINTERS).fill(null);
   class Pointer {
@@ -16,6 +17,9 @@ export function makeHand(device) {
     get down() { return (this.raw & 1) === 1 && !this.taken && !(this.index === 0 && waits()); }
     get pressed() { return this.down && (this.was & 1) === 0; }
     get released() { return (this.raw & 1) === 0 && (this.was & 1) === 1; }
+    get at() { watched[this.index] = seconds; return seen[this.index]; }
+    get thing() { watched[this.index] = seconds; return seenThing[this.index]; }
+    get instanceIndex() { watched[this.index] = seconds; return seenIndex[this.index]; }
   }
   const waits = () => landing !== 0 && waitMode !== 0;
   const pointers = Array.from({ length: POINTERS }, (_, i) => new Pointer(i)), first = pointers[0];
@@ -53,9 +57,9 @@ export function makeHand(device) {
     get pressed() { return tap !== null ? (tap & 1) === 1 : first.pressed; },
     get released() { return first.released; },
     get pointerType() { return first.pointerType; },
-    get at() { watchedAt = seconds; return seen; },
-    get thing() { watchedAt = seconds; return seenThing; },
-    get instanceIndex() { watchedAt = seconds; return seenIndex; },
+    get at() { return first.at; },
+    get thing() { return first.thing; },
+    get instanceIndex() { return first.instanceIndex; },
     get origin() { rays(RAY); origin.space = Math.max(0, RAY[0]); origin.x = RAY[1]; origin.y = RAY[2]; origin.z = RAY[3]; return origin; },
     get direction() { rays(RAY); direction.x = RAY[4]; direction.y = RAY[5]; direction.z = RAY[6]; return direction; },
     ray: rays,
@@ -65,8 +69,12 @@ export function makeHand(device) {
     wanted: false, serial: 0, x: 0, y: 0,
     answer(serial, thing, instanceIndex, space, x, y, z) {
       if (serial < answered) return;
-      answered = serial; seenThing = thing || null; seenIndex = instanceIndex ?? 0;
-      seen = space === undefined || space === null || (space === 0 && !thing) ? null : { space, x, y, z };
+      const of = askedFor.get(serial) ?? 0;
+      answered = serial;
+      if (of === 0) firstAnswered = serial;
+      for (const old of askedFor.keys()) if (old < serial) askedFor.delete(old);
+      seenThing[of] = thing || null; seenIndex[of] = instanceIndex ?? 0;
+      seen[of] = space === undefined || space === null || (space === 0 && !thing) ? null : { space, x, y, z };
     },
   };
 
@@ -209,6 +217,7 @@ export function makeHand(device) {
       queue.shift();
       if (event.buttons === s.raw) continue;
       changed = true;
+      if (p > 0 && s.raw === 0) { seen[p] = seenThing[p] = null; seenIndex[p] = 0; }
       const falls = (event.buttons & ~s.raw) !== 0, lands = falls && (s.raw === 0 || (event.buttons & ~s.raw & 1) !== 0);
       s.raw = event.buttons;
       if (event.type !== null) { s.pointerType = event.type; if (!(locked && p === 0)) { s.x = event.x; s.y = event.y; } }
@@ -246,6 +255,22 @@ export function makeHand(device) {
     }
   }
 
+  function aim(now) {
+    const pressing = waits() || (landing !== 0 && usualWait !== 0);
+    const wanted = (p) => pointers[p].x === pointers[p].x && ((p === 0 && pressing) || now - watched[p] < WATCHED);
+    let next = target;
+    if (pressing) next = 0;
+    else if (answered >= targetSerial || !wanted(target) || now - targetAt > PICK_WAIT) {
+      for (let i = 1; i <= POINTERS; i++) if (wanted((target + i) % POINTERS)) { next = (target + i) % POINTERS; break; }
+    }
+    picks.wanted = wanted(next);
+    if (!picks.wanted) return;
+    picks.serial++; picks.x = pointers[next].x; picks.y = pointers[next].y;
+    if (next !== target || answered >= targetSerial || now - targetAt > PICK_WAIT) { target = next; targetSerial = picks.serial; targetAt = now; }
+    askedFor.set(picks.serial, next);
+    if (askedFor.size > 64) askedFor.delete(askedFor.keys().next().value);
+  }
+
   function still(now) {
     seconds = now; tap = null;
     for (const s of pointers) { s.dx = s.dy = 0; s.was = s.raw; }
@@ -254,13 +279,12 @@ export function makeHand(device) {
   function beat(now) {
     seconds = now; tap = null;
     freed = false;
-    if (landing !== 0 && (waitMode === 0 || answered >= pressSerial || now - landedAt > PICK_WAIT)) { freed = waitMode !== 0; landing = 0; }
+    if (landing !== 0 && (waitMode === 0 || firstAnswered >= pressSerial || now - landedAt > PICK_WAIT)) { freed = waitMode !== 0; landing = 0; }
     for (let p = 0; p < POINTERS; p++) if (queues[p].length !== 0 || pointers[p].dx !== 0 || pointers[p].dy !== 0 || pointers[p].was !== pointers[p].raw) beatPointer(p);
     if (first.x !== first.x && !touch) { const { width, height } = size(); if (width > 0) { first.x = width / 2; first.y = height / 2; } }
     wheel.shown = wheel.next; wheel.next = 0; wheel.last = 0;
     beatKeys(); beatPads();
-    picks.wanted = first.x === first.x && (waits() || (landing !== 0 && usualWait !== 0) || now - watchedAt < WATCHED);
-    if (picks.wanted) { picks.serial++; picks.x = first.x; picks.y = first.y; }
+    aim(now);
   }
 
   function stopKeys(key, how = 0, except = "") {
@@ -271,7 +295,7 @@ export function makeHand(device) {
     if (k >= PAD2) claimed[2 + Math.floor((k - PAD2) / PAD_STRIDE)] = 1;
   }
   function picked(wait, how) {
-    if (wait === undefined) return answered >= pressSerial;
+    if (wait === undefined) return firstAnswered >= pressSerial;
     if (landing !== 0) waitMode = wait;
     if (how === undefined) usualWait = wait;
     return undefined;

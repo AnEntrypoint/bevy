@@ -135,7 +135,7 @@ export const events = {
   frame: "core/start.mjs", draw: "core/start.mjs", tick: "core/start.mjs", flush: "core/start.mjs", end: "core/start.mjs",
   home: "core/world.mjs",
   gpu: "draw/gpu.mjs", mesh: "draw/gpu.mjs", meshed: "draw/gpu.mjs", drawn: "draw/gpu.mjs", kind: "draw/gpu.mjs", given: "draw/gpu.mjs", bears: "draw/gpu.mjs", made: "core/world.mjs", asks: "core/world.mjs",
-  chat: "net/players.mjs", unsaid: "net/players.mjs", making: "net/players.mjs", server: "net/players.mjs", savi: "net/players.mjs",
+  chat: "net/players.mjs", unsaid: "net/players.mjs", making: "net/players.mjs", translated: "net/players.mjs", server: "net/players.mjs", savi: "net/players.mjs",
 };
 
 export const exportsRead = {

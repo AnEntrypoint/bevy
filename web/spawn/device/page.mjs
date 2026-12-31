@@ -18,6 +18,7 @@ async function run() {
   await bring(load);
   const [{ start }, world] = await Promise.all([import("../core/start.mjs"), import("../../game/world.mjs")]);
   loading.say("Building the world");
+  device.setBoards(world.default.config);
   await start(world.default, { device, site });
   return undefined;
 }

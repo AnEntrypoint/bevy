@@ -121,29 +121,32 @@ function asks({ url, name: path, range }, order, list = order === undefined ? wa
 }
 
 const refuse = (what) => { const error = new Error(what + ": this copy of the game runs without Spawn's servers"); error.refused = error.message; return error; };
-function picksFile(accept) {
-  if (typeof document === "undefined") return Promise.resolve(null);
+function chooses(accept) {
+  if (typeof document === "undefined") return Promise.resolve({ why: "a file is chosen on the page" });
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
     if (accept) input.accept = Array.isArray(accept) ? accept.join(",") : String(accept);
     input.style.display = "none";
-    const end = (is, why) => { input.remove(); files.open.why = why; resolve(is); };
-    input.addEventListener("cancel", () => end(null, "no file was chosen"));
-    input.addEventListener("change", async () => {
-      const file = input.files[0];
-      if (!file) return end(null, "no file was chosen");
-      try { end({ name: file.name, size: file.size, slice: (a, b) => file.slice(a, b), bytes: file.size > WHOLE_IN_MEMORY ? null : new Uint8Array(await file.arrayBuffer()) }, undefined); }
-      catch { end(null, "the file could not be read"); }
-    });
+    const end = (is) => { input.remove(); resolve(is); };
+    input.addEventListener("cancel", () => end({ why: "no file was chosen" }));
+    input.addEventListener("change", () => end(input.files[0] ? { file: input.files[0] } : { why: "no file was chosen" }));
     document.body.append(input);
-    if (navigator.userActivation && !navigator.userActivation.isActive) return end(null, "a file is asked for at a press");
+    if (navigator.userActivation && !navigator.userActivation.isActive) return end({ why: "a file is asked for at a press" });
     input.click();
   });
+}
+async function picksFile(accept) {
+  const { file, why } = await chooses(accept);
+  files.open.why = why;
+  if (!file) return null;
+  try { return { name: file.name, size: file.size, slice: (a, b) => file.slice(a, b), bytes: file.size > WHOLE_IN_MEMORY ? null : new Uint8Array(await file.arrayBuffer()) }; }
+  catch { files.open.why = "the file could not be read"; return null; }
 }
 let filed = () => false;
 export const setFiled = (fn) => { filed = fn; };
 function whereOf(path) {
+  if (UPLOAD.test(path)) { lays(path); if (!inSite(path)) return { name: String(path), url: "", query: "", range: null, missing: true }; }
   const whole = placeOf(path), cut = whole.missing ? /^(.+)\.(\d+)_(\d+)$/.exec(whole.name) : null, of = cut === null ? null : placeOf(cut[1]);
   if (of === null || of.missing) return { ...whole, range: null };
   return { ...of, url: of.url + "#" + cut[2] + "_" + cut[3], range: [Number(cut[2]), Number(cut[3])] };
@@ -151,6 +154,7 @@ function whereOf(path) {
 async function brings(place, order, list) {
   const { name, query, missing } = place;
   if (missing) return null;
+  if (restoring === null) restores();
   const form = query === "" ? null : formOf(query), ask = asks(place, order, list), is = await ask;
   if (is === null) return null;
   if (form !== null) return formed(name, is, form);
@@ -158,29 +162,106 @@ async function brings(place, order, list) {
   return is.total === undefined ? is.slice() : Object.assign(is.slice(), { total: is.total });
 }
 const isBeside = (name) => { for (let cut = name.lastIndexOf("."); cut > 0; cut = name.lastIndexOf(".", cut - 1)) if (inSite(name.slice(0, cut))) return true; return false; };
+const UPLOAD = /^uploads\/[0-9a-f]{16}\.[a-z0-9]{1,8}$/, UPLOAD_MOST = 64 * 1024 * 1024;
+const PICKS = { picture: "image/*", video: "video/*", sound: "audio/*" };
+const uploaded = new Map();
+let restoring = null, dropWaits = null;
+function lays(path) {
+  const blob = uploaded.get(path);
+  if (blob !== undefined && !inSite(path)) site.media[path] = URL.createObjectURL(blob);
+}
+function restores() {
+  return (restoring ??= (async () => {
+    const { value: keys = [] } = await kept("readonly", (s) => s.getAllKeys());
+    for (const key of keys) {
+      if (!Array.isArray(key) || key[0] !== "upload") continue;
+      const { value } = await kept("readonly", (s) => s.get(key));
+      if (value !== undefined) { uploaded.set(key[1], value); lays(key[1]); }
+    }
+  })());
+}
+const extensionOf = (file) => (/\.([a-z0-9]{1,8})$/i.exec(file.name ?? "")?.[1] ?? /\/(?:x-)?([a-z0-9]{1,8})/i.exec(file.type ?? "")?.[1] ?? "bin").toLowerCase();
+async function keepsUpload(file) {
+  const bytes = await file.arrayBuffer(), digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const path = "uploads/" + Array.from(digest.subarray(0, 8), (b) => b.toString(16).padStart(2, "0")).join("") + "." + extensionOf(file);
+  const blob = new Blob([bytes], { type: file.type });
+  await restores();
+  uploaded.set(path, blob);
+  lays(path);
+  await kept("readwrite", (s) => s.put(blob, ["upload", path]));
+  return path;
+}
+async function pastes() {
+  if (typeof navigator === "undefined" || typeof navigator.clipboard?.read !== "function") return { why: "this browser does not let a page read what was copied" };
+  try {
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find((t) => /^(image|video|audio)\//.test(t));
+      if (type !== undefined) return { file: await item.getType(type) };
+    }
+    return { why: "nothing copied is a picture, a video or a sound" };
+  } catch { return { why: "the browser did not allow reading what was copied; paste at a press" }; }
+}
+function drops() {
+  if (typeof globalThis.addEventListener !== "function") return Promise.resolve({ why: "nothing can be dropped here" });
+  dropWaits?.({ why: "another drop was asked for" });
+  return new Promise((resolve) => {
+    const over = (event) => event.preventDefault();
+    const dropped = (event) => {
+      event.preventDefault();
+      const file = event.dataTransfer?.files?.[0];
+      ends(file && /^(image|video|audio)\//.test(file.type) ? { file } : { why: "what was dropped is not a picture, a video or a sound" });
+    };
+    const ends = (is) => { dropWaits = null; globalThis.removeEventListener("dragover", over); globalThis.removeEventListener("drop", dropped); resolve(is); };
+    dropWaits = ends;
+    globalThis.addEventListener("dragover", over);
+    globalThis.addEventListener("drop", dropped);
+  });
+}
+async function uploads(kind = "picture") {
+  const failed = (why) => { files.upload.why = why; return null; };
+  if (kind === "model") return failed("only a builder of this game uploads a model");
+  if (kind !== "paste" && kind !== "drop" && !Object.hasOwn(PICKS, kind)) return failed("files.upload takes \"video\", \"sound\", \"paste\", \"drop\" or nothing, for a picture");
+  const { file, why } = await (kind === "paste" ? pastes() : kind === "drop" ? drops() : chooses(PICKS[kind]));
+  if (!file) return failed(why);
+  if (Object.hasOwn(PICKS, kind) && file.type && !file.type.startsWith(PICKS[kind].slice(0, -1))) return failed("that file is not a " + kind);
+  if (file.size > UPLOAD_MOST) return failed("that file is over " + UPLOAD_MOST / 1024 / 1024 + " MB");
+  try {
+    const path = await keepsUpload(file);
+    files.upload.why = undefined;
+    return path;
+  } catch { return failed("the file could not be read"); }
+}
+async function lists(folder) {
+  await restores();
+  for (const path of uploaded.keys()) lays(path);
+  const inside = String(folder ?? "").replace(/^(\.?\/)+/, "").replace(/^\.$|\/+$/g, "");
+  return Object.keys(site.media).filter((path) => inside === "" || path.startsWith(inside + "/"));
+}
+
 export const files = {
   async bytes(path, saved, failed, far) {
+    if (UPLOAD.test(path)) await restores();
     const place = whereOf(path), asked = failed ? null : asker();
     if (typeof far === "number" && !place.missing && !orders.has(place.url)) orders.set(place.url, far);
     let is = null;
     try { is = await brings(place); } catch (error) { if (failed) { failed(error); return null; } throw error; }
     if (is === null && failed) failed(new Error(path + ": no such file in this game"));
-    else if (is === null && place.range === null && !isBeside(place.name)) missing(place.name, asked);
+    else if (is === null && place.range === null && !isBeside(place.name) && !UPLOAD.test(place.name)) missing(place.name, asked);
     return is;
   },
-  full: async (path, order = 0) => brings(whereOf(path), order),
-  late: async (path, order = 0) => brings(whereOf(path), order, lates),
+  full: async (path, order = 0) => { if (UPLOAD.test(path)) await restores(); return brings(whereOf(path), order); },
+  late: async (path, order = 0) => { if (UPLOAD.test(path)) await restores(); return brings(whereOf(path), order, lates); },
   isLate,
   preview: previewOf,
   nears(path, order = -1) {
     const { url, missing } = whereOf(path), at = inLane(url);
     if (at >= 0) fulls[at].order = order; else if (!missing) orders.set(url, order);
   },
-  url: mediaUrl,
+  url: (path) => { if (UPLOAD.test(path)) lays(path); return mediaUrl(path); },
   has: (thing) => filed(thing),
   open: picksFile,
-  upload: async () => { files.upload.why = "this copy of the game runs without Spawn's servers"; return null; },
-  list: async () => Object.keys(site.media),
+  upload: uploads,
+  list: lists,
   source: async () => [],
   save: async () => { throw refuse("files.save"); },
   ask: async () => null,

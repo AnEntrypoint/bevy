@@ -22,7 +22,11 @@ function keep(change) {
 kept = read();
 still?.addEventListener?.("change", () => { for (const fn of hearers) fn(own); });
 globalThis.addEventListener?.("storage", (event) => { if (event.key === SLOT) { kept = read(); for (const fn of hearers) fn(own); } });
-export const heard = (fn) => { hearers.add(fn); return () => hearers.delete(fn); };
+export const heard = (fn) => {
+  hearers.add(fn);
+  if (seeded !== "") queueMicrotask(() => { if (hearers.has(fn)) fn(own); });
+  return () => hearers.delete(fn);
+};
 
 const starts = { lookSensitivity: 1, invertY: false, fov: 0 };
 export const isFixed = (name) => (site.settings.fixed ?? []).includes(name);
@@ -37,15 +41,19 @@ export const own = {
   begin(said) { if (!/^[0-9a-f]{16}$/.test(said)) throw new Error("device/me.mjs: an id is 16 hex digits"); if (id !== said) { id = said; for (const fn of hearers) fn(own); } },
   get name() { return kept.name || nameOf(own.id); },
   guest: true,
-  get person() { return kept.person ?? ""; },
+  get person() {
+    if (kept.person) return kept.person;
+    arrived();
+    return seeded || "{}";
+  },
   get lookSensitivity() { return setting("lookSensitivity"); },
   get invertY() { return setting("invertY"); },
   get fov() { return setting("fov"); },
   get reduceMotion() { return setting("reduceMotion"); },
   get reduceFlashing() { return setting("reduceFlashing"); },
   god: false, builds: false, mods: false,
-  picture: (w) => pictureOf(own.person || own.id, w),
-  figure: () => figureOf(own.person || own.id),
+  picture: (w) => pictureOf(kept.person || own.id, w),
+  figure: () => figureOf(kept.person || own.id),
 };
 for (const key of ["id", "begin"]) Object.defineProperty(own, key, { enumerable: false });
 export function setOwn(change) {
@@ -56,7 +64,7 @@ export const volumes = () => ({ all: kept.volume ?? 1, music: kept.music ?? 1, v
 export const touches = () => kept.haptics ?? true;
 
 let dice = null;
-export const canRoll = () => (dice ??= again(() => import(siteUrl("game/world/avatar/dice.js"))).then((m) => (typeof m.roll === "function" ? m.roll : null), () => null));
+export const canRoll = () => (dice ??= again(() => avatars.load()).then((m) => (typeof m.roll === "function" ? m.roll : null), () => null));
 export async function newLook() {
   const roll = await canRoll();
   if (roll === null) return false;
@@ -72,6 +80,42 @@ function looks(text) {
   const hue = Math.floor(next() * 360);
   return { skin, hair, shirt: "hsl(" + hue + " 52% 48%)", legs: "hsl(" + ((hue + 150) % 360) + " 22% 30%)", back: "hsl(" + ((hue + 200) % 360) + " 38% 82%)", long: next() > 0.5, wide: 0.92 + next() * 0.16 };
 }
+const ID = /^[0-9a-f]{16}$/;
+export const avatars = { load: () => import(siteUrl("game/world/avatar/dice.js")) };
+let seeded = "", seededFor = null, seeding = Promise.resolve();
+const rolls = () => Promise.resolve().then(avatars.load).then((m) => (typeof m.roll === "function" ? m.roll : null)).catch(() => null);
+const personOf = (roll, of) => JSON.stringify(roll(hash(of)));
+export function arrived() {
+  const of = own.id;
+  if (seededFor !== of) {
+    seededFor = of;
+    seeded = "";
+    seeding = rolls().then((roll) => {
+      if (roll === null || seededFor !== of) return;
+      seeded = personOf(roll, of);
+      for (const fn of hearers) fn(own);
+    }).catch(() => {});
+  }
+  return seeding;
+}
+async function drawnFrom(text) {
+  if (!ID.test(text)) return text;
+  const roll = await rolls();
+  return roll === null ? text : personOf(roll, text);
+}
+
+const TONE = /^#[0-9a-f]{6}$/i, LONG = /long|braid|shoulder|tail|waist|locs/i;
+function toned(plain, text) {
+  let person;
+  try { person = JSON.parse(text); } catch { return plain; }
+  if (!TONE.test(person?.skin?.tone)) return plain;
+  const worn = Array.isArray(person.wear) ? person.wear : [], tone = (value, else_) => (TONE.test(value) ? value : else_);
+  return {
+    ...plain, skin: person.skin.tone, hair: tone(person.hair?.tone, plain.hair), long: LONG.test(person.hair?.like ?? ""),
+    shirt: tone(worn.findLast((one) => one?.kind === "top")?.tone, plain.shirt), legs: tone(worn.find((one) => one?.kind === "legs")?.tone, plain.legs),
+    wide: Math.min(1.15, Math.max(0.85, Number(person.body?.wide) || 1)),
+  };
+}
 const made = new Map();
 const stored = (key, make) => {
   if (!made.has(key)) { if (made.size > 64) made.delete(made.keys().next().value); made.set(key, make()); }
@@ -80,8 +124,8 @@ const stored = (key, make) => {
 const bytes = async (sheet) => new Uint8Array(await (await sheet.convertToBlob({ type: "image/webp", quality: 0.9 })).arrayBuffer());
 export function pictureOf(text, wide = 128) {
   wide = Math.max(16, Math.min(1024, Math.round(wide)));
-  return stored("p" + wide + text, () => {
-    const l = looks(text), sheet = new OffscreenCanvas(wide, wide), c = sheet.getContext("2d");
+  return stored("p" + wide + text, async () => {
+    const from = await drawnFrom(text), l = toned(looks(from), from), sheet = new OffscreenCanvas(wide, wide), c = sheet.getContext("2d");
     c.scale(wide / 100, wide / 100);
     const disc = (x, y, rx, ry, color) => { c.fillStyle = color; c.beginPath(); c.ellipse(x, y, rx, ry, 0, 0, 7); c.fill(); };
     c.fillStyle = l.back; c.fillRect(0, 0, 100, 100);
@@ -97,8 +141,8 @@ export function pictureOf(text, wide = 128) {
 }
 export const FIGURE_FRAMES = 23;
 export function figureOf(text) {
-  return stored("f" + text, () => {
-    const l = looks(text), W = 48, H = 72, sheet = new OffscreenCanvas(W * FIGURE_FRAMES, H), c = sheet.getContext("2d");
+  return stored("f" + text, async () => {
+    const from = await drawnFrom(text), l = toned(looks(from), from), W = 48, H = 72, sheet = new OffscreenCanvas(W * FIGURE_FRAMES, H), c = sheet.getContext("2d");
     c.lineCap = "round"; c.lineJoin = "round";
     for (let f = 0; f < FIGURE_FRAMES; f++) {
       const walks = f >= 7, side = f === 0 || (f >= 3 && f <= 6) ? 0 : f === 1 || (f >= 7 && f <= 14) ? -1 : 1, phase = walks ? ((f - 7) % 8) / 8 * 2 * Math.PI : 0, swing = walks ? Math.sin(phase) : 0, bob = walks ? Math.abs(Math.cos(phase)) * 1.5 : 0;

@@ -49,12 +49,14 @@ export function measure() {
   width = element.clientWidth; height = element.clientHeight;
   const view = globalThis.visualViewport, inset = probe ? getComputedStyle(probe) : null;
   const px = (name) => (inset ? parseFloat(inset[name]) || 0 : 0);
-  const left = px("paddingLeft"), top = px("paddingTop");
+  const left = px("paddingLeft"), top = px("paddingTop"), right = px("paddingRight");
   let bottom = height - px("paddingBottom");
   if (view && view.scale < 1.01) bottom = Math.min(bottom, view.offsetTop + view.height);
-  const now = [left, top, Math.max(0, width - left - px("paddingRight")), Math.max(0, bottom - top)];
+  const now = [left, top, Math.max(0, width - left - right), Math.max(0, bottom - top)];
   if (!sameRow(now, safeArea)) safeArea = now;
-  const over = (covers?.() ?? []).filter((r) => r.width > 0).map((r) => [r.x, r.y, r.width, r.height]);
+  const rail = (covers?.() ?? []).filter((r) => r.width > 0).map((r) => [r.x, r.y, r.width, r.height]);
+  const camera = [[0, 0, width, top], [0, 0, left, height], [width - right, 0, right, height]].filter((r) => r[2] > 0 && r[3] > 0);
+  const over = [...rail, ...camera];
   if (over.length !== cutouts.length || over.some((r, i) => !sameRow(r, cutouts[i]))) cutouts = over;
 }
 

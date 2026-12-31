@@ -230,6 +230,7 @@ export async function start(given, { device: page, site }) {
   ]);
   const engine = await drawing.boot(page.glass.element);
   const create = async (its, more) => {
+    await looks.arrived();
     const made = await index.createNet(its, {
       game: site.id, build: site.build ?? '', isBuild: site.isBuild === true, relay: site.relay, own: looks.own, looks: { pictureOf: looks.pictureOf, figureOf: looks.figureOf },
       viewer: () => (gpu.mainCamera && world.worldPosition(gpu.mainCamera, eye) ? eye : null), emit: world.emit, ...more,

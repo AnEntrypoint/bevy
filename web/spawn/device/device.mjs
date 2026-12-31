@@ -7,9 +7,11 @@ import { storage, files, setFiled } from "./store.mjs";
 import { AudioContext, Audio, wakeSound, soundSeen, makeHaptic } from "./sound.mjs";
 import { own, touches } from "./me.mjs";
 import { faultOf, reasonOf } from "./faults.mjs";
-import { open, opens, menu, fault, faults, inShell, covers, mountShell, loading, toast, fullscreen, share, moment, away } from "./shell.mjs";
+import { makeReader } from "./reader.mjs";
+import { queryOf, arrives, endedBefore, makeTravel } from "./travel.mjs";
+import { open, opens, menu, breather, setBoards, fault, faults, inShell, covers, mountShell, loading, toast, fullscreen, share, moment, away } from "./shell.mjs";
 
-export { FontFace, canvas, glass, pendings, storage, files, AudioContext, Audio, open, opens, menu, fault, faults, own, toast, fullscreen, share, loading };
+export { FontFace, canvas, glass, pendings, storage, files, AudioContext, Audio, open, opens, menu, fault, faults, own, toast, fullscreen, share, loading, setBoards };
 export { setSite } from "./site.mjs";
 export { KEYS, keyWord } from "./keys.mjs";
 
@@ -38,18 +40,20 @@ const hand = makeHand({
   pads: padsNow,
   coarse: () => globalThis.matchMedia?.("(pointer: coarse)").matches ?? false,
 });
+const reader = inPage ? makeReader(() => new Set([...wired.having("style"), ...wired.having("text")]), fault) : { settle() {} };
 export const { pointers, pointer, keys, pad, picks } = hand;
+const travel = makeTravel({ win: globalThis, portals: () => site.portals, away });
 export const haptic = inPage ? makeHaptic(() => (hand.padded ? Array.prototype.find.call(lastPads, Boolean) : null), touches) : () => {};
 
 const began = globalThis.performance?.now() ?? 0;
 let seconds = 0;
 export const page = Object.assign(hand.page, {
-  keys: null, said: 0, lowMemory: false, online: false, invited: false,
-  query: inPage ? Object.fromEntries(new URLSearchParams(location.search)) : {},
+  keys: null, said: 0, lowMemory: false, online: false, invited: false, ended: false,
+  query: inPage ? queryOf(location.search) : {},
   moment,
-  breather() { return null; },
-  cross() { away(); return null; },
-  back() { away(); return null; },
+  breather(seconds) { breather(seconds); return null; },
+  cross: travel.cross,
+  back: travel.back,
   used() {},
   counts() {},
   seen: false, sees: false, from: null, ways: [], brought: [],
@@ -123,6 +127,8 @@ function seen() {
 export function begin(element) {
   if (!inPage) throw new Error("device.begin runs in the page");
   const capture = { capture: true, passive: false }, w = globalThis;
+  arrives(w);
+  page.ended = endedBefore(w);
   for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "mousedown", "mouseup", "contextmenu", "wheel", "keydown", "keyup"]) w.addEventListener(type, hand.hears[type], capture);
   const presses = () => { wakeSound(); };
   for (const type of ["pointerup", "touchend", "mousedown", "keydown"]) w.addEventListener(type, presses, { capture: true, passive: true });
@@ -169,6 +175,7 @@ export function settle(isWhole = true, error = null) {
   if (broken >= MOST_BROKEN) return false;
   if (isWhole) broken = 0; else broke();
   try { typing.settle(globalThis.performance.now()); } catch (error) { fault(error); }
+  try { reader.settle(globalThis.performance.now()); } catch (error) { fault(error); }
   const whole = looksWhole(seconds, wired.now(), fault);
   if (!shown && whole) { shown = true; loading.done(); requestAnimationFrame(measure); } else if (!shown && glass.making) prepares(globalThis.performance.now(), glass.left);
   return broken < MOST_BROKEN;
