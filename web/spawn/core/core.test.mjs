@@ -892,3 +892,15 @@ test('a step that awaits is not entered again until what it waits for has come',
   assert.equal(seen, 3);
   assert.deepEqual(errors, ['broke']);
 });
+
+test('a thing with a camera says which way it looks, and a thing with a place and no turn has one', async () => {
+  await begin({ properties: { ...properties(), camera: facts('f32', { path: 'camera.js' }) } });
+  const eye = spawnAt(here(), { camera: 1, at: [1, 0, 0, 0] });
+  assert.deepEqual([...eye.rotation], [0, 0, 0]);
+  assert.deepEqual([eye.forward.x, eye.forward.y, eye.forward.z].map((v) => v || 0), [0, 0, -1]);
+  eye.rotation.y = Math.PI / 2;
+  assert.ok(Math.abs(eye.forward.x + 1) < 1e-6 && Math.abs(eye.forward.z) < 1e-6);
+  assert.ok(Math.abs(eye.right.z + 1) < 1e-6 && Math.abs(eye.up.y - 1) < 1e-6);
+  const stone = spawnAt(here(), { at: [1, 0, 0, 0] });
+  assert.equal(stone.forward, undefined);
+});
