@@ -82,6 +82,15 @@ export class Registry {
 
   surfaceLayers() { let n = 0; for (const s of this.surfaceList) n = Math.max(n, s.layer + 1); return n; }
 
+  unnamed(part, mesh) {
+    const file = this.files.get(part.file); if (!file) return null;
+    const name = "unnamed" + (this.unnamedCount = (this.unnamedCount ?? 0) + 1), at = part.file + "#" + name, own = this.world.files.get(part.path);
+    file.prefixes.push(at); this.world.add(at, [], { surfaces: part.e.surfaces ?? file.exports.surfaces });
+    const its = this.world.files.get(at); if (own) for (const word of OWN) if (own.items.has(word)) its.items.set(word, own.items.get(word));
+    const made = { path: at, file: part.file, name, exports: { ...part.e, mesh, loose: true, lods: undefined, instances: undefined }, property: null, blend: part.blend };
+    this.parts.set(at, made); this.measured = false; this.measure(); return made;
+  }
+
   drop(path) { const had = this.files.get(path); if (!had) return; this.files.delete(path); this.parts.delete(path); for (const at of had.prefixes) { this.parts.delete(at); this.world.drop(at); } this.world.drop(path); this.restack(); this.version++; }
 
   restack() {

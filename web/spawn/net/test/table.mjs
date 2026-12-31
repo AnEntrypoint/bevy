@@ -269,6 +269,7 @@ export class Table {
     const memory = new MemoryDouble(schema);
     const page = { name, memory, tick, table: this, dead: false, went: null, shelf, wire: null };
     page.browser = this.browserOf(page, { room, shelf, ahead, database });
+    for (const before = Date.now(), end = performance.now() + 3; Date.now() === before && performance.now() < end;);
     page.net = await createNet(adapt(memory), { game: 'test', build, browser: page.browser, viewer: () => (viewer ? viewer(page) : null) });
     memory.net = page.net;
     page.net.grow(memory.rows());

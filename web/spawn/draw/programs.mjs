@@ -46,12 +46,12 @@ export function stateOf(linked, look) {
   return lines.join("\n");
 }
 
-export function makeProgram(state, wgsl, where) {
+export function makeProgram(state, wgsl, where, isLight = false) {
   const key = state + "\n\n" + wgsl; let one = known.get(key);
   if (one) { one.used = desk.frame; return one; }
   one = { id: newId("program"), done: false, isReady: false, isLost: false, where, key, used: desk.frame, groups: 0 };
   known.set(key, one);
-  one.state = state; one.wgsl = wgsl;
+  one.isLight = isLight; one.state = state; one.wgsl = wgsl;
   if (hasRoom(one)) begin(one); else queued.push(one);
   return one;
 }
@@ -66,7 +66,8 @@ function again(one) {
   if (one.isMended) return false; one.isMended = true;
   const wgsl = mend(one.wgsl); if (wgsl === one.wgsl) return false; const fault = desk.engine.draw_program(one.id, one.state, wgsl); if (fault !== undefined && fault !== null) return false; waiting.add(one); return true;
 }
-const isHeavy = (one) => one.wgsl.length > HEAVY_WGSL, hasRoom = (one) => !isHeavy(one) || ![...waiting].some(isHeavy);
+export const isHeavy = (one) => !one.isLight && one.wgsl.length > HEAVY_WGSL;
+const hasRoom = (one) => !isHeavy(one) || ![...waiting].some(isHeavy);
 const HEAVY_WGSL = 65536, waiting = new Set(), queued = [];
 export const pendingPrograms = () => waiting.size + queued.length;
 export const allPrograms = () => known;

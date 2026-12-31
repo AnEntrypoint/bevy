@@ -42,7 +42,51 @@ export function words(text) {
 
 const TIGHT_AFTER = new Set(["(", "[", ".", "@", "!", "~"]), TIGHT_BEFORE = new Set([")", "]", ".", ",", ";", ":", "(", "["]);
 
-export function joined(list) {
+const ENDS_TEMPLATE = new Set([";", "{", "}", "=", ":", "&&", "||", "+=", "-=", "*=", "/="]);
+function readsAsTemplate(list, at) {
+  let deep = 0;
+  for (let i = at + 1; i < list.length; i++) {
+    const w = list[i];
+    if (w === "(" || w === "[") deep++;
+    else if (w === ")" || w === "]") { if (deep-- === 0) return false; }
+    else if (ENDS_TEMPLATE.has(w)) return false;
+    else if (deep === 0 && w[0] === ">") return true;
+  }
+  return false;
+}
+const LAST_NAME = /[A-Za-z_]\w*$/;
+function chainStart(list, at) {
+  let i = at;
+  while (i > 1) {
+    if (list[i - 1] === ".") i -= 2;
+    else break;
+    while (i > 0 && list[i] === "]") { let deep = 0; do { if (list[i] === "]") deep++; else if (list[i] === "[") deep--; i--; } while (i > 0 && deep > 0); }
+  }
+  return i;
+}
+export function unambiguous(list) {
+  let out = null, added = 0;
+  for (let i = 1; i < list.length; i++) {
+    if (list[i] !== "<" || !isName(list[i - 1])) continue;
+    const tail = LAST_NAME.exec(list[i - 1])?.[0];
+    if (tail === undefined || TYPED.test(tail) || !readsAsTemplate(list, i)) continue;
+    out ??= list.slice();
+    const from = chainStart(list, i - 1);
+    if (from === i - 1 && tail !== list[from]) {
+      out[from + added] = list[from].slice(0, -tail.length) + "(" + tail;
+      out.splice(i + added, 0, ")");
+      added += 1;
+      continue;
+    }
+    out.splice(from + added, 0, "(");
+    out.splice(i + added + 1, 0, ")");
+    added += 2;
+  }
+  return out ?? list;
+}
+
+export function joined(given) {
+  const list = unambiguous(given);
   let out = "", was = "";
   for (let i = 0; i < list.length; i++) {
     const word = list[i];

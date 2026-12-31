@@ -1,7 +1,8 @@
 import { desk, newId, dropId, tell, isView, numberOf } from "./desk.mjs";
 import { bufferOf, previousOf, listOf, buffers, zerosOf } from "./buffers.mjs";
 import { textures, textureOf, copyOf, formatOf, surfacesNeeded, isFiltered } from "./textures.mjs";
-import { stateOf, makeProgram, makeGroup, bufferRow, viewRow, OVER } from "./programs.mjs";
+import { standingIn } from "./stand.mjs";
+import { stateOf, makeProgram, isHeavy, makeGroup, bufferRow, viewRow, OVER } from "./programs.mjs";
 import { sampledAs } from "./link.mjs";
 import { isBackdrop } from "./parts.mjs";
 import * as memory from "../core/memory.mjs";
@@ -60,7 +61,7 @@ export function settleUnit(unit, budget) {
       const made = make(unit);
       if (unit.now && unit.now.program === made.program) { made.group = unit.now.group; made.held = null; unit.now = made; stir(unit); unit.lost = ""; }
       else if (made.program.isLost) unit.lost = key;
-      else { unit.next = made; unit.lost = ""; if (made.program.isReady) settleUnit(unit, budget); }
+      else { unit.next = made; unit.lost = ""; if (made.program.isReady) settleUnit(unit, budget); else if (made.standIn && (unit.now === null || unit.now.isStandIn)) { if (unit.now) letGo(unit.now); unit.now = made.standIn; stir(unit); } }
     } catch (error) { unit.lost = key; work.faults++; unit.fault = { error, where: (unit.part?.path ?? unit.p.file) + " in the pass '" + unit.p.label + "'", at: desk.frame, since: performance.now() }; }
   }
   if (unit.next !== null) work.owed++;
@@ -85,7 +86,11 @@ function make(unit) {
   }
   for (const row of linked.groups[1]) if (row.resource === "storage texture" && !registry.stored.has(row.texture)) registry.stored.add(row.texture);
   const where = (part?.path ?? p.file) + " in the pass '" + p.label + "'", program = makeProgram(stateOf(linked, look), linked.wgsl, where);
-  return { program, isPacked: want.packs !== undefined, rows: linked.groups[1], round: linked.round, group: 0, held: null, gen: -1, copies: [], olds: [], writes: [], usesCamera: linked.groups[0].some((b) => b.name === "camera" || b.name === "cameras_"), isClocked: /\bcamera\.(time|dt)\b|\bpass_\.(dt|me)\b/.test(linked.wgsl), reads: linked.groups[1].map((r) => r.texture ?? r.buffer ?? r.list).filter(Boolean) };
+  const made = { program, isPacked: want.packs !== undefined, rows: linked.groups[1], round: linked.round, group: 0, held: null, gen: -1, copies: [], olds: [], writes: [], usesCamera: linked.groups[0].some((b) => b.name === "camera" || b.name === "cameras_"), isClocked: /\bcamera\.(time|dt)\b|\bpass_\.(dt|me)\b/.test(linked.wgsl), reads: linked.groups[1].map((r) => r.texture ?? r.buffer ?? r.list).filter(Boolean) };
+  const isSolid = kind !== "compute" && kind !== "screen" && !unit.pick && part.kind !== "quads" && targets.length > 0 && !targets.some((t) => t.blend);
+  const plainer = isSolid && !program.isReady && isHeavy(program) ? standingIn(linked.wgsl) : null;
+  if (plainer !== null) made.standIn = { ...made, program: makeProgram(stateOf(linked, look), plainer, where, true), isStandIn: true, copies: [], olds: [], writes: [] };
+  return made;
 }
 const blends = (format) => sampledAs(format) === "f32" && (!/32float/.test(format) || desk.features.has("float32-blendable"));
 

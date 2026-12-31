@@ -84,7 +84,11 @@ function shareName(p, lod, list, key, everyLevel) {
 }
 
 function childOf(p, mesh) {
-  if (typeof mesh === "function") { const to = byMesh.get(mesh); if (to) return { to }; throw new Error("m.instance: that mesh is exported by no file: export it as mesh or <name>_mesh"); }
+  if (typeof mesh === "function") {
+    const to = byMesh.get(mesh); if (to) return { to };
+    const made = desk.registry.unnamed(p, mesh); if (made) return { to: addPart(made, {}) };
+    throw new Error("m.instance: the file of this mesh is gone");
+  }
   if (typeof mesh !== "string") throw new Error("m.instance takes a mesh, its local name, or the path of a .js or .glb file");
   if (/\.glb(\?|$)/.test(mesh)) return { to: looseModels(), model: joinPath(p.file, mesh) };
   const at = joinPath(p.file, mesh), lib = p.file.startsWith("lib/"), to = parts.get(p.file + "#" + mesh) ?? parts.get(at) ?? (lib ? parts.get("lib/" + at) : undefined) ?? parts.get(at + ".js");

@@ -1,3 +1,4 @@
+import { onceEach } from "./once.mjs";
 import { parse, words, joined, closes, parted, references, isName, KEY, BUILTIN } from "./text.mjs";
 import { prelude, CAMERAS } from "./prelude.mjs";
 
@@ -380,6 +381,10 @@ class Program {
       return { item: this.extra.get(name) };
     }
     if (name.endsWith("_list_") && w.lists.has(name.slice(0, -6))) return { text: name, on: this.bind("list " + name, () => ({ name, resource: "buffer", list: name.slice(0, -6), type: "array<u32>", access: "read" })) };
+    if (name === "rowSize_") {
+      if (!this.extra.has(name)) this.say("var<private> row_size_: vec3f; fn rowSize_() -> vec3f { return row_size_; }");
+      return { item: this.extra.get(name) };
+    }
     const surface = w.surfaceOf(name, item.file, this.part);
     if (surface !== undefined) return { text: "" + (item.name === "meshFirst_" ? surface.run : surface.layer) };
     if (name === "surfaces_color" || name === "surfaces_normal") return { text: name, on: this.bind("texture " + name, () => ({ name, resource: "texture", texture: name, type: "texture_2d_array<f32>", sample: "f32", dimension: "2d-array", format: "rgba8unorm" })) };
@@ -711,6 +716,7 @@ class Program {
     if (w.backdrop) lines.push("o_.place_.z = o_.place_.w;");
     const blocks = (n, letter) => Array.from({ length: Math.ceil(n / 4) }, (_, i) => letter + i);
     for (const [spot, value] of put) lines.push("o_." + spot + " = " + value + ";");
+    if (this.extra.has("rowSize_")) lines.splice(1, 0, "row_size_ = " + (w.model && !w.loose ? "vec3f(sized_(k_).y);" : "sized_(k_);"));
     if (this.usesIt) lines.unshift("it_ = Thing(i_.row_.x);");
     lines.push("return o_;"); if (cuts || w.pick) lines.unshift("drawnRow_ = vec2u(i_.row_.x, " + (w.each ? "ii_" : "i_.row_.y >> 1u") + ");");
     const passed = ["@builtin(position) place_: vec4f"]; let l = 0;
@@ -916,7 +922,7 @@ function soften(list, names) {
 
 const MOST_ANSWERS = 4;
 const wantKey = (want) => JSON.stringify(want, (name, value) => (name === "pass" ? undefined : value));
-const given = ({ made }) => ({ wgsl: (made.wgsl ??= made.pieces.join("\n")), groups: { 0: made.groups[0].map((row) => ({ ...row })), 1: made.groups[1].map((row) => ({ ...row })) }, vertex: made.vertex, entries: made.entries, round: made.round, outputs: null });
+const given = ({ made }) => ({ wgsl: (made.wgsl ??= onceEach(made.pieces.join("\n"))), groups: { 0: made.groups[0].map((row) => ({ ...row })), 1: made.groups[1].map((row) => ({ ...row })) }, vertex: made.vertex, entries: made.entries, round: made.round, outputs: null });
 
 export function link(world, want) {
   const key = wantKey(want), had = world.linked.get(key) ?? [];
