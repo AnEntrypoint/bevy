@@ -641,3 +641,15 @@ test("a backdrop leaves nothing in a depth pass, so what rests there stays kept"
   assert.equal(frameNow.kept, kept); assert.ok(kept >= 1);
   const its = globalThis.__spawnDrawing(); assert.equal(its.building, 0);
 });
+
+test("a mesh is offered to the engine for welding unless its part reads the corner number", () => {
+  const asked = [], was = engine.draw_weld, strip = (m) => { for (let i = 0; i < 6; i++) m.vertex(i % 3, 0, 1.25); };
+  engine.draw_weld = (id, bytes, stride) => (asked.push(bytes.length / stride), 24);
+  draw.part("evened.js", { schema: "bool", mesh: strip, shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }, { game: true });
+  world.spawn({ evened: true, at: [1, 0, 0, 0] }); const see = engine.draw_see; engine.draw_see = (view, ids) => (ids.length > 0 ? 1 : 0); step(8);
+  assert.deepEqual(faults.filter((f) => String(f).includes("evened")), []); assert.deepEqual(asked, [6]);
+  draw.part("numbered.js", { schema: "bool", mesh: strip, shader: "fn vertex(v: VertexInput, k: Thing) -> VertexOutput { var c: VertexOutput; c.at = toWorld(v.at + vec3f(0.0, 0.0, f32(v.vertexIndex)), k); return c; }\nfn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }, { game: true });
+  world.spawn({ numbered: true, at: [1, 0, 0, 0] }); step(8);
+  assert.deepEqual(asked, [6]);
+  engine.draw_weld = was; engine.draw_see = see;
+});

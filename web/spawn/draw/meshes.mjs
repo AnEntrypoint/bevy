@@ -204,9 +204,13 @@ const isEqual = (a, b) => { for (let i = 0; i < a.length; i++) if (a[i] !== b[i]
 function stockOf(p, made, corner, stride) {
   const { bytes } = made, reach = [0, 0, 0]; extents(reach, bytes, stride);
   const s = { p, buffer: EMPTY, count: bytes.length / stride, size: 0, bytes: null, solid: made.solid, instances: made.instances, reach, uses: 0, name: null, keys: null, born: desk.frame };
-  if (s.count > 0) { s.buffer = newId("buffer"); s.size = bytes.length + (-bytes.length & 15); room.held += s.size; desk.engine.draw_buffer(s.buffer, s.size, USE); desk.engine.draw_write(s.buffer, 0, bytes.length & 3 ? padded(bytes) : bytes); if (!corner) { s.bytes = bytes; keptBytes += bytes.length; } }
+  if (s.count > 0) { s.buffer = newId("buffer"); s.size = bytes.length + (-bytes.length & 15); room.held += s.size; desk.engine.draw_buffer(s.buffer, s.size, USE); desk.engine.draw_write(s.buffer, 0, bytes.length & 3 ? padded(bytes) : bytes); if (!corner) { s.bytes = bytes; keptBytes += bytes.length; } weld(s, bytes, stride); }
   if (made.name && !made.waits && !made.fault) { s.name = made.name; s.keys = made.keys; shares.set(s.name, s); }
   return s;
+}
+function weld(s, bytes, stride) {
+  if (desk.registry.isNumbered(s.p.path)) return;
+  const more = desk.engine.draw_weld?.(s.buffer, bytes, stride) ?? 0; s.size += more; room.held += more;
 }
 const padded = (bytes) => { const whole = new Uint8Array((bytes.length + 3) & ~3); whole.set(bytes); return whole; };
 function lightens() { for (const f of forms.values()) { if (keptBytes < KEEP_BYTES * 0.8) return; for (const l of f.levels) if (l?.stock?.bytes && l.bytes.length > 65536) { keptBytes -= l.bytes.length; l.bytes = null; } } }

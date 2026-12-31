@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use jayzee_spawn::draw::lists::{Bounds, Draw, Form, Level, Lists, Part, Placed, View};
 use jayzee_spawn::draw::state::{State, texture_format, view_dimension};
+use jayzee_spawn::draw::weld::welded;
 use jayzee_spawn::memory;
 use js_sys::{Array, Function, Uint8Array};
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -111,6 +112,7 @@ pub struct Drawer {
     queue: Queue,
     encoder: Option<CommandEncoder>,
     buffers: Vec<Option<Buffer>>,
+    welds: Vec<Option<Buffer>>,
     pictures: Vec<Option<Picture>>,
     programs: Vec<Option<Program>>,
     groups: Vec<Option<BindGroup>>,
@@ -197,6 +199,7 @@ pub fn begin(device: Device, queue: Queue, surface: Surface<'static>, adapter: &
         queue,
         encoder: None,
         buffers: Vec::new(),
+        welds: Vec::new(),
         pictures: Vec::new(),
         programs: Vec::new(),
         groups: Vec::new(),
@@ -283,6 +286,9 @@ impl Drawer {
     }
 
     fn leave_buffer(&mut self, id: u32) {
+        if let Some(was) = self.welds.get_mut(id as usize).and_then(Option::take) {
+            self.left_buffers.push(was);
+        }
         if let Some(Some(was)) = self.buffers.get(id as usize) {
             self.left_buffers.push(was.clone());
         }
@@ -295,6 +301,16 @@ impl Drawer {
         if id <= FOURS {
             self.common = None;
         }
+    }
+
+    fn weld(&mut self, id: u32, bytes: &[u8], stride: usize) -> u64 {
+        let Some(index) = welded(bytes, stride) else { return 0 };
+        let raw: Vec<u8> = index.into_iter().flat_map(u32::to_le_bytes).collect();
+        let size = raw.len() as u64;
+        let buffer = self.device.create_buffer(&BufferDescriptor { label: None, size, usage: BufferUsages::INDEX | BufferUsages::COPY_DST, mapped_at_creation: false });
+        self.queue.write_buffer(&buffer, 0, &raw);
+        place(&mut self.welds, id, Some(buffer));
+        size
     }
 
     fn encoder(&mut self) -> &mut CommandEncoder {
@@ -481,6 +497,7 @@ impl Drawer {
     }
 
     fn draw_one(&mut self, pass: &mut RenderPass<'_>, draw: Draw, entry: Entry, alone: bool) {
+        let mut weld = None;
         let vertices = if entry.vertices != 0 {
             let Some(zeros) = at(&self.buffers, ZEROS) else { return };
             pass.set_vertex_buffer(0, zeros.slice(..));
@@ -492,10 +509,15 @@ impl Drawer {
                 return;
             }
             pass.set_vertex_buffer(0, buffer.slice(u64::from(level.offset)..));
+            if level.offset == 0 && entry.index == 0 {
+                weld = at(&self.welds, level.buffer);
+            }
             level.count
         };
         if entry.index != 0 {
             let Some(index) = at(&self.buffers, entry.index) else { return };
+            pass.set_index_buffer(index.slice(..), IndexFormat::Uint32);
+        } else if let Some(index) = weld {
             pass.set_index_buffer(index.slice(..), IndexFormat::Uint32);
         }
         let (Some(rows), Some(lone)) = (at(&self.buffers, ROWS), at(&self.buffers, LONE)) else { return };
@@ -504,6 +526,8 @@ impl Drawer {
             calls += 1;
             if entry.index != 0 {
                 pass.draw_indexed(entry.index_first..entry.index_first + vertices, 0, 0..instances);
+            } else if weld.is_some() {
+                pass.draw_indexed(0..vertices, 0, 0..instances);
             } else {
                 pass.draw(0..vertices, 0..instances);
             }
@@ -618,6 +642,11 @@ fn packed(counts: &[u32]) -> impl Iterator<Item = (u32, u32, u32)> + '_ {
 #[wasm_bindgen]
 pub fn draw_ready() -> bool {
     DRAWER.with_borrow(Option::is_some)
+}
+
+#[wasm_bindgen]
+pub fn draw_weld(id: u32, bytes: &[u8], stride: u32) -> f64 {
+    with(|drawer| drawer.weld(id, bytes, stride as usize) as f64)
 }
 
 #[wasm_bindgen]
