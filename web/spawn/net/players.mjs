@@ -16,7 +16,6 @@ export class Player extends String {
     this.right = null;
     this.game = null;
     this.room = null;
-    this.party = null;
     this.guild = null;
     this.den = null;
     this.owns = [];
@@ -51,6 +50,7 @@ export class Players {
     const { looks } = this;
     if (looks.pictureOf) player.picture = (wide) => looks.pictureOf(player.person || player.id, wide);
     if (looks.figureOf) player.figure = () => looks.figureOf(player.person || player.id);
+    Object.defineProperty(player, 'party', { configurable: true, enumerable: true, get: () => looks.partyOf?.(player) ?? null });
     this.byNumber.set(player.number, player);
     return player;
   }

@@ -593,6 +593,7 @@ export class Session {
   hearTalk(link, message) {
     let told = message;
     if (this.hosting) {
+      if (message.k === 'ask') told = { ...message, by: link ? link.number : this.number };
       if (message.k === 'chat') {
         if (link && !message.world && this.events.admits?.(link.number, message.channel) === false) return;
         const by = message.world ? 0 : link ? link.number : this.number;
@@ -606,6 +607,8 @@ export class Session {
       if (link) this.events.shared(told.name, told.value);
     } else if (told.k === 'chat') {
       this.events.chat(told);
+    } else if (told.k === 'ask') {
+      this.events.asked?.(told);
     }
   }
 

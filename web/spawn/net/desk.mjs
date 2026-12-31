@@ -1,3 +1,5 @@
+import { offerParty } from './party.mjs';
+
 const COPIED = 'The invite link is copied. Send it to a friend.';
 
 async function give(link, { toast, title }) {
@@ -23,6 +25,7 @@ export function offer(net, { own, heard, menu, opens, toast, page = {}, title = 
   opens.set('spawn:invite', invite);
   opens.set('spawn:share', invite);
   menu.add('Invite a friend', invite);
+  offerParty(net, { menu, opens, toast, heard: net.onAsked });
   heard(() => net.profile({ name: own.name, guest: own.guest, person: own.person }));
   page.invited = null;
   globalThis.addEventListener?.('pageshow', (event) => { if (event.persisted) globalThis.location.reload(); });

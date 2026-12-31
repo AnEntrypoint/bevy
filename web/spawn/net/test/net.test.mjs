@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { hasAuthority, runs, withAuthority } from '../authority.mjs';
+import { offer } from '../desk.mjs';
 import * as people from '../players.mjs';
 import { Table, roomOf } from './table.mjs';
 import { makeRoom } from '../room.mjs';
@@ -193,6 +194,33 @@ test('everybody who opens the plain link is in the first room, and a world kept 
   assert.equal(host.net.isHost, true);
   assert.equal(back.memory.get(fileRow(back, 0), 'score', 'points'), 7);
   assert.deepEqual([host.net.room.name, back.net.room.name, roomOf(host)], ['main', 'main', 'main']);
+});
+
+test('a party is asked for, joined from the menu, seen by everybody and left', async () => {
+  const { table, host, guest } = await pair();
+  const desks = [host, guest].map((page) => {
+    const desk = { menu: new Map(), opens: new Map() };
+    offer(page.net, { own: {}, heard: () => {}, menu: { add: (label, run) => desk.menu.set(label, run) }, opens: desk.opens, toast: () => {}, on: () => {} });
+    return desk;
+  });
+  const there = (page, of) => page.net.players.at(of.net.me);
+  assert.equal(there(host, guest).party, null);
+  desks[0].opens.get('spawn:party')(`add/${there(host, guest).id}`);
+  await table.run(1000);
+  const [label, join] = [...desks[1].menu].find(([name]) => name.startsWith('Join '));
+  assert.ok(label);
+  join();
+  await table.run(1000);
+  for (const page of [host, guest]) {
+    const party = there(page, host).party;
+    assert.equal(party.size, 2);
+    assert.equal(party.id, there(page, host).id);
+    assert.equal(String(party.leader), party.id);
+    assert.equal(there(page, guest).party.id, party.id);
+  }
+  desks[1].opens.get('spawn:party')('leave');
+  await table.run(1000);
+  for (const page of [host, guest]) assert.equal(there(page, host).party, null);
 });
 
 test('what a player keeps follows them through a reload and into another room', async () => {

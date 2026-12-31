@@ -2,6 +2,7 @@ import { again } from '../device/again.mjs';
 import { bind, hasAuthority, runs } from './authority.mjs';
 import { randomId } from './bytes.mjs';
 import { Keeper, Shelf } from './keep.mjs';
+import { partyOf } from './party.mjs';
 import { beMe, beRoom, idText, Player, Players, spectate } from './players.mjs';
 import { Replica } from './replica.mjs';
 import { makeChat, makeRoom } from './room.mjs';
@@ -72,13 +73,14 @@ export async function createNet(source, config) {
   const relay = address.searchParams.get('relay') || config.relay || null;
   const saved = isUnkept ? null : await shelf.readRoom(roomId);
   const replica = new Replica(memory, { number, author: randomId() });
-  const players = new Players(playerChanged, looks);
+  let session = null;
+  const askers = [];
+  const players = new Players(playerChanged, { ...looks, partyOf: (player) => (session ? partyOf(player, session.shared, players) : null) });
   const self = players.add(new Player(idText(number, rest), number));
   own?.begin?.(self.id);
   beMe(self, own);
   const keeper = new Keeper(replica, shelf, { slot, build, room: roomId });
   const now = () => browser.clock();
-  let session = null;
   let solo = false;
   let ticks = 0;
   let ended = false;
@@ -146,6 +148,7 @@ export async function createNet(source, config) {
         if (name === 'time.scale') memory.setScale(value);
         else if (name === 'room.maxPlayers') session.maxPlayers = value;
       },
+      asked: (told) => askers.forEach((hear) => hear(told)),
       chat: (told) => {
         chat.keep(told);
         emit('chat', chat.line(told));
@@ -206,6 +209,7 @@ export async function createNet(source, config) {
     },
     profile: (profile) => session.setProfile(profile),
     share: (name, value) => session.share(name, value),
+    onAsked: (hear) => askers.push(hear),
     invite: () => link(roomId),
     invited,
     hidden: (hidden) => {
