@@ -287,8 +287,8 @@ function beatWhileHidden() {
 
 async function openLink({ room, relay, name, hosts }) {
   await nostrBundle();
-  const { WireweaveTransport } = await import('./shell/net.mjs');
-  const transport = new WireweaveTransport({ relay, room, namespace: 'bevy-planet', displayName: name });
+  const { roomTransport } = await import('./shell/net.mjs');
+  const transport = roomTransport({ relay, room, namespace: 'bevy-planet', displayName: name });
   const roomKey = 'bevy-planet:' + room;
   const picked = [];
   const known = hosts ? null : knownHost(roomKey);

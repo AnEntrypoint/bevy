@@ -2,14 +2,14 @@ import { hostPlanet, inviteAddress, loadGame, releaseOnLeave, showNotice, webgl2
 import { showCatchingUp } from './boot.mjs';
 import { copyInvite, dropInviteOnMatch, ROOM_IS_OPEN, showInvite } from './invite.mjs';
 import { offerToHost, SHOW_INVITE } from './host-room.mjs';
-import { WireweaveTransport } from '../shell/net.mjs';
+import { roomTransport, serverAddress } from '../shell/net.mjs';
 import { knownHost, rememberHost } from '../shell/host-key.mjs';
 import { steady } from '../shell/steady-clock.mjs';
 import { stopFrames } from './background-clock.js';
 import { paceDrawing } from './gpu-pace.mjs';
 
 const params = new URLSearchParams(location.search);
-if (!params.get('relay') || !params.get('room')) {
+if ((!serverAddress() && !params.get('relay')) || !params.get('room')) {
   offerToHost(location.href);
   await new Promise(() => {});
 }
@@ -17,7 +17,7 @@ const role = params.get('role') || 'joiner';
 const BROADCAST = 0xffffffff;
 const game = (window.__game = { role, peers: 0, sent: 0, received: 0, pumps: 0, errors: [], events: [], lobbyAction: (kind, arg = 0) => lobbyAction(kind, arg), lobbyTyped: (text) => lobbyTyped(text) });
 
-const transport = new WireweaveTransport({ relay: params.get('relay'), room: params.get('room'), namespace: 'bevy-game', displayName: role });
+const transport = roomTransport({ relay: params.get('relay'), room: params.get('room'), namespace: 'bevy-game', displayName: role });
 for (const name of ['connected', 'peer-open', 'peer-close', 'peer-path', 'peer-error', 'error']) {
   transport.session.addEventListener(name, (event) => {
     let detail = '';

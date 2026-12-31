@@ -1,5 +1,6 @@
 import { site } from './site.mjs';
 import { compileWhole, importAgain, LostLine } from './whole-wasm.mjs';
+import { serverAddress } from '../shell/server-address.mjs';
 
 const glue = (name, load) => (again) => (again ? import(new URL(name + again, import.meta.url).href) : load());
 const BUILDS = {
@@ -141,8 +142,11 @@ export function gameAddress(href, game) {
 export function inviteAddress(href, game) {
   const address = new URL(href);
   const [relay, room] = ['relay', 'room'].map((name) => address.searchParams.get(name));
-  if (!relay || !room) return null;
-  address.search = new URLSearchParams({ role: 'joiner', relay, room, game }).toString();
+  const server = serverAddress(address.search);
+  if ((!relay && !server) || !room) return null;
+  const asked = address.searchParams.get('server');
+  const way = server ? asked && { server: asked } : { relay };
+  address.search = new URLSearchParams({ role: 'joiner', ...way, room, game }).toString();
   address.hash = '';
   return address.href;
 }

@@ -8,6 +8,16 @@ import { answerOnce } from './peer-links.mjs';
 import { claimKey } from './seat-key.mjs';
 import { watchPaths } from './path-warning.mjs';
 import { turnServers } from './turn.mjs';
+import { hiddenRoom, PeerTable } from './peer-table.mjs';
+import { serverAddress } from './server-address.mjs';
+import { ServerTransport } from './server-room.mjs';
+import { showTransport } from './room-label.mjs';
+
+export { hiddenRoom, ServerTransport, serverAddress };
+
+export function roomTransport({ server = serverAddress(), ...options }) {
+  return server ? new ServerTransport({ ...options, server }) : new WireweaveTransport(options);
+}
 
 const BACKLOG_MAX_BYTES = 32768;
 const SIGNALS = 'data-signals-';
@@ -54,22 +64,13 @@ class RoomPool extends RelayPool {
   }
 }
 
-export async function hiddenRoom(namespace, room) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([namespace, room])));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-export class WireweaveTransport {
+export class WireweaveTransport extends PeerTable {
   constructor({ relay = null, room, namespace = 'bevy-shell', displayName = 'player', turn = turnServers(), portMapper }) {
     if (typeof window.NostrTools?.generateSecretKey !== 'function') throw new Error('nostr-tools v2 bundle missing');
+    super();
     this.room = room;
     this.namespace = namespace;
     this.displayName = displayName;
-    this.inbox = [];
-    this.changes = [];
-    this.peerKeys = new Map();
-    this.numbers = new Map();
-    this.keys = new Map();
     this.seat = null;
     this.auth = new NostrAuth({ nostrTools: window.NostrTools });
     this.auth.generateKey();
@@ -86,40 +87,8 @@ export class WireweaveTransport {
     });
   }
 
-  forget(id) {
-    this.inbox = this.inbox.filter(([from]) => from !== id);
-  }
-
-  opened(key) {
-    const id = this.idFor(key);
-    this.forget(id);
-    this.peerKeys.set(key, id);
-    this.changes.push([id, true]);
-  }
-
-  closed(key) {
-    const id = this.peerKeys.get(key);
-    if (id === undefined) return;
-    this.forget(id);
-    this.changes.push([id, false]);
-    this.peerKeys.delete(key);
-  }
-
-  idFor(key) {
-    if (key === undefined) return 0;
-    if (!this.numbers.has(key)) {
-      const id = this.numbers.size + 1;
-      this.numbers.set(key, id);
-      this.keys.set(id, key);
-    }
-    return this.numbers.get(key);
-  }
-
-  keyFor(id) {
-    return this.keys.get(id);
-  }
-
   async connect() {
+    showTransport(globalThis.document, 'Room: WebRTC peer to peer');
     this.seat = await claimKey(this.auth, `wireweave-seat:${this.namespace}:${this.room}:${this.displayName}`);
     this.pool.returning = this.seat.returning;
     this.pool.connect();
@@ -127,6 +96,7 @@ export class WireweaveTransport {
   }
 
   leave() {
+    showTransport(globalThis.document, '');
     this.seat?.leave();
     return this.session.disconnect();
   }
@@ -152,17 +122,5 @@ export class WireweaveTransport {
 
   hostRanking() {
     return this.session.hosts().map(({ peerPubkey, unreachable, worst }) => ({ peer: peerPubkey === this.auth.pubkey ? 0 : this.idFor(peerPubkey), unreachable, worst }));
-  }
-
-  takeChanges() {
-    const out = this.changes;
-    this.changes = [];
-    return out;
-  }
-
-  drain() {
-    const out = this.inbox;
-    this.inbox = [];
-    return out;
   }
 }

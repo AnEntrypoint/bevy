@@ -1,4 +1,5 @@
 import { again } from '../device/again.mjs';
+import { serverAddress } from '../../shell/server-address.mjs';
 
 const BUNDLE = new URL('../../vendor/nostr-tools/nostr.bundle.js', import.meta.url).href;
 
@@ -13,9 +14,10 @@ const loadScript = (src) => new Promise((resolve, reject) => {
 export const bringRelays = () => again(() => loadScript(BUNDLE), BUNDLE);
 
 export async function openWire({ relay = null, room, namespace, displayName }) {
-  if (typeof window.NostrTools?.generateSecretKey !== 'function') await bringRelays();
-  const { WireweaveTransport } = await again(() => import('../../shell/net.mjs'), 'shell/net.mjs');
-  const transport = new WireweaveTransport({ relay, room, namespace, displayName });
+  const server = serverAddress();
+  if (!server && typeof window.NostrTools?.generateSecretKey !== 'function') await bringRelays();
+  const { roomTransport } = await again(() => import('../../shell/net.mjs'), 'shell/net.mjs');
+  const transport = roomTransport({ server, relay, room, namespace, displayName });
   await transport.connect();
   return transport;
 }

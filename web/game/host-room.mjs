@@ -1,4 +1,5 @@
 import { GAMES, gameAddress, gameOf } from './renderer.mjs';
+import { serverAddress } from '../shell/server-address.mjs';
 
 const HOME_RELAY = 'wss://relay.primal.net';
 const ROOM_BYTES = 8;
@@ -10,7 +11,9 @@ export function hostAddress(href, game, room = freshRoom()) {
   const address = new URL(href);
   const relay = address.searchParams.get('relay') || HOME_RELAY;
   const renderer = address.searchParams.get('renderer');
-  address.search = new URLSearchParams({ role: 'host', relay, room, game, ...(renderer && { renderer }) }).toString();
+  const server = address.searchParams.get('server');
+  const way = serverAddress(address.search) ? server && { server } : { relay };
+  address.search = new URLSearchParams({ role: 'host', ...way, room, game, ...(renderer && { renderer }) }).toString();
   address.hash = SHOW_INVITE;
   return address.href;
 }
