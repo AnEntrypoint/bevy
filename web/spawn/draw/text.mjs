@@ -179,7 +179,7 @@ function writableLets(w) {
   for (let i = 0; i < w.length; i++) {
     if (w[i] !== "let" || !isName(w[i + 1])) continue;
     const given = w.indexOf("=", i + 2);
-    if (given > 0 && w[given + 1] !== "&" && isAssigned(w, w[i + 1], given)) w[i] = "var";
+    if (given > 0 && w[given + 1] !== "&" && isAssigned(w, w[i + 1], given)) { w[i] = "var"; console.warn("a shader writes '" + w[i + 1] + "' again after let; it is read as var"); }
   }
 }
 

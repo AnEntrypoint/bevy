@@ -77,6 +77,7 @@ export class World {
         if (f.listed !== null && !f.listed.has(name)) continue;
         if (OWN.has(name) && !(f.lib && f.listed !== null)) continue;
         if (name === "castShadow" && (f.items.has("fragment") || f.items.has("vertex"))) continue;
+        if (f.lib && f.listed === null && out.get(name)?.file.listed?.has(name)) continue;
         out.set(name, item);
       }
       for (const k in f.textures) this.textures.set(k, Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(f.textures[k]), file: { value: f, enumerable: true, writable: true, configurable: true } }));
@@ -113,7 +114,9 @@ export class World {
       if (file.listed !== null && !file.listed.has(name)) return own;
     }
     if (part) { const theirs = part.items.get(name); if (theirs && !OWN.has(name) && theirs.kind === "fn" && theirs.params.some((p) => p.type === "VertexOutput")) return theirs; }
-    return this.table().get(name) ?? (OWN.has(name) ? undefined : (own ?? this.nearby(name, file)));
+    const shared = this.table().get(name);
+    if (own && shared && !OWN.has(name) && shapeOf(own) !== shapeOf(shared)) return own;
+    return shared ?? (OWN.has(name) ? undefined : (own ?? this.nearby(name, file)));
   }
 
   nearby(name, file) {
@@ -858,7 +861,7 @@ class Program {
     rows.forEach((b, i) => { b.group = 1; b.binding = i; });
     for (const bit of [1, 2, 4]) {
       const held = rows.filter((b) => b.access === "uniform" && b.stages & bit);
-      for (const b of held.slice(UNIFORMS - COMMON_UNIFORMS)) { b.access = "read"; b.isLowered = true; }
+      for (const b of held.slice((this.want.uniforms ?? UNIFORMS) - COMMON_UNIFORMS)) { b.access = "read"; b.isLowered = true; }
     }
     for (const b of [...fixed, ...rows]) {
       const space = b.resource === "buffer" ? (b.access === "uniform" ? "<uniform>" : "<storage, " + b.access + ">") : "";
@@ -909,6 +912,7 @@ class Program {
 }
 
 const UNIFORMS = 12, COMMON_UNIFORMS = 4;
+const shapeOf = (item) => (item.kind === "fn" ? item.params.map((p) => p.type).join() : item.kind);
 const HELD = new Set(("NULL Self abstract active alignas alignof as asm asm_fragment async attribute auto await become cast catch class co_await co_return co_yield coherent column_major common compile compile_fragment concept const_cast consteval constexpr constinit crate debugger decltype delete demote demote_to_helper do dynamic_cast enum explicit export extends extern external fallthrough filter final finally friend from fxgroup get goto groupshared highp impl implements import inline instanceof interface layout lowp macro macro_rules match mediump meta mod module move mut mutable namespace new nil noexcept noinline nointerpolation non_coherent noncoherent noperspective null nullptr of operator package packoffset partial pass patch pixelfragment precise precision premerge priv protected pub public readonly ref regardless register reinterpret_cast require resource restrict self set shared sizeof smooth snorm static static_assert static_cast std subroutine super target template this thread_local throw trait try type typedef typeid typename typeof union unless unorm unsafe unsized use using varying virtual volatile wgsl where with writeonly yield").split(" "));
 const renamed = (list) => (list.some((x) => HELD.has(x)) ? list.map((x) => (HELD.has(x) ? x + "_kept" : x)) : list);
 

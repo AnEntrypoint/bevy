@@ -163,7 +163,8 @@ export async function convert(gameDir, outDir, said, say = () => {}) {
     notes: [...warningsOf({ fallback, library }).map((w) => `**${w}**`), ...unread(world, reach.paths).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...game.problems.filter((p) => !p.runs).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...(Object.keys(absent).length ? [`Properties that code asks for and nothing gives, so their files were left out: ${Object.keys(absent).map((n) => `\`${n}\``).join(", ")}`] : [])],
     counts: { "library build": library.build, "game files reached": count("game"), "library files reached": count("library"), "files replaced for the engine": count("ours") },
   });
-  return { ...laid, made, game, world, warnings: warningsOf({ fallback, library }) };
+  const mentioned = laid.missing.filter((m) => m.mention);
+  return { ...laid, made, game, world, warnings: [...warningsOf({ fallback, library }), ...mentioned.map((m) => `${m.path}:${m.line}: ${m.what} is named in a long text and the asset store has none`)] };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

@@ -1,8 +1,8 @@
-import { desk, newId, dropId, tell, isView, numberOf } from "./desk.mjs";
+import { desk, broken, newId, dropId, tell, isView, numberOf } from "./desk.mjs";
 import { bufferOf, previousOf, listOf, buffers, zerosOf } from "./buffers.mjs";
 import { textures, textureOf, copyOf, formatOf, surfacesNeeded, isFiltered } from "./textures.mjs";
 import { standingIn } from "./stand.mjs";
-import { stateOf, makeProgram, isHeavy, pendingPrograms, allPrograms, makeGroup, bufferRow, viewRow, OVER } from "./programs.mjs";
+import { stateOf, makeProgram, pendingPrograms, allPrograms, makeGroup, bufferRow, viewRow, OVER } from "./programs.mjs";
 import { sampledAs } from "./link.mjs";
 import { isBackdrop } from "./parts.mjs";
 import * as memory from "../core/memory.mjs";
@@ -10,7 +10,11 @@ import { world } from "../core/world.mjs";
 
 const SCREENS = new Set(["surface", "display"]), USAGE = 508, PATIENCE = 60, UNSAID_MS = 60000;
 const awayFiles = () => { const { load, order = [] } = world.given ?? {}; if (!load) return []; const first = new Set(order); return Object.keys(load).filter((path) => !first.has(path) && !world.modules.has(path)); };
-export function isTold({ error, at, since }) {
+const untold = new Map();
+export function isTold(held) {
+  const told = isDue(held); if (told) untold.delete(held.error); else untold.set(held.error, desk.frame); return told;
+}
+function isDue({ error, at, since }) {
   if (desk.frame - at <= PATIENCE) return false; if (!error.isUnsaid) return true; if (world.coming > 0) return false;
   const away = awayFiles(); if (away.length === 0) return true; if (performance.now() - Math.max(since, world.cameAt) < UNSAID_MS) return false;
   if (!error.isAsked) { error.isAsked = true; error.message += " (" + away.length + " files of the game were not asked for yet, one of them may say it)"; } return true;
@@ -25,7 +29,8 @@ export function drawing() {
     else if (unit.now?.isStandIn && !unit.next?.program.isReady) standIns++;
   }
   for (const program of allPrograms().values()) if (program.isLost && !lost.includes(program.where)) lost.push(program.where);
-  return { standIns, building: pendingPrograms(), lost };
+  for (const [error, frame] of untold) if (frame < desk.frame - 2) untold.delete(error);
+  return { standIns, building: pendingPrograms(), lost, waiting: untold.size + world.coming, faults: [...broken] };
 }
 globalThis.__spawnDrawing = drawing;
 
@@ -72,12 +77,23 @@ export function settleUnit(unit, budget) {
       const made = make(unit);
       if (unit.now && unit.now.program === made.program) { made.group = unit.now.group; made.held = null; unit.now = made; stir(unit); unit.lost = ""; }
       else if (made.program.isLost) unit.lost = key;
-      else { unit.next = made; unit.lost = ""; if (made.program.isReady) settleUnit(unit, budget); else if (made.standIn && (unit.now === null || unit.now.isStandIn)) { if (unit.now) letGo(unit.now); unit.now = made.standIn; stir(unit); } }
+      else { unit.next = made; unit.lost = ""; if (made.program.isReady) settleUnit(unit, budget); }
     } catch (error) { unit.lost = key; work.faults++; unit.fault = { error, where: (unit.part?.path ?? unit.p.file) + " in the pass '" + unit.p.label + "'", at: desk.frame, since: performance.now() }; }
   }
-  if (unit.next !== null) work.owed++;
+  if (unit.next !== null) { work.owed++; fallBack(unit); }
   if (unit.now !== null && unit.now.program.isReady) settleGroup(unit);
   return unit.isReady;
+}
+
+const PLAIN_AFTER_MS = 500;
+function fallBack(unit) {
+  const next = unit.next;
+  if (next.plain === null || (unit.now !== null && (!unit.now.isStandIn || unit.now === next.standIn)) || performance.now() - next.since < PLAIN_AFTER_MS) return;
+  next.standIn ??= next.plain();
+  if (next.standIn === null) { next.plain = null; return; }
+  if (unit.now) letGo(unit.now);
+  unit.now = next.standIn;
+  stir(unit);
 }
 
 const LANES_ROW = { at: { row: 0 } };
@@ -99,8 +115,11 @@ function make(unit) {
   const where = (part?.path ?? p.file) + " in the pass '" + p.label + "'", program = makeProgram(stateOf(linked, look), linked.wgsl, where);
   const made = { program, isPacked: want.packs !== undefined, rows: linked.groups[1], round: linked.round, group: 0, held: null, gen: -1, copies: [], olds: [], writes: [], usesCamera: linked.groups[0].some((b) => b.name === "camera" || b.name === "cameras_"), isClocked: /\bcamera\.(time|dt)\b|\bpass_\.(dt|me)\b/.test(linked.wgsl), reads: linked.groups[1].map((r) => r.texture ?? r.buffer ?? r.list).filter(Boolean) };
   const isSolid = kind !== "compute" && kind !== "screen" && !unit.pick && part.kind !== "quads" && targets.length > 0 && !targets.some((t) => t.blend);
-  const plainer = isSolid && !program.isReady && isHeavy(program) ? standingIn(linked.wgsl) : null;
-  if (plainer !== null) made.standIn = { ...made, program: makeProgram(stateOf(linked, look), plainer, where, true), isStandIn: true, copies: [], olds: [], writes: [] };
+  made.since = performance.now(); made.standIn = null;
+  made.plain = !isSolid || program.isReady ? null : () => {
+    const wgsl = standingIn(linked.wgsl);
+    return wgsl === null ? null : { ...made, program: makeProgram(stateOf(linked, look), wgsl, where, true), isStandIn: true, copies: [], olds: [], writes: [] };
+  };
   return made;
 }
 const blends = (format) => sampledAs(format) === "f32" && (!/32float/.test(format) || desk.features.has("float32-blendable"));

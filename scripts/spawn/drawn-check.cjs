@@ -10,11 +10,9 @@ const { serve } = require('../static-serve.cjs');
 const VIEWPORT = { width: 960, height: 540 };
 const EVERY_MS = 10000;
 const HOLDS_MS = 20000;
-const AT_LEAST_MS = 120000;
 const DARK_SHARE = 0.92;
 const FEWEST_COLOURS = 48;
 const SOFTWARE = /swiftshader|llvmpipe|lavapipe/i;
-const PART_FAULT = /in the pass '|names fn \w+ and no shader|: it holds no triangles|writeTexture|could not be decoded|The source image/;
 const UNCHECKED = 3;
 
 async function look(judge, shot) {
@@ -33,6 +31,31 @@ async function look(judge, shot) {
   }, shot.toString('base64'));
 }
 
+const apart = (a, b) => (a && b && a[0] === b[0] ? Math.hypot(a[1] - b[1], a[2] - b[2], a[3] - b[3]) : null);
+const followed = (page) => page.evaluate(() => globalThis.__spawnFollow?.() ?? null);
+
+async function leftBehind(page, note) {
+  await page.mouse.click(VIEWPORT.width / 2, VIEWPORT.height / 3);
+  await page.keyboard.press('Space');
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(8000);
+  await page.keyboard.up('KeyW');
+  await page.waitForTimeout(3000);
+  const before = await followed(page);
+  await page.keyboard.down('KeyW');
+  await page.waitForTimeout(4000);
+  await page.keyboard.up('KeyW');
+  await page.waitForTimeout(1500);
+  const after = await followed(page);
+  const unchecked = (why) => (note('camera NOT CHECKED: ' + why), []);
+  if (!before?.bodies.length || !after?.bodies.length || !after.camera) return unchecked('the page reports no camera or no player body');
+  const walked = apart(before.bodies[0], after.bodies[0]), carried = apart(before.camera, after.camera), was = apart(before.camera, before.bodies[0]), is = apart(after.camera, after.bodies[0]);
+  note('camera ' + JSON.stringify({ before, after }));
+  if (walked === null || walked < 2 || is === null) return unchecked('the forward key did not move the player');
+  if ((carried !== null && carried < walked / 4) || is > Math.max(8, 2 * (was ?? 0) + 3)) return ['camera left behind: the player walked ' + walked.toFixed(1) + ' m, the camera ' + (carried ?? 0).toFixed(1) + ' m and is ' + is.toFixed(1) + ' m from the player'];
+  return [];
+}
+
 async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHIN_MS || 1200000), say = () => {} } = {}) {
   fs.mkdirSync(out, { recursive: true });
   const files = /^https?:/.test(site) ? null : await serve(path.resolve(site));
@@ -45,7 +68,6 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
     page.on('response', (answer) => { if (answer.status() >= 400) failed.add(answer.status() + ' ' + answer.url()); });
     page.on('requestfailed', (asked) => { const why = asked.failure()?.errorText; if (why !== 'net::ERR_ABORTED') failed.add(why + ' ' + asked.url()); });
     page.on('pageerror', (error) => faults.add('thrown: ' + String(error.message).slice(0, 300)));
-    page.on('console', (message) => { if (message.type() === 'error' && PART_FAULT.test(message.text())) faults.add(message.text().replace(/\s+/g, ' ').slice(0, 300)); });
     await page.bringToFront();
     await page.goto(address, { timeout: withinMs });
     const adapter = await page.evaluate(async () => { const one = await navigator.gpu?.requestAdapter(); return one ? [one.info?.vendor, one.info?.architecture, one.info?.description].join(' ') : ''; });
@@ -57,9 +79,9 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
       drawing = await page.evaluate(() => globalThis.__spawnDrawing?.() ?? null);
       missing = await page.evaluate(() => document.getElementById('spawn-missing')?.textContent ?? '');
       say(Math.round((Date.now() - begun) / 1000) + ' s ' + (drawing ? drawing.standIns + ' plain, ' + drawing.building + ' building, ' + drawing.lost.length + ' lost' : 'the page does not say what it draws') + (missing ? ', ' + missing : ''));
-      const whole = drawing !== null && drawing.standIns === 0 && drawing.building === 0;
+      const whole = drawing !== null && drawing.standIns === 0 && drawing.building === 0 && !drawing.waiting;
       wholeSince = whole ? wholeSince || Date.now() : 0;
-      if (wholeSince && Date.now() - wholeSince >= HOLDS_MS && Date.now() - begun >= AT_LEAST_MS) break;
+      if (wholeSince && Date.now() - wholeSince >= HOLDS_MS) break;
     }
     const shot = await page.screenshot();
     fs.writeFileSync(path.join(out, 'drawn.png'), shot);
@@ -68,12 +90,15 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
     else {
       if (drawing.standIns || drawing.building) lines.push('not drawn: after ' + Math.round(withinMs / 1000) + ' s ' + drawing.standIns + ' parts are still plain stand-ins and ' + drawing.building + ' programs are not built');
       for (const where of drawing.lost) lines.push('never drawn: ' + where);
+      for (const fault of drawing.faults ?? []) faults.add(fault);
     }
     if (missing) lines.push(missing);
+    const notes = [];
+    lines.push(...(await leftBehind(page, (line) => { notes.push(line); say(line); })));
     if (seen.dark > DARK_SHARE || seen.colours < FEWEST_COLOURS) lines.push('black or flat picture: ' + Math.round(seen.dark * 100) + '% dark, ' + seen.colours + ' colours (' + path.join(out, 'drawn.png') + ')');
     for (const one of faults) lines.push(one);
     for (const one of failed) lines.push('not fetched: ' + one);
-    return { code: lines.length ? 2 : 0, lines };
+    return { code: lines.length ? 2 : 0, lines, notes };
   } finally {
     await context.close();
     fs.rmSync(profile, { recursive: true, force: true });

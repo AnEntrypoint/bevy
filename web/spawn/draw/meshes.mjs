@@ -113,6 +113,12 @@ function tableOf(p, name, f) {
 }
 
 const quaternion = new Float64Array(4);
+function lentSurfaces(p) {
+  const first = desk.registry.world.files.get(p.path)?.items.get("meshFirst_"); if (!first) return undefined;
+  for (const at of first.names) for (const file of desk.registry.files.values()) if (file.exports.surfaces?.[first.words[at]] !== undefined) return file.exports.surfaces;
+  return undefined;
+}
+
 function run(p, fn, lod, of, f, level) {
   const { shape } = p; out.top = 0; const made = { bytes: null, instances: [], solid: Infinity, kept: false, waits: false, isHeld: false, canHold: f?.id > 0 && !f.isChunk && f.users?.size === 0 }, lists = new Map(), was = f?.keys[level];
   if (f) f.waits = false; const asks = f?.asks; let madeFrom = 0, asksAt = 0;
@@ -120,7 +126,7 @@ function run(p, fn, lod, of, f, level) {
   vertex.places ??= (array, from = 0, count = array.length / 3) => { const n = count > array.length / 3 ? Math.floor(count / 3) : count; out.need(n * stride); for (let i = 0, k = from; i < n; i++) vertex(array[k++], array[k++], array[k++]); };
   const own = desk.registry.files.get(p.file)?.exports;
   const m = {
-    lod, surfaces: p.e.surfaces ?? own?.surfaces, textures: p.e.textures ?? own?.textures,
+    lod, surfaces: p.e.surfaces ?? own?.surfaces ?? lentSurfaces(p), textures: p.e.textures ?? own?.textures,
     vertex, dye(r, g, b) { made.dye = [r, g, b]; }, within(meters) { made.within = meters; }, none() { made.none = true; }, drawn() { if (made.solid === Infinity) { made.solid = out.top / stride; for (const one of lists.values()) one.solid = one.copies.length / 10; made.drawnFrom = true; } },
     table: (name) => tableOf(p, name, f ?? made), waits: (name) => waitsFor(p, name, made),
     same(list, key, keysOfLevels) {

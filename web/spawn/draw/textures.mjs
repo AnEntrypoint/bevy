@@ -1,4 +1,4 @@
-import { desk, newId, dropId, bytesOf, isView, isCanvas, isVideo, isBitmap, tell, joinPath } from "./desk.mjs";
+import { desk, broken, newId, dropId, bytesOf, isView, isCanvas, isVideo, isBitmap, tell, joinPath } from "./desk.mjs";
 import { buffers, ownBuffer } from "./buffers.mjs";
 import { generic, makeGroup, bufferRow, viewRow, drawPass, drawCorners } from "./programs.mjs";
 import { sampledAs } from "./link.mjs";
@@ -328,13 +328,13 @@ export function writeTexture(source, origin, size, data) {
   let met = false;
   layNew(source);
   for (const t of textures.values()) {
-    const said = t.said.source; if (!holds(said, source)) continue;
+    const said = t.said.source; if (data === undefined && t.said.size === source) { met = true; if (t.id && said !== undefined) renew(t); continue; } if (!holds(said, source)) continue;
     met = true; if (!t.id && data !== undefined) begin(t); if (!t.id) continue; if (isView(said)) renew(t);
     if (data !== undefined) { if (isView(data)) sendArray(t, data, origin, size, true); else { const [x = 0, y = 0, z = 0] = origin ?? []; tell(new Error("gpu.writeTexture: its data is a typed array, at " + [x, y, z].join(", ")), t.path); } }
     else if (isView(source)) sendArray(t, source, origin, size);
     else if (Array.isArray(said)) lay(t, said.filter(Boolean)); else lay(t, [source]);
   }
-  if (!met && !(data === undefined && [...textures.values()].some((t) => t.said.size === source))) throw new Error("gpu.writeTexture: that source is in no file's textures");
+  if (!met) { const refused = new Error("gpu.writeTexture: that source is in no file's textures"); broken.push(refused.message); throw refused; }
 }
 
 export function readTexture(source) {

@@ -5,6 +5,7 @@ import { boardsOf, marksOf } from "./boards.mjs";
 import { fault, faults } from "./faults.mjs";
 import { losses } from "./again.mjs";
 import { glass, measure } from "./glass.mjs";
+import { line, watch } from "./built.mjs";
 import { makeMoments, shelfOf } from "./moments.mjs";
 
 export { fault, faults };
@@ -96,7 +97,9 @@ function openMoments() {
 export function openMenu() {
   const rows = [action("Settings", openSettings), ...boardsRow().map((x) => action(x.label, x.fn)), ...(clips().list().length > 0 ? [action("Moments", openMoments)] : []), ...extras.map((x) => action(x.label, x.fn)), action("Share this game", () => share())];
   if (document.documentElement.requestFullscreen) rows.push(action(document.fullscreenElement ? "Leave full screen" : "Full screen", fullscreen));
-  show(site.name || "Menu", el("nav", {}, ...rows));
+  const said = el("p", { className: "spawn-built" });
+  line(said);
+  show(site.name || "Menu", el("nav", {}, ...rows), said);
 }
 export function fullscreen() { (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen({ navigationUI: "hide" })).catch(() => toast("The browser did not allow full screen.")); }
 
@@ -205,6 +208,7 @@ export function lostPart() {
 export function mountShell(opened) {
   losses.tell = lostPart;
   onOpen = opened;
+  watch(() => !glass.making && !document.querySelector("#spawn-loading:not([data-done])"));
   root = document.getElementById(ID) ?? document.body.appendChild(el("div", { id: ID }));
   button = el("button", { type: "button", id: "spawn-menu", hidden: true, onclick: openMenu });
   button.setAttribute("aria-label", "Menu");

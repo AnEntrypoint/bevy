@@ -67,8 +67,8 @@ function again(one) {
   const wgsl = mend(one.wgsl); if (wgsl === one.wgsl) return false; const fault = desk.engine.draw_program(one.id, one.state, wgsl); if (fault !== undefined && fault !== null) return false; waiting.add(one); return true;
 }
 export const isHeavy = (one) => !one.isLight && one.wgsl.length > HEAVY_WGSL;
-const hasRoom = (one) => !isHeavy(one) || ![...waiting].some(isHeavy);
-const HEAVY_WGSL = 65536, waiting = new Set(), queued = [];
+const hasRoom = (one) => !isHeavy(one) || [...waiting].filter(isHeavy).length < HEAVY_AT_ONCE;
+const HEAVY_WGSL = 65536, HEAVY_AT_ONCE = 4, waiting = new Set(), queued = [];
 export const pendingPrograms = () => waiting.size + queued.length;
 export const allPrograms = () => known;
 export function settlePrograms() {

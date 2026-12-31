@@ -99,6 +99,14 @@ function lookOut(n, thing, css, rect) {
   const shut = view.isShut; view.isShut = false; view.settle(); view.isShut ||= shut; return view;
 }
 
+function follow() {
+  const out = new Float64Array(7), place = (thing) => (world.worldPosition(thing, out) ? [out[0], out[1], out[2], out[3]] : null);
+  const own = memory.byName.get("player"), bodies = [];
+  if (own && players.me) memory.eachRow(own, (row) => { const thing = memory.thingAt(row); if (thing && thing.player === players.me && thing.at) { const at = place(thing); if (at) bodies.push(at); } });
+  return { camera: live.mainCamera ? place(live.mainCamera) : null, bodies, eyes: findEyes().length };
+}
+globalThis.__spawnFollow = follow;
+
 function hasNoCamera(asked) {
   if (asked === undefined || typeof asked === "function" || typeof asked === "string") return false;
   const things = Array.isArray(asked) ? asked[0] : asked;
@@ -385,7 +393,7 @@ function pointed(screen) {
 const pace = { floor: 0, sum: 0, count: 0, lag: 0, calm: 0, hold: 480, busy: 0, held: 0, late: 0 };
 const SOON = 1.5, GPU_SHARE = 0.7, STEPS = [1, 0.75, 0.5, 0.25];
 function govern(dt) {
-  if (!glass.drawn || work.owed > 0 || document.visibilityState === "hidden" || !(dt > 0) || (dt > 0.24 && pace.held === 0)) return; if (pendingPrograms() > 0) { pace.sum = pace.count = pace.lag = pace.late = 0; return; } if ((desk.owed ?? 0) === 0) pace.busy = 0; else if (++pace.busy < 900) { pace.sum = pace.count = pace.lag = pace.late = 0; return; } pace.sum += dt; pace.lag += pace.held > 0 ? dt : desk.engine.draw_lag() / 1000; pace.late += pace.held; pace.count++; if (pace.count < 90 && !(pace.late > SOON / 2 && pace.sum > SOON)) return;
+  if (!glass.drawn || work.owed > 0 || document.visibilityState === "hidden" || !(dt > 0) || (dt > 0.24 && pace.held === 0)) return; if (!desk.isSteady) { pace.sum = pace.count = pace.lag = pace.late = 0; return; } if ((desk.owed ?? 0) === 0) pace.busy = 0; else if (++pace.busy < 900) { pace.sum = pace.count = pace.lag = pace.late = 0; return; } pace.sum += dt; pace.lag += pace.held > 0 ? dt : desk.engine.draw_lag() / 1000; pace.late += pace.held; pace.count++; if (pace.count < 90 && !(pace.late > SOON / 2 && pace.sum > SOON)) return;
   const mean = pace.sum / pace.count, isGpu = pace.lag > pace.sum * GPU_SHARE || (desk.features.has("timestamp-query") && pace.lag > pace.count / 38), at = STEPS.indexOf(desk.detail); pace.sum = pace.count = pace.lag = pace.late = 0;
   if (mean > 1 / 38 && isGpu && at < STEPS.length - 1) { desk.detail = STEPS[at + 1]; if (pace.calm > 0) pace.hold = Math.min(pace.hold * 2, 7200); pace.calm = 0; } else if (mean < 1 / 55 || (mean > 1 / 38 && !isGpu)) { pace.calm += 90; if (pace.calm >= pace.hold && at > pace.floor) { desk.detail = STEPS[at - 1]; pace.calm = 1; } } else pace.calm = Math.min(pace.calm, 1);
 }

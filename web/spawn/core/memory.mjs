@@ -1117,6 +1117,7 @@ function read(thing, prop) {
   const values = state.hand !== null && state.hand.thing === thing ? state.hand.values : null;
   const held = values === null && row === 0 ? heldBy(thing) : null;
   const value = values === null ? held?.get(prop.name) : values.get(prop);
+  if (value === undefined && values === null && row !== 0 && prop.name === 'rotation') return unturned(thing, prop, row);
   if (value !== undefined || prop.folder === null) return value;
   const { view, type, inner } = prop.folder;
   for (const other of inner) {
@@ -1537,6 +1538,12 @@ export function give(thing, prop, value) {
   fresh();
   add(row, prop, value, how & (EVERY | LAID));
   need(row, prop, how & (EVERY | LAID));
+}
+
+function unturned(thing, prop, row) {
+  if (atProp === null || address(atProp.id, row) === 0) return undefined;
+  give(thing, prop, [0, 0, 0]);
+  return address(prop.id, row) !== 0 ? rootOf(prop, row) : loose('rotation', [0, 0, 0]);
 }
 
 const loose = (kind, value) => {

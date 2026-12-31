@@ -20,7 +20,7 @@ export async function boot(element) {
   opensShelf(); watchLoss(hearsShort); const glue = await import("../engine/spawn.js"), made = await glue.default(); element.id ||= "spawn-canvas"; glue.draw_boot("#" + CSS.escape(element.id));
   const from = performance.now(); while (!glue.draw_ready()) { if (performance.now() - from > WAIT_MS) throw new Error("the drawing engine did not begin in " + WAIT_MS / 1000 + " s"); await new Promise((done) => setTimeout(done, 10)); }
   desk.engine = glue; learn(glue);
-  desk.registry = new Registry({ accessor: world.wgslOf, isHaving: world.isHaving, filters32: desk.features.has("float32-filterable") }); desk.registry.stored = new Set(); desk.registry.clips = false; await takeLinks(desk.registry.world);
+  desk.registry = new Registry({ accessor: world.wgslOf, isHaving: world.isHaving, filters32: desk.features.has("float32-filterable") }); desk.registry.uniforms = desk.limits.maxUniformBuffersPerShaderStage; desk.registry.stored = new Set(); desk.registry.clips = false; await takeLinks(desk.registry.world);
   memory.state.onHide = (row, isHidden) => glue.draw_hide(row, isHidden); glass.capture = capture; desk.part = part; desk.ready = true;
   score().catch((error) => { desk.benchmark = 0; tell(error, "the score of this device"); });
   return { ...glue, memory: made.memory };

@@ -75,10 +75,15 @@ export function readThing(view, thing) {
 }
 
 const started = new View();
+const quad = (values) => Object.defineProperties(values, Object.fromEntries([..."xyzw"].map((name, k) => [name, { get: () => values[k], set: (to) => { values[k] = to; } }])));
 export function askView(view, main, fn, thing, room, where) {
   view.from(main); view.resolution = { x: room[0], y: room[1] }; started.from(main); started.resolution = { x: desk.wide, y: desk.high };
   if (thing) view.thing = world.rowOf(thing);
-  try { fn(thing ?? started, view); } catch (error) { tell(error, where); view.isShut = true; return view; }
+  const cut = view.scissor === null ? quad([0, 0, -1, -1]) : null, plane = view.clip === null ? quad([0, 0, 0, 0]) : null;
+  view.scissor ??= cut; view.clip ??= plane;
+  try { fn(thing ?? started, view); } catch (error) { tell(error, where); view.scissor = view.clip = null; view.isShut = true; view.settle(); view.isShut = true; return view; }
+  if (cut !== null && view.scissor === cut) { if (cut[2] === -1 && cut[3] === -1 && cut[0] === 0 && cut[1] === 0) view.scissor = null; else { if (cut[2] === -1) cut[2] = view.resolution.x; if (cut[3] === -1) cut[3] = view.resolution.y; } }
+  if (plane !== null && view.clip === plane && plane.every((v) => v === 0)) view.clip = null;
   if (typeof view.at.space !== "number") view.at.space = 0;
   if (view.turn) { const c = Math.cos(view.turn), s = Math.sin(view.turn), x = main.at.x, z = main.at.z; view.at.x += x * c + z * s - x; view.at.z += z * c - x * s - z; view.rotation.y += view.turn; }
   view.settle(); if (view.scissor) view.scissor = shareOf(view.scissor, view.pixels); view.isShut ||= view.scissor !== null && !(view.scissor[2] > 0 && view.scissor[3] > 0);

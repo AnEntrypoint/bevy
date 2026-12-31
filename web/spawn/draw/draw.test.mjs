@@ -574,3 +574,15 @@ test("a part that says it casts no shadow says it of itself and not of every oth
   draw.part("own-cast.js", { shader: "fn fragment() -> vec4f { return vec4f(1.0); }\nfn castShadow() -> bool { return false; }" }, { game: true });
   assert.equal(desk.registry.world.table().get("castShadow")?.file.path === "own-cast.js", false);
 });
+
+test("a solid part whose program is still being built is drawn plain after a moment", async () => {
+  const was = engine.draw_program_state; engine.draw_program_state = (id) => (/pondering = 1\.0/.test(live[2].get(id).wgsl) && !/slope_/.test(live[2].get(id).wgsl) ? 0 : was(id));
+  try {
+    draw.part("slow.js", { schema: { n: "f32" }, shader: "fn vertex(v: VertexInput, k: Thing) -> VertexOutput { var c: VertexOutput; c.at = toWorld(v.at, k); return c; }\nfn fragment(c: VertexOutput) -> vec4f { let pondering = 1.0; return vec4f(pondering); }", mesh(m) { m.vertex(0, 0, 0); m.vertex(1, 0, 0); m.vertex(0, 1, 0); } }, { game: true });
+    world.spawn({ slow: { n: 1 }, at: [1, 0, 0, 0] });
+    const plain = () => [...units].filter((u) => u.part?.path === "slow.js" && u.now?.isStandIn);
+    step(3); assert.equal(plain().length, 0);
+    await new Promise((done) => setTimeout(done, 600)); step(3);
+    assert.ok(plain().length > 0); assert.ok(plain().every((u) => u.isReady));
+  } finally { engine.draw_program_state = was; step(3); }
+});

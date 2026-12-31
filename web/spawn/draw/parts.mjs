@@ -40,7 +40,7 @@ const textsOf = (f) => [f.exports.shader, ...f.passes.map((p) => p.shader), ...[
 export class Registry {
   constructor({ accessor, isHaving = () => false, filters32 = false } = {}) {
     this.world = new World({ accessor }); this.isHaving = isHaving; this.filters32 = filters32;
-    this.files = new Map(); this.parts = new Map(); this.passes = []; this.layers = new Map(); this.surfaceList = []; this.firstCamera = 8; this.version = 0;
+    this.uniforms = undefined; this.files = new Map(); this.parts = new Map(); this.passes = []; this.layers = new Map(); this.surfaceList = []; this.firstCamera = 8; this.version = 0;
   }
 
   add(path, exports, facts = {}) {
@@ -173,7 +173,7 @@ export class Registry {
     const kind = this.kindOf(p), w = this.world, pass = p.pass;
     const targets = p.targets.filter((t) => !w.buffers.has(t)).map((t) => ({ name: t, format: SCREENS.has(t) ? "rgba8unorm" : (formats[t] ?? w.textures.get(t)?.format ?? missing(p, t)) }));
     const colours = targets.filter((t) => sampledAs(t.format) !== "depth"), eye = pass.camera === undefined || pass.mainCamera === true;
-    const base = { file: p.file, entry: p.entry, targets: colours, main: eye, eye: pass.camera === undefined, depth: colours.length === 0 && targets.length > 0, filters32, encode: p.targets.some((t) => SCREENS.has(t)) && pass.encoded !== true };
+    const base = { file: p.file, entry: p.entry, targets: colours, main: eye, eye: pass.camera === undefined, depth: colours.length === 0 && targets.length > 0, filters32, uniforms: this.uniforms, encode: p.targets.some((t) => SCREENS.has(t)) && pass.encoded !== true };
     if (kind === "compute") return { ...base, kind, main: true, eye: true, target: p.targets.length === 1 && w.buffers.has(p.targets[0]) ? p.targets[0] : undefined, round: pass.round, targets: [] };
     if (kind === "screen") return { ...base, kind, solid: colours.some((t) => w.textures.get(t.name)?.dimension === "3d"), tiles: pass.tiles ? pass.awake : undefined, stored: pass.surfaces === true ? this.storedBy(p) : undefined };
     const e = part.exports, attributes = { ...(e.attributes ?? {}) };

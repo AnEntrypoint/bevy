@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { patternIds, walk } from "./ast.mjs";
 
 const DRAW = new URL("../../web/spawn/draw/", import.meta.url);
+const PROVIDED = /(?:["`;}]\s*)(?:fn|struct|const|override|alias|var(?:\s*<[^<>]*>)?)\s+(\w+_)\b|\bname === "(\w+_)"/g;
 export const NEVER_LINKED = ["ReverseDepth_", "flowMs_", "roundWay_", "storedPaint_"];
 
 const SUFFIXED = /(_uv|_next|_list|_said|_asked|_at|_tap|_camera)_?$|_$(?<=_said|_asked)/;
@@ -12,7 +13,10 @@ let engine = null;
 export function engineWords() {
   if (engine) return engine;
   engine = new Set();
-  for (const file of readdirSync(fileURLToPath(DRAW))) if (/\.mjs$/.test(file) && !/\.test\./.test(file)) for (const found of readFileSync(new URL(file, DRAW), "utf8").matchAll(/\b[A-Za-z]\w*_\b/g)) engine.add(found[0]);
+  for (const file of readdirSync(fileURLToPath(DRAW))) {
+    if (!/\.mjs$/.test(file) || /\.test\./.test(file)) continue;
+    for (const found of readFileSync(new URL(file, DRAW), "utf8").matchAll(PROVIDED)) engine.add(found[1] ?? found[2]);
+  }
   return engine;
 }
 

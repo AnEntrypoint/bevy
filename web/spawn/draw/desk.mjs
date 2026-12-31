@@ -18,10 +18,13 @@ export function dropId(kind, id) {
 }
 
 const told = new Set();
+export const broken = [];
+
 export function tell(error, where) {
   const key = where + "\n" + (error?.message ?? error);
   if (told.has(key)) return;
   told.add(key);
+  if (broken.length < 50) broken.push(where + ": " + (error?.message ?? error));
   const whole = error instanceof Error ? error : new Error(String(error));
   try { world.world.fault(whole, where); } catch (thrown) { console.error(where, thrown); }
 }
