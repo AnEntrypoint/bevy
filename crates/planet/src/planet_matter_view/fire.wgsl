@@ -48,11 +48,12 @@ const HEARTH_LAYERS: f32 = 4.0;
 const SMALL_UNIT: f32 = 0.5;
 const SMALL_HALF_M: f32 = 1.3;
 const SMALL_TALL_M: f32 = 4.4;
-const LIGHT_MOST: f32 = 0.75;
-const SMOKE_SIGMA: f32 = 1.7;
+const LIGHT_MOST: f32 = 1.0;
+const SMOKE_SIGMA: f32 = 2.0;
 const SMOKE_BREAKUP: f32 = 2.1;
-const SMOKE_ALBEDO: vec3<f32> = vec3<f32>(0.33, 0.32, 0.31);
-const SOOT_ALBEDO: vec3<f32> = vec3<f32>(0.06, 0.054, 0.05);
+const SMOKE_ALBEDO: vec3<f32> = vec3<f32>(0.31, 0.345, 0.4);
+const SOOT_ALBEDO: vec3<f32> = vec3<f32>(0.1, 0.1, 0.105);
+const FLAME_EDGE: f32 = 0.1;
 const FLAME_DETAIL_FROM: f32 = 0.012;
 const SKIP_M: f32 = 0.2;
 const SMOKE_STEP_M: f32 = 0.12;
@@ -96,74 +97,123 @@ fn dice(seed: f32, n: f32) -> f32 {
 }
 
 fn flame_colour(t: f32) -> vec3<f32> {
-    let a = vec3<f32>(0.09, 0.004, 0.0);
-    let b = vec3<f32>(0.75, 0.07, 0.002);
-    let c = vec3<f32>(1.6, 0.38, 0.012);
-    let d = vec3<f32>(2.1, 1.02, 0.16);
-    let e = vec3<f32>(2.2, 1.7, 0.75);
-    var colour = mix(a, b, smoothstep(0.06, 0.32, t));
-    colour = mix(colour, c, smoothstep(0.28, 0.58, t));
-    colour = mix(colour, d, smoothstep(0.54, 0.82, t));
-    return mix(colour, e, smoothstep(0.82, 1.06, t));
+    let a = vec3<f32>(0.34, 0.018, 0.0);
+    let b = vec3<f32>(0.82, 0.085, 0.001);
+    let c = vec3<f32>(1.15, 0.23, 0.006);
+    let d = vec3<f32>(1.45, 0.54, 0.035);
+    let e = vec3<f32>(1.9, 1.25, 0.36);
+    var colour = mix(a, b, smoothstep(0.08, 0.36, t));
+    colour = mix(colour, c, smoothstep(0.32, 0.62, t));
+    colour = mix(colour, d, smoothstep(0.6, 0.86, t));
+    return mix(colour, e, smoothstep(0.86, 1.04, t));
+}
+
+fn flame_height(n: u32, seed: f32, time: f32, power: f32, radius: f32) -> f32 {
+    let own = f32(n) * 2.39 + seed * 1.7;
+    let beat = sin(time * (2.1 + 1.3 * fract(own * 0.618)) + own * 4.0) * sin(time * (3.4 + 1.7 * fract(own * 0.377)) + own * 9.0);
+    return (0.4 + 1.55 * sqrt(power)) * (0.75 + 0.9 * radius) * (1.0 + 0.45 * beat);
 }
 
 fn unit_of(index: u32) -> f32 {
     return hearths[index].power_seed_below.w;
 }
 
+var<workgroup> tall: array<f32, 16>;
+
 @compute @workgroup_size(4, 4, 4)
-fn cs_fire(@builtin(global_invocation_id) id: vec3<u32>) {
+fn cs_fire(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let index = id.z / u32(CELLS.z);
     let cell = vec3<f32>(f32(id.x), f32(id.y), f32(id.z % u32(CELLS.z))) + 0.5;
     let p = cell * CELL_M;
     let unit = unit_of(index);
     let is_small = unit < SMALL_UNIT;
+    let time = fire.eye_time.w * inverseSqrt(unit);
+    let seed = hearths[index].power_seed_below.y;
+    let count = u32(hearths[index].up_count.w);
+    if (lane < count) {
+        tall[lane] = flame_height(lane, seed, time, hearths[index].emitters[lane * 2u + 1u].x, hearths[index].emitters[lane * 2u].w);
+    }
+    workgroupBarrier();
     let aside = abs(p.xz - CELLS.xz * CELL_M * 0.5);
     if (is_small && (p.y > SMALL_TALL_M || max(aside.x, aside.y) > SMALL_HALF_M)) {
         textureStore(volume_out, vec3<i32>(id), vec4<f32>(0.0));
         return;
     }
-    let time = fire.eye_time.w * inverseSqrt(unit);
-    let seed = hearths[index].power_seed_below.y;
-    let count = u32(hearths[index].up_count.w);
     let shift = vec3<f32>(seed * 3.0, 0.0, seed * 5.0);
-    let slow = p * 1.6 + shift - vec3<f32>(0.0, time * 2.5, 0.0);
-    let fast = p * 4.1 + shift - vec3<f32>(0.0, time * 8.0, 0.0);
+    let lean = vec2<f32>(hearths[index].side_lean.w, hearths[index].other_lean.w);
+    var in_flame = false;
+    var in_smoke = false;
+    for (var n = 0u; n < count; n++) {
+        let place = hearths[index].emitters[n * 2u];
+        let height = tall[n];
+        let h = p.y - place.y;
+        let away = length(p.xz - place.xz + lean * max(h, 0.0) * 0.6);
+        in_flame = in_flame || (h > -0.6 && h < height * 1.45 + 0.4 && away < place.w * 1.6 + 0.35 + 0.3 * max(h, 0.0));
+        let lifted = max(h - height * 0.35, 0.0);
+        in_smoke = in_smoke || (!is_small && lifted > 0.0 && length(p.xz - place.xz) < place.w * 2.2 + 0.7 + lifted * 0.65);
+    }
+    if (!in_flame && !in_smoke) {
+        textureStore(volume_out, vec3<i32>(id), vec4<f32>(0.0));
+        return;
+    }
+    let slow = p * 1.9 + shift - vec3<f32>(0.0, time * 2.6, 0.0);
     let bend = vec3<f32>(swirl(slow), swirl(slow + 37.0), swirl(slow + 71.0)) - 0.5;
+    let fast = p * 4.3 + shift + bend * 1.5 - vec3<f32>(0.0, time * 7.0, 0.0);
     let curl = vec3<f32>(swirl(fast), swirl(fast + 19.0), swirl(fast + 53.0)) - 0.5;
-    let tongues = smoothstep(0.2, 0.8, swirl(vec3<f32>(p.x * 5.2 + bend.x * 1.2, p.y * 1.5 - time * 4.6, p.z * 5.2 + bend.z * 1.2) + shift));
-    var heat = 0.0;
+    var turbulence = 0.5;
+    if (in_flame) {
+        let coarse = swirl(vec3<f32>(p.x * 3.4, p.y * 2.3 - time * 5.6, p.z * 3.4) + bend * 2.4 + shift);
+        let small = swirl(vec3<f32>(p.x * 7.6, p.y * 5.4 - time * 11.5, p.z * 7.6) + curl * 2.6 + shift);
+        turbulence = coarse * 0.68 + small * 0.32;
+    }
+    var fuel = 0.0;
+    var fuel_above = 0.0;
+    var fuel_weight = 0.0;
     var smoke = 0.0;
     for (var n = 0u; n < count; n++) {
         let place = hearths[index].emitters[n * 2u];
         let look = hearths[index].emitters[n * 2u + 1u];
         let power = look.x;
         let leaf = look.y;
-        let height = (0.55 + 1.9 * sqrt(power)) * (0.75 + 0.9 * place.w);
-        let rise = (p.y - place.y) / height;
-        let above = max(rise, 0.0);
-        let warp = bend * (0.18 + 0.75 * min(above, 1.6)) + curl * (0.08 + 0.22 * min(above, 1.4));
-        let arm_from = p - place.xyz + warp * vec3<f32>(1.0, 0.5, 1.0) * (0.35 + place.w);
-        let across = length(arm_from.xz);
-        let waist = place.w * (1.15 + 0.35 * leaf) * mix(1.0, 0.28, smoothstep(0.05, 1.0, above)) * smoothstep(-0.35, 0.02, rise);
-        let edge = 1.0 - across / max(waist, 0.01);
-        let tip = 1.0 - smoothstep(0.1, 1.0, above * (1.45 - 0.75 * tongues) + (0.5 - tongues) * 0.35);
-        let body = clamp(edge * 1.3 + (tongues - 0.62) * (0.55 + 0.9 * min(above, 1.0)), 0.0, 1.0);
-        heat += body * tip * (0.45 + 0.55 * sqrt(power)) * max(1.05 - 0.5 * above, 0.0);
-        let lifted = max(p.y - place.y - height * 0.35, 0.0);
-        let spread = place.w * 0.9 + lifted * 0.2;
-        let drift = p.xz - place.xz + (bend.xz * 1.5 + curl.xz * 0.4) * min(lifted, 3.0) * 0.55;
-        let column = exp(-dot(drift, drift) / max(spread * spread, 0.001));
-        let thin = (place.w * place.w * 1.6) / max(spread * spread, 0.02);
-        smoke += column * smoothstep(0.0, height * 0.9, lifted) * min(thin, 1.0) * power * (0.7 + 0.9 * leaf);
+        let height = tall[n];
+        let h = p.y - place.y;
+        if (in_flame) {
+            let lifted_h = h + bend.y * 0.45 * clamp(h, 0.0, 1.0);
+            let rise = lifted_h / height;
+            let above = max(rise, 0.0);
+            let warp = bend.xz * (0.1 + 0.95 * min(above, 1.5)) + curl.xz * (0.1 + 0.35 * min(above, 1.3));
+            let arm_from = p.xz - place.xz + lean * max(h, 0.0) * (1.0 - 0.55 * min(above, 1.0)) + warp * (0.35 + place.w);
+            let waist = place.w * (1.25 + 0.35 * leaf) * (1.0 - 0.7 * smoothstep(0.0, 1.15, above)) * smoothstep(-0.3, 0.03, rise);
+            let core = clamp(1.0 - length(arm_from) / max(waist, 0.01), 0.0, 1.0);
+            let held = smoothstep(0.0, 0.55, core) * (1.0 - smoothstep(0.3, 1.35, above)) * (0.55 + 0.45 * sqrt(power));
+            fuel = max(fuel, held) + held * min(fuel, held) * 0.3;
+            fuel_above += held * above;
+            fuel_weight += held;
+        }
+        if (in_smoke) {
+            let lifted = max(h - height * 0.35, 0.0);
+            let spread = place.w * 0.9 + lifted * 0.22;
+            let drift = p.xz - place.xz + (bend.xz * 1.5 + curl.xz * 0.5) * min(lifted, 3.0) * 0.55;
+            let column = exp(-dot(drift, drift) / max(spread * spread, 0.001));
+            let thin = (place.w * place.w * 1.6) / max(spread * spread, 0.02);
+            smoke += column * smoothstep(0.0, height * 0.9, lifted) * min(thin, 1.0) * power * (0.7 + 0.9 * leaf);
+        }
     }
-    let billow = swirl(p * 2.3 + shift - vec3<f32>(0.0, time * 2.0, 0.0)) * 0.65 + swirl(p * 5.7 + shift - vec3<f32>(0.0, time * 4.0, 0.0)) * 0.35;
-    smoke *= smoothstep(0.22, 0.78, billow) * 1.9;
+    let up_share = min(fuel_above / max(fuel_weight, 0.0001), 1.2);
+    var flare = 0.5;
+    if (fuel > 0.0) {
+        flare = swirl(vec3<f32>(p.x * 1.5, p.y * 0.8 - time * 2.1, p.z * 1.5) + bend + shift.zyx);
+    }
+    var heat = fuel * (1.12 - 0.15 * up_share) + (turbulence - 0.52) * (1.25 + 2.3 * up_share) + (flare - 0.55) * 1.1 - 0.12 * up_share;
+    heat *= smoothstep(0.0, 0.12, fuel);
+    if (smoke > 0.0) {
+        let billow = swirl(p * 2.1 + shift + bend * 1.6 - vec3<f32>(0.0, time * 1.9, 0.0)) * 0.65 + swirl(p * 5.3 + shift + curl * 1.6 - vec3<f32>(0.0, time * 3.6, 0.0)) * 0.35;
+        smoke *= smoothstep(0.23, 0.77, billow) * 1.9;
+    }
     let share = cell / CELLS;
     let walls = smoothstep(0.0, 0.1, share.x) * smoothstep(0.0, 0.1, 1.0 - share.x) * smoothstep(0.0, 0.1, share.z) * smoothstep(0.0, 0.1, 1.0 - share.z);
     smoke *= walls * (1.0 - smoothstep(0.76, 0.99, share.y)) * select(1.0, 0.0, is_small);
-    heat = 1.0 - exp(-heat * 1.6);
-    textureStore(volume_out, vec3<i32>(id), vec4<f32>(heat * walls, smoke, curl.x * CURL_M, curl.z * CURL_M));
+    textureStore(volume_out, vec3<i32>(id), vec4<f32>(clamp(heat, 0.0, 1.0) * walls, smoke, curl.x * CURL_M, curl.z * CURL_M));
 }
 
 fn sheared(index: u32, v: vec3<f32>) -> vec3<f32> {
@@ -315,29 +365,26 @@ fn fs_march(in: MarchVarying) -> @location(0) vec4<f32> {
         let metres = min(ahead, leave - t) * long_;
         let soft = clamp((behind - t) * 5.0 / unit, 0.0, 1.0);
         let q = p + vec3<f32>(held.b, 0.0, held.a) * (0.35 + 0.65 * (1.0 - held.r));
-        let sheets = swirl(vec3<f32>(q.x * 12.0, q.y * 4.2 - time * 7.5, q.z * 12.0) + shift);
-        let roll = (sheets - 0.5) * 0.12;
-        let forks = swirl(vec3<f32>((q.x + roll) * 24.0, q.y * 7.0 - time * 12.0, (q.z - roll) * 24.0) + shift);
+        var forks = swirl(vec3<f32>(q.x * 13.0, q.y * 8.5 - time * 14.0, q.z * 13.0) + shift);
+        if (burning) {
+            forks = clamp(forks + (swirl(vec3<f32>(q.x * 31.0 + forks * 2.0, q.y * 19.0 - time * 27.0, q.z * 31.0) + shift) - 0.5) * 0.55, 0.0, 1.0);
+        }
         var glow = 0.0;
         if (burning) {
-            let sheet = smoothstep(0.2, 0.8, sheets);
-            let fork = smoothstep(0.15, 0.85, forks);
-            let vein = 1.0 - abs(forks * 2.0 - 1.0);
-            let body = held.r * 1.7 - (1.0 - sheet * 0.62 - vein * 0.38) * (1.45 - 0.5 * held.r);
-            let heat = clamp(body * (0.5 + 0.42 * held.r), 0.0, 1.05);
-            glow = smoothstep(0.0, 0.3, body);
-            let cover = 1.0 - exp(-glow * metres * (7.0 + 15.0 * heat) * soft);
-            let skin = glow * (1.0 - smoothstep(0.11, 0.3, body));
-            light += through * cover * (flame_colour(heat * 0.95) * (0.75 + 0.55 * fork) + vec3<f32>(0.5, 0.07, 0.0) * skin);
-            through *= 1.0 - cover * (0.25 + 0.5 * min(heat, 1.0));
+            let lick = smoothstep(0.2, 0.8, forks);
+            let heat = held.r + (forks - 0.5) * (0.75 - 0.4 * held.r) * smoothstep(FLAME_DETAIL_FROM, 0.2, held.r);
+            glow = smoothstep(FLAME_EDGE, 0.75, heat);
+            let cover = 1.0 - exp(-glow * metres * (5.0 + 11.0 * glow) * soft);
+            light += through * cover * flame_colour(heat * (0.55 + 0.45 * heat)) * (0.5 + 1.0 * lick);
+            through *= 1.0 - cover * (0.4 + 0.3 * glow);
         }
-        let torn = smoothstep(0.34, 0.7, sheets * 0.65 + forks * 0.35 + held.g * 0.2) * SMOKE_BREAKUP;
+        let torn = smoothstep(0.3, 0.74, forks * 0.6 + held.g * 0.4) * SMOKE_BREAKUP;
         let dark = 1.0 - exp(-held.g * SMOKE_SIGMA * torn * (1.0 - glow) * metres * soft);
         if (dark > 0.0005) {
             let sun_through = textureSampleLevel(shade, smooth_sampler, shade_uv(index, p), 0.0).r;
             let height = p.y - below;
             let albedo = mix(SOOT_ALBEDO, SMOKE_ALBEDO, smoothstep(0.4, 4.2, height));
-            let lit = albedo * (sun_light * sun_through * phase + fire.ambient.xyz) + vec3<f32>(0.55, 0.17, 0.035) * hearth_glow * exp(-max(height - 0.4, 0.0) * 1.1) * 0.35;
+            let lit = albedo * (sun_light * sun_through * phase + fire.ambient.xyz) + vec3<f32>(0.55, 0.17, 0.035) * hearth_glow * exp(-max(height - 0.4, 0.0) * 1.7) * 0.12;
             light += through * dark * lit;
             through *= 1.0 - dark;
         }
@@ -466,7 +513,7 @@ fn vs_ember(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let run = fract(turn);
     let age = run * EMBER_LIFE_S;
     let seed = slot + (floor(turn) % 128.0) * 0.37 + hearths[index].power_seed_below.y;
-    let shown = unit_of(index) >= SMALL_UNIT && dice(seed, 7.0) < 0.25 + 0.3 * hearths[index].power_seed_below.x && run < 0.45 + 0.55 * dice(seed, 9.0);
+    let shown = unit_of(index) >= SMALL_UNIT && dice(seed, 7.0) < 0.45 + 0.3 * hearths[index].power_seed_below.x && run < 0.45 + 0.55 * dice(seed, 9.0);
     let head = fire.clip_from_world * vec4<f32>(ember_at(index, seed, age), 1.0);
     let tail = fire.clip_from_world * vec4<f32>(ember_at(index, seed, max(age - 0.035, 0.0)), 1.0);
     let corner = quad_corner(vertex);
@@ -483,7 +530,7 @@ fn vs_ember(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     out.clip_position = select(vec4<f32>(0.0), place, shown && head.w > 0.05 && tail.w > 0.05);
     out.corner = corner;
     let thin = min(0.0055 * fire.lens.z / max(head.w, 0.05) * 0.5, 1.0);
-    out.colour = flame_colour(0.95 - 0.7 * run) * 2.4 * (1.0 - run * run) * thin * (0.65 + 0.35 * sin(age * 31.0 + seed));
+    out.colour = flame_colour(0.8 - 0.55 * run) * 3.2 * (1.0 - run * run) * thin * (0.65 + 0.35 * sin(age * 31.0 + seed));
     return out;
 }
 
@@ -494,7 +541,7 @@ fn fs_ember(in: EmberVarying) -> @location(0) vec4<f32> {
         discard;
     }
     let falloff = max(1.0 - dot(in.corner, in.corner), 0.0);
-    return vec4<f32>(in.colour * falloff, 0.0);
+    return vec4<f32>(in.colour * falloff, min(falloff * in.colour.r * 0.5, 0.8));
 }
 
 @vertex
@@ -592,7 +639,7 @@ fn fs_composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
             }
             let day = dot(fire.sun_colour.xyz * FIRE_INV_PI + fire.ambient.xyz, FIRE_LUMA);
             let coal = clamp(source.a - 1.0, 0.0, 1.0);
-            colour += albedo * sum * ((1.0 - 0.8 * coal) / ((1.0 + 2.0 * day) * (1.0 + dot(sum, FIRE_LUMA) / LIGHT_MOST)));
+            colour += albedo * sum * ((1.0 - 0.8 * coal) / ((1.0 + 1.2 * day) * (1.0 + dot(sum, FIRE_LUMA) / LIGHT_MOST)));
         }
     }
     let over = upsampled(position.xy, distance_);
