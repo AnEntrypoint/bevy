@@ -49,7 +49,7 @@ fn every_shader_is_valid_and_its_records_have_the_sizes_the_page_writes() {
         has_entries(&trees, &["vs_matter_tree", "fs_matter_tree"]);
         assert_eq!(span_of(&trees, "MatterPiece") as usize, PIECE_BYTES);
         has_entries(&rocks, &["vs_matter_rock", "fs_matter_rock"]);
-        has_entries(&flecks, &["vs_fleck", "fs_fleck"]);
+        has_entries(&flecks, &["vs_fleck", "fs_fleck", "fs_sand_fleck"]);
         assert_eq!(span_of(&flecks, "Fleck") as usize, super::debris::FLECK_BYTES);
         has_entries(&ground, &["vs_ground", "fs_ground"]);
         assert_eq!(span_of(&ground, "GroundMark") as usize, MARK_BYTES);
