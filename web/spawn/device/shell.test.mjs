@@ -32,3 +32,24 @@ test("the menu button fades so it does not stand on the game, and comes back nea
   heard.doc.pointerlockchange();
   assert.equal(button.dataset.faded, undefined);
 });
+
+test("a slow line says what is left and offers the unfinished game, and a fast or stopped one does not", (t) => {
+  const held = [], made = [];
+  const make = (tag) => { const node = { tag, dataset: {}, children: [], textContent: "", append(...c) { this.children.push(...c); }, setAttribute() {}, after(e) { held.push(e); }, remove() { const at = held.indexOf(this); if (at >= 0) held.splice(at, 1); } }; made.push(node); return node; };
+  const saying = make("p"), screen = make("div");
+  globalThis.document = { getElementById: (id) => (id === "spawn-saying" ? saying : id === "spawn-loading" ? screen : null), createElement: make };
+  t.after(() => { loading.done(); delete globalThis.document; });
+  const amount = (got, total = 80e6) => ({ isWhole: false, share: got / total, line: String(got), got, total });
+  const anyway = () => {}, slowOnes = () => held.filter((node) => node.id === "spawn-slow");
+  const runs = (from, to, rate) => { for (let now = from; now <= to; now += 5000) { loading.comes(amount(now / 1000 * rate)); loading.holds(["texture a"], "Textures 0 of 1", now, anyway); } };
+  runs(0, 40000, 40e3);
+  assert.equal(slowOnes().length, 0);
+  runs(45000, 60000, 40e3);
+  assert.equal(slowOnes().length, 1);
+  assert.match(slowOnes()[0].children[0].textContent, /about 78 MB are left, roughly 32 minutes/);
+  assert.equal(slowOnes()[0].children[1].onclick, anyway);
+  loading.done();
+  held.length = 0;
+  runs(0, 60000, 8e6);
+  assert.equal(slowOnes().length, 0);
+});

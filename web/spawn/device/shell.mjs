@@ -190,11 +190,27 @@ function goSlowly() {
 
 const LOADING = "Loading the game", BUILDING = "Building the world";
 const STALL_MS = 90000, NAMED = 8;
+const SLOW_AFTER_MS = 45000, SLOW_LEFT_MS = 60000, PACE_OVER_MS = 30000;
+const about = (bytes) => (bytes < 1e6 ? 1 : Math.round(bytes / 1e6)) + " MB";
+const minutes = (ms) => { const n = Math.max(1, Math.round(ms / 60000)); return n + (n === 1 ? " minute" : " minutes"); };
+let amount = null, marks = [], heldFrom = 0, slow = null, arriving = null;
+function paces(now) {
+  if (amount === null || !(amount.total > 0)) return null;
+  const got = amount.got;
+  if (heldFrom === 0) heldFrom = now;
+  marks.push([now, got]);
+  while (marks.length > 2 && now - marks[1][0] >= PACE_OVER_MS) marks.shift();
+  const [then, had] = marks[0];
+  if (now - heldFrom < SLOW_AFTER_MS || got <= had) return null;
+  const left = amount.total - got, wait = left / ((got - had) / (now - then));
+  return wait < SLOW_LEFT_MS ? null : "Loading is slow on this connection: about " + about(left) + " are left, roughly " + minutes(wait) + ". You can wait, or show the unfinished game now and let the rest arrive while you play.";
+}
 let coming = null, saying = LOADING, counting = null, stuck = null, moved = "", movedAt = 0, came = "";
 const says = (text) => { const at = document.getElementById("spawn-saying"); if (at && at.textContent !== text) at.textContent = text; };
 export const loading = {
   say(text) { saying = text; if (coming === null || coming.isWhole) says(text); },
-  comes({ isWhole, share, line }) {
+  comes(is) {
+    const { isWhole, share, line } = amount = is;
     came = line;
     if (coming === null) {
       const at = document.getElementById("spawn-saying");
@@ -215,15 +231,30 @@ export const loading = {
     if (coming === null) says("Preparing the game");
     if (counting === null) { counting = el("p", { id: "spawn-counts" }); counting.setAttribute("role", "status"); (coming?.box ?? at).after(counting); }
     if (counting.textContent !== counts) counting.textContent = counts;
+    const behind = stuck === null ? paces(now) : null;
+    if (behind === null) { slow?.remove(); slow = null; }
+    else if (slow === null) {
+      slow = el("div", { id: "spawn-slow" }, el("p", { textContent: behind }), el("button", { type: "button", textContent: "Show the unfinished game", onclick: anyway }));
+      slow.setAttribute("role", "status");
+      counting.after(slow);
+    } else if (slow.children[0].textContent !== behind) slow.children[0].textContent = behind;
     const mark = came + " " + left.join();
     if (mark !== moved) { moved = mark; movedAt = now; stuck?.remove(); stuck = null; return; }
     if (stuck !== null || now - movedAt < STALL_MS) return;
+    slow?.remove(); slow = null;
     const more = left.length > NAMED ? " and " + (left.length - NAMED) + " more" : "";
     stuck = el("div", { id: "spawn-stuck" }, el("p", { textContent: "Loading has not moved for " + STALL_MS / 1000 + " seconds. Still waiting for: " + left.slice(0, NAMED).join(", ") + more + "." }), el("button", { type: "button", textContent: "Try again", onclick: () => location.reload() }), el("button", { type: "button", textContent: "Show the unfinished game", onclick: anyway }));
     stuck.setAttribute("role", "alert");
     counting.after(stuck);
   },
-  done() { tally.to = null; coming = counting = stuck = null; const at = document.getElementById("spawn-loading"); if (!at || at.dataset.done || at.dataset.failed) return; at.dataset.done = "1"; setTimeout(() => at.remove(), 400); if (button) { button.hidden = false; wakes(GREETS_MS); } },
+  arriving(count) {
+    if (count === 0) { arriving?.remove(); arriving = null; return; }
+    if (root === null) return;
+    if (arriving === null) { arriving = el("p", { id: "spawn-arriving" }); arriving.setAttribute("role", "status"); root.append(arriving); }
+    const text = "Still loading: " + count + (count === 1 ? " picture or model" : " pictures and models");
+    if (arriving.textContent !== text) arriving.textContent = text;
+  },
+  done() { tally.to = null; coming = counting = stuck = slow = amount = null; marks = []; heldFrom = 0; const at = document.getElementById("spawn-loading"); if (!at || at.dataset.done || at.dataset.failed) return; at.dataset.done = "1"; setTimeout(() => at.remove(), 400); if (button) { button.hidden = false; wakes(GREETS_MS); } },
   fail(title, text = "", way = "") {
     const at = document.getElementById("spawn-loading") ?? document.body.appendChild(el("div", { id: "spawn-loading" }));
     if (at.dataset.failed) return;

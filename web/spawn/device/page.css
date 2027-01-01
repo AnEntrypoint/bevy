@@ -5,7 +5,8 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
 #spawn-loading h1 { margin: 0 0 8px; font-size: clamp(26px, 6vmin, 48px); line-height: 1.1; text-wrap: balance; }
 #spawn-loading p { margin: 0 0 12px; text-wrap: pretty; }
 #spawn-counts { font-size: 14px; font-variant-numeric: tabular-nums; }
-#spawn-stuck button { margin: 0 8px 8px 0; }
+#spawn-stuck button, #spawn-slow button { margin: 0 8px 8px 0; }
+#spawn-arriving { position: fixed; left: 50%; top: calc(12px + env(safe-area-inset-top)); transform: translateX(-50%); margin: 0; padding: 6px 12px; border-radius: 8px; background: #14161acc; color: #fff; font-size: 13px; pointer-events: none; white-space: nowrap; }
 #spawn-coming { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-variant-numeric: tabular-nums; }
 #spawn-coming progress { appearance: none; -webkit-appearance: none; width: min(100%, 20rem); height: 4px; border: 0; border-radius: 2px; overflow: hidden; background: #ffffff33; }
 #spawn-coming progress::-webkit-progress-bar { background: transparent; }

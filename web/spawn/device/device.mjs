@@ -151,10 +151,19 @@ export function begin(element) {
 }
 
 const MOST_BROKEN = 90;
-let shown = false, isOpen = false, broken = 0;
+let shown = false, isOpen = false, broken = 0, isForced = false, looksAt = 0;
+const ARRIVING_EVERY_MS = 1000;
+const forces = () => { isForced = true; showAnyway(); };
+function stillArrives(now) {
+  if (now < looksAt) return;
+  looksAt = now + ARRIVING_EVERY_MS;
+  const drawing = globalThis.__spawnDrawing?.(), count = (drawing?.textures?.left.length ?? 0) + (drawing?.models?.left.length ?? 0);
+  loading.arriving?.(count);
+  if (count === 0) isForced = false;
+}
 function reveals(drawing) {
   const left = settles(drawing, wired.now(), fault);
-  if (left.length > 0) return loading.holds?.(left, countsOf(drawing, glass.left), globalThis.performance.now(), showAnyway);
+  if (left.length > 0) return loading.holds?.(left, countsOf(drawing, glass.left), globalThis.performance.now(), forces);
   shown = true; holdsPreviews(false); loading.done(); requestAnimationFrame(measure);
 }
 let why = null;
@@ -182,5 +191,6 @@ export function settle(isWhole = true, error = null) {
   try { typing.settle(globalThis.performance.now()); } catch (error) { fault(error); }
   try { reader.settle(globalThis.performance.now()); } catch (error) { fault(error); }
   if (!shown) reveals(globalThis.__spawnDrawing?.());
+  else if (isForced) stillArrives(globalThis.performance.now());
   return broken < MOST_BROKEN;
 }
