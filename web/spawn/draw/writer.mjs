@@ -42,6 +42,14 @@ function writes(lanes, given) {
   return { lines, count: k };
 }
 
+function clears(lanes, from, to) {
+  const taken = new Set();
+  for (const lane of lanes) for (let i = 0; i < (lane.packed ? 4 : lane.count * lane.wide); i++) taken.add(lane.at + i);
+  const out = [];
+  for (let i = from; i < to; i++) if (!taken.has(i)) out.push("w.u8[o + " + i + "] = 0;");
+  return out;
+}
+
 export class Bytes {
   constructor(size = 65536) { this.top = 0; this.lay(new ArrayBuffer(size)); }
   lay(buffer) {
@@ -58,9 +66,9 @@ export function shapeOf(attributes = {}, instanceAttributes = {}) {
   for (const table of [attributes, instanceAttributes]) for (const name in table) if (!FORMATS[table[name]]) throw new Error("attributes." + name + ": '" + table[name] + "' is no vertex format");
   const layout = layoutOf(attributes, 12), copy = layoutOf(instanceAttributes, COPY_BYTES), lanes = lanesOf(attributes, layout), more = lanesOf(instanceAttributes, copy);
   const { lines, count } = writes(lanes, "a"), names = Array.from({ length: count }, (_, i) => "a" + i);
-  const make = Function("half", "return (w) => function vertex(x, y, z" + names.map((n) => ", " + n + " = 0").join("") + ") { let o = w.top; if (o + " + layout.stride + " > w.room) w.need(" + layout.stride + "); w.f32[o >> 2] = x; w.f32[(o + 4) >> 2] = y; w.f32[(o + 8) >> 2] = z; " + lines.join(" ") + " w.top = o + " + layout.stride + "; };")(half);
+  const make = Function("half", "return (w) => function vertex(x, y, z" + names.map((n) => ", " + n + " = 0").join("") + ") { let o = w.top; if (o + " + layout.stride + " > w.room) w.need(" + layout.stride + "); w.f32[o >> 2] = x; w.f32[(o + 4) >> 2] = y; w.f32[(o + 8) >> 2] = z; " + [...lines, ...clears(lanes, 12, layout.stride)].join(" ") + " w.top = o + " + layout.stride + "; };")(half);
   const own = writes(more, "a"), copyNames = Array.from({ length: own.count }, (_, i) => "a" + i);
-  const copies = Function("half", "return (w, o, given) => { const [" + copyNames.map((n) => n + " = 0").join(", ") + "] = given; " + own.lines.join(" ") + " };")(half);
+  const copies = Function("half", "return (w, o, given) => { const [" + copyNames.map((n) => n + " = 0").join(", ") + "] = given; " + [...own.lines, ...clears(more, COPY_BYTES, copy.stride)].join(" ") + " };")(half);
   one = { attributes, instanceAttributes, layout, copy, lanes, make, copies }; shapes.set(key, one); return one;
 }
 

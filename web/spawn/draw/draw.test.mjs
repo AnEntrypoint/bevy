@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Bytes, shapeOf } from "./writer.mjs";
 import { test } from "node:test";
 import * as start from "../core/start.mjs";
 import * as world from "../core/world.mjs";
@@ -9,7 +10,9 @@ import { Registry } from "./parts.mjs";
 import { mend } from "./mend.mjs";
 import { asksNow, comings, fitTiles, pack, textures } from "./textures.mjs";
 import { buffers } from "./buffers.mjs";
-import { forms, parts, relieve, room } from "./meshes.mjs";
+import { forms, offload, parts, relieve, room } from "./meshes.mjs";
+import { forgets, mesher } from "./mesher.mjs";
+import { hands } from "./mesh-worker.mjs";
 import { hearsShort, shorts } from "./short.mjs";
 import { CAMERA_STRIDE } from "./prelude.mjs";
 import { View, words, cameraWords } from "./cameras.mjs";
@@ -115,8 +118,6 @@ test("views packed into one picture do not overlap and lie inside it", () => {
   }
 });
 
-test("a scissored view says the same rectangle back through its crop", () => {
-  const view = new View(); view.at = { space: 1, x: 0, y: 0, z: 0 }; view.fov = 1; view.resolution = { x: 200, y: 100 }; view.settle(); view.scissor = [0.25, 0.1, 0.5, 0.4]; words(119, view); const [x, y, z, w] = new Float32Array(cameraWords(119).slice().buffer, 76 * 4, 4);
 test("camera tiles that do not fit the device are shrunk until every view does, and tiles that fit are not", () => {
   const tiles = (n, side) => Array.from({ length: n }, () => ({ isShut: false, cut: [0, 0, side, side] })), few = fitTiles(tiles(4, 1024), 16384);
   assert.equal(few.k, 1); assert.deepEqual([few.w, few.h, few.at], [2048, 2048, pack(Array(4).fill([1024, 1024])).at]);
@@ -127,6 +128,8 @@ test("camera tiles that do not fit the device are shrunk until every view does, 
   assert.equal(fitTiles(tiles(16, 4096), 16384).k, 1);
 });
 
+test("a scissored view says the same rectangle back through its crop", () => {
+  const view = new View(); view.at = { space: 1, x: 0, y: 0, z: 0 }; view.fov = 1; view.resolution = { x: 200, y: 100 }; view.settle(); view.scissor = [0.25, 0.1, 0.5, 0.4]; words(119, view); const [x, y, z, w] = new Float32Array(cameraWords(119).slice().buffer, 76 * 4, 4);
   const a = [(-1 - z) / x, (1 - w) / y], b = [(1 - z) / x, (-1 - w) / y], back = [a[0] * 0.5 + 0.5, 0.5 - a[1] * 0.5, b[0] * 0.5 + 0.5, 0.5 - b[1] * 0.5]; [0.25, 0.1, 0.75, 0.5].forEach((v, i) => assert.ok(Math.abs(back[i] - v) < 1e-5));
 });
 
@@ -690,4 +693,41 @@ test("a file's detailRange bounds the detail its counts, turns, tables, pictures
   step(4);
   for (const name of ["times", "count", "size", "buffers"]) { assert.equal(asked.get("k " + name), 1, name); assert.equal(asked.get("c " + name), 0.25, name); }
   assert.equal(asked.get("instances"), 1); desk.detail = was; assert.deepEqual(faults, []);
+});
+
+test("a slow mesh is built away only after its coarse level matched byte for byte, keeps its old mesh meanwhile, and comes back to the page on any difference", async () => {
+  const mark = faults.length, here = [], there = [], imported = [], lie = { salt: 0 }, was = { ...mesher }, coarser = room.coarser; room.coarser = 0;
+  const shape = (log, salt) => (m, lod, t) => { const cut = t.wear?.cut ?? 0; if (m.same([], "away" + cut + "at" + lod)) return; log.push(lod); for (let i = 0; i < 96; i++) m.vertex(i % 3, cut + salt(), 0.1 * lod); };
+  const stands = (log) => (m) => { log.push("stands"); m.instance("cube.js", 0, 0, 0); };
+  const pages = { "deep/wear.js": shape(here, () => 0), "bulk.js": shape(here, () => 0) }, away = { "deep/wear.js": shape(there, () => lie.salt), "bulk.js": shape(there, () => 1) };
+  const pump = async () => { for (let i = 0; i < 40 || (offload.waiting > 0 && i < 4000); i++) { await new Promise((done) => setImmediate(done)); step(1); } };
+  mesher.urlOf = (file) => file; mesher.load = async (file) => ({ mesh: pages[file] });
+  mesher.hire = () => { const worker = { terminate() {} }, hear = hands((said) => setImmediate(() => worker.onmessage({ data: structuredClone(said) })), async (file) => { imported.push(file); return { mesh: away[file] }; }); worker.postMessage = (data) => { const copy = structuredClone(data); setImmediate(() => hear(copy)); }; return worker; };
+  const say = (file, prop) => { const exports = { schema: { cut: "f32", far: "f32" }, lods: [0.002, 0.001], mesh: pages[file], shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }; draw.part(file, exports, { property: prop, game: !file.startsWith("deep/") }); };
+  const bytesOfFine = (p, t) => p.rows.get(world.rowOf(t)).levels[0].stock.bytes;
+  try {
+    assert.ok(was.urlOf("avatar/art.js").endsWith("/game/world/avatar/art.js"));
+    say("deep/wear.js", "wear"); const p = parts.get("lib/deep/wear.js"), thing = world.spawn({ wear: { cut: 1, far: 0 }, at: [1, 0, 0, 4] }); await pump();
+    assert.equal(p.off.state, "trusted", String(offload.refused.get("lib/deep/wear.js"))); assert.deepEqual(here.filter((lod) => lod === 1), [], "the page built the finest level"); assert.ok(there.includes(1));
+    assert.ok(imported.includes("cube.js"), "the worker did not load what the page has registered");
+    const old = p.rows.get(world.rowOf(thing)); assert.ok(old.levels[0].count > 0); here.length = 0; thing.wear.cut = 2; step(1); assert.equal(p.rows.get(world.rowOf(thing)), old, "the thing lost its mesh while waiting"); await pump();
+    const next = p.rows.get(world.rowOf(thing)); assert.notEqual(next, old); assert.equal(new Float32Array(bytesOfFine(p, thing).buffer.slice(0))[1], 2); assert.deepEqual(here, []);
+    lie.salt = 5; offload.every = 0; await pump(); offload.every = 1200; await pump();
+    assert.equal(p.off.state, "refused"); assert.equal(new Float32Array(bytesOfFine(p, thing).buffer.slice(0))[1], 2, "a mesh made away stayed after a difference was seen");
+    say("bulk.js", "bulk"); pages["bulk.js"] = parts.get("bulk.js").fn; const q = parts.get("bulk.js"), other = world.spawn({ bulk: { pick: 1 }, wear: { cut: 3, far: 0 }, at: [1, 2, 0, 4] }); await pump();
+    assert.equal(q.off.state, "refused"); assert.match(offload.refused.get("bulk.js"), /other bytes/); assert.equal(new Float32Array(bytesOfFine(q, other).buffer.slice(0))[1], 3);
+    assert.deepEqual(faults.slice(mark), []); assert.equal(offload.waiting, 0); world.destroy(thing); world.destroy(other); step(3);
+    forgets(); say("deep/wear.js", "wear"); away["deep/wear.js?again"] = stands(there); pages["deep/wear.js?again"] = pages["deep/wear.js"]; mesher.urlOf = (file) => file + "?again"; const r = parts.get("lib/deep/wear.js"), third = world.spawn({ wear: { cut: 4, far: 0 }, at: [1, 0, 0, 4] }); await pump();
+    assert.equal(r.off.state, "refused"); assert.match(offload.refused.get("lib/deep/wear.js"), /stands other meshes/); assert.ok(bytesOfFine(r, third).length > 0); world.destroy(third); step(3);
+  } finally { Object.assign(mesher, was); room.coarser = coarser; forgets(); offload.every = 1200; draw.part("deep/wear.js", {}, {}); draw.part("bulk.js", {}, { game: true }); step(2); }
+});
+
+test("the bytes a vertex format leaves between and after its attributes are zero, whatever the buffer held before", () => {
+  const shape = shapeOf({ normal: "float16x2", tint: "unorm8x2", lean: "float16" }, { at: "float32x3", seed: "uint16" });
+  const dirty = new Bytes(256); dirty.u8.fill(171);
+  shape.make(dirty)(1, 2, 3, 0, 0, 0, 0, 0);
+  assert.deepEqual([shape.layout.stride, ...dirty.taken().slice(12)], [24, ...new Array(12).fill(0)]);
+  dirty.u8.fill(171); shape.copies(dirty, 0, []);
+  const { copy } = shape;
+  assert.deepEqual([...dirty.u8.slice(copy.at.seed + 2, copy.stride)], [0, 0]);
 });

@@ -31,7 +31,7 @@ const nameOf = (path) => { const { given } = world.world; if (asked !== given) {
 export const drawnPath = (path, facts) => (facts?.game || path.startsWith("lib/") ? path : "lib/" + path);
 
 export function part(path, exports, facts = {}) {
-  const { registry } = desk, at = facts.at ?? drawnPath(path, facts), own = { ...facts, at, property: facts.property ?? nameOf(path) }, had = registry.files.get(at);
+  const { registry } = desk, at = facts.at ?? drawnPath(path, facts), own = { ...facts, at, module: facts.module ?? path, property: facts.property ?? nameOf(path) }, had = registry.files.get(at);
   const isSaid = typeof exports.shader === "string" || Array.isArray(exports.passes) || exports.buffers || exports.textures || exports.surfaces || typeof exports.mesh === "function" || exports.model !== undefined || exports.vertexCount !== undefined || Object.keys(exports).some((name) => /_(mesh|model|vertexCount)$/.test(name) || world.isHaving(exports[name]));
   if (!isSaid && !had) return;
   try {

@@ -4,12 +4,14 @@ import { Track, Readers } from "./track.mjs";
 import { meshName, keptMesh, keepMesh, keepRead, treeOf, saidOf, distrusts, trusts, wantsProof, digestOf, shelf, LEAST_MS } from "./keep.mjs";
 import { modelOf, onModel, MODEL } from "./models.mjs";
 import * as memory from "../core/memory.mjs";
+import * as mesher from "./mesher.mjs";
+import { attempt, keyOf } from "./mesh-worker.mjs";
 import * as world from "../core/world.mjs";
 import { files } from "../device/device.mjs";
 import { lacks } from "../device/faults.mjs";
 
 export const MARK_MESH = 32;
-const USE = 4 | 8 | 32 | 128, EMPTY = 6, LONE = 7, MIB = 1048576, KEEP_BYTES = 96 * MIB, RINGS = 9, CHUNK = 32, NEAR = 2, SPARE_FORMS = 128, SPARE_BYTES = 32 * MIB, REST_MS = 1000, TRIM_FRAMES = 30, ASKED_FRAMES = 600, MANY = 4, FRESH_FRAMES = 16, READ_FRAMES = 600, TABLE_MS = 2000, PROOF_MS = 3000;
+const USE = 4 | 8 | 32 | 128, EMPTY = 6, LONE = 7, MIB = 1048576, KEEP_BYTES = 96 * MIB, RINGS = 9, CHUNK = 32, NEAR = 2, SLOW_MS = 30, RECHECK_FRAMES = 1200, SPARE_FORMS = 128, SPARE_BYTES = 32 * MIB, REST_MS = 1000, TRIM_FRAMES = 30, ASKED_FRAMES = 600, MANY = 4, FRESH_FRAMES = 16, READ_FRAMES = 600, TABLE_MS = 2000, PROOF_MS = 3000;
 const HOLDS = new Error("a table is on its way"), holding = new Set();
 function frees(f) { holding.delete(f); const levels = f.holds; f.holds = null; if (f.id && levels) for (const k of levels) order(f, k, true); }
 function holdsFor(f, level) { (f.holds ??= new Set()).add(level); if (holding.has(f)) return; holding.add(f); setTimeout(() => { if (holding.has(f)) frees(f); }, TABLE_MS + 20); }
@@ -108,7 +110,7 @@ function tableOf(p, name, f) {
   const is = table[name]; if (is === undefined || is === null) return null; if (isView(is) || is instanceof ArrayBuffer) return is;
   const one = { is: undefined, forms: new Set([f]), from: performance.now() }; p.tables.set(name, one); f.waits = true;
   const comes = (got) => { one.is = got ?? null; for (const g of one.forms) if (g.id && ![...p.tables.values()].some((its) => its.is === undefined && its.forms.has(g))) { if (g.holds) frees(g); for (let k = 0; k < g.levels.length; k++) if (g.levels[k]) order(g, k, true); } one.forms.clear(); };
-  Promise.resolve(typeof is === "function" ? is() : is).then((got) => (typeof got === "string" ? files.bytes(joinPath(p.file, got)) : got)).then(comes, (error) => { tell(error, p.file + ": tables." + name); comes(null); });
+  one.wait = Promise.resolve(typeof is === "function" ? is() : is).then((got) => (typeof got === "string" ? files.bytes(joinPath(p.file, got)) : got)).then(comes, (error) => { tell(error, p.file + ": tables." + name); comes(null); });
   return null;
 }
 
@@ -117,6 +119,14 @@ function lentSurfaces(p) {
   const first = desk.registry.world.files.get(p.path)?.items.get("meshFirst_"); if (!first) return undefined;
   for (const at of first.names) for (const file of desk.registry.files.values()) if (file.exports.surfaces?.[first.words[at]] !== undefined) return file.exports.surfaces;
   return undefined;
+}
+
+function sameAs(p, made, f, was, level, lod, of, list, key, keysOfLevels) {
+  const now = Array.isArray(list) ? [...list, key] : [list, key]; if (f && was && f.levels[level] && alike(was, now)) { made.kept = true; made.keys = was; return true; }
+  made.keys = now; made.name = shareName(p, lod, list, key, typeof keysOfLevels === "function" || keysOfLevels === true); const had = f && made.name !== null ? shares.get(made.name) : undefined;
+  if (had && alike(had.keys, now) && (had.p === p || had.instances.length === 0)) { made.stock = had; return true; }
+  const name = f ? meshName(p, lod, of, list, key) : null, one = keptMesh(name); if (one) { made.kin = one; return true; }
+  made.shelf = name; return false;
 }
 
 function run(p, fn, lod, of, f, level) {
@@ -130,11 +140,9 @@ function run(p, fn, lod, of, f, level) {
     vertex, dye(r, g, b) { made.dye = [r, g, b]; }, within(meters) { made.within = meters; }, none() { made.none = true; }, drawn() { if (made.solid === Infinity) { made.solid = out.top / stride; for (const one of lists.values()) one.solid = one.copies.length / 10; made.drawnFrom = true; } },
     table: (name) => tableOf(p, name, f ?? made), waits: (name) => waitsFor(p, name, made),
     same(list, key, keysOfLevels) {
-      const now = Array.isArray(list) ? [...list, key] : [list, key]; if (f && was && f.levels[level] && alike(was, now)) { made.kept = true; made.keys = was; return true; }
-      made.keys = now; made.name = shareName(p, lod, list, key, typeof keysOfLevels === "function"); const had = f && made.name !== null ? shares.get(made.name) : undefined;
-      if (had && alike(had.keys, now) && (had.p === p || had.instances.length === 0)) { made.stock = had; return true; }
-      const name = f ? meshName(p, lod, of, list, key) : null, one = keptMesh(name); if (one) { made.kin = one; return true; }
-      made.shelf = name; madeFrom = performance.now(); asksAt = asks?.length ?? 0; return false;
+      if (sameAs(p, made, f, was, level, lod, of, list, key, keysOfLevels)) return true;
+      if (made.shelf) { madeFrom = performance.now(); asksAt = asks?.length ?? 0; }
+      return false;
     },
     rests(fn, soon) { (soon ? restsSoon : restsLater).add(fn); return soon ? true : performance.now(); },
     instance(mesh, x, y, z, turn = 0, size = 1, ...given) {
@@ -171,12 +179,204 @@ function proves() {
     distrusts(p); for (const g of p.live) g.levels.forEach((l, k) => { if (l) { g.keys[k] = undefined; order(g, k); } }); return;
   }
 }
+export const offload = { verify: globalThis.__spawnMeshVerify === true, compared: new Map(), differed: [], every: RECHECK_FRAMES, sent: 0, landed: 0, proofs: 0, rechecks: 0, waiting: 0, refused: new Map(), diagnosed: [] };
+const landed = []; let checkedAt = 0, checkTurn = 0;
+if (offload.verify) globalThis.__spawnMesh = offload;
+
+const spoken = (reply) => (reply.branch ? "branch" : saidOf(reply.v, true));
+const summary = (bytes, its) => digestOf(bytes) + saidOf([its.dye, "" + (its.solid ?? Infinity), its.within, its.none, its.drawnFrom], true);
+const bytesOfMade = (made) => made.bytes ?? made.stock?.bytes ?? null;
+
+function refuses(p, why) {
+  if (p.off.state === "refused") return;
+  p.off.state = "refused"; offload.refused.set(p.path, why);
+}
+
+const madeFor = () => ({ bytes: null, instances: [], solid: Infinity, kept: false, waits: false, isHeld: false, canHold: false });
+
+async function tableFor(p, name) {
+  const holder = { id: 0, waits: false, levels: [] };
+  let is = tableOf(p, name, holder);
+  const one = p.tables?.get(name);
+  if (is === null && one) { await one.wait; is = one.is; }
+  return is ?? null;
+}
+
+function answersFor(p, f, level, of, made, given) {
+  const was = f?.keys[level];
+  return async (need) => {
+    let reply;
+    if (need.read) { if (world.rowOf(of) === 0) return null; reply = mesher.encode(mesher.lookAt(of, need.read)); }
+    else if (need.table !== undefined) reply = mesher.encode(await tableFor(p, need.table));
+    else { const [list, key, everyLevel] = need.same; reply = { v: sameAs(p, made, f, was, level, level + 1, of, list, key, everyLevel) }; }
+    if (reply) given.set(keyOf(need), reply);
+    return reply;
+  };
+}
+
+function jobFor(p, level, given, isProof) {
+  const { off } = p;
+  return { with: [...world.world.modules.keys()].map(mesher.mesher.urlOf), url: off.url, name: off.name, attributes: p.shape.attributes, instanceAttributes: p.shape.instanceAttributes, hasSurfaces: off.hasSurfaces, hasTextures: off.hasTextures, lod: level + 1, known: [...given], isProof };
+}
+
+async function eligible(p) {
+  const { off } = p, url = mesher.mesher.urlOf(desk.registry.files.get(p.file)?.facts.module ?? p.file), module = await mesher.mesher.load(url);
+  const name = Object.keys(module).find((key) => module[key] === p.fn);
+  const own = desk.registry.files.get(p.file)?.exports, surfaces = p.e.surfaces ?? own?.surfaces ?? lentSurfaces(p), textures = p.e.textures ?? own?.textures;
+  if (!name) throw new Error("the mesh is no export of its file");
+  if ((surfaces !== undefined && surfaces !== module.surfaces) || (textures !== undefined && textures !== module.textures)) throw new Error("the mesh is lent what another file says");
+  Object.assign(off, { url, name, hasSurfaces: surfaces !== undefined, hasTextures: textures !== undefined });
+}
+
+function compare(p, level, of, digest, again, then) {
+  offload.proofs++; offload.waiting++;
+  const done = (is) => { offload.waiting--; landed.push(() => then(is)); };
+  const given = new Map(), job = jobFor(p, level, given, true);
+  mesher.ask(job, answersFor(p, null, level, of, madeFor(), given), (said) => {
+    if (!said.done) return done(said.refuse);
+    const theirs = summary(said.done.bytes, said.done);
+    if (theirs === digest) return done(null);
+    const now = again();
+    const why = now !== null && theirs === now ? null : "the worker made other bytes at level " + (level + 1);
+    if (why && offload.verify && world.rowOf(of) !== 0) diagnoses(p, level, of, job, said, given).then(() => done(why), (error) => done(why + ", " + String(error?.stack ?? error)));
+    else done(why);
+  }, true);
+}
+
+async function diagnoses(p, level, of, job, said, known) {
+  const page = run(p, p.fn, level + 1, of, null, 0), pageBytes = bytesOfMade(page)?.slice(), theirs = said.done.bytes;
+  const here = attempt(await mesher.mesher.load(job.url), { ...job, known: [...known] }, new Map(known));
+  const hereSays = here.done?.bytes ? summary(here.done.bytes, here.done) : null;
+  offload.diagnosed.push({
+    path: p.path, level: level + 1, pageBytes: pageBytes?.length ?? null, workerBytes: theirs?.length ?? null,
+    firstByte: pageBytes && theirs ? pageBytes.findIndex((byte, i) => byte !== theirs[i]) : null, stride: p.shape.layout.stride,
+    pageSays: pageBytes ? summary(pageBytes, page) : null, workerSays: theirs ? summary(theirs, said.done) : null,
+    harnessOnPage: hereSays, harnessRefused: here.refuse ?? null, harnessNeeds: here.need ?? null, reads: said.done.reads.map((path) => path.join(".")),
+  });
+}
+
+function pageSummary(p, level, of) {
+  if (world.rowOf(of) === 0) return null;
+  const made = run(p, p.fn, level + 1, of, null, 0), bytes = bytesOfMade(made);
+  return made.waits || made.fault || !bytes || made.instances.length ? null : summary(bytes, made);
+}
+
+function proves1(p, level, of, made) {
+  const bytes = bytesOfMade(made); if (!bytes || made.waits || made.fault || made.instances.length > 0) return;
+  const digest = summary(bytes, made), off = p.off;
+  off.state = "proving"; offload.waiting++;
+  eligible(p).then(() => {
+    offload.waiting--;
+    compare(p, level, of, digest, () => pageSummary(p, level, of), (why) => { if (why) refuses(p, why); else off.state = "trusted"; releases(p); });
+  }, (error) => { offload.waiting--; refuses(p, String(error?.message ?? error)); landed.push(() => releases(p)); });
+}
+
+function releases(p) {
+  for (const [f, level] of p.off.waiting.splice(0)) {
+    f.away?.delete(level);
+    if (!f.id) continue;
+    if (p.off.state === "trusted") sends(f, level); else order(f, level, true);
+  }
+}
+
+function sends(f, level) {
+  const p = f.p, of = f.of; if (world.rowOf(of) === 0) return;
+  const made = madeFor(), given = new Map();
+  for (const path of p.off.paths) {
+    try { const reply = mesher.encode(mesher.lookAt(of, path)); if (reply) given.set(keyOf({ read: path }), reply); } catch {}
+  }
+  (f.away ??= new Set()).add(level); f.used = desk.frame; f.given = given; offload.sent++; offload.waiting++;
+  mesher.ask(jobFor(p, level, given, offload.verify), answersFor(p, f, level, of, made, given), (said) => { offload.waiting--; landed.push(() => lands(f, level, of, made, said, given)); }, false, () => isWanted(f));
+}
+
+function stillSame(of, f) {
+  if (!f.given) return false;
+  for (const [key, reply] of f.given) {
+    if (key[0] !== "r") continue;
+    let now; try { now = mesher.encode(mesher.lookAt(of, key.slice(1).split("\u0000"))); } catch { return false; }
+    if (!now || spoken(now) !== spoken(reply)) return false;
+  }
+  return true;
+}
+
+function lands(f, level, of, made, said, given) {
+  const p = f.p; f.away?.delete(level);
+  if (!f.id || parts.get(p.path) !== p || world.rowOf(of) === 0 || said.isUnwanted) return;
+  if (!said.done) { refuses(p, said.refuse); order(f, level, true); return; }
+  let isSame = true;
+  p.track.begin(of);
+  try {
+    for (const path of said.done.reads) {
+      const now = mesher.encode(mesher.lookAt(of, path)), had = given.get(keyOf({ read: path }));
+      if (!now || !had || spoken(now) !== spoken(had)) { isSame = false; break; }
+    }
+  } catch { isSame = false; } finally { p.track.stop(); }
+  for (const path of said.done.reads) { const key = path.join("\u0000"); if (!p.off.seen.has(key)) { p.off.seen.add(key); p.off.paths.push(path); } }
+  if (isSame && offload.verify) {
+    const page = pageSummary(p, level, of), name = p.path + "|" + (level + 1), one = offload.compared.get(name) ?? { same: 0, differed: 0, unsaid: 0 };
+    if (page === null || !said.done.bytes) one.unsaid++; else if (page === summary(said.done.bytes, said.done)) one.same++; else { one.differed++; offload.differed.push(name); }
+    offload.compared.set(name, one);
+  }
+  if (isSame) { const had = p.track.end(f); if (had && had !== f && had.id) for (const [row, g] of p.rows) if (g === had) give(p, row, f); }
+  else for (const [row, g] of [...p.rows, ...(p.awaits ?? [])]) if (g === f) p.dirty.add(row);
+  offload.landed++;
+  if (!made.kept) {
+    if (made.kin) { const { bytes, reads, ms, ...its } = made.kin; Object.assign(made, its); made.bytes = bytes.slice(); }
+    else if (made.stock) { made.instances = made.stock.instances; made.solid = made.stock.solid; }
+    else { const { bytes, reads, kept, isKept, ...its } = said.done; Object.assign(made, its); made.bytes = bytes; if (!bytes) { sends(f, level); return; } }
+    f.keys[level] = made.keys; f.fromWorker = true; f.used = desk.frame; lastBuild = performance.now();
+    setLevel(f, level, made);
+  }
+  handsOver(f);
+}
+
+const newOff = () => ({ state: "new", waiting: [], paths: [], seen: new Set() });
+
+function handsOver(f) {
+  const { p } = f; if (!p.awaits || f.away?.size) return;
+  for (const [row, g] of p.awaits) if (g === f) { p.awaits.delete(row); give(p, row, f); }
+}
+
+const isWanted = (f) => f.id > 0 && (f.rows > 0 || f.users.size > 0 || [...(f.p.awaits?.values() ?? [])].includes(f));
+
+function lessAway(p, f, level) {
+  if (!mesher.isHired() || f.users.size > 0 || !(p.lods.length > 0 || p.isSlow)) return false;
+  const off = (p.off ??= newOff()), last = p.lods.length;
+  if (off.state === "refused") return false;
+  if (f.away?.has(level)) return true;
+  if (off.state === "trusted") { sends(f, level); return true; }
+  if (level >= last) return false;
+  if (!f.levels[last]) build(f, last);
+  if (off.state === "new") { if (!f.holds?.has(last)) return false; holdsFor(f, level); return true; }
+  if (off.state !== "proving") return lessAway(p, f, level);
+  (f.away ??= new Set()).add(level); off.waiting.push([f, level]); return true;
+}
+
+function rechecks() {
+  checkedAt = desk.frame;
+  const trusted = [...parts.values()].filter((p) => p.off?.state === "trusted" && p.lods.length > 0 && p.rows.size > 0);
+  if (trusted.length === 0) return;
+  const p = trusted[checkTurn++ % trusted.length], last = p.lods.length, rows = [...p.rows.values()], f = rows[checkTurn % rows.length];
+  if (!f.id || world.rowOf(f.of) === 0) return;
+  const digest = pageSummary(p, last, f.of); if (digest === null) return;
+  offload.rechecks++;
+  compare(p, last, f.of, digest, () => pageSummary(p, last, f.of), (why) => {
+    if (!why) return;
+    refuses(p, why);
+    for (const g of p.live) if (g.fromWorker) g.levels.forEach((l, k) => { if (l) { if (l.stock?.name != null) { shares.delete(l.stock.name); l.stock.name = null; } g.keys[k] = undefined; order(g, k); } });
+  });
+}
+
 function build(f, level) {
   const p = f.p; if (!f.id) return;
   if (p.model !== null) return buildModel(f);
   let of = p.kind === "each" ? f.of : undefined; if (p.kind === "each" && world.rowOf(of) === 0) return;
+  if (p.kind === "each" && lessAway(p, f, level)) return;
   let made; if (p.kind === "each") p.track.begin(of); const from = performance.now(); try { made = (p.kind === "each" ? recall(p, f, level) : null) ?? run(p, p.fn, level + 1, of, f, level); } finally { if (p.kind === "each") p.track.stop(); }
   f.used = desk.frame; if (made.isHeld) { holdsFor(f, level); return; } if (made.kept) return;
+  if (p.kind === "each" && performance.now() - from >= SLOW_MS) p.isSlow = true;
+  if (p.kind === "each" && p.off?.state === "new" && (level >= p.lods.length) && mesher.isHired()) proves1(p, level, of, made);
+  else if (p.kind === "each" && !p.off && p.isSlow && mesher.isHired()) { p.off = newOff(); proves1(p, level, of, made); }
   if (p.kind === "each") { const had = p.track.end(f); if (had && had !== f && had.id) for (const [row, g] of p.rows) if (g === had) give(p, row, f); }
   if (p.kind === "each" && shelf.base !== null && !made.keys && !made.waits && !made.fault && made.instances.length === 0 && lastBuild - from >= LEAST_MS) keepRead(p, level + 1, p.track.said(saidOf), made, lastBuild - from);
   setLevel(f, level, made);
@@ -190,7 +390,7 @@ function setLevel(f, level, made, corner = null) {
   const l = { stock: s, buffer: s.buffer, count: s.count, get bytes() { return s.bytes; }, set bytes(to) { s.bytes = to; }, solid: s.solid, instances: s.instances, copies: 0, placed: [], reach: s.reach.slice() };
   f.levels[level] = l; layCopies(f, level, corner); freeLevel(was);
   f.made = true; f.version++; if (keptBytes > KEEP_BYTES) lightens();
-  finishForm(f);
+  finishForm(f); handsOver(f);
   for (const parent of f.users) if (parent.id) for (let k = 0; k < parent.levels.length; k++) if (parent.levels[k]) { layCopies(parent, k, parent.corner ?? null); finishForm(parent); }
   if (p.kind === "each") for (const [row, g] of p.rows) if (g === f) p.told.delete(row);
   if (p.kind !== "chunk") world.emit("meshed", p.fn, p.kind === "each" ? f.of : NOBODY, level + 1, again);
@@ -281,7 +481,7 @@ const ordered = new Set();
 function give(p, row, f) {
   const was = p.rows.get(row); if (was === f) return; if (was) { was.rows--; was.used = desk.frame; } p.rows.set(row, f); f.rows++; f.used = desk.frame; p.told.delete(row); if (world.rowOf(f.of) === 0) f.of = memory.thingAt(row); desk.engine.draw_give(p.id, row, f.id);
 }
-function take(p, row) { const was = p.rows.get(row); p.rows.delete(row); p.readers.forgets(row); p.unsure.delete(row); p.told.delete(row); if (was) { was.rows--; desk.engine.draw_give(p.id, row, 0); } }
+function take(p, row) { p.awaits?.delete(row); const was = p.rows.get(row); p.rows.delete(row); p.readers.forgets(row); p.unsure.delete(row); p.told.delete(row); if (was) { was.rows--; desk.engine.draw_give(p.id, row, 0); } }
 
 const spot = new Float64Array(4);
 function levelOf(p, row) {
@@ -290,7 +490,7 @@ function levelOf(p, row) {
   for (const e of eyes) if (e.space === spot[0]) { const wide = (2 * long * e.scale) / Math.max(1e-3, Math.hypot(spot[1] - e.at[0], spot[2] - e.at[1], spot[3] - e.at[2]) - long); let k = 0; while (k < last && wide < p.lods[k]) k++; level = Math.min(level, k); }
   return Math.min(last, level + room.coarser);
 }
-const isIdle = (f) => f.rows === 0 && f.users.size === 0 && !f.isChunk && f.p.kind === "each" && desk.frame - f.used > 120;
+const isIdle = (f) => f.rows === 0 && !f.away?.size && f.users.size === 0 && !f.isChunk && f.p.kind === "each" && desk.frame - f.used > 120;
 const bytesIn = (f) => f.levels.reduce((sum, l) => sum + (l?.stock ? l.stock.size / l.stock.uses : 0), 0);
 function trim() {
   const upTo = room.most * 0.85; room.trimmed++;
@@ -319,14 +519,17 @@ function nears(p, budget) {
   if (rows.length > 1 && desk.eye) { const e = desk.eye; for (const row of rows) p.far.set(row, memory.worldPlace(row, spot) ? (spot[0] !== e.space ? 1e18 : (spot[1] - e.at[0]) ** 2 + (spot[2] - e.at[1]) ** 2 + (spot[3] - e.at[2]) ** 2) : 0); rows.sort((a, b) => p.far.get(a) - p.far.get(b)); p.far.clear(); }
   for (const row of rows) {
     const thing = memory.thingAt(row); if (thing === null || !memory.has(p.prop.id, row)) { p.dirty.delete(row); take(p, row); continue; }
-    const { track, readers } = p; readers.met.clear(); let f = track.find(thing, track.isForeign ? readers.met : null);
+    const { track, readers } = p, wanted = p.awaits?.get(row); if (wanted?.id && wanted.away?.size && stillSame(thing, wanted)) { p.dirty.delete(row); continue; }
+    readers.met.clear(); let f = track.find(thing, track.isForeign ? readers.met : null);
     if (f === null || f.id === 0) {
       if (!budget.has()) return false;
       if (p.rows.has(row) && p.fn) world.emit("mesh", p.fn, thing);
       const level = levelOf(p, row), last = p.lods.length, isMany = p.dirty.size > MANY && level < last; f = newForm(p); f.of = thing; build(f, isMany ? last : level); if (isMany && !f.levels[level] && !f.holds?.has(level)) order(f, level);
-      readers.met.clear(); if (track.isForeign && track.find(thing, readers.met) !== f) { p.unsure.add(row); readers.met.clear(); } else p.unsure.delete(row);
+      readers.met.clear(); if (track.isForeign && track.find(thing, readers.met) !== f) { p.unsure.add(row); readers.met.clear(); }
+      if (f.away?.size) p.unsure.delete(row); else p.unsure.delete(row);
     } else p.unsure.delete(row);
-    p.dirty.delete(row); give(p, row, f); if (track.isForeign) readers.says(row);
+    p.dirty.delete(row); if (f.away?.size) (p.awaits ??= new Map()).set(row, f); else p.awaits?.delete(row);
+    if (!f.away?.size || !p.rows.has(row)) give(p, row, f); if (track.isForeign) readers.says(row);
   }
   return true;
 }
@@ -367,15 +570,17 @@ function settleAll(budget) {
   const isLate = !budget.has() && !landWaited, land = new Budget(Math.max(1, (budget.end - performance.now()) / 2)); landWaited = isLate; for (const p of chunked) p.chunks.settle(land, isLate);
   while (jobs.length > 0 && budget.has()) { const job = jobs.pop(); ordered.delete(job.key); if (job.f.id * 16 + job.level === job.key) build(job.f, job.level); }
   while (asked.length > 0 && budget.has()) asked.shift()();
+  while (landed.length > 0 && budget.has()) landed.shift()();
   if (drawnHearers.length) tellDrawn();
   if (desk.frame % 120 === 0) sweep(); if (room.held > room.most && desk.frame - trimAt >= TRIM_FRAMES) { trimAt = desk.frame; trim(); }
-  desk.owed = jobs.length + asked.length + holding.size + [...parts.values()].reduce((n, p) => n + p.dirty.size + (p.chunks?.owed ?? 0), 0);
+  desk.owed = jobs.length + asked.length + holding.size + offload.waiting + landed.length + [...parts.values()].reduce((n, p) => n + p.dirty.size + (p.chunks?.owed ?? 0), 0);
   if (desk.owed === 0 && restsSoon.size > 0) restAll(restsSoon); if (restsLater.size > 0 && performance.now() - lastBuild > REST_MS) restAll(restsLater);
+  if (jobs.length === 0 && offload.waiting === 0 && budget.has() && desk.frame - checkedAt >= offload.every) rechecks();
   if (desk.owed === 0 && shelf.proofs.size > 0 && performance.now() - lastBuild > PROOF_MS) proves();
 }
 export function afterSee() {
   const list = desk.engine.draw_wanted();
-  for (let i = 0; i < list.length; i += 3) { const f = forms.get(list[i + 1]); if (!f || f.isChunk) continue; const level = Math.min(list[i + 2] + (f.p.kind === "each" ? room.coarser : 0), f.levels.length - 1); (f.asked ??= [])[level] = desk.frame; if (!f.levels[level] && !f.holds?.has(level)) order(f, level); }
+  for (let i = 0; i < list.length; i += 3) { const f = forms.get(list[i + 1]); if (!f || f.isChunk) continue; const level = Math.min(list[i + 2] + (f.p.kind === "each" ? room.coarser : 0), f.levels.length - 1); (f.asked ??= [])[level] = desk.frame; if (!f.levels[level] && !f.holds?.has(level) && !f.away?.has(level)) order(f, level); }
 }
 
 function kindOf(row) {
@@ -397,7 +602,7 @@ function tellDrawn() {
 function sweep() {
   for (const p of parts.values()) {
     if (p.kind !== "each") continue;
-    const idle = [...p.live].filter((f) => f.rows === 0 && f.users.size === 0 && desk.frame - f.used > 120).sort((a, b) => a.used - b.used);
+    const idle = [...p.live].filter((f) => f.rows === 0 && !f.away?.size && f.users.size === 0 && desk.frame - f.used > 120).sort((a, b) => a.used - b.used);
     let spare = idle.reduce((sum, f) => sum + bytesIn(f), 0); for (let k = 0; k < idle.length && (idle.length - k > SPARE_FORMS || spare > SPARE_BYTES); k++) { spare -= bytesIn(idle[k]); dropForm(idle[k]); }
   }
   let kept = 0; const old = desk.frame - READ_FRAMES; for (const one of numbers.values()) kept += one.model ? 0 : one.bytes.length;
