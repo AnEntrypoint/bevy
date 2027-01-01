@@ -114,7 +114,7 @@ function make(unit) {
     look = { targets: unit.pick ? [{ format: "rgba32uint" }] : targets, lanes, pipeline, depth: unit.pick ? (isOver ? null : "depth32float") : isOver && !depthName ? null : depthName ? formatOf(textures.get(depthName)) : p.targets.some((t) => SCREENS.has(t)) && isOver ? null : "depth32float" };
   }
   for (const row of linked.groups[1]) if (row.resource === "storage texture" && !registry.stored.has(row.texture)) registry.stored.add(row.texture);
-  const where = (part?.path ?? p.file) + " in the pass '" + p.label + "'", program = makeProgram(stateOf(linked, look), linked.wgsl, where);
+  const where = (part?.path ?? p.file) + " in the pass '" + p.label + "'", program = makeProgram(stateOf(linked, look), linked.wgsl, where, false, linked.plain);
   const made = { program, isPacked: want.packs !== undefined, rows: linked.groups[1], round: linked.round, group: 0, held: null, gen: -1, copies: [], olds: [], writes: [], usesCamera: linked.groups[0].some((b) => b.name === "camera" || b.name === "cameras_"), isClocked: /\bcamera\.(time|dt)\b|\bpass_\.(dt|me)\b/.test(linked.wgsl), reads: linked.groups[1].map((r) => r.texture ?? r.buffer ?? r.list).filter(Boolean) };
   const isSolid = kind !== "compute" && kind !== "screen" && !unit.pick && part.kind !== "quads" && targets.length > 0 && !blendOf(look.pipeline?.blend) && !targets.some((t) => t.blend);
   made.since = performance.now(); made.standIn = null;

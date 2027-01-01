@@ -48,12 +48,12 @@ export function stateOf(linked, look) {
   return lines.join("\n");
 }
 
-export function makeProgram(state, wgsl, where, isLight = false) {
+export function makeProgram(state, wgsl, where, isLight = false, plain = undefined) {
   const key = state + "\n\n" + wgsl; let one = known.get(key);
   if (one) { one.used = desk.frame; return one; }
   one = { id: newId("program"), done: false, isReady: false, isLost: false, where, key, used: desk.frame, groups: 0 };
   known.set(key, one);
-  one.isLight = isLight; one.state = state; one.wgsl = unmixed(wgsl);
+  one.isLight = isLight; one.state = state; one.wgsl = unmixed(wgsl); one.plain = plain;
   if (hasRoom(one)) begin(one); else queued.push(one);
   return one;
 }
@@ -70,8 +70,9 @@ function again(one) {
   const wgsl = mend(one.wgsl); if (wgsl === one.wgsl) return false; const fault = desk.engine.draw_program(one.id, one.state, wgsl); if (fault !== undefined && fault !== null) return false; waiting.add(one); return true;
 }
 export const isHeavy = (one) => !one.isLight && one.wgsl.length > HEAVY_WGSL;
-const hasRoom = (one) => !isHeavy(one) || [...waiting].filter((other) => isHeavy(other) && !other.isShelved).length < HEAVY_AT_ONCE;
-const HEAVY_WGSL = 65536, HEAVY_AT_ONCE = 4, STUCK_MS = 30000, waiting = new Set(), queued = [];
+const hasRoom = (one) => !isHeavy(one) || [...waiting].filter((other) => isHeavy(other) && !other.isShelved).length < heavyAtOnce(globalThis.navigator?.deviceMemory);
+export const heavyAtOnce = (gigabytes) => Math.max(1, Math.min(HEAVY_MOST, Math.floor((gigabytes ?? Infinity) / GIGABYTES_EACH)));
+const HEAVY_WGSL = 65536, HEAVY_MOST = 4, GIGABYTES_EACH = 2, STUCK_MS = 30000, waiting = new Set(), queued = [];
 export const pendingPrograms = () => [...waiting].filter((one) => !one.isShelved).length + queued.length;
 export const isStuck = (one) => !one.done && waiting.has(one) && performance.now() - one.from > STUCK_MS;
 export function shelve(programs) {
@@ -90,8 +91,23 @@ export function settlePrograms() {
     if (one.isLost) { one.fault = desk.engine.draw_program_fault(one.id) || "the device refused this program"; tell(new Error(one.fault), one.where); }
   }
   while (queued.length > 0 && hasRoom(queued[0])) begin(queued.shift());
+  refine(performance.now());
 }
-export function sweepPrograms(inUse) { for (const [key, one] of known) if (one.done && !one.generic && !inUse.has(one) && desk.frame - one.used > 1800) { known.delete(key); dropId("program", one.id); } }
+const QUIET_MS = 5000;
+let refining = null, busyAt = 0;
+export function refine(now) {
+  if (refining) {
+    const { one, id } = refining, is = desk.engine.draw_program_state(id); if (is === PENDING) return;
+    refining = null;
+    if (is === READY && known.get(one.key) === one) { one.spare = one.id; one.id = id; desk.gen++; } else dropId("program", id);
+  }
+  if (waiting.size > 0 || queued.length > 0) { busyAt = now; return; }
+  if (now - busyAt < QUIET_MS || heavyAtOnce(globalThis.navigator?.deviceMemory) < HEAVY_MOST) return;
+  const one = [...known.values()].find((other) => other.plain !== undefined && other.isReady); if (!one) return;
+  const id = newId("program"), fault = desk.engine.draw_program(id, one.state, unmixed(one.plain)); one.plain = undefined;
+  if (fault !== undefined && fault !== null) dropId("program", id); else refining = { one, id };
+}
+export function sweepPrograms(inUse) { for (const [key, one] of known) if (one.done && !one.generic && !inUse.has(one) && desk.frame - one.used > 1800) { known.delete(key); dropId("program", one.id); dropId("program", one.spare); } }
 
 const CORNER = "@vertex fn vertex_(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0); }\n";
 const TEXT = {

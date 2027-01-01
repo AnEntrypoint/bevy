@@ -1,4 +1,5 @@
 import { onceEach } from "./once.mjs";
+import { asOneSite } from "./one-site.mjs";
 import { parse, words, joined, closes, parted, references, isName, KEY, BUILTIN } from "./text.mjs";
 import { prelude, CAMERAS } from "./prelude.mjs";
 
@@ -936,7 +937,7 @@ function soften(list, names) {
 
 const MOST_ANSWERS = 4;
 const wantKey = (want) => JSON.stringify(want, (name, value) => (name === "pass" ? undefined : value));
-const given = ({ made }) => ({ wgsl: (made.wgsl ??= onceEach(made.pieces.join("\n"))), groups: { 0: made.groups[0].map((row) => ({ ...row })), 1: made.groups[1].map((row) => ({ ...row })) }, vertex: made.vertex, entries: made.entries, round: made.round, outputs: null });
+const given = ({ made }) => ({ wgsl: (made.wgsl ??= asOneSite((made.once ??= onceEach(made.pieces.join("\n"))))), plain: made.once === made.wgsl ? undefined : made.once, groups: { 0: made.groups[0].map((row) => ({ ...row })), 1: made.groups[1].map((row) => ({ ...row })) }, vertex: made.vertex, entries: made.entries, round: made.round, outputs: null });
 
 export function link(world, want) {
   const key = wantKey(want), had = world.linked.get(key) ?? [];
