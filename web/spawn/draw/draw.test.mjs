@@ -16,7 +16,7 @@ import { View, words, cameraWords } from "./cameras.mjs";
 import { capture, live as frameNow } from "./frame.mjs";
 import { gpu, learn } from "./gpu.mjs";
 import * as draw from "./index.mjs";
-import { units, settleUnit } from "./units.mjs";
+import { units, settleUnit, drawing } from "./units.mjs";
 
 globalThis.document ??= { visibilityState: "visible", createElement: () => ({ style: {} }) };
 globalThis.ImageData ??= class { constructor(data, width, height) { Object.assign(this, { data, width, height }); } };
@@ -174,6 +174,15 @@ test("a name that a later file says is no fault and one that no file says is tol
   draw.part("comes.js", { shader: "fn comesLate(x: f32) -> f32 { return x * 2.0; }" }, { game: true }); step(80); assert.deepEqual(faults, []);
   draw.part("lacks.js", { textures: { lacks_out: { size: [4, 4], format: "rgba8unorm" } }, passes: [{ label: "lacks", target: "lacks_out", shader: "fn lacks(p: Pixel) -> vec4f { return vec4f(neverSaid(p.uv.x)); }" }] }, { game: true }); step(80); assert.equal(faults.length, 1); assert.match(faults[0], /lacks\.js/); assert.match(faults[0], /neverSaid/); faults.length = 0;
   draw.part("lacks.js", {}, { game: true });
+});
+test("a part that waits for a word is not told lost once the file has come and before it is linked again", () => {
+  draw.part("waits.js", { textures: { waits_out: { size: [4, 4], format: "rgba8unorm" } }, passes: [{ label: "waits", target: "waits_out", shader: "fn waits(p: Pixel) -> vec4f { return vec4f(comesLast(p.uv.x)); }" }] }, { game: true }); step(5);
+  const unit = [...units].find((u) => u.p.label === "waits"), named = () => drawing().lost.filter((where) => where.includes("waits.js"));
+  assert.notEqual(unit.fault, null); assert.deepEqual(named(), []);
+  draw.part("last.js", { shader: "fn comesLast(x: f32) -> f32 { return x * 2.0; }" }, { game: true });
+  const { has } = Budget.prototype; Budget.prototype.has = () => false; step(1); Budget.prototype.has = has;
+  assert.deepEqual(named(), []); assert.equal(unit.isDone, false);
+  step(5); assert.deepEqual(named(), []); assert.equal(unit.isDone, true); assert.deepEqual(faults, []);
 });
 test("a thing whose program waits for its turn still follows a replaced picture", () => {
   const exports = { textures: { swaps_in: { source: new Uint8Array(4), size: [1, 1], format: "rgba8unorm" }, swaps_out: { size: [4, 4], format: "rgba8unorm" } }, passes: [{ label: "swaps", target: "swaps_out", shader: "fn swaps(p: Pixel) -> vec4f { return textureLoad(swaps_in, vec2i(0), 0); }" }] };

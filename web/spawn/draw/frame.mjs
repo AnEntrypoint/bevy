@@ -144,7 +144,7 @@ function isWarm(wanted, budget) {
     settleUnit(unit, budget);
     const program = (unit.next ?? unit.now)?.program;
     if (program && isStuck(program)) hasStuck = true;
-    if (!(unit.now?.program.isReady && unit.next === null) && unit.lost === "" && unit.fault === null) isReady = false;
+    if (!(unit.now?.program.isReady && unit.next === null) && !unit.isLost && unit.fault === null) isReady = false;
   };
   for (const [p, is] of wanted) {
     if (!is) continue;
@@ -216,7 +216,7 @@ function drawingOf(p, storing, budget) {
     const { gen } = desk; let isWhole = true, isQuiet = true; s.isReady = s.entries.length === 0; s.runs = [];
     for (const e of s.entries) {
       const is = settleUnit(e.unit, budget); if (e.alone) settleUnit(e.alone, budget); if (is) s.isReady = true; if (!e.unit.isDone) isWhole = false;
-      const isLost = !is && e.unit.lost !== "" && e.unit.now === null, pipeline = e.part.e.pipeline; if (is) e.part.isReady = true; else if (isLost) e.part.isLost = true; if (pipeline && !isLost) { s.runs.push([pipeline, is]); running.set(pipeline, is && running.get(pipeline) !== false); }
+      const isLost = !is && e.unit.isLost && e.unit.now === null, pipeline = e.part.e.pipeline; if (is) e.part.isReady = true; else if (isLost) e.part.isLost = true; if (pipeline && !isLost) { s.runs.push([pipeline, is]); running.set(pipeline, is && running.get(pipeline) !== false); }
       if (!isCalm(e.unit) || (e.alone && !isCalm(e.alone))) isQuiet = false;
     }
     s.isWhole = isWhole; s.calmGen = gen; s.calmAt = isQuiet && gen === desk.gen ? unitKey() : "";
@@ -320,7 +320,7 @@ function lacks(p, its, kind) {
   const misses = (unit, isWhole) => unit?.now?.reads.some((name) => isComing(name, isWhole)) === true; return kind === "draw" ? its.entries.some((e) => misses(e.unit, false)) : misses(its.one, true);
 }
 const making = new Set();
-function foretell(p, unit) { if (p.pass.spared === true) return; const made = unit?.next ?? unit?.now; if (made) { for (const row of made.rows) if (row.access === "read_write") making.add(row.buffer); } else if (!unit || unit.lost === "") making.add(p.file); }
+function foretell(p, unit) { if (p.pass.spared === true) return; const made = unit?.next ?? unit?.now; if (made) { for (const row of made.rows) if (row.access === "read_write") making.add(row.buffer); } else if (!unit?.isLost) making.add(p.file); }
 const wroteAt = new Map(), keeps = new Map();
 const wiping = new Map();
 function wiped(into) {

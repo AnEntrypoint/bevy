@@ -26,8 +26,8 @@ export const work = { owed: 0, faults: 0 };
 export function drawing() {
   let standIns = 0; const lost = [];
   for (const unit of units) {
-    if (unit.lost !== "" && unit.fault !== null) continue;
-    if (unit.lost !== "") lost.push((unit.part?.path ?? unit.p.file) + " in the pass '" + unit.p.label + "'");
+    if (unit.isLost && unit.fault !== null) continue;
+    if (unit.isLost) lost.push((unit.part?.path ?? unit.p.file) + " in the pass '" + unit.p.label + "'");
     else if (unit.now?.isStandIn && !unit.next?.program.isReady) standIns++;
   }
   for (const program of allPrograms().values()) if (program.isLost && !lost.includes(program.where)) lost.push(program.where);
@@ -39,7 +39,8 @@ globalThis.__spawnDrawing = drawing;
 export class Unit {
   constructor(p, part, look, each, pick) { this.p = p; this.part = part; this.look = look; this.each = each; this.pick = pick; this.turns = 0; this.now = null; this.next = null; this.key = ""; this.lost = ""; this.fault = null; this.seen = desk.frame; units.add(this); }
   get isReady() { return this.now !== null && this.now.program.isReady && this.now.group !== 0; }
-  get isDone() { return this.isReady && this.next === null ? true : this.lost !== "" && this.now === null; }
+  get isLost() { return this.lost !== "" && this.lost === unitKey(); }
+  get isDone() { return this.isReady && this.next === null ? true : this.isLost && this.now === null; }
   drop() { units.delete(this); for (const made of [this.now, this.next]) if (made) letGo(made); this.now = this.next = null; }
 }
 const letGo = (made) => { if (made.group) dropId("group", made.group); made.group = 0; };
