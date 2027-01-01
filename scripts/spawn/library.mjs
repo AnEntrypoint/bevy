@@ -6,6 +6,7 @@ import { ORIGIN, ask, each, keep } from "./net.mjs";
 import { listFiles, worldPathOf } from "./world.mjs";
 
 const NAMES = ".names.json";
+const STAMP = /^\/\/ ejected from [^\n]*? of Spawn's build ([\w-]+)\.[^\n]*\n/;
 
 export class Library {
   constructor(root, names, fetchFile = null, build = "local") {
@@ -73,11 +74,6 @@ export async function openLibrary({ game, cache, world, tokenFile = join(homedir
   const held = newest(cache);
   const stale = (library, why) => Object.assign(library, { stale: `${why}, so this was converted with the cached library build ${library.build}, which may be older than the one Spawn is at now` });
   if (!existsSync(tokenFile)) return held ? stale(openCached(cache), "There is no Spawn token") : new Library(cache, [], null, "none: no token, so only the game's own files");
-  const current = async () => {
-    const page = await ask(`${ORIGIN}/core/_/page`), at = JSON.parse(page.bytes.toString("utf8")).at;
-    if (!/^[\w-]+$/.test(at)) throw new Error("the library's build has no name");
-    return at;
-  };
   let door = null;
   const eject = async (name) => {
     door ??= { ids: worldIds(game, world, tokenFile), token: readFileSync(tokenFile, "utf8").trim() };
@@ -90,21 +86,32 @@ export async function openLibrary({ game, cache, world, tokenFile = join(homedir
     }
     try { return JSON.parse(answer.bytes.toString("utf8")); } catch { throw new Error(`library/${name}: the door answered HTTP ${answer.status} and no JSON`); }
   };
-  let unasked = null;
-  const build = await current().catch((error) => { if (refresh || !held) throw error; unasked = error.message; return held; }), root = join(cache, build), list = join(root, NAMES);
-  if (!existsSync(list)) {
-    const said = await eject("index"), names = [...new Set([...String(said.text).matchAll(/`library\/([^`\s]+)`/g)].map((m) => m[1]))].sort();
-    if (names.length < 100) throw new Error("the library door named too few files");
-    keep(list, JSON.stringify(names));
-  }
-  let same = null;
-  const names = kept(root), library = new Library(root, names, async (name, path) => {
-    same ??= current().then((at) => { if (at !== build) throw new Error(`library/${name} is not in the cache of build ${build}, and Spawn is at ${at} now: convert with --refresh`); });
-    await same;
+  const handed = async (name) => {
     const file = (await eject(name)).files?.[0];
     if (!file) throw new Error(`library/${name}: the door handed out nothing`);
+    const build = STAMP.exec(file.text)?.[1];
+    if (!build) throw new Error(`library/${name}: the door does not say which build of the library the file is from`);
+    return { path: file.path, build, text: file.text.replace(STAMP, "") };
+  };
+  const listed = async () => {
+    const said = await eject("index"), names = [...new Set([...String(said.text).matchAll(/`library\/([^`\s]+)`/g)].map((m) => m[1]))].sort();
+    if (names.length < 100) throw new Error("the library door named too few files");
+    return names;
+  };
+  const buildNow = async () => {
+    for (const name of (held ? kept(join(cache, held)) : await listed()).filter((name) => /\.m?js$/.test(name)).slice(0, 5)) {
+      try { return (await handed(name)).build; } catch (error) { if (!/handed out nothing/.test(error.message)) throw error; }
+    }
+    throw new Error("the library door handed out none of the files asked for its build");
+  };
+  let unasked = null;
+  const build = await buildNow().catch((error) => { if (refresh || !held) throw error; unasked = error.message; return held; }), root = join(cache, build), list = join(root, NAMES);
+  if (!existsSync(list)) keep(list, JSON.stringify(await listed()));
+  const names = kept(root), library = new Library(root, names, async (name, path) => {
+    const file = await handed(name);
     if (file.path !== path) throw new Error(`library/${name}: the door puts it at ${file.path}, not ${path}`);
-    return file.text.replace(/^\/\/ ejected from [^\n]*\n/, "");
+    if (file.build !== build) throw Object.assign(new Error(`library/${name} is from Spawn's build ${file.build}, not ${build}: the library moved while converting`), { moved: true });
+    return file.text;
   }, build);
   library.found = (name) => { names.push(name); keep(list, JSON.stringify(names.sort())); };
   return unasked === null ? library : stale(library, `Spawn could not be asked for its build (${unasked})`);

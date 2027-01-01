@@ -66,6 +66,21 @@ export function unwritten(world, files) {
   return found;
 }
 
+export function unexported(world, paths) {
+  const found = [];
+  for (const path of paths) for (const s of world.module(path).ast.body) {
+    if (!s.source || (s.type !== "ImportDeclaration" && s.type !== "ExportNamedDeclaration") || s.source.value.startsWith("spawn/")) continue;
+    const to = world.resolve(s.source.value, path);
+    if (!to || !/\.m?js$/.test(to)) continue;
+    for (const q of s.specifiers) {
+      if (q.type === "ImportNamespaceSpecifier") continue;
+      const said = s.type === "ExportNamedDeclaration" ? q.local : q.type === "ImportSpecifier" ? q.imported : null, name = said ? said.name ?? said.value : "default";
+      if (!world.hasExport(to, name)) found.push({ path, line: q.loc.start.line, what: `imports ${name} from ${to}, which does not export it, so the game cannot start` });
+    }
+  }
+  return found;
+}
+
 export function gapsOf({ made, game, reach, world, root }) {
   const gaps = [...game.problems.filter((p) => p.runs), ...made.report], names = provided(root), seen = new Set();
   for (const u of made.unknown) if (!seen.has(u.name + u.path)) { seen.add(u.name + u.path); gaps.push({ path: u.path, line: u.line, what: `the name ${u.name}: nobody provides it` }); }
@@ -78,7 +93,8 @@ export function gapsOf({ made, game, reach, world, root }) {
   }
   for (const [k, path] of used) { const [file, name] = k.split("\n"), all = names(file); if (!all?.has(name)) lacks.push({ path: `web/spawn/${file}`, line: 0, what: all ? `does not export ${name}, which ${path} and maybe others import` : `is not there; ${path} imports ${name} from it` }); }
   const closed = new Map(Object.entries(CLOSED).map(([name, file]) => [name, membersOf(parse(readFileSync(join(root, "web/spawn", file), "utf8"), file), name)]));
-  return [...gaps, ...lacks, ...unwritten(world, made.files), ...lacking(world, reach.paths, closed), ...unsaid(made.files)];
+  const scripts = [...new Set([...reach.paths, ...made.threadFiles, ...[...reach.worklets.values()].flatMap((set) => [...set])])].filter((p) => /\.m?js$/.test(p) && world.has(p));
+  return [...gaps, ...lacks, ...unexported(world, scripts), ...unwritten(world, made.files), ...lacking(world, reach.paths, closed), ...unsaid(made.files)];
 }
 
 export function unsaid(files) {
@@ -118,8 +134,14 @@ export async function prepare(gameDir, said, say = () => {}, given = null) {
   return { cache, library, world, game, made, reach, out, gaps: gapsOf({ made, game, reach, world, root: ROOT }) };
 }
 
+async function prepareSteady(gameDir, said, say) {
+  for (let again = 2; ; again--) {
+    try { return await prepare(gameDir, said, say); } catch (error) { if (!error.moved || !again) throw error; say(`${error.message}; starting again`); }
+  }
+}
+
 export async function withoutGaps(gameDir, said, say = () => {}, builds = join(ROOT, "target/spawn-library")) {
-  let current = await prepare(gameDir, said, say);
+  let current = await prepareSteady(gameDir, said, say);
   if (!current.gaps.length || said.library) return current;
   const { build: newest } = current.library;
   const short = `Spawn's library build ${newest} leaves ${current.gaps.length} thing${current.gaps.length === 1 ? "" : "s"} not carried over (${current.gaps.slice(0, 3).map((g) => `${g.path}:${g.line} ${g.what}`).join("; ")})`;
