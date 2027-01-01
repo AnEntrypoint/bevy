@@ -17,6 +17,8 @@ export function dropId(kind, id) {
   kinds[kind].push(id);
 }
 
+export function detailOf(path) { const range = desk.registry.files.get(path)?.exports.detailRange; return range ? Math.min(Math.max(desk.detail, range[0]), range[1] ?? Infinity) : desk.detail; }
+
 const told = new Set();
 export const broken = [];
 

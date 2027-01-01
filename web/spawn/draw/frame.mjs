@@ -1,4 +1,4 @@
-import { newId, desk, dropId, tell, Budget, numberOf, isView } from "./desk.mjs";
+import { newId, desk, detailOf, dropId, tell, Budget, numberOf, isView } from "./desk.mjs";
 import { buffers, bufferOf, settleBuffers, settleListed, sentAt, remakeBuffers } from "./buffers.mjs";
 import { textures, textureOf, ownTexture, settleTextures, addTextures, dropLoose, buildMips, blit, widen, pack, heightAsked, pendingPictures, isComing, comings, orderComings, pressTextures, remakeTextures } from "./textures.mjs";
 import { drawPass, drawList, drawCorners, wipe, makeGroup, settlePrograms, sweepPrograms, pendingPrograms, isStuck, shelve } from "./programs.mjs";
@@ -64,7 +64,7 @@ function flush() {
 
 function slot(p, { count = 0, layer = 0, turn = 0, tiles = 0, words: held = 0 } = {}) {
   if (slotsUsed === SLOTS) flush();
-  const at = slotsUsed++, o = at * SLOT_WORDS, range = desk.registry.files.get(p.file)?.exports.detailRange, detail = range ? Math.min(Math.max(desk.detail, range[0]), range[1] ?? Infinity) : desk.detail;
+  const at = slotsUsed++, o = at * SLOT_WORDS, detail = detailOf(p.file);
   slotU[o] = count; slotU[o + 1] = layer; slotU[o + 2] = turn; slotF[o + 3] = me; slotF[o + 4] = desk.dt; slotF[o + 5] = detail; slotF[o + 6] = desk.benchmark === desk.benchmark ? desk.benchmark : 0; slotU[o + 7] = held; slotF[o + 8] = desk.clear[0]; slotF[o + 9] = desk.clear[1]; slotF[o + 10] = desk.clear[2]; slotU[o + 11] = tiles; return at;
 }
 
@@ -165,8 +165,8 @@ function isWarm(wanted, budget) {
 
 function wants(p) {
   const { pass } = p, { benchmark } = desk;
-  if (pass.quicker !== undefined && benchmark > numberOf(pass.quicker, desk.detail)) return false;
-  if (pass.slower !== undefined && !(benchmark > numberOf(pass.slower, desk.detail))) return false;
+  if (pass.quicker !== undefined && benchmark > numberOf(pass.quicker, detailOf(p.file))) return false;
+  if (pass.slower !== undefined && !(benchmark > numberOf(pass.slower, detailOf(p.file)))) return false;
   if (pass.hdr === true) return false;
   if (pass.antialias === true && !canvas.antialias) return false;
   if (canvas.antialias && pass.antialias === undefined && desk.registry.passes.some((q) => q !== p && q.pass.antialias === true && q.file === p.file && q.targets.join() === p.targets.join())) return false;
@@ -282,11 +282,11 @@ function plan(p, main, eye, screen, storing, budget) {
   const its = kind === "draw" ? drawingOf(p, storing, budget) : singleOf(p, budget); if (kind !== "draw" && !its.isReady) { if (kind === "compute") foretell(p, its.one); return say(p, false); }
   if (kind === "compute" && making.size > 0 && pass.ran !== true && (making.has(p.file) || its.one.now.rows.some((row) => making.has(row.buffer)))) { foretell(p, its.one); return say(p, false); }
   if (its.isReady && lacks(p, its, kind)) { if (kind === "compute") foretell(p, its.one); return say(p, false); }
-  const turns = its.isReady ? Math.max(0, Math.floor(numberOf(pass.times ?? 1, desk.detail) || 0)) : 1;
+  const turns = its.isReady ? Math.max(0, Math.floor(numberOf(pass.times ?? 1, detailOf(p.file)) || 0)) : 1;
   if (turns === 0 || rests(p)) { return say(p, false); }
   const step = { p, s: its, kind, turns, into: null, views: null, count: 0, lists: null, keys: null, held: null };
   if (kind === "compute") {
-    let n = pass.count; if (typeof n === "function") { n = n(desk.detail, s.was); s.was = n; } if (typeof n === "boolean") n = +n;
+    let n = pass.count; if (typeof n === "function") { n = n(detailOf(p.file), s.was); s.was = n; } if (typeof n === "boolean") n = +n;
     if (n === undefined) { const name = p.targets[0], t = textures.has(name) ? textureOf(name) : null; if (t) n = t.w * t.h * t.d; else if (buffers.has(name)) { const b = bufferOf(name), row = its.one.now?.rows.find((r) => r.buffer === name); n = row ? Math.floor(b.size / strideOf(row, p.file)) : 0; if (b.array) n = Math.min(n, Math.floor(b.array.byteLength / Math.max(1, row ? strideOf(row, p.file) : 1))); } else n = 1; }
     if (typeof n === "string") { const b = bufferOf(n); if (!b) { tell(new Error("count: no file says the buffer " + n), p.file); return say(p, false); } if (b.array && !gpuWrites.has(n)) n = b.array[0]; else step.from = b; }
     if (!step.from) { step.count = Math.max(0, Math.floor(+n || 0)); if (step.count === 0) return say(p, false); }

@@ -28,6 +28,10 @@ Games read: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (
 | job say | none | works | none of its own |
 | job savi, voice, playerState | game-70 (1), wild-walkers (1) | away: the error "lost" | web/spawn/core/jobs.test.mjs (voice) |
 | sell | none | away: a shop needs Spawn's server | CONVERSION.md names it |
+| geometry/scatter: where() returning density, size, hue, light, rotation, mesh, y | none | works: the library's own code places and draws it, converted and run unchanged | scripts/spawn/drawn-check.cjs on a converted game with scatter |
+| export const detailRange | none | works: bounds the detail that file's passes, counts, turns, tables, pictures, instances and models are asked with | web/spawn/draw/draw.test.mjs |
+| hidden(at), fogged(lit, at) | none | works: the library's own WGSL; with no library that says fogged, it answers the colour unchanged | scripts/spawn/drawn-check.cjs on a converted game |
+| geometry/far | none | the library's own text property, shipped when a thing or file gives it | none of its own |
 
 ### Found by the script
 
@@ -41,28 +45,28 @@ Games read: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (
 | minds | 12 | game-68 (4), game-70 (4), game-71 (3), wild-walkers (3) | there and tested |  |  | web/spawn/core/core.test.mjs, web/spawn/draw/draw.test.mjs | Memory |
 | a spawn game | 6 | game-70 (3), game-71 (2), wild-walkers (1) | there and tested |  |  | web/spawn/core/jobs.test.mjs, web/spawn/device/adapter.test.mjs | Memory |
 | files | 1 | game-68 (1) | there and tested |  |  | web/spawn/core/jobs.test.mjs | Memory |
-| places | 2 | game-68 (1), game-70 (1), game-71 (1) | there and tested |  |  | web/spawn/draw/draw.test.mjs, web/spawn/core/core.test.mjs | Memory |
+| places | 2 | game-68 (1), game-70 (1), game-71 (1) | there and tested |  |  | web/spawn/core/jobs.test.mjs, web/spawn/core/core.test.mjs | Memory |
 | properties | 12 | game-68 (3), game-70 (4), game-71 (3), wild-walkers (3) | there and tested |  |  | web/spawn/core/core.test.mjs, scripts/spawn/yaml.test.mjs | Memory |
 | tools | 9 | game-68 (1), game-70 (3), game-71 (1), wild-walkers (1) | there and tested |  |  | web/spawn/core/core.test.mjs, web/spawn/device/adapter.test.mjs | Memory |
 | change over time | 1 | none | there and tested |  |  | web/spawn/core/core.test.mjs | Memory |
 | globals | 37 | game-68 (14), game-70 (16), game-71 (9), wild-walkers (14) | there and tested |  |  | web/spawn/core/core.test.mjs, web/spawn/device/device.test.mjs | Device |
-| assets | 11 | game-70 (2), game-71 (1), wild-walkers (2) | there and tested |  |  | web/spawn/draw/draw.test.mjs, web/spawn/core/core.test.mjs | Device |
+| assets | 11 | game-70 (2), game-71 (1), wild-walkers (2) | there and tested |  |  | web/spawn/draw/draw.test.mjs, web/spawn/device/device.test.mjs | Device |
 | input | 12 | game-68 (7), game-70 (8), game-71 (8), wild-walkers (6) | there and tested |  |  | web/spawn/core/core.test.mjs, web/spawn/core/together.test.mjs | Device |
-| boxes | 14 | game-68 (6), game-70 (6), game-71 (5), wild-walkers (4) | there and tested |  |  | web/spawn/core/core.test.mjs, scripts/spawn/media.test.mjs | Device |
+| boxes | 14 | game-68 (6), game-70 (6), game-71 (5), wild-walkers (4) | there and tested |  |  | web/spawn/core/core.test.mjs, web/spawn/device/upload.test.mjs | Device |
 | drawing | 78 | game-68 (20), game-70 (36), game-71 (24), wild-walkers (32) | there and tested |  |  | web/spawn/core/core.test.mjs, web/spawn/draw/draw.test.mjs | Drawing |
 | modeling | 41 | game-68 (9), game-70 (19), game-71 (10), wild-walkers (18) | there and tested |  |  | web/spawn/core/core.test.mjs, web/spawn/draw/draw.test.mjs | Drawing |
-| sound | 8 | game-68 (3), game-70 (4), game-71 (2), wild-walkers (4) | there and tested |  |  | web/spawn/device/device.test.mjs, web/spawn/net/test/net.test.mjs | Device |
+| sound | 8 | game-68 (3), game-70 (4), game-71 (2), wild-walkers (4) | there and tested |  |  | web/spawn/device/device.test.mjs, web/spawn/device/sound.test.mjs | Device |
 | library | 8 | game-70 (3), wild-walkers (2) | there and tested |  |  | web/spawn/draw/draw.test.mjs | Memory |
 | physics | 27 | game-68 (2), game-70 (7), game-71 (6), wild-walkers (3) | there and tested |  |  | web/spawn/lib/physics/game.test.mjs, web/spawn/core/core.test.mjs | Physics |
 | players | 53 | game-68 (11), game-70 (13), game-71 (9), wild-walkers (9) | there and tested |  |  | web/spawn/core/core.test.mjs, web/spawn/net/test/net.test.mjs | Rooms |
 | screens | 36 | game-68 (10), game-70 (7), game-71 (3), wild-walkers (6) | there and tested |  |  | web/spawn/device/device.test.mjs, web/spawn/core/core.test.mjs | Device |
 | server | 23 | game-68 (9), game-70 (8), game-71 (7), wild-walkers (5) | there and tested |  |  | web/spawn/core/core.test.mjs, web/spawn/core/jobs.test.mjs | Memory |
-| sound | 13 | game-68 (2), game-70 (2), game-71 (2), wild-walkers (1) | there and tested |  |  | web/spawn/core/jobs.test.mjs, web/spawn/device/device.test.mjs | Device |
+| sound | 13 | game-68 (2), game-70 (2), game-71 (2), wild-walkers (1) | there and tested |  |  | web/spawn/core/jobs.test.mjs, web/spawn/device/sound.test.mjs | Device |
 | vehicles | 14 | game-68 (2), game-70 (5), game-71 (3), wild-walkers (3) | there and tested |  |  | web/spawn/core/core.test.mjs, web/spawn/lib/physics/game.test.mjs | Physics |
 
 ## Spawn 6
 
-215 parts: 156 there and tested, 46 there, tested in node only, 0 there, untested, 0 partly, 0 missing, 13 away on purpose.
+215 parts: 159 there and tested, 43 there, tested in node only, 0 there, untested, 0 partly, 0 missing, 13 away on purpose.
 
 ### Told by the parts that made them
 
@@ -104,7 +108,7 @@ Games read: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (
 | Random | 1 | game-25 (1), game-28 (1), bush-doof (1), wscheppity (1) | there, tested in node only |  |  | web/spawn6/draw/ground.test.mjs | World6 |
 | Logging | 3 | game-25 (1), bush-doof (2), game-16 (1), wscheppity (1) | there, tested in node only |  |  | web/spawn6/draw/ground.test.mjs, web/spawn6/draw/models.test.mjs | World6 |
 | Events | 6 | game-25 (2), bush-doof (2), game-16 (1), wscheppity (2) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/fx.test.mjs | World6 |
-| Spec Patches & Scripts | 29 | game-25 (5), game-28 (2), bush-doof (6), game-16 (6), wscheppity (6) | away on purpose | flySpeed, sprintMultiplier, verticalSpeed, disableFog | the flying camera, brushes and fog switch of the building mode: Spawn's building tool is not on a site; what a script writes to it is kept and read by nobody | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
+| Spec Patches & Scripts | 29 | game-25 (5), game-28 (2), bush-doof (6), game-16 (6), wscheppity (6) | away on purpose | flySpeed, sprintMultiplier, verticalSpeed, disableFog | the flying camera, brushes and fog switch of the building mode: Spawn's building tool is not on a site; what a script writes to it is kept and read by nobody | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
 | World Queries | 4 | game-25 (3), game-28 (1), bush-doof (3), game-16 (2), wscheppity (1) | there and tested |  |  | web/spawn6/world/more.test.mjs, web/spawn6/world/world.test.mjs | World6 |
 | Places | 3 | none | there, tested in node only |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/draw/ground.test.mjs | Rooms |
 | Object Access | 20 | game-25 (2), bush-doof (2), game-16 (2), wscheppity (5) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
@@ -124,12 +128,12 @@ Games read: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (
 | State (The Compat Spellings Of Ctx.Self.State) | 2 | none | there and tested |  |  | web/spawn6/draw/fx.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
 | Properties (The Compat Spellings Of Ctx.Self.Feetposition / .Rotation) | 3 | none | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/fx.test.mjs | World6 |
 | Behavior Hooks | 29 | game-25 (9), game-28 (3), bush-doof (9), game-16 (6), wscheppity (7) | away on purpose | editor, visual | the hooks editor and visual run only in Spawn's building tool, which is not on a site | web/spawn6/world/world.test.mjs, web/spawn6/physics/physics.test.mjs | World6 |
-| ObjectProperties | 188 | game-25 (34), game-28 (12), bush-doof (60), game-16 (32), wscheppity (44) | away on purpose | **category**; blueprint | blueprint and category sort things in Spawn's building tool, which is not on a site | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | Draw6 |
+| ObjectProperties | 188 | game-25 (34), game-28 (12), bush-doof (60), game-16 (32), wscheppity (44) | away on purpose | **category**; blueprint | blueprint and category sort things in Spawn's building tool, which is not on a site | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | Draw6 |
 | PrimitiveBase | 5 | wscheppity (1) | there, tested in node only |  |  | web/spawn6/draw/models.test.mjs, web/spawn6/draw/shapes.test.mjs | World6 |
 | AtmosphereDef (full) | 68 | game-25 (16), game-28 (13), bush-doof (21), game-16 (17), wscheppity (15) | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | Draw6 |
 | TerrainDef heightmap (full) | 47 | game-25 (8), game-28 (4), bush-doof (12), game-16 (7), wscheppity (9) | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
-| InputAxisDef | 4 | game-16 (1) | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/page/input.test.mjs | World6 |
-| InputActionDef | 14 | game-25 (2), bush-doof (4), game-16 (3), wscheppity (3) | there and tested |  |  | web/spawn6/page/input.test.mjs, web/spawn6/page/bindings.test.mjs | World6 |
+| InputAxisDef | 4 | game-16 (1) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/page/input.test.mjs | World6 |
+| InputActionDef | 14 | game-25 (2), bush-doof (4), game-16 (3), wscheppity (3) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/page/input.test.mjs | World6 |
 | ObjectSpec | 12 | game-25 (3), game-28 (1), bush-doof (3), game-16 (1), wscheppity (3) | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
 | Parenting (full) | 6 | game-25 (1), bush-doof (1), game-16 (1), wscheppity (1) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
 | UI rules (full) | 6 | game-25 (1), game-28 (1), bush-doof (1), game-16 (1), wscheppity (1) | there and tested |  |  | web/spawn6/draw/draw.test.mjs, web/spawn6/builtin/builtin.test.mjs | Page6 |
@@ -140,7 +144,7 @@ Games read: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (
 | AssetPartEntry | 6 | wscheppity (1) | away on purpose | groundOffsetY, tris | a record in the game's files reaches ctx.world.assets as it is; a model without one gets none, because nothing measures its parts | web/spawn6/world/more.test.mjs, web/spawn6/draw/shapes.test.mjs | World6 |
 | AssetSocketEntry | 6 | wscheppity (1) | away on purpose | groundOffsetY | a record in the game's files reaches ctx.world.assets as it is; a model without one gets none | web/spawn6/builtin/builtin.test.mjs, web/spawn6/world/more.test.mjs | World6 |
 | AssetSprite2DEntry | 2 | game-25 (1), game-16 (1) | there, tested in node only |  |  | web/spawn6/draw/ground.test.mjs | World6 |
-| AtmosphereSunState | 7 | none | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
+| AtmosphereSunState | 7 | none | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
 | Audience | 5 | none | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs | World6 |
 | AuthoredClipFunction | 5 | none | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/fx.test.mjs | World6 |
 | BehaviorHealth | 1 | bush-doof (1), wscheppity (1) | there, tested in node only |  |  | web/spawn6/draw/fx.test.mjs | World6 |
@@ -163,7 +167,7 @@ Games read: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (
 | FieldChunkGrid | 3 | none | there, tested in node only |  |  | web/spawn6/draw/ground.test.mjs | World6 |
 | FieldChunkHandle | 5 | game-25 (1), bush-doof (1) | there, tested in node only |  |  | web/spawn6/draw/ground.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
 | FieldConfig | 1 | none | there and tested |  |  | web/spawn6/world/more.test.mjs | World6 |
-| FilesAPI | 3 | bush-doof (1) | there, tested in node only |  |  | web/spawn6/draw/air.test.mjs | World6 |
+| FilesAPI | 3 | bush-doof (1) | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
 | ForceEntrySpec | 3 | none | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
 | FxState | 22 | game-25 (4), game-28 (1), bush-doof (4), game-16 (3), wscheppity (2) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
 | GameUIDef | 1 | none | there and tested |  |  | scripts/spawn6-page-check.cjs | Page6 |
@@ -225,7 +229,7 @@ Games read: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (
 | SerializedVoxelTemplate | 4 | bush-doof (1) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/ground.test.mjs | World6 |
 | SharedPicture | 3 | none | there, tested in node only |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/draw/ground.test.mjs | World6 |
 | SoundEndEvent | 3 | game-16 (1), wscheppity (2) | there and tested |  |  | web/spawn6/world/world.test.mjs, web/spawn6/draw/air.test.mjs | Page6 |
-| SplineLightStripsSpec | 3 | none | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | Draw6 |
+| SplineLightStripsSpec | 3 | none | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | Draw6 |
 | SplineSample | 7 | wscheppity (1) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
 | SplineSpec | 32 | game-25 (3), game-28 (1), bush-doof (3), wscheppity (2) | there, tested in node only |  |  | web/spawn6/draw/shapes.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
 | Sprite2DMetaSpec | 8 | none | away on purpose | target_size | target_size does nothing in Spawn either | web/spawn6/draw/fx.test.mjs, web/spawn6/draw/air.test.mjs | Draw6 |
@@ -241,7 +245,7 @@ Games read: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (
 | TraverseCheckResult | 17 | game-25 (2), game-28 (1), bush-doof (3), game-16 (1), wscheppity (3) | there and tested |  |  | web/spawn6/physics/physics.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
 | UIDef | 1 | none | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs | World6 |
 | UnderwaterSpec | 6 | none | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
-| UpdateSchedule | 3 | game-25 (1), bush-doof (1), game-16 (1), wscheppity (1) | there, tested in node only |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/draw/speed.test.mjs | World6 |
+| UpdateSchedule | 3 | game-25 (1), bush-doof (1), game-16 (1), wscheppity (1) | there, tested in node only |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/draw/fx.test.mjs | World6 |
 | UpdateScheduleNearRule | 2 | none | there and tested |  |  | web/spawn6/draw/shapes.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
 | ViewAPI | 29 | game-25 (1), bush-doof (4), game-16 (2) | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/world/more.test.mjs | World6 |
 | ViewCamera | 10 | bush-doof (2), wscheppity (1) | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
@@ -250,7 +254,7 @@ Games read: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (
 | VoxelFillOptions | 2 | none | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
 | VoxelMarkFillOptions | 3 | game-25 (1), game-28 (1), bush-doof (1), game-16 (1), wscheppity (1) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
 | VoxelMarkOutlineOptions | 3 | none | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
-| VoxelMarkPulseOptions | 2 | none | there, tested in node only |  |  | web/spawn6/draw/air.test.mjs | World6 |
+| VoxelMarkPulseOptions | 2 | none | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
 | VoxelQueryHit | 2 | none | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs | World6 |
 | VoxelQueryOptions | 4 | none | there and tested |  |  | web/spawn6/draw/shapes.test.mjs, web/spawn6/builtin/builtin.test.mjs | World6 |
 | VoxelRaycastHit | 7 | game-16 (1) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
@@ -268,7 +272,7 @@ Games read: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (
 | builtin/ballistics | 4 | none | there, tested in node only |  |  | web/spawn6/draw/air.test.mjs | World6 |
 | builtin/room-routing | 5 | bush-doof (1) | away on purpose | pickRoom | a site without a server has no list of open rooms to choose from; the report names routing.script by file and line | web/spawn6/draw/air.test.mjs | Rooms |
 | builtin/terrain | 9 | game-25 (1), game-28 (1), bush-doof (2), game-16 (1), wscheppity (2) | there and tested |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/net/test/rooms.test.mjs | World6 |
-| builtin/noise | 15 | game-25 (3), game-28 (1), bush-doof (3), game-16 (1), wscheppity (2) | there, tested in node only |  |  | web/spawn6/draw/air.test.mjs, web/spawn6/draw/ground.test.mjs | World6 |
+| builtin/noise | 15 | game-25 (3), game-28 (1), bush-doof (3), game-16 (1), wscheppity (2) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/ground.test.mjs | World6 |
 | builtin/voxels | 24 | game-25 (6), game-28 (3), bush-doof (9), game-16 (3), wscheppity (7) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/ground.test.mjs | World6 |
 | builtin/vibe | 56 | game-25 (10), game-28 (2), bush-doof (26), game-16 (11), wscheppity (17) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
 | builtin/fx | 132 | game-25 (31), game-28 (12), bush-doof (40), game-16 (21), wscheppity (35) | there and tested |  |  | web/spawn6/builtin/builtin.test.mjs, web/spawn6/draw/air.test.mjs | World6 |
@@ -292,7 +296,7 @@ Games read: game-25 (Spawn 6), game-28 (Spawn 6), bush-doof (Spawn 6), game-68 (
 | scatter | 1 | none | there, tested in node only |  |  | web/spawn6/draw/ground.test.mjs | World6 |
 | BrushDef | 4 | bush-doof (1) | there and tested |  |  | web/spawn6/world/more.test.mjs | World6 |
 | CustomPrimitiveSpec | 2 | game-25 (1), game-28 (1), bush-doof (1), game-16 (1), wscheppity (1) | there, tested in node only |  |  | web/spawn6/draw/ground.test.mjs, web/spawn6/draw/draw.test.mjs | Draw6 |
-| GameSpec | 10 | game-25 (2), game-28 (2), bush-doof (2), game-16 (5), wscheppity (3) | away on purpose | **leaderboards**; creatorUi, voiceMood, authoredClips | nameplates: false hides the names over heads. The rest is not for a site: boards and achievements on Spawn's page, the building tool, voice, and an old form of clips | web/spawn6/world/more.test.mjs, web/spawn6/page/parts.test.mjs | Page6 |
+| GameSpec | 10 | game-25 (2), game-28 (2), bush-doof (2), game-16 (5), wscheppity (3) | away on purpose | creatorUi, voiceMood, authoredClips | nameplates: false hides the names over heads. The rest is not for a site: boards and achievements on Spawn's page, the building tool, voice, and an old form of clips | web/spawn6/world/more.test.mjs, web/spawn6/page/parts.test.mjs | Page6 |
 | TerrainDef | 17 | game-25 (1), game-28 (1), bush-doof (1), wscheppity (1) | there and tested |  |  | web/spawn6/draw/ground.test.mjs, web/spawn6/world/more.test.mjs | World6 |
 | TerrainRoomsCeilingDef | 1 | game-25 (1), bush-doof (1), game-16 (1), wscheppity (1) | there, tested in node only |  |  | web/spawn6/draw/shapes.test.mjs | Rooms |
 | TerrainRoomsLightingDef | 1 | none | there and tested |  |  | web/spawn6/world/more.test.mjs | Draw6 |

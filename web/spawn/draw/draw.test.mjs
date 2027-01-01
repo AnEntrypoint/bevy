@@ -671,3 +671,13 @@ test("a lower render resolution draws the surface smaller and leaves the display
   assert.deepEqual(size("the display"), whole); assert.deepEqual(size("the surface"), whole.map((v) => Math.round(v / 2)));
   setOwn({ renderScale: 1 }); step(2); assert.deepEqual(faults.filter((f) => String(f).includes("surface")), []);
 });
+
+test("a file's detailRange bounds the detail its counts, turns, tables, pictures and instances are asked with, and a file without one gets the device's", () => {
+  const was = desk.detail, asked = new Map(), say = (name) => (d) => { asked.set(name, d); return 1; };
+  desk.detail = 0.25;
+  for (const [x, range] of [["k", [1, 1]], ["c", undefined]]) draw.part(x + "ranged.js", { detailRange: range, buffers: { [x + "rows"]: (d) => { asked.set(x + " buffers", d); return 64; } }, textures: { [x + "pic"]: { format: "rgba8unorm", size: (d) => { asked.set(x + " size", d); return [4, 4]; } } }, passes: [{ shader: "turns" + x, times: say(x + " times"), count: say(x + " count") }, { shader: "draws" + x, target: x + "pic" }], shader: "var<storage, read_write> " + x + "rows: array<vec4f>;\nfn turns" + x + "(i: u32) { " + x + "rows[i].x += 1.0; }\nfn draws" + x + "(p: Pixel) -> vec4f { return vec4f(1.0); }" }, { game: true });
+  draw.part("kept-many.js", { schema: "bool", detailRange: [1, 1], mesh: cube.mesh, instances: say("instances"), shader: cube.shader }, { game: true });
+  step(4);
+  for (const name of ["times", "count", "size", "buffers"]) { assert.equal(asked.get("k " + name), 1, name); assert.equal(asked.get("c " + name), 0.25, name); }
+  assert.equal(asked.get("instances"), 1); desk.detail = was; assert.deepEqual(faults, []);
+});

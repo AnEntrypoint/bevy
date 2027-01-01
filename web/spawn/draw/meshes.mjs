@@ -1,4 +1,4 @@
-import { desk, Budget, newId, dropId, tell, joinPath, bytesOf, isView } from "./desk.mjs";
+import { desk, detailOf, Budget, newId, dropId, tell, joinPath, bytesOf, isView } from "./desk.mjs";
 import { shapeOf, Bytes, read, place } from "./writer.mjs";
 import { Track, Readers } from "./track.mjs";
 import { meshName, keptMesh, keepMesh, keepRead, treeOf, saidOf, distrusts, trusts, wantsProof, digestOf, shelf, LEAST_MS } from "./keep.mjs";
@@ -262,7 +262,7 @@ function subOf(p, s) {
 
 function buildModel(f) {
   const { p } = f, path = f.path ?? (typeof p.model === "function" ? null : joinPath(p.file, p.model));
-  if (path === null) { const of = f.of; if (world.rowOf(of) === 0) return; let to = null; p.track.begin(of); try { to = p.model(of, desk.detail); } catch (error) { tell(error, p.path); } finally { p.track.stop(); } p.track.end(f); if (!to) { f.levels[0] = { buffer: EMPTY, count: 0, bytes: null, solid: 0, instances: [], copies: 0, placed: [], reach: [0, 0, 0] }; finishForm(f); return; } f.path = joinPath(p.file, to); }
+  if (path === null) { const of = f.of; if (world.rowOf(of) === 0) return; let to = null; p.track.begin(of); try { to = p.model(of, detailOf(p.file)); } catch (error) { tell(error, p.path); } finally { p.track.stop(); } p.track.end(f); if (!to) { f.levels[0] = { buffer: EMPTY, count: 0, bytes: null, solid: 0, instances: [], copies: 0, placed: [], reach: [0, 0, 0] }; finishForm(f); return; } f.path = joinPath(p.file, to); }
   else f.path = path;
   const model = modelOf(f.path); if (model.is === null) { model.forms.add(f); return; } if (model.is === false) { f.levels[0] ??= { buffer: EMPTY, count: 0, bytes: null, solid: 0, instances: [], copies: 0, placed: [], reach: [0, 0, 0] }; finishForm(f); return; }
   const own = desk.registry.world.files.get(p.path).items.has("fragment"), m = model.is, l = { buffer: EMPTY, count: m.count, bytes: m.bytes, solid: Infinity, instances: [], copies: 0, placed: [], reach: m.reach.slice(), subs: null, model: m };

@@ -1,4 +1,4 @@
-import { desk, broken, newId, dropId, bytesOf, isView, isCanvas, isVideo, isBitmap, tell, joinPath } from "./desk.mjs";
+import { desk, detailOf, broken, newId, dropId, bytesOf, isView, isCanvas, isVideo, isBitmap, tell, joinPath } from "./desk.mjs";
 import { buffers, ownBuffer } from "./buffers.mjs";
 import { generic, makeGroup, bufferRow, viewRow, drawPass, drawCorners } from "./programs.mjs";
 import { sampledAs } from "./link.mjs";
@@ -121,7 +121,7 @@ export function pack(sizes) {
   return { w: wide, h: y + row, at };
 }
 function askedSize(t) {
-  let size = t.said.size; if (typeof size === "function") size = size(desk.detail);
+  let size = t.said.size; if (typeof size === "function") size = size(detailOf(t.path));
   if (size === undefined) size = 1;
   if (typeof size === "number") return [Math.max(1, Math.ceil(size * desk.wide)), Math.max(1, Math.ceil(size * desk.high)), 1];
   const [w = 1, h = 1, d = 1] = size; return [w, h, d].map((n) => Math.max(1, Math.round(typeof n === "function" ? n() : n)));

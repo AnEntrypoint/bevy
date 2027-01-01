@@ -1,4 +1,4 @@
-import { desk, broken, newId, dropId, tell, isView, numberOf } from "./desk.mjs";
+import { desk, detailOf, broken, newId, dropId, tell, isView, numberOf } from "./desk.mjs";
 import { bufferOf, previousOf, listOf, buffers, zerosOf } from "./buffers.mjs";
 import { pictureState, textures, textureOf, copyOf, formatOf, surfacesNeeded, isFiltered } from "./textures.mjs";
 import { standingIn } from "./stand.mjs";
@@ -179,11 +179,11 @@ function countOf(made, name, file) { const b = bufferOf(name); if (!b) return -1
 
 export function entryOf(unit, alone, id) {
   const { part } = unit, made = unit.now, e = part.e, words = [id, made.program.id, alone?.isReady ? alone.now.program.id : 0, made.group, 0, 0, 0, 0, 0, 0, part.kind === "quads" || part.e.mesh === undefined && part.e.model === undefined ? 0 : 1];
-  if (part.kind === "quads") { words[4] = Math.max(0, Math.floor(numberOf(e.vertexCount, desk.detail) || 0)); if (words[4] === 0) return null; }
+  if (part.kind === "quads") { words[4] = Math.max(0, Math.floor(numberOf(e.vertexCount, detailOf(part.file)) || 0)); if (words[4] === 0) return null; }
   let first = 0;
   if (e.indexBuffer !== undefined) { const [name, from = 0] = Array.isArray(e.indexBuffer) ? e.indexBuffer : [e.indexBuffer], b = bufferOf(name); if (!b) throw new Error("indexBuffer: no file says the buffer " + name); words[8] = b.id; words[9] = first = numberOf(from) >>> 0; }
   if (e.instances !== undefined) {
-    let n = typeof e.instances === "function" ? e.instances(desk.detail) : e.instances;
+    let n = typeof e.instances === "function" ? e.instances(detailOf(part.file)) : e.instances;
     if (Array.isArray(n)) {
       const [name, k = 0] = n, b = bufferOf(name, 4 * (k + 1)); if (!b) throw new Error("instances: no file says the buffer " + name);
       const vertices = words[4] || (part.one?.levels[0]?.count ?? 0), args = (unit.args ??= { id: newId("buffer"), said: "" }), said = [vertices, first, words[8]].join(" ");

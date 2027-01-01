@@ -1,4 +1,4 @@
-import { desk, newId, dropId, bytesOf, isView, tell } from "./desk.mjs";
+import { desk, detailOf, newId, dropId, bytesOf, isView, tell } from "./desk.mjs";
 import * as world from "../core/world.mjs";
 
 const USAGE = 4 | 8 | 16 | 32 | 64 | 128 | 256;
@@ -29,7 +29,7 @@ export function renewBuffers() { for (const b of buffers.values()) { const now =
 
 function settle(b, isKept = false) {
   let is = b.given;
-  if (b.live) { try { is = b.given(desk.detail); } catch (error) { tell(error, b.path + ": buffers." + b.name); is = b.array ?? b.size; } }
+  if (b.live) { try { is = b.given(detailOf(b.path)); } catch (error) { tell(error, b.path + ": buffers." + b.name); is = b.array ?? b.size; } }
   if (isView(is)) {
     if (b.array !== is) {
       loosen(b); b.array = is; b.long = is.byteLength;
