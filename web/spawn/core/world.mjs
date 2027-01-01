@@ -721,6 +721,7 @@ function topThing(site, values, local) {
 export function spawnAt(site, values = {}) {
   run.add = 0;
   if (values === null || typeof values !== 'object') throw new Error(`${site}: spawn() takes { property: value }, not ${JSON.stringify(values)}`);
+  if (engine === null) return { ...values };
   const local = memory.isLocal(values);
   if (run.rule === 0 && !local) return memory.throwaway(values);
   if (run.rule === 3) return topThing(site, values, local);

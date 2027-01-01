@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { readFile, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { engine } from './engine.mjs';
@@ -45,6 +47,16 @@ async function begin(game = {}, net = solo(), draw = null, device = null) {
 let line = 0;
 const here = () => site('t.js', (line += 1), line);
 const list = (of) => [...of];
+
+test('a thread that never laid a world can load a game file that spawns as it loads', async () => {
+  const code = `const [world, { run }] = await Promise.all([import(${JSON.stringify(new URL('./world.mjs', import.meta.url).href)}), import(${JSON.stringify(new URL('./run.mjs', import.meta.url).href)})]);
+    run.rule = 3;
+    const made = world.spawnAt({ path: 't.js', line: 1, n: 1 }, { size: 2 });
+    made.color = 'red';
+    process.stdout.write(JSON.stringify(made));`;
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', code]);
+  assert.deepEqual(JSON.parse(stdout), { size: 2, color: 'red' });
+});
 
 test('every kind of field keeps what is written, clamped to its type', async () => {
   await begin();
