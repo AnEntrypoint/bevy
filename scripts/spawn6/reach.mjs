@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import { walk } from "../spawn/ast.mjs";
 import { staticName } from "../spawn/rules.mjs";
+import { strings } from "./read.mjs";
 import { bare, isData, isScript, modOf } from "./tree.mjs";
 import { SCRIPTED } from "./words.mjs";
 
@@ -9,6 +10,7 @@ const staticKey = (n) => (n.computed ? null : n.key.name ?? n.key.value);
 const TEXT = /\.(ya?ml|json|txt|md|csv|html|css|wgsl|scene)$/;
 const SERVICES = new Map([["proposePurchase", "nothing can be bought without Spawn's server"], ["notifyDm", "no mail is sent without Spawn's server"], ["notifyDmOnce", "no mail is sent without Spawn's server"], ["sql", "the tables are kept in the host's browser"]]);
 const JOBS = [[/^(llm|jev):/, "asks the model built into the browser; where there is none the game is told that it is unavailable"], [/^text:check$/, "passes every word unread"], [/^chat:send$/, null], [/^(mail:send|chat:history|player:(token|names)|image:.*|video:generate)$/, "needs Spawn's server, and the game is told that it is unavailable"]];
+const HELD = /[\w@./-]+\.m?js(?!\w)/g;
 const MEDIUM = /\.(png|jpe?g|webp|gif|svg|glb|gltf|hdr|mp3|ogg|wav|m4a|mp4|webm|woff2?|ttf|otf|bin)$/i;
 
 export function patternOf(n) {
@@ -65,6 +67,8 @@ export class Reach {
         if (why) this.notes.push(`\`${path}:${line}\` ctx.${name}${typeof id === "string" ? `("${id}")` : ""}: ${why}`);
       }
       if (n.type === "Literal" && typeof n.value === "string") this.text(f, n.value, path, line, n.up);
+      if (n.type === "Literal" && typeof n.value === "string") f.named.push(...this.scriptsIn(n.value, path));
+      if (n.type === "TemplateElement") f.named.push(...this.scriptsIn(n.value.cooked ?? "", path));
       if (n.type === "TemplateLiteral" || (n.type === "BinaryExpression" && n.operator === "+" && !(n.up?.type === "BinaryExpression" && n.up.operator === "+"))) {
         const whole = patternOf(n), pattern = whole.replace(/(\\\.m?js)\\\?.*$/, "$1");
         if ((isOpen(pattern) || pattern !== whole) && !/\s/.test(pattern) && /^[\w./\\-]*\w\/.*\\\.\w+(#.*)?$/.test(pattern) && !/https?:/.test(pattern)) for (const to of this.match(pattern.replace(/#.*$/, ""), path)) this.take(f, to);
@@ -74,6 +78,11 @@ export class Reach {
     return f;
   }
 
+  scriptsIn(text, from) {
+    const whole = bare(text), found = [];
+    for (const [ref] of text.matchAll(HELD)) { const to = ref.includes("/") || ref === whole ? this.tree.named(ref, from) : null; if (to && isScript(to)) found.push(to); }
+    return found;
+  }
   take(f, to) { if (isScript(to)) f.named.push(to); else if (MEDIUM.test(to)) this.local.add(to); }
   text(f, whole, path, line, up) {
     const text = bare(whole);
@@ -116,7 +125,13 @@ export class Reach {
     this.eager = this.closure(order, new Set(), later);
     this.order = order.filter((path) => this.eager.has(path));
     this.all = new Set(this.eager);
-    for (let at = 0; at < later.length; at++) for (const path of this.closure([later[at]], this.all, later)) this.all.add(path);
+    for (const { text, path } of this.game.texts) later.push(...this.scriptsIn(text, path));
+    const searched = new Set();
+    let at = 0;
+    do {
+      for (; at < later.length; at++) for (const path of this.closure([later[at]], this.all, later)) this.all.add(path);
+      for (const path of [...this.reads, ...this.files]) if (isData(path) && !searched.has(path)) { searched.add(path); strings(this.tree.data(path).value, (text) => later.push(...this.scriptsIn(text, path))); }
+    } while (at < later.length);
     this.paths = [...this.all].sort();
     this.scripts = this.paths.filter(isScript);
     for (const { text, path } of this.game.texts) { const to = MEDIUM.test(text) ? this.tree.named(text, path) : null; if (to) this.local.add(to); }

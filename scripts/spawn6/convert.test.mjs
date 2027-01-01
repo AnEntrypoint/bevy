@@ -141,3 +141,17 @@ test("a template is dressed: maps merge, lists and other kinds replace, children
   assert.deepEqual(expand({ id: "x", template: "templates/a.js" }, of).map((r) => r.id), ["x", "x/arm", "x/1"]);
   assert.throws(() => dressed({ template: "templates/b.js#a" }, of), /no such template/);
 });
+
+test("a script named inside a longer string, or only by data the game reads, goes with the site", () => {
+  const got = told({
+    "scripts/db.js": "export const schema = {};\n",
+    "places/a/sim.js": 'export function tick(ctx) { const songs = ctx.files.read("scripts/data/songs.json"); ctx.fx("r=sprite(mods/fire/tex-smoke.js?v=1,alpha) n=" + ctx.n); ctx.fx(`r=sprite(mods/fire/tex-ash.js,alpha) n=${songs}`); }\n',
+    "scripts/data/songs.json": '{"voices":{"one":{"program":"scripts/voices/one.program.js"}}}\n',
+    "scripts/voices/one.program.js": "export function setup() {}\n",
+    "mods/fire/tex-smoke.js": "export function texture() {}\n",
+    "mods/fire/tex-ash.js": "export function texture() {}\n",
+    "scripts/unnamed.js": "export default 1;\n",
+  });
+  for (const path of ["scripts/voices/one.program.js", "mods/fire/tex-smoke.js", "mods/fire/tex-ash.js"]) assert.ok(got.files.has(`game/world/${path}`), path);
+  assert.ok(!got.files.has("game/world/scripts/unnamed.js"));
+});
