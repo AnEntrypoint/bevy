@@ -1,6 +1,6 @@
 import { newId, desk, detailOf, dropId, tell, Budget, numberOf, isView } from "./desk.mjs";
 import { buffers, bufferOf, settleBuffers, settleListed, sentAt, remakeBuffers } from "./buffers.mjs";
-import { textures, textureOf, ownTexture, settleTextures, addTextures, dropLoose, buildMips, blit, widen, pack, heightAsked, pendingPictures, isComing, comings, orderComings, pressTextures, remakeTextures } from "./textures.mjs";
+import { textures, textureOf, ownTexture, settleTextures, addTextures, dropLoose, buildMips, blit, widen, fitTiles, heightAsked, pendingPictures, isComing, comings, orderComings, pressTextures, remakeTextures } from "./textures.mjs";
 import { drawPass, drawList, drawCorners, wipe, makeGroup, settlePrograms, sweepPrograms, pendingPrograms, isStuck, shelve } from "./programs.mjs";
 import { Unit, units, work, isTold, settleUnit, unitKey, isCalm, entryOf, hasLiveCount, counterOf, formatsNow, depthOf, isBackdrop } from "./units.mjs";
 import { parts, settleMeshes, afterSee, partsOf, relieve } from "./meshes.mjs";
@@ -259,9 +259,11 @@ function viewsOf(p, s, main, into) {
   }
   const slots = [], isLayered = layered(into.first); let packed = null;
   const cutOf = (view) => { const [pw, ph] = view.pixels, sc = view.scissor ?? null; return sc ? [Math.round(sc[0] * pw), Math.round(sc[1] * ph), Math.max(1, Math.round(sc[2] * pw)), Math.max(1, Math.round(sc[3] * ph))] : [0, 0, pw, ph]; };
-  if (isTiled) { packed = pack(list.map((view) => { if (view.isShut) return [0, 0]; const c = cutOf(view); return [c[2], c[3]]; })); for (const t of [...into.colours, into.depth]) if (t?.said?.tiled) widen(t, packed.w, packed.h); into.w = into.first.w; into.h = into.first.h; }
+  if (isTiled) { packed = fitTiles(list.map((view) => ({ isShut: view.isShut, cut: cutOf(view) })), desk.limits.maxTextureDimension2D); for (const t of [...into.colours, into.depth]) if (t?.said?.tiled) widen(t, packed.w, packed.h); into.w = into.first.w; into.h = into.first.h; }
   list.forEach((view, i) => {
-    const [pw, ph] = view.pixels, sc = view.scissor ?? null, cut = cutOf(view), [left, top] = packed ? packed.at[i] : [0, 0];
+    const sc = view.scissor ?? null, cut = packed ? packed.cuts[i] : cutOf(view), [left, top] = packed ? packed.at[i] : [0, 0];
+    if (packed && packed.k < 1) view.pixels = view.pixels.map((n) => Math.max(1, Math.floor(n * packed.k)));
+    const [pw, ph] = view.pixels;
     if (sc) view.scissor = [cut[0] / pw, cut[1] / ph, cut[2] / pw, cut[3] / ph];
     const fits = left + cut[2] <= into.w && top + cut[3] <= into.h; if (!fits && !view.isShut) tell(new Error("its " + (i + 1) + " views do not fit in " + into.w + " x " + into.h), where);
     slots.push({ view, layer: isLayered ? i : 0, box: [left - cut[0], top - cut[1], pw, ph], cut: [left, top, cut[2], cut[3]], isShut: view.isShut || !fits, at: (p.cameras?.first ?? FIXED.first) + i });

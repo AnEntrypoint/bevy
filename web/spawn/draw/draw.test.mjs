@@ -7,7 +7,7 @@ import { glass, picks } from "../device/device.mjs";
 import { desk, Budget } from "./desk.mjs";
 import { Registry } from "./parts.mjs";
 import { mend } from "./mend.mjs";
-import { asksNow, comings, pack, textures } from "./textures.mjs";
+import { asksNow, comings, fitTiles, pack, textures } from "./textures.mjs";
 import { buffers } from "./buffers.mjs";
 import { forms, parts, relieve, room } from "./meshes.mjs";
 import { hearsShort, shorts } from "./short.mjs";
@@ -117,6 +117,16 @@ test("views packed into one picture do not overlap and lie inside it", () => {
 
 test("a scissored view says the same rectangle back through its crop", () => {
   const view = new View(); view.at = { space: 1, x: 0, y: 0, z: 0 }; view.fov = 1; view.resolution = { x: 200, y: 100 }; view.settle(); view.scissor = [0.25, 0.1, 0.5, 0.4]; words(119, view); const [x, y, z, w] = new Float32Array(cameraWords(119).slice().buffer, 76 * 4, 4);
+test("camera tiles that do not fit the device are shrunk until every view does, and tiles that fit are not", () => {
+  const tiles = (n, side) => Array.from({ length: n }, () => ({ isShut: false, cut: [0, 0, side, side] })), few = fitTiles(tiles(4, 1024), 16384);
+  assert.equal(few.k, 1); assert.deepEqual([few.w, few.h, few.at], [2048, 2048, pack(Array(4).fill([1024, 1024])).at]);
+  for (const [n, side] of [[17, 3904], [32, 3904], [40, 3904], [1, 20000]]) {
+    const fit = fitTiles(tiles(n, side), 16384); assert.ok(fit.w <= 16384 && fit.h <= 16384, n + " of " + side);
+    fit.at.forEach(([x, y], i) => { assert.ok(x + fit.cuts[i][2] <= 16384 && y + fit.cuts[i][3] <= 16384); fit.at.forEach(([u, v], j) => { if (i !== j) assert.ok(x + fit.cuts[i][2] <= u || u + fit.cuts[j][2] <= x || y + fit.cuts[i][3] <= v || v + fit.cuts[j][3] <= y); }); });
+  }
+  assert.equal(fitTiles(tiles(16, 4096), 16384).k, 1);
+});
+
   const a = [(-1 - z) / x, (1 - w) / y], b = [(1 - z) / x, (-1 - w) / y], back = [a[0] * 0.5 + 0.5, 0.5 - a[1] * 0.5, b[0] * 0.5 + 0.5, 0.5 - b[1] * 0.5]; [0.25, 0.1, 0.75, 0.5].forEach((v, i) => assert.ok(Math.abs(back[i] - v) < 1e-5));
 });
 

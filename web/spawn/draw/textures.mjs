@@ -115,8 +115,16 @@ export function widen(t, w, h) {
   else if (isFirst && desk.frame - need.from > SLACK_FRAMES) { const [bw, bh] = t.tile; if (2 * Math.max(need.w, bw) * Math.max(need.h, bh) < t.w * t.h) room = [need.w, need.h]; t.need = { w, h, from: desk.frame }; }
   if (room === null) return; t.room = room; const [wide, high, d] = sizeNow(t); make(t, wide, high, d, mipped(t, wide, high, false));
 }
-export function pack(sizes) {
-  const order = sizes.map((_, i) => i).sort((a, b) => sizes[b][1] - sizes[a][1] || sizes[b][0] - sizes[a][0] || a - b), area = sizes.reduce((sum, [w, h]) => sum + w * h, 0); let wide = 1; for (const [w] of sizes) wide = Math.max(wide, w); while (wide * wide < area) wide *= 2;
+export function fitTiles(views, most) {
+  let packed = null;
+  for (let step = 16; step > 0; step--) {
+    const k = step / 16, cuts = k === 1 ? views.map((v) => v.cut) : views.map((v) => [Math.floor(v.cut[0] * k), Math.floor(v.cut[1] * k), Math.max(1, Math.floor(v.cut[2] * k)), Math.max(1, Math.floor(v.cut[3] * k))]), sizes = cuts.map((c, i) => (views[i].isShut ? [0, 0] : [c[2], c[3]]));
+    for (const width of [1, most]) { packed = { ...pack(sizes, width), cuts, k }; if (packed.w <= most && packed.h <= most) return packed; }
+  }
+  return packed;
+}
+export function pack(sizes, width = 1) {
+  const order = sizes.map((_, i) => i).sort((a, b) => sizes[b][1] - sizes[a][1] || sizes[b][0] - sizes[a][0] || a - b), area = sizes.reduce((sum, [w, h]) => sum + w * h, 0); let wide = width; for (const [w] of sizes) wide = Math.max(wide, w); while (wide * wide < area && width === 1) wide *= 2;
   const at = new Array(sizes.length); let x = 0, y = 0, row = 0; for (const i of order) { const [w, h] = sizes[i]; if (x + w > wide) { x = 0; y += row; row = 0; } at[i] = [x, y]; x += w; row = Math.max(row, h); }
   return { w: wide, h: y + row, at };
 }
