@@ -6,6 +6,7 @@ const { CHROMIUM, HEADLESS_ARGS } = require('../lib/browser-window.cjs');
 const { chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
 const { CHROME_ARGS } = require('../kaggle/browser.cjs');
 const { serve } = require('../static-serve.cjs');
+const { fell, SAMPLE_MS } = require('./fell.cjs');
 
 const VIEWPORT = { width: 960, height: 540 };
 const EVERY_MS = 10000;
@@ -77,14 +78,16 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
     page.on('response', (answer) => { if (answer.status() >= 400) failed.add(answer.status() + ' ' + answer.url()); });
     page.on('requestfailed', (asked) => { const why = asked.failure()?.errorText; if (why !== 'net::ERR_ABORTED') failed.add(why + ' ' + asked.url()); });
     page.on('pageerror', (error) => faults.add('thrown: ' + String(error.message).slice(0, 300)));
-    await page.addInitScript(() => {
+    await page.addInitScript((every) => {
       new MutationObserver((_, seen) => {
         const at = document.getElementById('spawn-loading');
         if (!at?.dataset.done) return;
         seen.disconnect();
         globalThis.__atReveal = { drawing: globalThis.__spawnDrawing?.() ?? null };
+        globalThis.__heights = [];
+        setInterval(() => globalThis.__heights.push(globalThis.__spawnFollow?.()?.bodies[0] ?? null), every);
       }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-done'] });
-    });
+    }, SAMPLE_MS);
     await page.bringToFront();
     await page.goto(address, { timeout: withinMs });
     const adapter = await page.evaluate(async () => { const one = await navigator.gpu?.requestAdapter(); return one ? [one.info?.vendor, one.info?.architecture, one.info?.description].join(' ') : ''; });
@@ -115,6 +118,7 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
     if (missing) lines.push(missing);
     const notes = [];
     lines.push(...(await leftBehind(page, (line) => { notes.push(line); say(line); })));
+    lines.push(...fell(await page.evaluate(() => globalThis.__heights ?? [])));
     if (seen.dark > DARK_SHARE || seen.colours < FEWEST_COLOURS) lines.push('black or flat picture: ' + Math.round(seen.dark * 100) + '% dark, ' + seen.colours + ' colours (' + path.join(out, 'drawn.png') + ')');
     for (const one of faults) lines.push(one);
     for (const one of failed) lines.push('not fetched: ' + one);
