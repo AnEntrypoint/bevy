@@ -7,7 +7,26 @@ const SLOPES = /\btextureSample(?:Bias|Compare)?\s*\(|\bdpd[xy]\w*\s*\(|\bfwidth
 const UNSTORED = /\b(?:texture_\w+|sampler\w*|ptr|atomic)\b/;
 const CALL = /\b(\w+)\s*\(/g;
 
-const callsOf = (functions, name) => [...functions.get(name).body.matchAll(CALL)].map((found) => found[1]).filter((callee) => functions.has(callee));
+const graphs = new WeakMap();
+
+function graphOf(functions) {
+  let graph = graphs.get(functions);
+  if (graph !== undefined) return graph;
+  const calls = new Map(), callers = new Map();
+  for (const [name, fn] of functions) calls.set(name, [...fn.body.matchAll(CALL)].map((found) => found[1]).filter((callee) => functions.has(callee)));
+  for (const [name, list] of calls) for (const callee of new Set(list)) { if (!callers.has(callee)) callers.set(callee, []); callers.get(callee).push(name); }
+  graphs.set(functions, (graph = { calls, callers }));
+  return graph;
+}
+
+const callsOf = (functions, name) => graphOf(functions).calls.get(name);
+
+function above(functions, callee) {
+  const { callers } = graphOf(functions), seen = new Set(), next = [callee];
+  while (next.length > 0) for (const name of callers.get(next.pop()) ?? []) if (!seen.has(name)) { seen.add(name); next.push(name); }
+  seen.delete(callee);
+  return [...functions.keys()].filter((name) => seen.has(name));
+}
 
 function treeOf(functions, name, without, seen = new Set()) {
   if (seen.has(name)) return seen;
@@ -29,7 +48,7 @@ function partsOf(list) {
 }
 
 function rootOf(functions, callee) {
-  const reaching = [...functions.keys()].filter((name) => name !== callee && treeOf(functions, name).has(callee));
+  const reaching = above(functions, callee);
   let best = null;
   for (const root of reaching) {
     if (ENTRY.test(functions.get(root).before)) continue;

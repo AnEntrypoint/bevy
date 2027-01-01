@@ -5,16 +5,21 @@ const NEEDS_MORE_ROOM = 3, DONE = 1;
 const nameOf = () => "spawn-code:" + siteUrl("");
 const isHere = () => globalThis.navigator?.serviceWorker !== undefined && globalThis.caches !== undefined;
 
-async function takesOver() {
+async function claims() {
   const workers = navigator.serviceWorker;
   const registration = await workers.register(siteUrl("spawn-sw.js"));
   await workers.ready;
   if (workers.controller) return;
-  await new Promise((done, fails) => {
-    const late = setTimeout(() => fails(new Error("no worker took the page over")), CONTROL_MS);
-    workers.addEventListener("controllerchange", () => { clearTimeout(late); done(); }, { once: true });
+  await new Promise((done) => {
+    workers.addEventListener("controllerchange", done, { once: true });
     registration.active?.postMessage("claim");
   });
+}
+
+async function takesOver() {
+  let late = null;
+  const deadline = new Promise((_, fails) => { late = setTimeout(() => fails(new Error("no worker took the page over")), CONTROL_MS); });
+  try { await Promise.race([claims(), deadline]); } finally { clearTimeout(late); }
 }
 
 function counted(stream, tells) {

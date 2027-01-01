@@ -7,6 +7,7 @@ const { chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
 const { CHROME_ARGS } = require('../kaggle/browser.cjs');
 const { serve } = require('../static-serve.cjs');
 const { fell, SAMPLE_MS } = require('./fell.cjs');
+const { stalled } = require('./stalled.cjs');
 
 const VIEWPORT = { width: 960, height: 540 };
 const EVERY_MS = 10000;
@@ -15,6 +16,9 @@ const DARK_SHARE = 0.92;
 const FEWEST_COLOURS = 48;
 const SOFTWARE = /swiftshader|llvmpipe|lavapipe/i;
 const UNCHECKED = 3;
+const SCREEN_KEYS = ['KeyJ', 'KeyM', 'KeyI', 'Tab', 'Escape'];
+const SCREEN_MS = 2000;
+const WALKED_M = 0.5;
 
 async function look(judge, shot) {
   return judge.evaluate(async (data) => {
@@ -57,6 +61,29 @@ async function leftBehind(page, note) {
   return [];
 }
 
+async function walks(page) {
+  for (const key of ['KeyS', 'KeyW', 'KeyA', 'KeyD']) {
+    const before = await followed(page);
+    await page.keyboard.down(key);
+    await page.waitForTimeout(SCREEN_MS);
+    await page.keyboard.up(key);
+    const after = await followed(page), walked = apart(before?.bodies[0], after?.bodies[0]);
+    if (walked > WALKED_M) return true;
+  }
+  return false;
+}
+
+async function screens(page, note) {
+  await page.mouse.click(VIEWPORT.width / 2, VIEWPORT.height / 3);
+  if (!(await walks(page))) return (note('screens: input NOT CHECKED, no walking key moves the player before they are opened'), []);
+  for (const key of SCREEN_KEYS) for (let press = 0; press < 2; press++) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(SCREEN_MS);
+  }
+  await page.mouse.click(VIEWPORT.width / 2, VIEWPORT.height / 3);
+  return (await walks(page)) ? [] : ['input is dead: no walking key moves the player after ' + SCREEN_KEYS.join(', ') + ' were each pressed twice'];
+}
+
 function unfinishedAt({ at, screen }) {
   if (at === null) return ['never revealed: the loading screen still says ' + screen.replace(/\s+/g, ' ')];
   const is = at.drawing;
@@ -86,6 +113,11 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
         globalThis.__atReveal = { drawing: globalThis.__spawnDrawing?.() ?? null };
         globalThis.__heights = [];
         setInterval(() => globalThis.__heights.push(globalThis.__spawnFollow?.()?.bodies[0] ?? null), every);
+        globalThis.__frames = [];
+        let drawn = 0;
+        const beat = () => { drawn += 1; requestAnimationFrame(beat); };
+        requestAnimationFrame(beat);
+        setInterval(() => { if (document.visibilityState === 'visible') globalThis.__frames.push(drawn); drawn = 0; }, 1000);
       }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-done'] });
     }, SAMPLE_MS);
     await page.bringToFront();
@@ -119,6 +151,8 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
     const notes = [];
     lines.push(...(await leftBehind(page, (line) => { notes.push(line); say(line); })));
     lines.push(...fell(await page.evaluate(() => globalThis.__heights ?? [])));
+    lines.push(...(await screens(page, (line) => { notes.push(line); say(line); })));
+    lines.push(...stalled(await page.evaluate(() => globalThis.__frames ?? [])));
     if (seen.dark > DARK_SHARE || seen.colours < FEWEST_COLOURS) lines.push('black or flat picture: ' + Math.round(seen.dark * 100) + '% dark, ' + seen.colours + ' colours (' + path.join(out, 'drawn.png') + ')');
     for (const one of faults) lines.push(one);
     for (const one of failed) lines.push('not fetched: ' + one);

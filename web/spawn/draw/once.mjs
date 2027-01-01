@@ -38,7 +38,7 @@ function weigh(functions) {
 }
 
 const MUTABLE = /\bvar\s*<\s*(?:private|workgroup|storage\s*,\s*(?:read_)?write)\s*>\s*(\w+)/g;
-const WRITE = /\b(\w+)\s*(?:\.\s*\w+\s*)*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))/g;
+const CALLEES = /\b\w+(?=\s*\()/g;
 const BORROWED = /(?<![&\w)\]]\s*)&\s*\(?\s*(\w+)/g;
 
 function unindexed(text) {
@@ -48,14 +48,19 @@ function unindexed(text) {
 
 function accesses(wgsl, functions) {
   const names = new Set([...wgsl.matchAll(MUTABLE)].map((found) => found[1])), known = new Map();
+  const named_ = names.size === 0 ? null : [...names].join("|");
+  const writing = named_ && new RegExp("(?<![.\\w]\\s*)\\b(" + named_ + ")\\b\\s*(?:\\.\\s*\\w+\\s*)*(?:\\+\\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))", "g");
+  const reading = named_ && new RegExp("\\b(?:" + named_ + ")\\b", "g");
   const of = (text) => {
     const reads = new Set(), writes = new Set(), plain = unindexed(text);
     let acts = EFFECTS.test(text);
-    for (const found of plain.matchAll(WRITE)) if (names.has(found[1])) writes.add(found[1]);
-    for (const found of text.matchAll(BORROWED)) if (names.has(found[1])) writes.add(found[1]);
-    for (const found of text.matchAll(/\b\w+\b/g)) if (names.has(found[0])) reads.add(found[0]);
-    for (const found of text.matchAll(/\b(\w+)\s*\(/g)) {
-      const inner = named(found[1]);
+    if (named_) {
+      for (const found of plain.matchAll(writing)) writes.add(found[1]);
+      for (const found of text.matchAll(BORROWED)) if (names.has(found[1])) writes.add(found[1]);
+      for (const word of text.match(reading) ?? []) reads.add(word);
+    }
+    for (const callee of text.match(CALLEES) ?? []) {
+      const inner = named(callee);
       if (!inner) continue;
       acts ||= inner.acts;
       for (const one of inner.reads) reads.add(one);

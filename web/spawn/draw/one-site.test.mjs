@@ -40,6 +40,15 @@ test('a scratch value the tree writes before reading may be written again', () =
   assert.equal(calls(out), 1);
 });
 
+test('a shader of many functions is rewritten without holding the frame', () => {
+  const heavies = Array.from({ length: 4 }, (_, i) => "fn large" + i + "(a: f32) -> f32 {\n var s = a;\n" + long + " return s;\n }\n").join("");
+  const askers = Array.from({ length: 1500 }, (_, i) => "fn asker" + i + "(k: f32) -> f32 {\n return large" + (i % 4) + "(k);\n }\n").join("");
+  const source = heavies + askers;
+  const from = performance.now();
+  kept(source);
+  assert.ok(performance.now() - from < 1500, Math.round(performance.now() - from) + " ms");
+});
+
 test('one place, a light function or an entry that holds the places stays as written', () => {
   kept(roomOf(" return heavy(k, vec2<f32>(k));\n"));
   kept("fn light(a: f32) -> f32 { return a; }\nfn room(k: f32) -> f32 { return light(k) + light(k + 1.0); }\n");
