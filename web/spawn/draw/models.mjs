@@ -5,16 +5,19 @@ import { buildMips, fly } from "./textures.mjs";
 import { shapeOf, Bytes } from "./writer.mjs";
 import { PACKED_VIEWS, PACKED_FACES } from "./unpack.mjs";
 import { partsOf, pictureUnpacked } from "./unpacking.mjs";
+import { isLean } from "./lean.mjs";
 
 const USE = 1 | 2 | 4 | 16, READ_ONLY = 2 | 4, EMPTY = 6;
 export const models = new Map();
+const LEAN_CAPS = { normal: 1024, colour: 2048 }, UNCAPPED = { normal: Infinity, colour: Infinity }, shared = new Map();
+let mapBytes = 0;
 export const MODEL = { normal: "float32x3", uv: "float32x2", slot: "uint32", color: "float32x4", weights: "unorm8x4", joints: "uint16x4" };
 const KNOWN = new Set(["KHR_materials_emissive_strength", "KHR_mesh_quantization", "KHR_materials_unlit", "KHR_texture_basisu", "KHR_materials_specular", "KHR_materials_ior", "KHR_materials_clearcoat", "KHR_materials_sheen", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_pbrSpecularGlossiness", "EXT_texture_webp", PACKED_FACES, ...PACKED_VIEWS]);
 
 export function modelState() {
   const left = [];
   for (const [path, model] of models) if (!model.is) left.push(model.is === false ? path + " (did not load)" : path);
-  return { all: models.size, left };
+  return { all: models.size, left, mapBytes };
 }
 
 let came = () => {};
@@ -91,7 +94,10 @@ export async function prepared(path, bytes) {
     }
     ranges.set(slot, { offset: from, count: (out.top - from) / stride });
   });
-  const pictures = new Map(), pictureOf = (info, isColor) => { if (!info) return null; const texture = json.textures[info.index], source = texture.extensions?.KHR_texture_basisu?.source ?? texture.extensions?.EXT_texture_webp?.source ?? texture.source, key = source + (isColor ? "c" : ""); if (!pictures.has(key)) pictures.set(key, readPicture(json.images[source], part, isColor)); return key; };
+  const caps = isLean() ? LEAN_CAPS : UNCAPPED, uses = new Map(), sourceOf = (info) => { const texture = json.textures[info.index]; return texture.extensions?.KHR_texture_basisu?.source ?? texture.extensions?.EXT_texture_webp?.source ?? texture.source; };
+  for (const m of json.materials ?? []) for (const [use, info] of [["colour", m.pbrMetallicRoughness?.baseColorTexture], ["colour", m.emissiveTexture], ["normal", m.normalTexture], ["data", m.pbrMetallicRoughness?.metallicRoughnessTexture]]) if (info) uses.set(sourceOf(info), (uses.get(sourceOf(info)) ?? new Set()).add(use));
+  const capOf = (source) => (uses.get(source).has("data") ? Infinity : uses.get(source).has("colour") ? caps.colour : caps.normal);
+  const pictures = new Map(), pictureOf = (info, isColor) => { if (!info) return null; const source = sourceOf(info), key = source + (isColor ? "c" : ""); if (!pictures.has(key)) pictures.set(key, sharedPicture(json.images[source], part, isColor, capOf(source))); return key; };
   const looks = bySlot.map(({ slot }) => {
     const m = json.materials?.[slot] ?? {}, r = m.pbrMetallicRoughness ?? {}, strong = m.extensions?.KHR_materials_emissive_strength?.emissiveStrength ?? 1;
     return { ...ranges.get(slot), name: m.name ?? "", blend: m.alphaMode === "BLEND", color: r.baseColorFactor ?? [1, 1, 1, 1], glow: (m.emissiveFactor ?? [0, 0, 0]).map((x) => x * strong), cut: m.alphaMode === "MASK" ? m.alphaCutoff ?? 0.5 : 0, rough: r.roughnessFactor ?? 1, metal: r.metallicFactor ?? 1, relief: m.normalTexture ? m.normalTexture.scale ?? 1 : 0, modelColor_: pictureOf(r.baseColorTexture, true), modelRelief_: pictureOf(m.normalTexture, false), modelRough_: pictureOf(r.metallicRoughnessTexture, false), modelGlow_: pictureOf(m.emissiveTexture, true) };
@@ -101,14 +107,34 @@ export async function prepared(path, bytes) {
 }
 
 const KTX = [0xab, 0x4b, 0x54, 0x58];
-async function readPicture(image, part, isColor) {
-  if (image.bufferView === undefined) throw new Error("one of its pictures lies in another file; a .glb holds them itself"); const bytes = part(image.bufferView), format = isColor ? "rgba8unorm-srgb" : "rgba8unorm";
-  if (!KTX.every((b, i) => bytes[i] === b)) { const bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType ?? "" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" }); return { format, w: bitmap.width, h: bitmap.height, bitmap }; }
+async function sharedPicture(image, part, isColor, cap) {
+  if (image.bufferView === undefined) throw new Error("one of its pictures lies in another file; a .glb holds them itself");
+  const bytes = part(image.bufferView), subtle = globalThis.crypto?.subtle;
+  if (!subtle) return readPicture(image, bytes, isColor, cap);
+  const key = [...new Uint8Array(await subtle.digest("SHA-1", bytes))].join(".") + (isColor ? "c" : "") + cap + (desk.features.has("texture-compression-bc") ? "b" : "");
+  let got = shared.get(key); if (!got) shared.set(key, (got = readPicture(image, bytes, isColor, cap))); return got;
+}
+
+export function withoutTopLevels(p, cap) {
+  let k = 0;
+  while (k < p.levels.length - 1 && Math.max(p.w >> k, p.h >> k) > cap && (!p.isBlocks || ((p.w >> (k + 1)) % 4 === 0 && (p.h >> (k + 1)) % 4 === 0))) k++;
+  return k === 0 ? p : { ...p, w: Math.max(1, p.w >> k), h: Math.max(1, p.h >> k), levels: p.levels.slice(k) };
+}
+
+async function fitted(bitmap, cap) {
+  const long = Math.max(bitmap.width, bitmap.height); if (long <= cap) return bitmap;
+  const small = await createImageBitmap(bitmap, { resizeWidth: Math.max(1, Math.round((bitmap.width * cap) / long)), resizeHeight: Math.max(1, Math.round((bitmap.height * cap) / long)), resizeQuality: "high", premultiplyAlpha: "none", colorSpaceConversion: "none" });
+  bitmap.close(); return small;
+}
+
+async function readPicture(image, bytes, isColor, cap) {
+  const format = isColor ? "rgba8unorm-srgb" : "rgba8unorm";
+  if (!KTX.every((b, i) => bytes[i] === b)) { const bitmap = await fitted(await createImageBitmap(new Blob([bytes], { type: image.mimeType ?? "" }), { premultiplyAlpha: "none", colorSpaceConversion: "none" }), cap); return { format, w: bitmap.width, h: bitmap.height, bitmap }; }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), kind = view.getUint32(12, true), w = view.getUint32(20, true), h = view.getUint32(24, true), count = Math.max(1, view.getUint32(40, true)), packed = view.getUint32(44, true);
-  if (kind === 0) { const got = await pictureUnpacked(bytes, isColor, desk.features.has("texture-compression-bc")); if (got.levels.length > 1 || (w === 1 && h === 1)) return got; const bitmap = await createImageBitmap(new ImageData(new Uint8ClampedArray(got.levels[0].buffer), w, h), { premultiplyAlpha: "none", colorSpaceConversion: "none" }); return { format, w, h, bitmap }; }
+  if (kind === 0) { const got = await pictureUnpacked(bytes, isColor, desk.features.has("texture-compression-bc")); if (got.levels.length > 1 || (w === 1 && h === 1)) return withoutTopLevels(got, cap); const bitmap = await fitted(await createImageBitmap(new ImageData(new Uint8ClampedArray(got.levels[0].buffer), w, h), { premultiplyAlpha: "none", colorSpaceConversion: "none" }), cap); return { format, w: bitmap.width, h: bitmap.height, bitmap }; }
   if ((kind !== 37 && kind !== 43) || packed !== 0) throw new Error("its picture '" + (image.name ?? "") + "' is KTX2 of format " + kind + (packed ? " packed by scheme " + packed : "") + "; plain rgba8 and basis are read here");
   const levels = []; for (let k = 0; k < count; k++) { const from = Number(view.getBigUint64(80 + 24 * k, true)); levels.push(bytes.slice(from, from + Number(view.getBigUint64(88 + 24 * k, true)))); }
-  return { format, w, h, levels };
+  return withoutTopLevels({ format, w, h, levels }, cap);
 }
 
 let plain = null;
@@ -117,10 +143,12 @@ function upload(is) {
   plain ??= { modelColor_: solid([255, 255, 255, 255], "rgba8unorm-srgb"), modelRelief_: solid([128, 128, 255, 255], "rgba8unorm"), modelRough_: solid([255, 255, 255, 255], "rgba8unorm"), modelGlow_: solid([255, 255, 255, 255], "rgba8unorm-srgb") };
   is.buffer = ownBuffer(is.bytes); is.none = EMPTY; const laid = new Map(), means = new Map();
   for (const [key, p] of is.pictures) {
+    if (p.laid) { laid.set(key, p.laid); if (p.its) means.set(key, p.its); continue; }
     const mips = p.levels ? p.levels.length : 1 + Math.floor(Math.log2(Math.max(p.w, p.h))), t = { name: is.path, path: is.path, said: { source: p }, id: newId("texture"), gen: ++desk.gen, d: 1, mips, format: p.format }; laid.set(key, t);
     desk.engine.draw_texture(t.id, new Uint32Array([p.w, p.h, 1]), mips, p.format, false, p.isBlocks ? READ_ONLY : USE);
-    if (p.levels) { p.levels.forEach((bytes, k) => { const w = Math.max(1, p.w >> k), h = Math.max(1, p.h >> k), across = Math.ceil(w / 4), down = Math.ceil(h / 4); if (p.isBlocks) desk.engine.draw_write_texture(t.id, k, new Uint32Array([0, 0, 0, 4 * across, 4 * down, 1]), 16 * across, down, bytes); else desk.engine.draw_write_texture(t.id, k, new Uint32Array([0, 0, 0, w, h, 1]), 4 * w, h, bytes); }); means.set(key, p.mean ?? p.levels.at(-1)); }
-    else { desk.engine.draw_image(t.id, 0, p.bitmap, 0, 0, p.w, p.h); p.bitmap.close(); owed.push(t); }
+    if (p.levels) { p.levels.forEach((bytes, k) => { const w = Math.max(1, p.w >> k), h = Math.max(1, p.h >> k), across = Math.ceil(w / 4), down = Math.ceil(h / 4); if (p.isBlocks) desk.engine.draw_write_texture(t.id, k, new Uint32Array([0, 0, 0, 4 * across, 4 * down, 1]), 16 * across, down, bytes); else desk.engine.draw_write_texture(t.id, k, new Uint32Array([0, 0, 0, w, h, 1]), 4 * w, h, bytes); }); means.set(key, (p.its = p.mean ?? p.levels.at(-1))); mapBytes += p.levels.reduce((sum, level) => sum + level.byteLength, 0); }
+    else { desk.engine.draw_image(t.id, 0, p.bitmap, 0, 0, p.w, p.h); p.bitmap.close(); owed.push(t); mapBytes += Math.round((p.w * p.h * 16) / 3); }
+    p.laid = t; p.levels = p.bitmap = p.mean = null;
   }
   is.pictures = null;
   is.subs = is.looks.map((look, i) => {

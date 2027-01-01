@@ -8,7 +8,7 @@ export const TYPE_FILES = { stick: "input/input.js", button: "input/input.js", a
 export const PROPERTY_EXPORTS = ["schema", "starts", "local", "requires", "server", "private", "moment", "kept", "open", "job"];
 export const DRAW_EXPORTS = ["mesh", "model", "shader", "vertexCount", "passes", "pipeline", "instances", "listed", "buffers", "textures", "surfaces", "attributes"];
 const ASKING = new Set([...THINGS, "typed", "watch"]);
-const FRAME = "frame/frame.js", INPUT = "input/input.js";
+const FRAME = "frame/frame.js", INPUT = "input/input.js", PAINT = "frame/painted.js";
 const PRELUDE = new URL("../../web/spawn/draw/prelude.mjs", import.meta.url);
 const coreWords = () => (existsSync(PRELUDE) ? [...readFileSync(PRELUDE, "utf8").matchAll(/\b(?:fn|struct|alias|const)\s+([A-Za-z_]\w*)/g)].map((m) => m[1]) : []);
 const isScript = (path) => /\.m?js$/.test(path);
@@ -83,6 +83,7 @@ export class Reach {
       for (const name of f.given.keys()) { const p = this.propertyPath(name); if (p && this.isProperty(p)) more.push(p); }
       for (const name of this.required(path)) { const p = this.propertyPath(name); if (p) more.push(p); }
       for (const t of this.typesOf(path)) { const p = this.typeFile(t); if (p) more.push(p); }
+      if (this.world.origin(path) !== "ours" && this.world.module(path).exports.names.has("model") && this.world.has(PAINT)) more.push(PAINT);
       for (let i = more.length - 1; i >= 0; i--) if (!out.has(more[i])) stack.push(more[i]);
     }
     return out;

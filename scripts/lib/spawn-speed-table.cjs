@@ -28,6 +28,7 @@ const COLUMNS = [
   ['JS heap MB', ({ memory }) => memory.heapMb],
   ['wasm MB', ({ memory }) => memory.wasmMb],
   ['textures MB', ({ memory }) => memory.textureMb],
+  ['model maps MB', ({ memory }) => memory.modelMapMb],
   ['buffers MB', ({ memory }) => memory.bufferMb],
   ['GPU MB', ({ memory }) => memory.gpuMb],
 ];

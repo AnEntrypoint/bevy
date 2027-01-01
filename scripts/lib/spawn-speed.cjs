@@ -141,7 +141,7 @@ async function measureSpeed({ seat, address, more, look, root, gpu, game, genera
   states.length = 0;
   const seen = await inWindow(PLAYS_MS), skippedAfter = await skipped(), pictures = { ...sumPictures(seen), heldBackPerSecond: skippedBefore === null || skippedAfter === null ? null : round((skippedAfter - skippedBefore) / (seen.to - seen.from) * 1000) }, garbage = sumGarbage(seen);
   const middle = (what) => round(quantile(states.map((one) => one[what]).filter((n) => n !== null), 0.5), 0), cardBusyPercent = middle('busy'), cardMhz = middle('mhz');
-  const held = await page.evaluate(() => globalThis.__speed.held()), memoryAfter = graphicsMemory(gpu);
+  const held = await page.evaluate(() => ({ ...globalThis.__speed.held(), mapBytes: globalThis.__spawnDrawing?.().models?.mapBytes ?? null })), memoryAfter = graphicsMemory(gpu);
   await page.evaluate(() => { globalThis.__speed.want = globalThis.__speed.canvas; });
   await page.waitForFunction(() => globalThis.__speed.picture, null, { timeout: 60000 });
   const { colours } = await page.evaluate(() => globalThis.__speed.picture);
@@ -198,7 +198,7 @@ async function measureSpeed({ seat, address, more, look, root, gpu, game, genera
   const speed = {
     game, generation, gpu, at: new Date().toISOString(), tookSeconds: round((Date.now() - began) / 1000, 0), walks: way, standIns: standInsOf(root).length, host, load, laterMb: later.gzipMb, warm, pictures, main, graphics,
     garbage: { ...garbage, sampledKbPerSecond: allocated.kbPerSecond, sites: allocated.bySite },
-    memory: { heapMb: round(held.heapBytes / MB), wasmMb: round(held.wasmBytes / MB), textures: held.textures, textureMb: round(held.textureBytes / MB), buffers: held.buffers, bufferMb: round(held.bufferBytes / MB), programs: held.programs, gpuMb: memoryBefore === null || memoryAfter === null ? null : round(memoryAfter - memoryBefore, 0) },
+    memory: { heapMb: round(held.heapBytes / MB), wasmMb: round(held.wasmBytes / MB), textures: held.textures, textureMb: round(held.textureBytes / MB), buffers: held.buffers, bufferMb: round(held.bufferBytes / MB), modelMapMb: held.mapBytes === null ? null : round(held.mapBytes / MB), programs: held.programs, gpuMb: memoryBefore === null || memoryAfter === null ? null : round(memoryAfter - memoryBefore, 0) },
     picture: { colours, isFull: colours >= LEAST_COLOURS }, stood, stands,
   };
   fs.writeFileSync(path.join(out, 'speed.json'), JSON.stringify(speed, null, 1));
