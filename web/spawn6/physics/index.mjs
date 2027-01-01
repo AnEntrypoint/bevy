@@ -53,6 +53,49 @@ export function throughTriangle(p, a, b, c, from, way, most) {
   return t >= 0 && t <= most ? t : -1;
 }
 
+const GROUP = 64, WORTH = 2 * GROUP, SLACK = 1e-5, boxed = new WeakMap();
+
+function boxesOf(mesh) {
+  let held = boxed.get(mesh);
+  if (held !== undefined) return held;
+  const { positions: p, indices } = mesh, total = indices ? indices.length / 3 : p.length / 9;
+  held = new Float64Array(6 * Math.ceil(total / GROUP));
+  for (let o = 0, first = 0; o < held.length; o += 6, first += GROUP) {
+    const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+    for (let i = first * 3, end = Math.min(total, first + GROUP) * 3; i < end; i++) {
+      const v = (indices ? indices[i] : i) * 3;
+      for (let k = 0; k < 3; k++) { low[k] = Math.min(low[k], p[v + k]); high[k] = Math.max(high[k], p[v + k]); }
+    }
+    for (let k = 0; k < 3; k++) { const slack = SLACK * (1 + Math.max(Math.abs(low[k]), Math.abs(high[k])) + high[k] - low[k]); held[o + k] = low[k] - slack; held[o + 3 + k] = high[k] + slack; }
+  }
+  boxed.set(mesh, held);
+  return held;
+}
+
+function crosses(box, o, from, way, most) {
+  let near = 0, far = most;
+  for (let k = 0; k < 3; k++) {
+    const slack = SLACK * Math.abs(from[k]), low = box[o + k] - slack, high = box[o + 3 + k] + slack;
+    if (way[k] === 0) { if (from[k] < low || from[k] > high) return false; continue; }
+    const p = (low - from[k]) / way[k], q = (high - from[k]) / way[k];
+    near = Math.max(near, Math.min(p, q));
+    far = Math.min(far, Math.max(p, q));
+  }
+  return !(near > far * (1 + SLACK) + SLACK);
+}
+
+export function nearestFace(mesh, from, way, most) {
+  const { positions: p, indices } = mesh, total = indices ? indices.length / 3 : p.length / 9;
+  const at = (i) => (indices ? indices[i] : i) * 3;
+  const boxes = mesh.version !== undefined && total >= WORTH ? boxesOf(mesh) : null, step = boxes === null ? total : GROUP;
+  let best = most, face = -1;
+  for (let first = 0, o = 0; first < total; first += step, o += 6) {
+    if (boxes !== null && !crosses(boxes, o, from, way, best)) continue;
+    for (let i = first, end = Math.min(total, first + step); i < end; i++) { const t = throughTriangle(p, at(i * 3), at(i * 3 + 1), at(i * 3 + 2), from, way, best); if (t >= 0) { best = t; face = i; } }
+  }
+  return { face, distance: best };
+}
+
 class Physics {
   constructor(kit) {
     this.kit = kit;
@@ -277,10 +320,8 @@ class Physics {
       if (!mesh) { const hit = this.boxed(row, from, way, most, isFar, grow); if (hit !== null) out.push(hit); continue; }
       const scale = [s.x, s.y, s.z], brush = swept === null ? null : this.brushed(row, mesh, scale, from, way, most, options);
       if (swept !== null) { if (brush !== null) out.push({ position: xyz(brush.position), normal: xyz(brush.normal), distance: brush.distance, id: isFar ? this.world.farId(row) : row.name }); continue; }
-      const start = unturned(POSE, 3, -dx, -dy, -dz, [0, 0, 0]).map((v, k) => v / scale[k]), line = unturned(POSE, 3, ...way, [0, 0, 0]).map((v, k) => v / scale[k]), { positions: p, indices } = mesh, count = (indices ?? p).length / 3;
-      let best = most, face = -1;
-      const at = (i) => (indices ? indices[i] : i) * 3, total = indices ? count : p.length / 9;
-      for (let i = 0; i < total; i++) { const t = throughTriangle(p, at(i * 3), at(i * 3 + 1), at(i * 3 + 2), start, line, best); if (t >= 0) { best = t; face = i; } }
+      const start = unturned(POSE, 3, -dx, -dy, -dz, [0, 0, 0]).map((v, k) => v / scale[k]), line = unturned(POSE, 3, ...way, [0, 0, 0]).map((v, k) => v / scale[k]), { positions: p, indices } = mesh;
+      const { face, distance: best } = nearestFace(mesh, start, line, most), at = (i) => (indices ? indices[i] : i) * 3;
       if (face < 0) continue;
       const [a, c, d] = [at(face * 3), at(face * 3 + 1), at(face * 3 + 2)], e = [0, 1, 2].map((k) => p[c + k] - p[a + k]), f = [0, 1, 2].map((k) => p[d + k] - p[a + k]);
       let normal = turned(POSE, 3, (e[1] * f[2] - e[2] * f[1]) / scale[0], (e[2] * f[0] - e[0] * f[2]) / scale[1], (e[0] * f[1] - e[1] * f[0]) / scale[2], [0, 0, 0]);
