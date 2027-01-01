@@ -11,7 +11,7 @@ import { mend } from "./mend.mjs";
 import { asksNow, comings, fitTiles, pack, textures } from "./textures.mjs";
 import { buffers } from "./buffers.mjs";
 import { forms, offload, parts, relieve, room } from "./meshes.mjs";
-import { forgets, mesher } from "./mesher.mjs";
+import { forgets, isHired, mesher } from "./mesher.mjs";
 import { hands } from "./mesh-worker.mjs";
 import { hearsShort, shorts } from "./short.mjs";
 import { CAMERA_STRIDE } from "./prelude.mjs";
@@ -702,7 +702,7 @@ test("a slow mesh is built away only after its coarse level matched byte for byt
   const pages = { "deep/wear.js": shape(here, () => 0), "bulk.js": shape(here, () => 0) }, away = { "deep/wear.js": shape(there, () => lie.salt), "bulk.js": shape(there, () => 1) };
   const pump = async () => { for (let i = 0; i < 40 || (offload.waiting > 0 && i < 4000); i++) { await new Promise((done) => setImmediate(done)); step(1); } };
   mesher.urlOf = (file) => file; mesher.load = async (file) => ({ mesh: pages[file] });
-  mesher.hire = () => { const worker = { terminate() {} }, hear = hands((said) => setImmediate(() => worker.onmessage({ data: structuredClone(said) })), async (file) => { imported.push(file); return { mesh: away[file] }; }); worker.postMessage = (data) => { const copy = structuredClone(data); setImmediate(() => hear(copy)); }; return worker; };
+  assert.equal(isHired(), false, "a build that records anything outside its bytes would be lost away from the page, so no mesh goes there unasked"); mesher.isOn = true; mesher.hire = () => { const worker = { terminate() {} }, hear = hands((said) => setImmediate(() => worker.onmessage({ data: structuredClone(said) })), async (file) => { imported.push(file); return { mesh: away[file] }; }); worker.postMessage = (data) => { const copy = structuredClone(data); setImmediate(() => hear(copy)); }; return worker; };
   const say = (file, prop) => { const exports = { schema: { cut: "f32", far: "f32" }, lods: [0.002, 0.001], mesh: pages[file], shader: "fn fragment(c: VertexOutput) -> vec4f { return vec4f(1.0); }" }; draw.part(file, exports, { property: prop, game: !file.startsWith("deep/") }); };
   const bytesOfFine = (p, t) => p.rows.get(world.rowOf(t)).levels[0].stock.bytes;
   try {

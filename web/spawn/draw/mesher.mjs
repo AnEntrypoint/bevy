@@ -5,6 +5,7 @@ import { keyOf } from "./mesh-worker.mjs";
 const SILENT_MS = 60000, DEEPEST = 6;
 
 export const mesher = {
+  isOn: globalThis.__spawnMeshWorker === true,
   hire: typeof Worker !== "undefined" && typeof document !== "undefined" ? () => new Worker(new URL("./mesh-thread.mjs", import.meta.url), { type: "module", name: workerName() }) : null,
   load: (url) => import(url),
   urlOf: (file) => new URL("../../game/world/" + file, import.meta.url).href,
@@ -13,7 +14,7 @@ export const mesher = {
 const queue = [];
 let worker = null, now = null, count = 0, isBroken = false, timer = 0;
 
-export const isHired = () => !isBroken && mesher.hire !== null;
+export const isHired = () => mesher.isOn && !isBroken && mesher.hire !== null;
 
 function plain(v, deep = 0) {
   if (v === undefined || v === null || typeof v === "boolean" || typeof v === "string") return true;
