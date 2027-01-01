@@ -1,5 +1,6 @@
 # AGENTS.md
 
+- `node scripts/spawn/sound-check.cjs <converted site> <out>` measures what a converted game sends to the audio destination after real clicks and keys and after one touch tap, under Chrome's gesture rule (rules in `scripts/spawn/audible.cjs`). It fails on a context that stays suspended, a declared band, vibe, music or looped sound that is silent, an audio clock behind real time, and a sound file that did not come; it exits 3 when nothing could be judged. Silence before the first press is the browser's rule. Chrome lets a finger start audio only at `pointerup` or `touchend`, and a game's HUD is a frame, so a wake belongs in a handler `hands.attach` puts on every window (`web/spawn6/page/hands.mjs`). Playwright's `page.evaluate` counts as a user gesture; a check of gesture behaviour reads the page through CDP `Runtime.evaluate` with `userGesture: false`. `target/spawn-corpus` sites have no engine and offline conversions lack sound files, so neither can be judged as they are.
 Non-obvious facts for automated edits. Architecture and measured costs live in README.md.
 
 ## Rules

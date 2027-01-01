@@ -81,6 +81,7 @@ export function makeHands({ canvas, input, look, touch, inShell, shellOpen, came
       if (looks() && !gestures.holds) look.pixels(dx, dy, true);
     },
     pointerup(event) {
+      onPress(event);
       if (pressAt !== null && pressAt.id === event.pointerId) { const its = pressAt; pressAt = null; if (event.type === 'pointerup' && (its.isLocked || Math.hypot(event.clientX - its.x, event.clientY - its.y) < 9)) onTap(its.isLocked ? innerWidth / 2 : its.x, its.isLocked ? innerHeight / 2 : its.y); }
       if (event.pointerType === 'mouse') return;
       const finger = fingers.get(event.pointerId);
