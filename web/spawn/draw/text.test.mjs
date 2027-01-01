@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { joined, parse, words } from './text.mjs';
 
 const said = (text) => joined(words(text).words);
@@ -27,4 +29,18 @@ test('a let that is written again is a var, and a pointer stays a let', () => {
   const out = joined(items[0].words);
   for (const name of ['a', 'b', 'c']) assert.match(out, new RegExp('var ' + name + ' ='));
   for (const name of ['p', 'd', 'e']) assert.match(out, new RegExp('let ' + name + ' ='));
+});
+
+test('a joined shader is one flat string, not a piece per word', () => {
+  setFlagsFromString('--expose-gc');
+  const collect = runInNewContext('gc');
+  const one = 'fn f(a: f32) -> f32 { var t = a * 2.0; if (t > 1.0) { t = t - floor(t); } return t; }\n';
+  const list = words(one.repeat(400)).words;
+  assert.equal(joined(list), Array(400).fill(said(one)).join(' '));
+  collect();
+  const before = process.memoryUsage().heapUsed;
+  const held = Array.from({ length: 20 }, () => joined(list));
+  collect();
+  const grown = process.memoryUsage().heapUsed - before;
+  assert.ok(grown < 2 * held.length * held[0].length, grown + ' bytes held for ' + held.length + ' texts of ' + held[0].length);
 });

@@ -87,16 +87,17 @@ export function unambiguous(list) {
 
 export function joined(given) {
   const list = unambiguous(given);
-  let out = "", was = "";
+  const out = [];
+  let was = "";
   for (let i = 0; i < list.length; i++) {
     const word = list[i];
     if (word === "") continue;
-    if (was !== "" && !TIGHT_AFTER.has(was) && !TIGHT_BEFORE.has(word) && !(was === ">" && word[0] === ">")) out += " ";
-    out += word;
-    if (word === ";" || word === "{" || word === "}") out += "\n";
+    if (was !== "" && !TIGHT_AFTER.has(was) && !TIGHT_BEFORE.has(word) && !(was === ">" && word[0] === ">")) out.push(" ");
+    out.push(word);
+    if (word === ";" || word === "{" || word === "}") out.push("\n");
     was = word;
   }
-  return out;
+  return out.join("");
 }
 
 export function closes(list, at) {
