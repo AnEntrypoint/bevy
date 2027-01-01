@@ -47,7 +47,8 @@ test("the picture scales down while the graphics card is over its time and back 
   assert.equal(step(0), 0.83);
   assert.equal(scaleBudget("auto"), 8);
   assert.equal(scaleBudget("12"), 12);
-  assert.equal(scaleBudget(null), 0);
+  assert.equal(scaleBudget(null), 8);
+  assert.equal(scaleBudget("off"), 0);
 });
 
 test("a smaller picture that does not help the graphics card is given up and not tried again at once", () => {

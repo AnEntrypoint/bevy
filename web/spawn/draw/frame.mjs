@@ -195,7 +195,7 @@ function isDrawnBy(p, part, storing) {
   return true;
 }
 
-const PAINTS_ONCE = new URLSearchParams(globalThis.location?.search ?? "").get("once") === "1";
+const PAINTS_ONCE = new URLSearchParams(globalThis.location?.search ?? "").get("once") !== "0";
 const isStandIn = (pass) => pass.plainer === true || pass.plainer === "lit";
 const paintsOver = (q, p) => q.entry === "fragment" && q.pass.plainer === undefined && q.pass.surfaces === undefined && q.pass.times === undefined && q.pass.moving === undefined && q.pass.camera === p.pass.camera && depthOf(q) === depthOf(p) && q.targets.join() === p.targets.join();
 function unpaintedSolids(p, s) {

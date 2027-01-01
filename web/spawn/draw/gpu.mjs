@@ -12,7 +12,7 @@ import { described } from "./parts.mjs";
 const LIMITS = ["maxTextureDimension2D", "maxTextureDimension3D", "maxTextureArrayLayers", "maxSampledTexturesPerShaderStage", "maxStorageBuffersPerShaderStage", "maxStorageTexturesPerShaderStage", "maxUniformBuffersPerShaderStage", "maxStorageBufferBindingSize", "maxBufferSize", "maxColorAttachments", "maxColorAttachmentBytesPerSample", "maxComputeWorkgroupsPerDimension", "maxComputeInvocationsPerWorkgroup", "maxBindingsPerBindGroup"];
 const SHADER_ROOM = 65536, SCORE_RUNS = 4, SCORE_TRIES = 24, SCORE_CLOSE = 0.97, METER_TURNS = 8, SCORE_LONG = 24, SCORE_MOST = 256, SCORE_STEPS = 2384;
 const steady = compileGate(), judge = slowness(), judgeGpu = slowness();
-const ASKS_GPU_TIME = new URLSearchParams(globalThis.location?.search ?? "").get("budget") === "gpu";
+const ASKS_GPU_TIME = new URLSearchParams(globalThis.location?.search ?? "").get("budget") !== "frame";
 let isSlow = false, isBuilt = false;
 
 export let mainCamera = null;

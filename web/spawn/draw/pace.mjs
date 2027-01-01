@@ -38,7 +38,7 @@ export function scaler(budgetMs, steps) {
 }
 
 export function scaleBudget(said) {
-  if (said === "auto") return AUTO_BUDGET_MS;
+  if (said === null || said === undefined || said === "auto") return AUTO_BUDGET_MS;
   return +said > 0 ? +said : 0;
 }
 const AUTO_BUDGET_MS = 8;
