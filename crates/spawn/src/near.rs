@@ -80,6 +80,18 @@ impl Shape {
         !matches!(self, Shape::Centers { .. })
     }
 
+    pub fn touches(&self, at: DVec3, radius: f64) -> bool {
+        match *self {
+            Shape::Centers { .. } => false,
+            Shape::Capsule { from, to, reach } => {
+                let way = to - from;
+                let along = if way == DVec3::ZERO { 0.0 } else { ((at - from).dot(way) / way.length_squared()).clamp(0.0, 1.0) };
+                at.distance(from + way * along) <= reach + radius
+            }
+            Shape::Cube { low, side } => at.distance(at.clamp(low, low + DVec3::splat(side))) <= radius,
+        }
+    }
+
     pub fn meets(&self, body: &Body) -> bool {
         match *self {
             Shape::Centers { at, reach } => body.at.distance_squared(at) <= reach * reach,

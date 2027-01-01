@@ -441,7 +441,30 @@ impl Memory {
     pub fn find(&mut self, space: u32, shape: &Shape, with: &[PropId], without: &[PropId], out: &mut Vec<u32>) {
         self.settle_near();
         let wanted = |row| with.iter().all(|prop| self.has(*prop, row)) && !without.iter().any(|prop| self.has(*prop, row));
-        self.near.find(space, shape, wanted, out);
+        let width = with.first().copied().filter(|_| !matches!(shape, Shape::Centers { .. })).and_then(|prop| Some((prop, self.number_kind(prop)?)));
+        let Some((first, kind)) = width else {
+            self.near.find(space, shape, wanted, out);
+            return;
+        };
+        self.rows_into(first, out);
+        out.retain(|&row| {
+            wanted(row) && self.placed(row).is_some_and(|(its, at, _)| its == space && shape.touches(at, self.number_at(first, row, kind).abs() * 0.5))
+        });
+    }
+
+    fn number_kind(&self, prop: PropId) -> Option<Kind> {
+        match self.layout.props.get(prop.0 as usize)?.fields.as_slice() {
+            [field] if field.name.is_empty() && field.many == Many::One => matches!(field.kind, Kind::F32 | Kind::U32 | Kind::I32).then_some(field.kind),
+            _ => None,
+        }
+    }
+
+    fn number_at(&self, prop: PropId, row: u32, kind: Kind) -> f64 {
+        match kind {
+            Kind::U32 => f64::from(self.u32_at(prop, row, 0)),
+            Kind::I32 => f64::from(self.u32_at(prop, row, 0) as i32),
+            _ => f64::from(self.f32_at(prop, row, 0)),
+        }
     }
 
     pub fn find_asked(&mut self, shape: u32, with: u32, without: u32) -> u32 {
@@ -528,6 +551,7 @@ pub mod testing {
             ("size", &[("", Kind::Vec3, Many::One)]),
             ("velocity", &[("", Kind::Vec3, Many::One)]),
             ("way/walks", &[("speed", Kind::F32, Many::One), ("to", Kind::Thing, Many::One), ("steps", Kind::U8, Many::Fixed(4)), ("list", Kind::F32, Many::Growing)]),
+            ("physics/wide", &[("", Kind::F32, Many::One)]),
         ])
     }
 
@@ -586,6 +610,32 @@ mod tests {
         memory.set_at(row, at);
         memory.give("rotation", row);
         memory.set_rotation(row, turn.to_array());
+    }
+
+    #[test]
+    fn a_number_named_first_bounds_a_thing_by_a_ball_of_that_width() {
+        let mut memory = world();
+        stand(&mut memory, 7, 1, 0, [0.0, 2.0, 39.0], Quat::IDENTITY);
+        let wide = memory.give("physics/wide", 7);
+        memory.set_f32(wide, 7, 0, &[80.0]);
+        let (size, at) = (memory.give("size", 7), memory.prop("at").unwrap());
+        memory.set_f32(size, 7, 0, &[1.0; 3]);
+        let mut out = Vec::new();
+        let mut asked = |shape: Shape, first: PropId, space: u32| {
+            memory.find(space, &shape, &[first], &[], &mut out);
+            out.clone()
+        };
+        let line = |x: f64| Shape::Capsule { from: DVec3::new(x, 0.0, 39.0), to: DVec3::new(x, 1.0, 39.0), reach: 0.3 };
+        let cube = |low: f64| Shape::Cube { low: DVec3::new(low, 2.0, 39.0), side: 1.0 };
+        assert_eq!(asked(line(40.2), wide, 1), [7]);
+        assert!(asked(line(40.4), wide, 1).is_empty());
+        assert_eq!(asked(cube(39.9), wide, 1), [7]);
+        assert!(asked(cube(40.1), wide, 1).is_empty());
+        assert!(asked(line(0.0), wide, 2).is_empty());
+        assert!(asked(line(5.0), size, 1).is_empty());
+        assert!(asked(line(5.0), at, 1).is_empty());
+        assert!(asked(Shape::Centers { at: DVec3::new(5.0, 2.0, 39.0), reach: 4.0 }, wide, 1).is_empty());
+        assert_eq!(asked(Shape::Centers { at: DVec3::new(5.0, 2.0, 39.0), reach: 6.0 }, wide, 1), [7]);
     }
 
     #[test]
