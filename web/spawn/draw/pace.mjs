@@ -18,6 +18,31 @@ export function slowness() {
   };
 }
 
+const SCALE_FRAMES = 60, SCALE_OVER = 1.1, SCALE_UNDER = 0.85, SCALE_HELPED = 0.9, SCALE_HOLD = 10;
+
+export function scaler(budgetMs, steps) {
+  const times = [];
+  let at = 0, before = 0, held = 0;
+  return (ms) => {
+    if (!(ms > 0) || times.push(ms) < SCALE_FRAMES) return steps[at];
+    const middle = times.sort((a, b) => a - b)[SCALE_FRAMES >> 1];
+    times.length = 0;
+    const isIdleStep = before > 0 && middle > before * SCALE_HELPED;
+    before = 0;
+    if (held > 0) held--;
+    if (isIdleStep) { at--; held = SCALE_HOLD; }
+    else if (middle > budgetMs * SCALE_OVER && at < steps.length - 1 && held === 0) { before = middle; at++; }
+    else if (at > 0 && middle * (steps[at - 1] / steps[at]) ** 2 < budgetMs * SCALE_UNDER) at--;
+    return steps[at];
+  };
+}
+
+export function scaleBudget(said) {
+  if (said === "auto") return AUTO_BUDGET_MS;
+  return +said > 0 ? +said : 0;
+}
+const AUTO_BUDGET_MS = 8;
+
 export function compileGate() {
   let building = 0, quiet = 0;
   return (isBuilding, dt) => {
