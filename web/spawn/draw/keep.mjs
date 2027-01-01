@@ -65,7 +65,7 @@ export async function takeLinks(world) {
 
 export function packLinks(entries) {
   const texts = [], at = new Map(), put = (text) => { let n = at.get(text); if (n === undefined) { at.set(text, (n = texts.length)); texts.push(text); } return n; };
-  return { texts, entries: entries.map(({ want, questions, answers, made: { pieces, wgsl, ...rest } }) => ({ want, answers, questions: questions.map((q) => put(typeof q === "string" ? q : q.key)), pieces: pieces.map(put), rest })) };
+  return { texts, entries: entries.map(({ want, questions, answers, made: { pieces, wgsl, once, ...rest } }) => ({ want, answers, questions: questions.map((q) => put(typeof q === "string" ? q : q.key)), pieces: pieces.map(put), rest })) };
 }
 export const unpackLinks = ({ texts, entries }) => entries.map(({ want, questions, answers, pieces, rest }) => ({ want, answers, questions: questions.map((n) => texts[n]), made: { ...rest, pieces: pieces.map((n) => texts[n]) }, isUsed: false }));
 

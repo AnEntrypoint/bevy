@@ -17,7 +17,7 @@ function functionsOf(text) {
     const paren = head.index + head[0].length - 1, shut = closing(text, paren), open = text.indexOf("{", shut), end = closing(text, open);
     if (shut < 0 || open < 0 || end < 0) continue;
     const params = [...text.slice(paren + 1, shut).matchAll(/(\w+)\s*:/g)].map((found) => found[1]);
-    out.set(head[1], { open, end, params, takesPointer: /\bptr\s*</.test(text.slice(paren, shut)), body: text.slice(open, end + 1), returns: text.slice(shut + 1, open).includes("->") });
+    out.set(head[1], { name: head[1], at: head.index, open, end, params, head: text.slice(paren + 1, shut), gives: text.slice(shut + 1, open).replace("->", "").trim(), takesPointer: /\bptr\s*</.test(text.slice(paren, shut)), body: text.slice(open, end + 1), returns: text.slice(shut + 1, open).includes("->") });
   }
   return out;
 }
@@ -96,6 +96,7 @@ function statementStart(body, block, before) {
 }
 
 function shared(body, fn, callee, kept) {
+  const does = kept.named(callee);
   const calls = [];
   for (const found of body.matchAll(new RegExp("\\b" + callee + "\\s*\\(", "g"))) {
     const paren = found.index + found[0].length - 1, shut = closing(body, paren);
@@ -107,15 +108,67 @@ function shared(body, fn, callee, kept) {
   const name = "once_" + callee, at = statementStart(body, calls[0].block, calls[0].at), text = body.slice(calls[0].at, calls[0].end);
   if (/^\s*(?:for|while)\b/.test(body.slice(at))) return null;
   const between = body.slice(at, calls.at(-1).at).replace(new RegExp("\\b" + callee + "\\s*\\(", "g"), "(");
-  const { writes, acts } = kept.of(between), { reads } = kept.named(callee);
-  if (acts || [...writes].some((one) => reads.has(one))) return null;
+  const { writes, reads, acts } = kept.of(between);
+  if (acts || [...writes].some((one) => does.reads.has(one))) return null;
+  if (does.writes.size > 0) {
+    if ([...does.writes].some((one) => writes.has(one) || reads.has(one))) return null;
+    if (/\{|&&|\|\|/.test(body.slice(at, calls[0].at)) || /&&|\|\|/.test(body.slice(calls[0].at, body.indexOf(";", calls[0].end)))) return null;
+  }
   let out = body;
   for (const call of calls.reverse()) out = out.slice(0, call.at) + name + out.slice(call.end);
   return out.slice(0, at) + "\n let " + name + " = " + text + ";" + out.slice(at);
 }
 
+export function statementsOf(body) {
+  const out = [];
+  let from = 1;
+  for (let i = 1, deep = 0; i < body.length - 1; i++) {
+    const c = body[i];
+    if (c === "{" || c === "(") deep++;
+    else if (c === "}" || c === ")") {
+      if (--deep === 0 && c === "}" && !/^\s*else\b/.test(body.slice(i + 1, i + 40))) { out.push(body.slice(from, i + 1)); from = i + 1; }
+    } else if (c === ";" && deep === 0) { out.push(body.slice(from, i + 1)); from = i + 1; }
+  }
+  out.push(body.slice(from, body.length - 1));
+  return out.filter((text) => /\S/.test(text));
+}
+
+const BRANCHES = /^\s*(?:if|for|while|loop|switch)\b|\{|&&|\|\|/;
+
+export function readingOf(functions, kept) {
+  const known = new Map();
+  const of = (name, variable) => {
+    const key = name + " " + variable;
+    if (!known.has(key)) { known.set(key, "stale"); known.set(key, judge(functions.get(name), variable)); }
+    return known.get(key);
+  };
+  const judge = (fn, variable) => {
+    if (!kept.named(fn.name).reads.has(variable)) return "clean";
+    const word = new RegExp("(?<![.\\w])" + variable + "\\b");
+    if (fn.params.includes(variable) || new RegExp("\\b(?:let|var|const)\\s+" + variable + "\\b").test(fn.body)) return "stale";
+    const target = new RegExp("(?<![.\\w&])" + variable + "(?=(?:\\s*\\.\\s*\\w+|\\s*\\[[^\\]=;]*\\])*\\s*=(?!=))", "g");
+    const whole = new RegExp("^\\s*" + variable + "\\s*=(?!=)");
+    for (const text of statementsOf(fn.body)) {
+      const calls = [...text.matchAll(/\b(\w+)\s*\(/g)].map((found) => found[1]).filter((callee) => functions.has(callee) && kept.named(callee).reads.has(variable));
+      if (word.test(text.replace(target, " "))) return "stale";
+      if (calls.some((callee) => of(callee, variable) === "stale")) return "stale";
+      if (whole.test(text) && !/&&|\|\|/.test(text)) return "kills";
+      if (!BRANCHES.test(text) && calls.some((callee) => of(callee, variable) === "kills")) return "kills";
+    }
+    return "clean";
+  };
+  return of;
+}
+
+export { functionsOf, weigh, accesses, closing, blockOf, statementStart };
+
+export function privatesOf(wgsl) {
+  return new Set([...wgsl.matchAll(/\bvar\s*<\s*private\s*>\s*(\w+)/g)].map((found) => found[1]));
+}
+
 export function onceEach(wgsl) {
   const functions = functionsOf(wgsl), weights = weigh(functions), kept = accesses(wgsl, functions), edits = [];
+  const privates = privatesOf(wgsl), reading = readingOf(functions, kept);
   for (const fn of functions.values()) {
     let body = fn.body;
     const callees = new Set([...body.matchAll(/\b(\w+)\s*\(/g)].map((found) => found[1]));
@@ -123,7 +176,7 @@ export function onceEach(wgsl) {
       const it = functions.get(callee);
       if (!it || !it.returns || weights.get(callee) < WORTH) continue;
       const does = kept.named(callee);
-      if (does.acts || does.writes.size > 0) continue;
+      if (does.acts || [...does.writes].some((one) => !privates.has(one) || reading(callee, one) === "stale")) continue;
       body = shared(body, fn, callee, kept) ?? body;
     }
     if (body !== fn.body) edits.push({ fn, body });
