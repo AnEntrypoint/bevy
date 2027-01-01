@@ -445,3 +445,19 @@ test("a player's words: name, id and settings", () => {
   assert.match(own.name, /^\w+ \w+$/);
   assert.deepEqual([own.guest, own.person, own.god, own.lookSensitivity, own.fov], [true, "{}", false, 1, 0]);
 });
+
+test("a count the game keeps unchanged after the engine is done stops holding the reveal", async () => {
+  const { glass, canvas, settles } = await import("./glass.mjs?held");
+  Object.assign(glass, { drawn: true, making: false });
+  let count = 2;
+  canvas.pending(() => count);
+  const done = { standIns: 0, building: 0, lost: [], waiting: 0 };
+  assert.deepEqual(settles({ ...done, building: 1 }, 0, undefined, 1000), ["1 shaders", "2 things the game is preparing"]);
+  assert.deepEqual(settles({ ...done, building: 1 }, 0, undefined, 59000), ["1 shaders", "2 things the game is preparing"]);
+  assert.deepEqual(settles(done, 0, undefined, 60000), ["2 things the game is preparing"]);
+  count = 1;
+  assert.deepEqual(settles(done, 0, undefined, 75000), ["1 things the game is preparing"]);
+  assert.deepEqual(settles(done, 0, undefined, 90000), ["1 things the game is preparing"]);
+  assert.deepEqual(settles(done, 0, undefined, 95000), []);
+  assert.equal(canvas.painted, true);
+});

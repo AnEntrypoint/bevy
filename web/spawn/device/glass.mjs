@@ -75,9 +75,15 @@ export function mount(element, coveredBy) {
 
 export const showAnyway = () => { painted = true; };
 
-export function settles(drawing, worldNow, faulted) {
+const GAME_STILL_PREPARING_MS = 20000;
+let onlyTheGameSince = 0, gameCounted = 0;
+
+export function settles(drawing, worldNow, faulted, now = performance.now()) {
   if (painted) return [];
-  const left = glass.drawn ? unfinished(drawing, glass.making, glass.left, pendings(false, worldNow, undefined, faulted)) : ["the first picture", ...unfinished(drawing, false, 0, 0)];
-  if (left.length === 0) painted = true;
-  return left;
+  const mine = glass.drawn ? unfinished(drawing, glass.making, glass.left, 0) : ["the first picture", ...unfinished(drawing, false, 0, 0)];
+  const theirs = glass.drawn ? pendings(false, worldNow, undefined, faulted) : 0;
+  if (mine.length > 0 || theirs !== gameCounted || onlyTheGameSince === 0) { onlyTheGameSince = now; gameCounted = theirs; }
+  const left = theirs > 0 ? unfinished(null, false, 0, theirs) : [];
+  if (mine.length === 0 && (theirs === 0 || now - onlyTheGameSince >= GAME_STILL_PREPARING_MS)) { painted = true; return []; }
+  return [...mine, ...left];
 }

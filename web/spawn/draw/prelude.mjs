@@ -12,6 +12,7 @@ struct Camera_ {
 struct CameraRow_ { @size(512) c: Camera_ }
 struct Pass_ { count: u32, layer: u32, turn: u32, me: f32, dt: f32, detail: f32, benchmark: f32, words: u32, clear: vec3f, tiles: u32 }
 struct Pixel { uv: vec2f, px: vec2u, layer: u32 }
+alias gpuHalf = f32;
 var<private> rel_: vec3f;
 var<private> wld_: vec3f;
 var<private> unseen_: bool;

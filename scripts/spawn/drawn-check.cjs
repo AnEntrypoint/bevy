@@ -96,7 +96,8 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
       drawing = await page.evaluate(() => globalThis.__spawnDrawing?.() ?? null);
       missing = await page.evaluate(() => document.getElementById('spawn-missing')?.textContent ?? '');
       say(Math.round((Date.now() - begun) / 1000) + ' s ' + (drawing ? drawing.standIns + ' plain, ' + drawing.building + ' building, ' + drawing.lost.length + ' lost' : 'the page does not say what it draws') + (missing ? ', ' + missing : ''));
-      const whole = drawing !== null && drawing.standIns === 0 && drawing.building === 0 && !drawing.waiting;
+      const covered = await page.evaluate(() => Boolean(document.querySelector('#spawn-loading:not([data-done])')));
+      const whole = drawing !== null && drawing.standIns === 0 && drawing.building === 0 && !drawing.waiting && !covered;
       wholeSince = whole ? wholeSince || Date.now() : 0;
       if (wholeSince && Date.now() - wholeSince >= HOLDS_MS) break;
     }
