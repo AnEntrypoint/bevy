@@ -1,0 +1,34 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { covers, loading, mountShell } from "./shell.mjs";
+
+test("the menu button fades so it does not stand on the game, and comes back near its corner or when the mouse is free", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const heard = { page: {}, doc: {} }, made = [];
+  const make = (tag) => { const node = { tag, dataset: {}, style: {}, hidden: false, children: [], append(...c) { this.children.push(...c); }, setAttribute() {}, addEventListener() {}, matches: () => false, blur() {}, remove() {}, getBoundingClientRect: () => ({ x: 900, y: 8, width: 44, height: 44 }) }; made.push(node); return node; };
+  const at = make("div"), root = make("div");
+  globalThis.document = { getElementById: (id) => (id === "spawn-loading" ? at : id === "spawn-shell" ? root : null), createElement: make, body: make("body"), querySelector: () => null, pointerLockElement: null, addEventListener: (type, fn) => { heard.doc[type] = fn; } };
+  globalThis.innerWidth = 960;
+  const add = globalThis.addEventListener;
+  globalThis.addEventListener = (type, fn) => { heard.page[type] = fn; };
+  t.after(() => { globalThis.addEventListener = add; delete globalThis.document; delete globalThis.innerWidth; });
+  mountShell(() => {});
+  const button = made.find((node) => node.id === "spawn-menu");
+  loading.done();
+  assert.equal(button.dataset.faded, undefined);
+  t.mock.timers.tick(6000);
+  assert.equal(button.dataset.faded, "1");
+  assert.equal(covers().length, 1);
+  heard.page.pointermove({ clientX: 100, clientY: 100 });
+  assert.equal(button.dataset.faded, "1");
+  heard.page.pointerdown({ clientX: 930, clientY: 30 });
+  assert.equal(button.dataset.faded, undefined);
+  t.mock.timers.tick(3000);
+  globalThis.document.pointerLockElement = {};
+  heard.doc.pointerlockchange();
+  heard.page.pointermove({ clientX: 930, clientY: 30 });
+  assert.equal(button.dataset.faded, "1");
+  globalThis.document.pointerLockElement = null;
+  heard.doc.pointerlockchange();
+  assert.equal(button.dataset.faded, undefined);
+});

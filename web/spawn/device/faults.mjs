@@ -1,4 +1,4 @@
-const MOST = 200, MISSING_AFTER_MS = 1000;
+const MOST = 200, MISSING_AFTER_MS = 1000, SHOWN_MS = 8000;
 const FRAME = /game\/world\/([^\s()?#:]+)(?:\?[^\s():]*)?:(\d+)/g;
 const told = new Set();
 export const faults = [];
@@ -14,6 +14,8 @@ export function placeIn(stack, where = "") {
 export const reasonOf = (error, where = "") => [placeIn(error?.stack, where), String(error?.message ?? error)].filter((part) => part !== "").join(": ").slice(0, 400);
 
 export const lacking = [];
+export const missingNote = () => (lacking.length === 0 ? "" : "Part of this game is missing (" + lacking.length + "): " + lacking[0]);
+let hides = null;
 export function lacks(error, where = "") {
   const said = reasonOf(error, where), page = globalThis.document;
   if (lacking.includes(said) || lacking.length > MOST) return;
@@ -25,7 +27,11 @@ export function lacks(error, where = "") {
     note.id = "spawn-missing";
     note.setAttribute("role", "alert");
   }
-  note.textContent = "Part of this game is missing (" + lacking.length + "): " + lacking[0];
+  note.textContent = missingNote();
+  note.hidden = false;
+  clearTimeout(hides);
+  hides = setTimeout(() => { note.hidden = true; }, SHOWN_MS);
+  hides?.unref?.();
 }
 
 export function fault(error, where = "") {

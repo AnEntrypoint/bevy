@@ -4,6 +4,9 @@ import { setLevels, isMuted, setMuted } from "./sound.mjs";
 import { boardsOf, marksOf } from "./boards.mjs";
 import { fault, faults } from "./faults.mjs";
 import { losses } from "./again.mjs";
+import { tally } from "./tally.mjs";
+import { roomNotes } from "../../shell/room-label.mjs";
+import { missingNote } from "./faults.mjs";
 import { glass, measure } from "./glass.mjs";
 import { line, watch } from "./built.mjs";
 import { makeMoments, shelfOf } from "./moments.mjs";
@@ -99,7 +102,32 @@ export function openMenu() {
   if (document.documentElement.requestFullscreen) rows.push(action(document.fullscreenElement ? "Leave full screen" : "Full screen", fullscreen));
   const said = el("p", { className: "spawn-built" });
   line(said);
-  show(site.name || "Menu", el("nav", {}, ...rows), said);
+  show(site.name || "Menu", el("nav", {}, ...rows), ...[missingNote(), ...roomNotes()].filter(Boolean).map((textContent) => el("p", { className: "spawn-built", textContent })), said);
+}
+
+const GREETS_MS = 6000, SHOWS_MS = 3000, NEAR_PX = 120;
+let fades = null;
+const isHeld = () => button.matches?.(":hover, :focus-visible") === true;
+function fade() {
+  if (button === null) return;
+  clearTimeout(fades);
+  if (isHeld()) return wakes();
+  button.dataset.faded = "1";
+}
+function wakes(ms = SHOWS_MS) {
+  if (button === null) return;
+  clearTimeout(fades);
+  delete button.dataset.faded;
+  fades = setTimeout(fade, ms);
+  fades.unref?.();
+}
+const isNear = (event) => event.clientX > globalThis.innerWidth - NEAR_PX && event.clientY < NEAR_PX;
+function hides() {
+  const page = globalThis.document, looks = (event) => { if (!page.pointerLockElement && isNear(event)) wakes(); };
+  for (const type of ["pointermove", "pointerdown"]) globalThis.addEventListener(type, looks, { capture: true, passive: true });
+  globalThis.addEventListener("keydown", (event) => { if (event.key === "Tab" || event.key === "Escape") wakes(); }, true);
+  page.addEventListener("pointerlockchange", () => { if (page.pointerLockElement) { button.blur?.(); button.dataset.faded = "1"; } else wakes(GREETS_MS); });
+  button.addEventListener("focus", () => wakes());
 }
 export function fullscreen() { (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen({ navigationUI: "hide" })).catch(() => toast("The browser did not allow full screen.")); }
 
@@ -162,28 +190,22 @@ function goSlowly() {
 
 const LOADING = "Loading the game", BUILDING = "Building the world";
 const STALL_MS = 90000, NAMED = 8;
-let coming = null, saying = LOADING, counting = null, stuck = null, moved = "", movedAt = 0, came = 0;
+let coming = null, saying = LOADING, counting = null, stuck = null, moved = "", movedAt = 0, came = "";
 const says = (text) => { const at = document.getElementById("spawn-saying"); if (at && at.textContent !== text) at.textContent = text; };
 export const loading = {
-  say(text) { saying = text; if (coming === null) says(text); },
+  say(text) { saying = text; if (coming === null || coming.isWhole) says(text); },
   comes({ isWhole, share, line }) {
-    came = share;
-    if (isWhole) {
-      if (coming === null) return;
-      coming.box.remove();
-      coming = null;
-      says(saying === LOADING ? BUILDING : saying);
-      return;
-    }
+    came = line;
     if (coming === null) {
       const at = document.getElementById("spawn-saying");
-      if (!at) return;
+      if (!at || isWhole) return;
       const bar = el("progress", { max: 1, value: 0 }), words = el("span");
       bar.setAttribute("aria-label", LOADING);
       coming = { bar, words, box: el("div", { id: "spawn-coming" }, bar, words) };
-      says(LOADING);
       at.after(coming.box);
     }
+    coming.isWhole = isWhole;
+    says(!isWhole ? LOADING : saying === LOADING ? BUILDING : saying);
     if (share > coming.bar.value) coming.bar.value = share;
     if (coming.words.textContent !== line) coming.words.textContent = line;
   },
@@ -201,7 +223,7 @@ export const loading = {
     stuck.setAttribute("role", "alert");
     counting.after(stuck);
   },
-  done() { const at = document.getElementById("spawn-loading"); if (!at || at.dataset.done || at.dataset.failed) return; at.dataset.done = "1"; setTimeout(() => at.remove(), 400); if (button) button.hidden = false; },
+  done() { tally.to = null; coming = counting = stuck = null; const at = document.getElementById("spawn-loading"); if (!at || at.dataset.done || at.dataset.failed) return; at.dataset.done = "1"; setTimeout(() => at.remove(), 400); if (button) { button.hidden = false; wakes(GREETS_MS); } },
   fail(title, text = "", way = "") {
     const at = document.getElementById("spawn-loading") ?? document.body.appendChild(el("div", { id: "spawn-loading" }));
     if (at.dataset.failed) return;
@@ -236,6 +258,7 @@ export function mountShell(opened) {
   resting = el("div", { id: "spawn-rest", hidden: true });
   panel.addEventListener("click", (event) => { if (event.target === panel) panel.close(); });
   root.append(button, resting, notes, panel);
+  if (typeof globalThis.addEventListener === "function" && typeof globalThis.document.addEventListener === "function") hides();
   setLevels(volumes());
   clips();
   heard(() => setLevels(volumes()));

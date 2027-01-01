@@ -1,4 +1,5 @@
 import { site, siteUrl } from "./site.mjs";
+import { bytesOf } from "./tally.mjs";
 
 const HASHED = /^media\/([0-9a-f]{24})\.\w+$/, HALF = 12;
 const words = (bytes, at, count) => String.fromCharCode(...bytes.subarray(at, at + count));
@@ -41,7 +42,7 @@ async function isBroken(url, answer, bytes, isPart) {
   return Array.from(sum.subarray(0, HALF), (byte) => byte.toString(16).padStart(2, "0")).join("") !== hashIn(url);
 }
 export async function brings(url, how) {
-  const reads = async (answer) => ({ answer, bytes: answer.ok ? new Uint8Array(await answer.arrayBuffer()) : null });
+  const reads = async (answer) => ({ answer, bytes: answer.ok ? await bytesOf(url, answer) : null });
   const first = await reads(await asks(url, how));
   if (first.bytes === null || hashIn(url) === null || !(await isBroken(url, first.answer, first.bytes, how?.headers?.range !== undefined))) return first;
   return reads(await plain(url, { ...how, cache: "reload" }));

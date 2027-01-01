@@ -144,6 +144,24 @@ test("pictures get smaller by their use, and data keep every bit", { skip: !tool
   assert.ok(looksSame(flat, flat)); assert.ok(!looksSame(flat, { ...flat, pixels: Buffer.from([1, 2, 3, 5]) })); assert.ok(!looksSame(flat, { ...flat, pixels: Buffer.from([90, 2, 3, 4]) }));
 });
 
+test("a large sheet that only lossless would keep has its colours rounded, never its alpha", { skip: !tools && "cwebp is not here" }, () => {
+  const noise = (x, y, c) => Math.imul(x * 73856093 ^ y * 19349663 ^ c * 83492791, 2654435761) >>> 24;
+  const sheet = png(640, 640, (x, y) => [noise(x, y, 0), noise(x, y, 1), noise(x, y, 2), noise(x, y, 3)]);
+  const colour = smaller(sheet, { kind: "colour", halve: false }), normal = smaller(sheet, { kind: "data", halve: false, normal: true }), data = smaller(sheet, { kind: "data", halve: false });
+  assert.deepEqual([colour.how, normal.how, data.how === "r4"], ["r4", "r4", false]);
+  assert.ok(colour.bytes.length < sheet.length * 0.85);
+  const dir = temp();
+  writeFileSync(join(dir, "a.webp"), colour.bytes);
+  execFileSync(process.env.DWEBP ?? "dwebp", ["-quiet", "-pam", join(dir, "a.webp"), "-o", join(dir, "a.pam")]);
+  const pam = readFileSync(join(dir, "a.pam")), pixels = pam.subarray(pam.indexOf("ENDHDR\n") + 7);
+  let colourOff = 0, alphaOff = 0;
+  for (let i = 0; i < pixels.length; i++) {
+    const x = (i >> 2) % 640, y = (i >> 2) / 640 | 0, off = Math.abs(pixels[i] - noise(x, y, i & 3));
+    if ((i & 3) === 3) alphaOff = Math.max(alphaOff, off); else colourOff = Math.max(colourOff, off);
+  }
+  assert.deepEqual([colourOff, alphaOff], [2, 0]);
+});
+
 test("large pictures get previews by their area that keep thin parts, a large table is late, and previews fit the budget", { skip: !tools && "cwebp is not here" }, () => {
   const sheet = png(1200, 2400, (x, y) => (x % 160 >= 70 && x % 160 < 90 ? [200, 150, 90, 255] : [0, 0, 0, 0])), grain = noise(1200 * 2400 * 3, 7), filler = png(1200, 2400, (x, y) => { const at = (y * 1200 + x) * 3; return x % 160 >= 70 && x % 160 < 90 ? [grain[at], grain[at + 1], grain[at + 2], 255] : [0, 0, 0, 0]; });
   assert.equal(previewsOf(sheet, { kind: "data", halve: false }), null);
@@ -221,7 +239,7 @@ test("the published site fetches once, keeps it in its release, and never deploy
   assert.deepEqual([Object.keys(previews(one.root)).length, shown.wide, shown.high], [2, 900, 600]);
   assert.deepEqual(previews(one.root)[start[2]], { late: true, bytes: statSync(join(one.root, start[2])).size });
   assert.ok(statSync(join(one.root, shown.at)).size < statSync(join(one.root, media["cdn/a.png"])).size / 3);
-  assert.deepEqual(Object.keys(load.media), [shown.at, set]); assert.equal(load.media[shown.at], statSync(join(one.root, shown.at)).size); assert.ok(load.page > 0);
+  assert.deepEqual(Object.keys(load.media), start); for (const at of start) assert.ok(load.media[at] > 0 && (at === set || load.media[at] === statSync(join(one.root, at)).size), at); assert.ok(load.page > 0);
   assert.match(readFileSync(join(one.root, "CONVERSION.md"), "utf8"), /before the first frame/);
   lost = true;
   const two = lay(), second = await run(two.root);

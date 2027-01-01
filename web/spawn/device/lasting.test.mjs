@@ -87,7 +87,8 @@ test("what is brought ahead of the first frame uses the copy, and a worker knows
   const asked = [], at = { textContent: "", dataset: {}, append() {}, after() {}, remove() {}, setAttribute() {}, replaceChildren() {} };
   globalThis.document = { getElementById: () => at, createElement: () => ({ ...at }) };
   t.after(() => { delete globalThis.document; });
-  await bring({ page: 1, code: {}, media: { [GLB]: 20, [SMALL]: 5 } }, { fetch: async (url, how) => { asked.push([how.cache ?? "default", how.priority]); return new Response(glb); }, pause: async () => {} });
+  t.mock.method(globalThis, "fetch", async (url, how) => { asked.push([how.cache ?? "default", how.priority]); return new Response(glb); });
+  await bring({ page: 1, code: {}, media: { [GLB]: 20, [SMALL]: 5 } }, {});
   await new Promise((done) => setTimeout(done, 20));
   assert.deepEqual(asked, [["force-cache", "low"], ["default", "low"]]);
   assert.equal(JSON.parse(workerName()).spawn.lasting, true);

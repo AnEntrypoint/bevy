@@ -9,7 +9,7 @@ import { analyse, parse } from "./ast.mjs";
 import { convert, readArguments, ROOT } from "./convert.mjs";
 import { Evaluator } from "./evaluate.mjs";
 import { Library } from "./library.mjs";
-import { pageAhead, startingCode } from "./lay.mjs";
+import { firstFiles, pageAhead, startingCode } from "./lay.mjs";
 import { literal } from "./literal.mjs";
 import { AssetNames } from "./names.mjs";
 import { ask, keep, sha } from "./net.mjs";
@@ -143,4 +143,9 @@ test("values are written as they are, and numbers in WGSL keep their bits", () =
   assert.throws(() => readArguments(["a"]), /node scripts/);
   assert.throws(() => readArguments(["a", "b", "--media=some"]), /all or remote/);
   assert.throws(() => readArguments(["a", "b", "--at-once", "0"]), /count/);
+});
+
+test("the code of a thread is part of the start, so it does not wait behind the pictures", () => {
+  const files = new Map(Object.entries({ "index.html": '<script type="module" src="spawn/page.mjs"></script>', "spawn/page.mjs": "", "game/world/dig.js": 'import "../worker/dig.js";', "game/worker/dig.js": 'import "./lib/stone.js";', "game/worker/lib/stone.js": "" }));
+  assert.deepEqual(firstFiles({ files, media: {}, cover: "", eager: [], out: (path) => path, names: new Map(), threads: ["game/world/dig.js"] }).code, ["game/worker/dig.js", "game/worker/lib/stone.js", "game/world/dig.js", "index.html", "spawn/page.mjs"]);
 });

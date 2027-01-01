@@ -1,6 +1,7 @@
 import { mediaUrl, codeUrl, workerName } from "./site.mjs";
 import { asker, missing, placeIn } from "./faults.mjs";
 import { PAUSES, clock, losses } from "./again.mjs";
+import { tally } from "./tally.mjs";
 
 const erring = (event) => {
   const told = new Event("error", { cancelable: true });
@@ -33,6 +34,7 @@ export const makeWorker = (fault, its = clock) => globalThis.Worker && ((Native)
     this.#kept = null;
     const word = event.data?.spawnThread;
     if (word === "ran") return;
+    if (word === "bytes") { tally.to?.(...event.data.of); return; }
     if (word === "lost") { losses.tell(event.data.what); return; }
     this.dispatchEvent(new MessageEvent("message", { data: event.data, ports: [...(event.ports ?? [])] }));
   }

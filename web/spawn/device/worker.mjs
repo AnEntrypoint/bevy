@@ -4,9 +4,13 @@ import { storage, files } from "./store.mjs";
 import { makeWorker, FontFace } from "./natives.mjs";
 import { fault } from "./faults.mjs";
 import { losses } from "./again.mjs";
+import { tally } from "./tally.mjs";
 
 export { storage, files, FontFace };
-if (typeof WorkerGlobalScope !== "undefined") losses.tell = (what) => globalThis.postMessage({ spawnThread: "lost", what });
+if (typeof WorkerGlobalScope !== "undefined") {
+  losses.tell = (what) => globalThis.postMessage({ spawnThread: "lost", what });
+  tally.to = (...of) => globalThis.postMessage({ spawnThread: "bytes", of });
+}
 const nothing = () => undefined, no = () => false, nought = () => 0;
 const none = Object.freeze([]), list = () => none;
 export { list as having, list as changed, list as gone, list as near, list as intersecting, list as crossed, list as typed };

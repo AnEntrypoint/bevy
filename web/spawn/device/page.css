@@ -18,6 +18,9 @@ html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: non
 #spawn-shell :focus-visible, #spawn-loading :focus-visible { outline: 2px solid #9ec5ff; outline-offset: 2px; }
 #spawn-shell #spawn-menu { position: fixed; top: calc(8px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); width: 44px; padding: 0; border-radius: 22px; background: #14161a99; display: grid; place-items: center; }
 #spawn-shell #spawn-menu[hidden] { display: none; }
+#spawn-shell #spawn-menu { transition: opacity 0.25s; }
+#spawn-shell #spawn-menu[data-faded] { opacity: 0; pointer-events: none; }
+#spawn-shell #spawn-menu[data-faded]:focus-visible { opacity: 1; }
 #spawn-rest { position: fixed; top: calc(8px + env(safe-area-inset-top)); right: calc(60px + env(safe-area-inset-right)); display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: 60vw; }
 #spawn-rest[hidden] { display: none; }
 #spawn-reader { position: fixed; left: 0; top: 0; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

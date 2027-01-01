@@ -49,7 +49,7 @@ export const storage = {
 };
 
 const ABREAST = 8, FULL_ABREAST = 2, WHOLE_IN_MEMORY = 248 * 1024 * 1024;
-const waiting = [], fulls = [], lates = [], orders = new Map(), flying = new Map(), LATE_AFTER_MS = 3000;
+const waiting = [], fulls = [], lates = [], orders = new Map(), flying = new Map(), unasked = new Set(), LATE_AFTER_MS = 3000;
 let running = 0, fullsRunning = 0, count = 0, lull = null, isLatePulling = false;
 const isIdle = () => running === 0 && fullsRunning === 0 && waiting.length === 0 && fulls.length === 0 && !isLatePulling;
 function pullsLate() {
@@ -91,19 +91,21 @@ async function fetches({ url, path, range }) {
   for (let turn = 0; turn <= PAUSES.length; turn++) {
     if (turn !== 0) await clock.pause(PAUSES[turn - 1]);
     try {
-      const { answer, bytes } = await bringsWhole(url, range === null ? undefined : { headers: { range: "bytes=" + range[0] + "-" + range[1] } });
+      const { answer, bytes } = await bringsWhole(url, range === null ? { priority: "low" } : { priority: "low", headers: { range: "bytes=" + range[0] + "-" + range[1] } });
       if (answer.status === 404 || answer.status === 410 || answer.status === 204 || answer.status === 416) return null;
       if (answer.ok && range !== null) return ranged(answer, bytes, range);
       if (answer.ok) return bytes;
       last = new Error(path + ": the site answered " + answer.status);
     } catch (error) { last = error; }
   }
-  losses.tell(path);
+  if (!unasked.has(url)) losses.tell(path);
   throw last;
 }
 const inLane = (url) => fulls.findIndex((job) => job.url === url);
-function asks({ url, name: path, range }, order, list = order === undefined ? waiting : fulls) {
+function asks({ url, name: path, range }, order, list = order === undefined ? waiting : fulls, isAhead = false) {
   const had = flying.get(url);
+  if (!isAhead) unasked.delete(url);
+  else if (!had) unasked.add(url);
   if (had) {
     had.shared = true;
     const at = inLane(url), behind = lates.findIndex((job) => job.url === url);
@@ -114,7 +116,7 @@ function asks({ url, name: path, range }, order, list = order === undefined ? wa
   }
   const is = new Promise((done, fails) => { list.push({ url, path, range, done, fails, order, n: count++ }); });
   flying.set(url, is);
-  const over = () => flying.delete(url);
+  const over = () => { flying.delete(url); unasked.delete(url); };
   is.then(over, over);
   next();
   return is;
@@ -151,11 +153,11 @@ function whereOf(path) {
   if (of === null || of.missing) return { ...whole, range: null };
   return { ...of, url: of.url + "#" + cut[2] + "_" + cut[3], range: [Number(cut[2]), Number(cut[3])] };
 }
-async function brings(place, order, list) {
+async function brings(place, order, list, isAhead) {
   const { name, query, missing } = place;
   if (missing) return null;
   if (restoring === null) restores();
-  const form = query === "" ? null : formOf(query), ask = asks(place, order, list), is = await ask;
+  const form = query === "" ? null : formOf(query), ask = asks(place, order, list, isAhead), is = await ask;
   if (is === null) return null;
   if (form !== null) return formed(name, is, form);
   if (ask.shared !== true) return is;
@@ -250,6 +252,7 @@ export const files = {
     return is;
   },
   full: async (path, order = 0) => { if (UPLOAD.test(path)) await restores(); return brings(whereOf(path), order); },
+  ahead: async (path) => { await brings(whereOf(path), Number.MAX_VALUE, undefined, true); },
   late: async (path, order = 0) => { if (UPLOAD.test(path)) await restores(); return brings(whereOf(path), order, lates); },
   isLate,
   preview: previewOf,

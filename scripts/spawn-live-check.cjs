@@ -50,7 +50,8 @@ async function missingFiles(site) {
     }
   }));
   const { isPicture } = await import('./spawn/publish-media.mjs'), load = await table('game/load.mjs');
-  const firstPictures = Object.entries(load.media).reduce((sum, [rel, size]) => sum + (isPicture(rel) ? size : 0), 0);
+  let firstPictures = 0;
+  for (const [rel, size] of Object.entries(load.media).filter(([rel]) => isPicture(rel))) firstPictures += previews[rel]?.at ? Number((await fetch(new URL(previews[rel].at, site), { method: 'HEAD' })).headers.get('content-length')) : size;
   const standIns = (plan.standIns ?? []).map((at) => plan.files.find((one) => one.at === at)?.names[0] ?? at);
   return { files: files.length, missing, standIns, firstPictures };
 }

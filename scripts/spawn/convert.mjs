@@ -158,7 +158,7 @@ export async function convert(gameDir, outDir, said, say = () => {}) {
   const count = (origin) => reach.paths.filter((p) => world.origin(p) === origin).length;
   const laid = await laySite({
     root: ROOT, gameDir, outDir, said, say, game, world, page: pageFiles(ROOT, gaps, { without: wantsSql(world, reach.paths, made.evaluator) ? [] : ["vendor/sqlite/"] }), engine, made: made.files, names, local: worldFiles(world, scanned, game.blocks).keys(), useOf: pictureUses(world, scanned, game.blocks), gaps,
-    isOwn: (path) => world.origin(path) === "game" || path === "world.config.yaml", order, reached: reach.paths, out,
+    isOwn: (path) => world.origin(path) === "game" || path === "world.config.yaml", order, reached: reach.paths, out, threads: [...reach.threads.keys(), ...reach.worklets.keys()].map(out),
     worldText: () => worldModule({ game, properties: made.properties, types: made.types, reach, absent, out, order }), index: (cover) => indexPage(ROOT, { ...game, cover }), hosts: hostUses(world, reach.paths, made.evaluator),
     notes: [...warningsOf({ fallback, library }).map((w) => `**${w}**`), ...unread(world, reach.paths).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...game.problems.filter((p) => !p.runs).map((p) => `\`${p.path}:${p.line}\` ${p.what}`), ...(Object.keys(absent).length ? [`Properties that code asks for and nothing gives, so their files were left out: ${Object.keys(absent).map((n) => `\`${n}\``).join(", ")}`] : [])],
     counts: { "library build": library.build, "game files reached": count("game"), "library files reached": count("library"), "files replaced for the engine": count("ours") },

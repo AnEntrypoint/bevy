@@ -2,6 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Amount, bring, Lost, needs } from "./progress.mjs";
 import { loading } from "./shell.mjs";
+import { setSite, siteUrl } from "./site.mjs";
+import { tally } from "./tally.mjs";
+import { files } from "./store.mjs";
+import { makeWorker } from "./natives.mjs";
 
 const GLUE = "spawn/engine/spawn.js", WASM = "spawn/engine/spawn_bg.wasm";
 const LOAD = { engine: { at: WASM, packed: 5e6, whole: 20 }, page: 1e5, code: { [GLUE]: 1e5, "game/a.mjs": 3e5 }, media: { "media/a.webp": 5e5 } };
@@ -21,7 +25,7 @@ function pageOf(t) {
   };
   const at = { "spawn-saying": make("p"), "spawn-loading": make("div") };
   globalThis.document = { getElementById: (id) => at[id] ?? null, createElement: make };
-  t.after(() => { delete globalThis.document; });
+  t.after(() => { loading.done(); delete globalThis.document; });
   return { seen, bars, kept, saying: () => at["spawn-saying"].text };
 }
 
@@ -33,6 +37,7 @@ function siteOf(more = {}) {
     glue: async () => ({ default: async ({ module_or_path: answer }) => { const bytes = await answer.arrayBuffer(); made.given.push(bytes.byteLength); await more.compile?.(made.given.length); } }),
     recall: (name) => store.get(name) ?? null, keep: (name, text) => store.set(name, text),
     link: (url) => { const path = pathOf(url); linked.push(path); return more.link?.(path, linked) ?? Promise.resolve(); },
+    media: async (path) => { await its.fetch(siteUrl(path), { priority: "low" }); },
     startsAnew: () => { made.anew += 1; return false; },
     ...more.its,
   };
@@ -48,7 +53,7 @@ test("an amount only grows, never passes the whole and says all only at the end"
   amount.streams(WASM, 7); assert.equal(amount.got, 5.1e6);
   for (const path of [GLUE, "game/a.mjs", "media/a.webp", "media/a.webp", "game/other.mjs"]) amount.came(path);
   assert.equal(amount.got, 6e6); assert.equal(amount.isWhole, false); assert.equal(amount.line, "5.9 of 6.0 MB"); assert.ok(amount.share < 1);
-  amount.ends(WASM);
+  amount.came(WASM);
   assert.equal(amount.isWhole, true); assert.equal(amount.line, "6.0 of 6.0 MB"); assert.equal(amount.share, 1);
   assert.equal(new Amount().isWhole, true);
 });
@@ -60,12 +65,12 @@ test("the page loads until every file is here, then builds; the bar only moves f
   assert.deepEqual(site.made.given, [20]);
   loading.say("Building the world");
   assert.equal(page.kept.length, 1);
-  await settled(() => page.kept.length === 0);
-  assert.equal(page.saying(), "Building the world");
-  assert.ok(page.bars.length > 3 && page.bars.every((now, i) => i === 0 || now > page.bars[i - 1]) && page.bars.at(-1) < 1);
+  await settled(() => page.saying() === "Building the world");
+  assert.equal(page.kept.length, 1);
+  assert.match(page.seen.findLast((text) => / MB$/.test(text)), /^6\.0 of 6\.0 MB$/);
+  assert.ok(page.bars.length > 3 && page.bars.every((now, i) => i === 0 || now > page.bars[i - 1]) && page.bars.at(-1) === 1);
   const lines = page.seen.filter((text) => / MB$/.test(text)).map(parseFloat);
-  assert.deepEqual(lines, [...lines].sort((a, b) => a - b)); assert.ok(lines.every((now) => now < 6));
-  assert.ok(page.seen.indexOf("Building the world") > page.seen.findLastIndex((text) => / MB$/.test(text)));
+  assert.deepEqual(lines, [...lines].sort((a, b) => a - b)); assert.ok(lines.every((now) => now <= 6));
   assert.deepEqual(site.asked.map(([path]) => path), [WASM, "media/a.webp"]);
   assert.equal(site.made.anew, 0);
 });
@@ -88,7 +93,7 @@ test("an engine that breaks off is asked for again after a pause, and the bar do
   const site = siteOf({ fetch: (path) => { if (path !== WASM) return null; turns += 1; if (turns === 1) throw new TypeError("Failed to fetch"); if (turns === 2) return answers("", 503); return answers(bodyOf(chunks(), turns === 3 ? 3 : Infinity)); } });
   await bring(LOAD, site.its);
   assert.equal(turns, 4); assert.deepEqual(site.pauses, [1000, 2000, 4000]); assert.deepEqual(site.made.given, [20]);
-  await settled(() => page.kept.length === 0);
+  await settled(() => page.bars.at(-1) === 1);
   assert.ok(page.bars.every((now, i) => i === 0 || now > page.bars[i - 1]));
 });
 
@@ -113,12 +118,12 @@ test("an engine from the cache is handed on untouched, so the browser keeps its 
   const page = pageOf(t);
   const site = siteOf(), whole = [];
   await bring(LOAD, site.its);
-  await settled(() => page.kept.length === 0);
+  await settled(() => page.bars.at(-1) === 1);
   const again = siteOf({ fetch: (path, how) => { if (path !== WASM) return null; const answer = answers(bodyOf(chunks())); if (how.cache !== "only-if-cached") { answer.clone = () => { throw new Error("cloned"); }; whole.push(answer); } return answer; } });
   for (const [name, text] of site.store) again.store.set(name, text);
   await bring(LOAD, again.its);
   assert.equal(whole.length, 1); assert.deepEqual(again.made.given, [20]);
-  await settled(() => page.kept.length === 0);
+  await settled(() => page.bars.at(-1) === 1);
 });
 
 test("a script that breaks off is asked for again and taken; one the browser will not ask for twice loads the page anew", async (t) => {
@@ -149,4 +154,54 @@ test("a site without a table of sizes starts as before", async (t) => {
   await bring(undefined);
   await bring({});
   assert.deepEqual(page.kept, []);
+});
+
+test("every byte the reveal waits for is counted: files the store reads grow the whole and fill it", async (t) => {
+  const page = pageOf(t), site = siteOf();
+  await bring({ page: 100000, code: {}, media: { "media/a.webp": 500000 } }, { ...site.its, media: async () => {} });
+  await new Promise((done) => setImmediate(done));
+  const full = siteUrl("media/full.webp");
+  tally.to(full, 1000000, 4000000, false);
+  assert.match(page.seen.findLast((text) => / MB$/.test(text)), /1\.6 of 4\.6 MB/);
+  tally.to(full, 4000000, 4000000, true);
+  tally.to(full, 10, 4000000, false);
+  assert.match(page.seen.findLast((text) => / MB$/.test(text)), /4\.6 of 4\.6 MB/);
+  loading.done();
+  assert.equal(tally.to, null);
+});
+
+test("a picture is asked for at low priority, whole, and its bytes are told as they come", async (t) => {
+  setSite({ media: { "cdn/told.bin": "media/told.bin" } });
+  t.after(() => setSite({}));
+  const asked = [], heard = [];
+  t.mock.method(globalThis, "fetch", async (url, how) => { asked.push(how.priority); return new Response(bodyOf(chunks()), { headers: { "content-length": "20" } }); });
+  tally.to = (url, got, size, isEnd) => heard.push([pathOf(url), got, size, isEnd]);
+  t.after(() => { tally.to = null; });
+  assert.equal((await files.bytes("media/told.bin")).length, 20);
+  assert.deepEqual(asked, ["low"]);
+  assert.deepEqual(heard, [...[5, 10, 15, 20].map((got) => ["media/told.bin", got, 20, false]), ["media/told.bin", 20, 20, true]]);
+});
+
+test("what a thread reads is counted on the page", (t) => {
+  const native = globalThis.Worker, made = [], heard = [], got = [];
+  globalThis.Worker = class extends EventTarget { constructor() { super(); made.push(this); } postMessage() {} terminate() {} };
+  t.after(() => { globalThis.Worker = native; tally.to = null; });
+  tally.to = (...of) => heard.push(of);
+  const Worker = makeWorker(() => {});
+  new Worker("a/thread.js").onmessage = (event) => got.push(event.data);
+  made[0].dispatchEvent(new MessageEvent("message", { data: { spawnThread: "bytes", of: ["u", 1, 2, false] } }));
+  assert.deepEqual([heard, got], [[["u", 1, 2, false]], []]);
+});
+
+test("a file only brought ahead that never comes does not stop the page", async (t) => {
+  const { losses, clock } = await import("./again.mjs"), told = [], pause = clock.pause;
+  clock.pause = async () => {};
+  const tell = losses.tell;
+  losses.tell = (what) => told.push(what);
+  t.after(() => { clock.pause = pause; losses.tell = tell; });
+  t.mock.method(globalThis, "fetch", async () => { throw new TypeError("Failed to fetch"); });
+  await assert.rejects(files.ahead("media/gone.bin"));
+  assert.deepEqual(told, []);
+  await assert.rejects(files.bytes("media/gone2.bin"));
+  assert.equal(told.length, 1);
 });

@@ -6,7 +6,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-const RULES = "3", TAG = "media", SIDE = 2048, WEBP_SIDE = 16383, CLOSE_DB = 40, FAR_STEPS = 24, FAR_SHARE = 0.0005, PREVIEW_FROM = 500000, LATE_FROM = 1e6, PREVIEW_SIDE = 256, PREVIEW_PART = 8, PREVIEW_STEPS = 32, PREVIEW_SHARE = 0.5, NEAR_LEVELS = [40, 60], NEAR_WORTH = 0.85;
+const RULES = "4", TAG = "media", SIDE = 2048, WEBP_SIDE = 16383, CLOSE_DB = 40, FAR_STEPS = 24, FAR_SHARE = 0.0005, PREVIEW_FROM = 500000, LATE_FROM = 1e6, PREVIEW_SIDE = 256, PREVIEW_PART = 8, PREVIEW_STEPS = 32, PREVIEW_SHARE = 0.5, NEAR_LEVELS = [40, 60], NEAR_WORTH = 0.85, ROUND_FROM = 1e6, ROUND_STEP = 4;
 export const FIRST_PICTURES = 6e6;
 const PREVIEW_RUNGS = [[512 * 512, PREVIEW_SIDE], [362 * 362, PREVIEW_SIDE], [PREVIEW_SIDE * PREVIEW_SIDE, PREVIEW_SIDE], [0, PREVIEW_SIDE], [0, 128], [0, 64]];
 export const isPicture = (path) => /\.(png|jpe?g|webp)$/.test(path);
@@ -71,6 +71,12 @@ function coveredAt(pixels, width, x0, x1, y0, y1, cx, cy) {
     if (away < far) { far = away; best = at; }
   }
   return covered * 4 >= (x1 - x0) * (y1 - y0) ? best : -1;
+}
+
+export function rounded({ width, height, depth, pixels }) {
+  const out = Buffer.from(pixels);
+  for (let i = 0; i < out.length; i += depth) for (let c = 0; c < 3; c++) out[i + c] = Math.min(255, Math.floor((out[i + c] + ROUND_STEP / 2) / ROUND_STEP) * ROUND_STEP);
+  return { width, height, depth, pixels: out };
 }
 
 export function shrink({ width, height, depth, pixels }, w, h, how) {
@@ -144,6 +150,11 @@ export function smaller(bytes, { kind, halve, normal }) {
       if (kind === "colour" && !best.how.startsWith("q")) for (const level of NEAR_LEVELS) {
         const near = encode("want.pam", "near.webp", "-near_lossless", String(level), "-m", "6", "-q", "100");
         if (near.length <= best.bytes.length * NEAR_WORTH && looksSame(want, decode("near.webp"))) { best = { bytes: near, extension: ".webp", how: `n${level}` }; break; }
+      }
+      if ((kind === "colour" || normal) && !/^[qn]/.test(best.how) && best.bytes.length > ROUND_FROM) {
+        put("round.pam", rounded(want));
+        const round = encode("round.pam", "round.webp", "-lossless", "-z", "6");
+        if (round.length <= best.bytes.length * NEAR_WORTH) best = { bytes: round, extension: ".webp", how: `r${ROUND_STEP}` };
       }
     }
     const { width: w, height: h } = best === own ? whole : want, size = half ? `${width}x${height}to${w}x${h}` : `${w}x${h}`;
@@ -232,7 +243,7 @@ class Kept {
 }
 
 const mb = (bytes) => `${(bytes / 1e6).toFixed(2)} MB`;
-const words = ({ how, size }) => { const [was, now] = (size ?? "").split("to"), kept = how === "asis" ? "as it is" : how === "exact" ? "lossless WebP" : how.startsWith("n") ? "near-lossless WebP" : `WebP of quality ${how.slice(1)}`; return now ? `halved from ${was} to ${now}, ${kept}` : kept; };
+const words = ({ how, size }) => { const [was, now] = (size ?? "").split("to"), kept = how === "asis" ? "as it is" : how === "exact" ? "lossless WebP" : how.startsWith("n") ? "near-lossless WebP" : how.startsWith("r") ? "lossless WebP of colours rounded by up to 2 of 255, alpha untouched" : `WebP of quality ${how.slice(1)}`; return now ? `halved from ${was} to ${now}, ${kept}` : kept; };
 
 async function fetchOne(one) {
   const answer = await ask(one.from, { headers: { "accept-encoding": "identity" } });
@@ -329,10 +340,10 @@ export async function publish(root, about) {
   for (const at of moved.keys()) if (!laid.has(at)) rmSync(join(root, at), { force: true });
   const now = (at) => moved.get(at) ?? at, all = [...new Set([...Object.values({ ...media, ...added }), ...said.sets.flatMap((set) => Object.values(JSON.parse(readFileSync(join(root, set), "utf8")).maps ?? {}))].map(now))], first = [...new Set(said.first.media.map(now))];
   writeFileSync(join(root, "media.json"), JSON.stringify({ ...said, standIns: [], first: { ...said.first, media: first } }, null, 1) + "\n");
-  const load = loadOf({ code: said.first.code, media: first.filter((at) => !previews[at]?.late).map((at) => previews[at]?.at ?? at) }, (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path)) : null)), start = loadSums(load);
+  const load = loadOf({ code: said.first.code, media: first }, (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path)) : null)), start = loadSums(load);
   if (existsSync(join(root, "game/load.mjs"))) writeFileSync(join(root, "game/load.mjs"), loadText({ ...load, ...(said.first.pack ? { pack: said.first.pack } : {}) }));
-  const whole = weigh(root, { code: said.first.code, media: [...all, ...Object.values(previews).flatMap((one) => one.at ?? [])] }), behind = weigh(root, { code: [], media: first.filter((at) => previews[at]) });
-  const text = `## Files fetched when this was published\n\n${moved.size} files, ${mb(bytesThen)} at their source, ${mb(bytesNow)} here.\n\nA player loads ${mb(start.code + start.media)} before the first frame: ${mb(start.code)} of code and engine (compressed) and ${mb(start.media)} of pictures and previews that files loaded at the start name, of which pictures are ${mb(firstPictures)} against a budget of ${mb(FIRST_PICTURES)}. The full pictures behind those previews and those without one are ${mb(behind.media)}. With every medium of the site it is ${mb(whole.code + whole.media)}.\n\n${lines.sort().join("\n")}\n`;
+  const whole = weigh(root, { code: said.first.code, media: [...all, ...Object.values(previews).flatMap((one) => one.at ?? [])] });
+  const text = `## Files fetched when this was published\n\n${moved.size} files, ${mb(bytesThen)} at their source, ${mb(bytesNow)} here.\n\nA player loads ${mb(start.code + start.media)} before the first frame: ${mb(start.code)} of code and engine (compressed) and ${mb(start.media)} of full pictures and other media that files loaded at the start name. The previews shown for pictures asked for later are ${mb(firstPictures)} for those files, against a budget of ${mb(FIRST_PICTURES)}. With every medium of the site it is ${mb(whole.code + whole.media)}.\n\n${lines.sort().join("\n")}\n`;
   console.log(text.split("\n")[4]);
   if (existsSync(join(root, "CONVERSION.md"))) appendFileSync(join(root, "CONVERSION.md"), `\n${text}`);
   return { text, moved, previews, bytesNow, start, whole };

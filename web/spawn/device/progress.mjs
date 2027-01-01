@@ -1,10 +1,11 @@
 import { siteUrl } from "./site.mjs";
 import { loading } from "./shell.mjs";
-import { asks } from "./lasting.mjs";
+import { files } from "./store.mjs";
+import { tally } from "./tally.mjs";
 import { PAUSES } from "./again.mjs";
 import { unpacks, forgets } from "./parcel.mjs";
 
-const STALLED_MS = 45000, LOOK_MS = 5000, TENTH = 1e5, ABREAST = 4, AGAIN_AFTER_MS = 60000;
+const STALLED_MS = 45000, LOOK_MS = 5000, TENTH = 1e5, AGAIN_AFTER_MS = 60000;
 const GLUE = "spawn/engine/spawn.js", AGAIN = "spawn-again", HELD = "spawn-held:";
 
 export class Lost extends Error {}
@@ -16,20 +17,33 @@ export class Amount {
     this.here = page;
     this.total = page;
     for (const size of this.owed.values()) this.total += size;
-    this.part = 0;
+    this.parts = new Map();
+    this.ended = new Set();
     this.most = 0;
   }
   came(path) {
     const size = this.owed.get(path);
+    this.parts.delete(path);
     if (size === undefined) return false;
     this.owed.delete(path);
+    this.ended.add(path);
     this.here += size;
     return true;
   }
-  streams(path, share) { this.part = Math.max(0, Math.min(1, share)) * (this.owed.get(path) ?? 0); }
-  ends(path) { this.part = 0; return this.came(path); }
+  streams(path, share) { this.parts.set(path, Math.max(0, Math.min(1, share)) * (this.owed.get(path) ?? 0)); }
+  heard(path, got, size, isEnd) {
+    if (this.ended.has(path)) return;
+    const had = this.owed.get(path), whole = size > 0 ? size : Math.max(had ?? 0, got);
+    this.total += whole - (had ?? 0);
+    this.owed.set(path, whole);
+    if (isEnd) this.came(path); else this.parts.set(path, Math.min(got, whole));
+  }
   get isWhole() { return this.owed.size === 0; }
-  get got() { return (this.most = Math.max(this.most, Math.min(this.total, this.here + this.part))); }
+  get got() {
+    let here = this.here;
+    for (const part of this.parts.values()) here += part;
+    return (this.most = Math.max(this.most, Math.min(this.total, here)));
+  }
   get share() { return this.isWhole ? 1 : Math.min(0.99, this.got / Math.max(1, this.total)); }
   get line() {
     const all = Math.max(1, Math.round(this.total / TENTH)), now = this.isWhole ? all : Math.min(all - 1, Math.floor(this.got / TENTH));
@@ -106,23 +120,23 @@ async function heldTag(url, its) {
 
 async function bringEngine({ at, whole }, glueComes, amount, show, its) {
   const url = siteUrl(at);
-  let movedAt = its.now(), moved = -1;
+  let movedAt = its.now(), moved = -1, seen = 0;
   const ask = async (cache) => {
     const stop = new AbortController(), held = cache === "reload" ? null : await heldTag(url, its), answer = await its.fetch(url, { cache, signal: stop.signal });
     if (!answer.ok) { await answer.body?.cancel(); throw new Error("the site answered " + answer.status); }
     const tag = tagOf(answer);
-    if (answer.body === null || (tag !== null && tag === held)) { amount.ends(at); show(); return { answer, isWhole: Promise.resolve(true) }; }
+    if (answer.body === null || (tag !== null && tag === held)) { amount.came(at); show(); return { answer, isWhole: Promise.resolve(true) }; }
     const reader = answer.clone().body.getReader();
     movedAt = its.now();
     const rest = its.every(LOOK_MS, () => {
-      if (amount.got !== moved) { moved = amount.got; movedAt = its.now(); } else if (its.now() - movedAt > STALLED_MS) stop.abort();
+      if (seen !== moved) { moved = seen; movedAt = its.now(); } else if (its.now() - movedAt > STALLED_MS) stop.abort();
     });
     const reads = async () => {
       let read = 0;
       try {
-        for (let next = await reader.read(); !next.done; next = await reader.read()) { read += next.value.byteLength; movedAt = its.now(); amount.streams(at, read / whole); show(); }
+        for (let next = await reader.read(); !next.done; next = await reader.read()) { read += next.value.byteLength; seen = read; movedAt = its.now(); amount.streams(at, read / whole); show(); }
       } catch { return false; } finally { rest(); }
-      amount.ends(at);
+      amount.came(at);
       show();
       if (tag !== null) its.keep(HELD + new URL(url).pathname, tag);
       return true;
@@ -147,25 +161,21 @@ async function bringEngine({ at, whole }, glueComes, amount, show, its) {
   }
 }
 
-async function bringMedia(paths, amount, show, its) {
-  const waiting = [...paths], kept = { ...its, fetch: (url, how) => asks(url, how, its.fetch) };
-  await Promise.all(Array.from({ length: ABREAST }, async () => {
-    for (let path = waiting.shift(); path !== undefined; path = waiting.shift()) {
-      try { await brings(siteUrl(path), kept, { priority: "low" }); } catch (error) { if (!(error instanceof Lost)) throw error; }
-      amount.came(path);
-      show();
-    }
-  }));
+function bringMedia(paths, amount, show, its) {
+  const ahead = its.media ?? files.ahead;
+  for (const path of paths) ahead(path).catch(() => {}).then(() => { amount.came(path); show(); });
 }
+const pathIn = (url) => { const root = siteUrl(""); return url.startsWith(root) ? url.slice(root.length) : url; };
 
 export async function bring(load, its = browser) {
   if (!load) return;
   const parts = load.pack?.parts ?? [], show = () => loading.comes(amount), code = Object.keys(load.code ?? {}), late = [];
   let amount = new Amount(parts.length ? { page: load.page, code: Object.fromEntries(parts.map((part) => [part.at, part.packed])), media: load.media } : load);
   const came = (path) => { amount.came(path); show(); };
+  tally.to = (url, got, size, isEnd) => { amount.heard(pathIn(url), got, size, isEnd); show(); };
   show();
   if (parts.length === 0) await its.forgets?.();
-  else if (await its.unpacks?.(load.pack, (at, share) => { if (share === true) amount.ends(at); else amount.streams(at, share); show(); })) for (const part of parts) came(part.at);
+  else if (await its.unpacks?.(load.pack, (at, share) => { if (share === true) amount.came(at); else amount.streams(at, share); show(); })) for (const part of parts) came(part.at);
   else amount = new Amount(load);
   const glue = code.includes(GLUE) ? needs([GLUE], its, came) : Promise.resolve();
   const modules = needs(code.filter((path) => path !== GLUE), its, came);

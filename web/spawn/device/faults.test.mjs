@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fault, faults, faultOf, lacking, lacks, missing, placeIn, reasonOf } from "./faults.mjs";
+import { fault, faults, faultOf, lacking, lacks, missing, missingNote, placeIn, reasonOf } from "./faults.mjs";
 import { loading } from "./shell.mjs";
 import { setSite } from "./site.mjs";
 import * as device from "./device.mjs";
@@ -113,4 +113,19 @@ test("a part that cannot be made is said on the screen, once each, and counted",
   assert.equal(made.length, 1);
   assert.equal(made[0].textContent, "Part of this game is missing (2): a.js: no colour");
   assert.equal(lacking.length, 2);
+});
+
+test("the missing note leaves the game's screen after a while and stays readable", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  hears(t);
+  const made = [];
+  globalThis.document = { getElementById: (id) => made.find((node) => node.id === id) ?? null, createElement: () => ({ setAttribute() {} }), body: { appendChild: (node) => { made.push(node); return node; } } };
+  t.after(() => { delete globalThis.document; });
+  lacks(new Error("a part stayed away"));
+  const note = made[0];
+  assert.equal(note.hidden, false);
+  assert.equal(note.textContent, missingNote());
+  t.mock.timers.tick(8000);
+  assert.equal(note.hidden, true);
+  assert.equal(note.textContent, missingNote());
 });
