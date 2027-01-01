@@ -7,7 +7,7 @@ const { chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
 const { CHROME_ARGS } = require('../kaggle/browser.cjs');
 const { serve } = require('../static-serve.cjs');
 const { fell, SAMPLE_MS } = require('./fell.cjs');
-const { stalled } = require('./stalled.cjs');
+const { stalled, sagged, gapped } = require('./stalled.cjs');
 
 const VIEWPORT = { width: 960, height: 540 };
 const EVERY_MS = 10000;
@@ -19,6 +19,7 @@ const UNCHECKED = 3;
 const SCREEN_KEYS = ['KeyJ', 'KeyM', 'KeyI', 'Tab', 'Escape'];
 const SCREEN_MS = 2000;
 const WALKED_M = 0.5;
+const STUCK_AGAIN_MS = 15000;
 
 async function look(judge, shot) {
   return judge.evaluate(async (data) => {
@@ -39,7 +40,7 @@ async function look(judge, shot) {
 const apart = (a, b) => (a && b && a[0] === b[0] ? Math.hypot(a[1] - b[1], a[2] - b[2], a[3] - b[3]) : null);
 const followed = (page) => page.evaluate(() => globalThis.__spawnFollow?.() ?? null);
 
-async function leftBehind(page, note) {
+async function leftBehind(page, note, moved) {
   await page.mouse.click(VIEWPORT.width / 2, VIEWPORT.height / 3);
   await page.keyboard.press('Space');
   await page.keyboard.down('KeyW');
@@ -56,6 +57,7 @@ async function leftBehind(page, note) {
   if (!before?.bodies.length || !after?.bodies.length || !after.camera) return unchecked('the page reports no camera or no player body');
   const walked = apart(before.bodies[0], after.bodies[0]), carried = apart(before.camera, after.camera), was = apart(before.camera, before.bodies[0]), is = apart(after.camera, after.bodies[0]);
   note('camera ' + JSON.stringify({ before, after }));
+  if (walked >= 2) moved.value = true;
   if (walked === null || walked < 2 || is === null) return unchecked('the forward key did not move the player');
   if ((carried !== null && carried < walked / 4) || is > Math.max(8, 2 * (was ?? 0) + 3)) return ['camera left behind: the player walked ' + walked.toFixed(1) + ' m, the camera ' + (carried ?? 0).toFixed(1) + ' m and is ' + is.toFixed(1) + ' m from the player'];
   return [];
@@ -73,9 +75,14 @@ async function walks(page) {
   return false;
 }
 
-async function screens(page, note) {
+async function screens(page, note, moved) {
   await page.mouse.click(VIEWPORT.width / 2, VIEWPORT.height / 3);
-  if (!(await walks(page))) return (note('screens: input NOT CHECKED, no walking key moves the player before they are opened'), []);
+  if (!(await walks(page))) {
+    await page.waitForTimeout(STUCK_AGAIN_MS);
+    if (await walks(page)) note('screens: the walking keys answered only on the second try');
+    else if (moved) return ['the player cannot move: no walking key moves them, although the forward key did earlier'];
+    else return (note('screens: input NOT CHECKED, no walking key moves the player before they are opened'), []);
+  }
   for (const key of SCREEN_KEYS) for (let press = 0; press < 2; press++) {
     await page.keyboard.press(key);
     await page.waitForTimeout(SCREEN_MS);
@@ -114,10 +121,20 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
         globalThis.__heights = [];
         setInterval(() => globalThis.__heights.push(globalThis.__spawnFollow?.()?.bodies[0] ?? null), every);
         globalThis.__frames = [];
+        globalThis.__building = [];
         let drawn = 0;
-        const beat = () => { drawn += 1; requestAnimationFrame(beat); };
+        const begun = performance.now();
+        let last = begun;
+        globalThis.__longest = { ms: 0, at: 0 };
+        const beat = () => {
+          const now = performance.now();
+          if (document.visibilityState === 'visible' && now - last > globalThis.__longest.ms) globalThis.__longest = { ms: now - last, at: last - begun };
+          last = now;
+          drawn += 1;
+          requestAnimationFrame(beat);
+        };
         requestAnimationFrame(beat);
-        setInterval(() => { if (document.visibilityState === 'visible') globalThis.__frames.push(drawn); drawn = 0; }, 1000);
+        setInterval(() => { if (document.visibilityState === 'visible') { globalThis.__frames.push(drawn); globalThis.__building.push(globalThis.__spawnDrawing?.().building ?? 0); } drawn = 0; }, 1000);
       }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-done'] });
     }, SAMPLE_MS);
     await page.bringToFront();
@@ -148,11 +165,13 @@ async function drawnCheck(site, out, { withinMs = Number(process.env.DRAWN_WITHI
     }
     lines.push(...unfinishedAt(reveal));
     if (missing) lines.push(missing);
-    const notes = [];
-    lines.push(...(await leftBehind(page, (line) => { notes.push(line); say(line); })));
+    const notes = [], moved = { value: false };
+    lines.push(...(await leftBehind(page, (line) => { notes.push(line); say(line); }, moved)));
     lines.push(...fell(await page.evaluate(() => globalThis.__heights ?? [])));
-    lines.push(...(await screens(page, (line) => { notes.push(line); say(line); })));
-    lines.push(...stalled(await page.evaluate(() => globalThis.__frames ?? [])));
+    lines.push(...(await screens(page, (line) => { notes.push(line); say(line); }, moved.value)));
+    const beats = await page.evaluate(() => ({ frames: globalThis.__frames ?? [], building: globalThis.__building ?? [], longest: globalThis.__longest ?? null }));
+    lines.push(...stalled(beats.frames), ...sagged(beats.frames, beats.building), ...gapped(beats.longest));
+    notes.push('frames ' + beats.frames.join(' '), 'building ' + beats.building.join(' '));
     if (seen.dark > DARK_SHARE || seen.colours < FEWEST_COLOURS) lines.push('black or flat picture: ' + Math.round(seen.dark * 100) + '% dark, ' + seen.colours + ' colours (' + path.join(out, 'drawn.png') + ')');
     for (const one of faults) lines.push(one);
     for (const one of failed) lines.push('not fetched: ' + one);

@@ -1,5 +1,6 @@
 import { onceEach } from "./once.mjs";
 import { asOneSite } from "./one-site.mjs";
+import { rewritten, isThreaded, mayLink, spent } from "./rewriter.mjs";
 import { parse, words, joined, closes, parted, references, isName, KEY, BUILTIN } from "./text.mjs";
 import { prelude, CAMERAS } from "./prelude.mjs";
 
@@ -937,14 +938,16 @@ function soften(list, names) {
 
 const MOST_ANSWERS = 4;
 const wantKey = (want) => JSON.stringify(want, (name, value) => (name === "pass" ? undefined : value));
-const given = ({ made }) => ({ wgsl: (made.wgsl ??= asOneSite((made.once ??= onceEach(made.pieces.join("\n"))))), plain: made.once === made.wgsl ? undefined : made.once, groups: { 0: made.groups[0].map((row) => ({ ...row })), 1: made.groups[1].map((row) => ({ ...row })) }, vertex: made.vertex, entries: made.entries, round: made.round, outputs: null });
+const given = ({ made }, later) => (later && !rewritten(made) ? () => rewritten(made) : { clean: made.clean, wgsl: (made.wgsl ??= asOneSite((made.once ??= onceEach(made.pieces.join("\n"))))), plain: made.once === made.wgsl ? undefined : made.once, groups: { 0: made.groups[0].map((row) => ({ ...row })), 1: made.groups[1].map((row) => ({ ...row })) }, vertex: made.vertex, entries: made.entries, round: made.round, outputs: null });
 
-export function link(world, want) {
+export function link(world, want, later) {
   const key = wantKey(want), had = world.linked.get(key) ?? [];
   for (const one of had) {
     if (typeof one.questions[0] === "string") one.questions = one.questions.map((q) => world.questionOf(q));
-    if (world.isAnswered(one.questions, one.answers)) { one.isUsed = true; return given(one); }
+    if (world.isAnswered(one.questions, one.answers)) { one.isUsed = true; return given(one, later); }
   }
-  const program = new Program(world, want), made = program.text(), one = { want: key, ...program.world.said(), made, isUsed: true };
-  world.linked.set(key, [one, ...had].slice(0, MOST_ANSWERS)); world.fresh.push(one); return given(one);
+  const paced = later?.paced === true && isThreaded(); if (paced && !mayLink()) return mayLink;
+  const from = performance.now(), program = new Program(world, want), made = program.text(), one = { want: key, ...program.world.said(), made, isUsed: true };
+  if (paced) spent(performance.now() - from);
+  world.linked.set(key, [one, ...had].slice(0, MOST_ANSWERS)); world.fresh.push(one); return given(one, later);
 }

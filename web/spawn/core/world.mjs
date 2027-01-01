@@ -368,7 +368,7 @@ class Changes extends Listed {
   }
 
   passes(row) {
-    let key = 17;
+    foldedKey = 17;
     for (const { prop } of this.wants) {
       const at = memory.address(prop.id, row);
       if (at === 0) return false;
@@ -376,17 +376,16 @@ class Changes extends Listed {
         if (leaf.many !== 0) continue;
         const { f, i, u } = views;
         const from = at + leaf.offset;
-        const mix = (value) => { key = Math.imul(key ^ Math.floor(value / this.grain), 16777619) ^ (key >>> 13); };
         if (leaf.kind === 'position') {
-          if (prop.name === 'at' && memory.worldPlace(row, SPOT)) for (let k = 0; k < 4; k += 1) mix(k === 0 ? SPOT[0] * this.grain : SPOT[k]);
-          else for (let k = 0; k < 3; k += 1) mix(i[from + 2 + k] * CELL + f[from + 5 + k]);
-        } else if (leaf.kind === 'time' || leaf.kind === 'since') mix(memory.timeOf(from));
-        else if (['f32', 'vec2', 'vec3', 'vec4', 'quat', 'color', 'rotation'].includes(leaf.kind)) for (let k = 0; k < (leaf.kind === 'rotation' ? 3 : leaf.size); k += 1) mix(f[from + k]);
-        else key = Math.imul(key ^ u[from], 16777619);
+          if (prop.name === 'at' && memory.worldPlace(row, SPOT)) for (let k = 0; k < 4; k += 1) fold(k === 0 ? SPOT[0] * this.grain : SPOT[k], this.grain);
+          else for (let k = 0; k < 3; k += 1) fold(i[from + 2 + k] * CELL + f[from + 5 + k], this.grain);
+        } else if (leaf.kind === 'time' || leaf.kind === 'since') fold(memory.timeOf(from), this.grain);
+        else if (FOLDED_AS_FLOATS.has(leaf.kind)) for (let k = 0; k < (leaf.kind === 'rotation' ? 3 : leaf.size); k += 1) fold(f[from + k], this.grain);
+        else foldedKey = Math.imul(foldedKey ^ u[from], 16777619);
       }
     }
-    if (this.floors.get(row) === key) return false;
-    this.floors.set(row, key);
+    if (this.floors.get(row) === foldedKey) return false;
+    this.floors.set(row, foldedKey);
     return true;
   }
 
@@ -531,6 +530,9 @@ const newGone = (site, given) => new Gone(site, given);
 export const goneAt = (site, ...names) => askedOf(site, names, newGone);
 
 const SPOT = new Float64Array(7);
+const FOLDED_AS_FLOATS = new Set(['f32', 'vec2', 'vec3', 'vec4', 'quat', 'color', 'rotation']);
+let foldedKey = 17;
+const fold = (value, grain) => { foldedKey = Math.imul(foldedKey ^ Math.floor(value / grain), 16777619) ^ (foldedKey >>> 13); };
 const ENDING = new Float64Array(4);
 export const worldPosition = (thing, out) => {
   const row = rowOf(thing);
@@ -823,9 +825,12 @@ export function watch(thing, fn) {
 }
 
 export function tellWatchers() {
-  for (const [thing, fns] of [...watched]) {
+  let left = watched.size;
+  for (const thing of watched.keys()) {
+    if (left-- === 0) break;
     const ended = rowOf(thing) === 0;
     if (!ended && !memory.takeMark(rowOf(thing), MARK.watch)) continue;
+    const fns = watched.get(thing);
     watched.delete(thing);
     for (const fn of fns) guarded(() => fn(thing, ended), 'watch()');
   }

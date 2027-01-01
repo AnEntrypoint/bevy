@@ -32,26 +32,32 @@ export class View {
   }
 
   look() {
-    const isFlat = this.fov === 0, planes = [], { right, up, forward, wide, tall } = this, plane = (n, d) => planes.push(n[0], n[1], n[2], d), mix = (a, s, b, t) => { const v = [0, 1, 2].map((k) => a[k] * s + b[k] * t), l = Math.hypot(...v); return v.map((c) => c / l); };
-    if (this.isGlass) { plane([1, 0, 0], this.wide); plane([-1, 0, 0], this.wide); plane([0, 1, 0], this.tall); plane([0, -1, 0], this.tall); }
-    else if (isFlat) { plane(right, wide); plane(mix(right, -1, up, 0), wide); plane(up, tall); plane(mix(up, -1, right, 0), tall); plane(forward, this.deep / 2); plane(mix(forward, -1, right, 0), this.deep / 2); }
-    else { plane(mix(forward, wide, right, 1), 0); plane(mix(forward, wide, right, -1), 0); plane(mix(forward, tall, up, 1), 0); plane(mix(forward, tall, up, -1), 0); plane(forward, 0); }
-    if (this.clip) { const c = this.clip, l = Math.hypot(c[0], c[1], c[2]); if (l > 0) plane([c[0] / l, c[1] / l, c[2] / l], (c[0] * this.at.x + c[1] * this.at.y + c[2] * this.at.z + c[3]) / l); }
-    if (this.see.length !== 10 + planes.length) this.see = new Float64Array(10 + planes.length);
-    this.see.set([this.at.space, this.at.x, this.at.y, this.at.z, forward[0], forward[1], forward[2], this.scale * Math.max(desk.detail, 0.25), this.isGlass ? 2 : isFlat ? 1 : 0, -1]); this.see.set(planes, 10);
+    const isFlat = this.fov === 0, { right, up, forward, wide, tall, clip } = this, long = clip ? Math.hypot(clip[0], clip[1], clip[2]) : 0;
+    const length = 10 + 4 * ((this.isGlass ? 4 : isFlat ? 6 : 5) + (long > 0 ? 1 : 0)); if (this.see.length !== length) this.see = new Float64Array(length);
+    const see = this.see; let at = 10;
+    const plane = (x, y, z, d) => { see[at++] = x; see[at++] = y; see[at++] = z; see[at++] = d; };
+    const along = (n, d) => plane(n[0], n[1], n[2], d);
+    const mix = (a, s, b, t, d) => { const x = a[0] * s + b[0] * t, y = a[1] * s + b[1] * t, z = a[2] * s + b[2] * t, l = Math.hypot(x, y, z); plane(x / l, y / l, z / l, d); };
+    if (this.isGlass) { plane(1, 0, 0, this.wide); plane(-1, 0, 0, this.wide); plane(0, 1, 0, this.tall); plane(0, -1, 0, this.tall); }
+    else if (isFlat) { along(right, wide); mix(right, -1, up, 0, wide); along(up, tall); mix(up, -1, right, 0, tall); along(forward, this.deep / 2); mix(forward, -1, right, 0, this.deep / 2); }
+    else { mix(forward, wide, right, 1, 0); mix(forward, wide, right, -1, 0); mix(forward, tall, up, 1, 0); mix(forward, tall, up, -1, 0); along(forward, 0); }
+    if (long > 0) plane(clip[0] / long, clip[1] / long, clip[2] / long, (clip[0] * this.at.x + clip[1] * this.at.y + clip[2] * this.at.z + clip[3]) / long);
+    see[0] = this.at.space; see[1] = this.at.x; see[2] = this.at.y; see[3] = this.at.z; see[4] = forward[0]; see[5] = forward[1]; see[6] = forward[2]; see[7] = this.scale * Math.max(desk.detail, 0.25); see[8] = this.isGlass ? 2 : isFlat ? 1 : 0; see[9] = -1;
   }
 }
 export const numbers = (v, k) => { if (typeof v === "number") return v; const got = Array.isArray(v) || ArrayBuffer.isView(v) ? v[k] : v["xyz"[k]]; return got ?? 1; };
 
 function times(o, a, b) { for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) F[o + 4 * c + r] = a[r] * b[4 * c] + a[4 + r] * b[4 * c + 1] + a[8 + r] * b[4 * c + 2] + a[12 + r] * b[4 * c + 3]; }
 const lens = new Float64Array(16), moved = new Float64Array(16), back = new Float64Array(16), whole = new Float64Array(16);
+const home = new Float64Array(3), near = new Float64Array(3), exact = new Float64Array(3);
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+function lay(to, { right: r, up: u, forward: f }, spot) { for (let k = 0; k < 3; k++) { to[4 * k] = r[k]; to[4 * k + 1] = u[k]; to[4 * k + 2] = f[k]; to[4 * k + 3] = 0; } to[12] = -dot(r, spot); to[13] = -dot(u, spot); to[14] = -dot(f, spot); to[15] = 1; }
 
 export function words(slot, view, { viewport = [0, 0, 1, 1], target = view.pixels, layer = 0, pick = null, bare = 0 } = {}) {
   const o = slot * STEP, { right: r, up: u, forward: f, wide, tall, deep, at } = view, isFlat = view.fov === 0, half = isFlat ? deep / 2 : 0;
-  const home = [at.x, at.y, at.z].map((v) => SNAP * Math.round(v / SNAP)), p = [at.x - home[0], at.y - home[1], at.z - home[2]], dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  home[0] = SNAP * Math.round(at.x / SNAP); home[1] = SNAP * Math.round(at.y / SNAP); home[2] = SNAP * Math.round(at.z / SNAP); near[0] = at.x - home[0]; near[1] = at.y - home[1]; near[2] = at.z - home[2]; exact[0] = at.x; exact[1] = at.y; exact[2] = at.z;
   lens.fill(0); lens[0] = 1 / wide; lens[5] = 1 / tall; if (isFlat) { lens[10] = 1 / deep; lens[14] = 0.5; lens[15] = 1; } else { lens[10] = 1; lens[11] = 1; lens[14] = -NEAR; }
-  const lay = (to, spot) => { for (let k = 0; k < 3; k++) { to[4 * k] = r[k]; to[4 * k + 1] = u[k]; to[4 * k + 2] = f[k]; to[4 * k + 3] = 0; } to[12] = -dot(r, spot); to[13] = -dot(u, spot); to[14] = -dot(f, spot); to[15] = 1; };
-  lay(moved, p); times(o + 32, lens, moved); lay(whole, [at.x, at.y, at.z]); times(o, lens, whole);
+  lay(moved, view, near); times(o + 32, lens, moved); lay(whole, view, exact); times(o, lens, whole);
   for (let k = 0; k < 3; k++) { back[k] = r[k] * wide; back[4 + k] = u[k] * tall; if (isFlat) { back[8 + k] = f[k] * deep; back[12 + k] = [at.x, at.y, at.z][k] - f[k] * half; } else { back[8 + k] = -[at.x, at.y, at.z][k] / NEAR; back[12 + k] = f[k] + [at.x, at.y, at.z][k] / NEAR; } }
   back[3] = back[7] = 0; back[11] = isFlat ? 0 : -1 / NEAR; back[15] = isFlat ? 1 : 1 / NEAR; F.set(back, o + 16);
   F[o + 48] = at.x; F[o + 49] = at.y; F[o + 50] = at.z; F[o + 51] = view.fov; F.set(f, o + 52); F[o + 55] = desk.seconds % 3600; F.set(r, o + 56); F[o + 59] = desk.dt; F.set(u, o + 60); F[o + 63] = desk.detail;
@@ -75,11 +81,14 @@ export function readThing(view, thing) {
 }
 
 const started = new View();
-const quad = (values) => Object.defineProperties(values, Object.fromEntries([..."xyzw"].map((name, k) => [name, { get: () => values[k], set: (to) => { values[k] = to; } }])));
+const quad = () => { const values = [0, 0, 0, 0]; return Object.defineProperties(values, Object.fromEntries([..."xyzw"].map((name, k) => [name, { get: () => values[k], set: (to) => { values[k] = to; } }]))); };
+const spare = { cut: null, plane: null };
+const filled = (name, x, y, z, w) => { const values = spare[name] ?? quad(); spare[name] = null; values[0] = x; values[1] = y; values[2] = z; values[3] = w; return values; };
+const sized = (view, x, y) => { const own = (view.room ??= { x: 0, y: 0 }); own.x = x; own.y = y; view.resolution = own; };
 export function askView(view, main, fn, thing, room, where) {
-  view.from(main); view.resolution = { x: room[0], y: room[1] }; started.from(main); started.resolution = { x: desk.wide, y: desk.high };
+  view.from(main); sized(view, room[0], room[1]); started.from(main); sized(started, desk.wide, desk.high);
   if (thing) view.thing = world.rowOf(thing);
-  const cut = view.scissor === null ? quad([0, 0, -1, -1]) : null, plane = view.clip === null ? quad([0, 0, 0, 0]) : null;
+  const cut = view.scissor === null ? filled("cut", 0, 0, -1, -1) : null, plane = view.clip === null ? filled("plane", 0, 0, 0, 0) : null;
   view.scissor ??= cut; view.clip ??= plane;
   try { fn(thing ?? started, view); } catch (error) { tell(error, where); view.scissor = view.clip = null; view.isShut = true; view.settle(); view.isShut = true; return view; }
   if (cut !== null && view.scissor === cut) { if (cut[2] === -1 && cut[3] === -1 && cut[0] === 0 && cut[1] === 0) view.scissor = null; else { if (cut[2] === -1) cut[2] = view.resolution.x; if (cut[3] === -1) cut[3] = view.resolution.y; } }
@@ -87,6 +96,8 @@ export function askView(view, main, fn, thing, room, where) {
   if (typeof view.at.space !== "number") view.at.space = 0;
   if (view.turn) { const c = Math.cos(view.turn), s = Math.sin(view.turn), x = main.at.x, z = main.at.z; view.at.x += x * c + z * s - x; view.at.z += z * c - x * s - z; view.rotation.y += view.turn; }
   view.settle(); if (view.scissor) view.scissor = shareOf(view.scissor, view.pixels); view.isShut ||= view.scissor !== null && !(view.scissor[2] > 0 && view.scissor[3] > 0);
+  if (cut !== null && view.scissor !== cut && view.clip !== cut) spare.cut = cut;
+  if (plane !== null && view.scissor !== plane && view.clip !== plane) spare.plane = plane;
   return view;
 }
 function shareOf(cut, [wide, high]) {

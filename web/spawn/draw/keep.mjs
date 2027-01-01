@@ -1,10 +1,10 @@
 import { site } from "../device/site.mjs";
 import { rowOf } from "../core/memory.mjs";
 
-const MIB = 1048576, BATCH = 2 * MIB, MOST_BATCHES = 24, REST_MS = 3000, OPEN_MS = 800, DEEPEST = 6, EASY_MS = 12;
+const MIB = 1048576, BATCH = 2 * MIB, MOST_BATCHES = 24, REST_MS = 3000, OPEN_MS = 800, DEEPEST = 6, EASY_MS = 12, PACK_MS = 4;
 export const LEAST_MS = 0.7, MOST_KEPT = 64 * MIB;
 const STORES = ["facts", "links", "meshes"];
-export const shelf = { base: null, meshes: new Map(), kept: 0, waiting: new Map(), waitingBytes: 0, linkBatches: 0, taken: 0, isFull: false, at: 0, links: null, trees: new Map(), loose: new Set(), proofs: new Map(), proven: new Set(), oldest: 0 };
+export const shelf = { base: null, meshes: new Map(), kept: 0, waiting: new Map(), waitingBytes: 0, linkBatches: 0, taken: 0, isFull: false, at: 0, links: null, trees: new Map(), loose: new Set(), proofs: new Map(), proven: new Set(), oldest: 0, packing: null };
 
 const settled = (ask) => new Promise((done, fails) => { ask.onsuccess = () => done(ask.result); ask.onerror = () => fails(ask.error); });
 const ended = (deal) => new Promise((done, fails) => { deal.oncomplete = () => done(); deal.onerror = deal.onabort = () => fails(deal.error); });
@@ -63,9 +63,17 @@ export async function takeLinks(world) {
   if (got === null) { comes.then((late) => world.recalls(late)); return; } world.recalls(got);
 }
 
+export function linkPacker() {
+  const texts = [], at = new Map(), entries = [], put = (text) => { let n = at.get(text); if (n === undefined) { at.set(text, (n = texts.length)); texts.push(text); } return n; };
+  return { batch: { texts, entries }, add: ({ want, questions, answers, made: { pieces, wgsl, once, clean, fault, ...rest } }) => { entries.push({ want, answers, questions: questions.map((q) => put(typeof q === "string" ? q : q.key)), pieces: pieces.map(put), rest }); } };
+}
 export function packLinks(entries) {
-  const texts = [], at = new Map(), put = (text) => { let n = at.get(text); if (n === undefined) { at.set(text, (n = texts.length)); texts.push(text); } return n; };
-  return { texts, entries: entries.map(({ want, questions, answers, made: { pieces, wgsl, once, ...rest } }) => ({ want, answers, questions: questions.map((q) => put(typeof q === "string" ? q : q.key)), pieces: pieces.map(put), rest })) };
+  const packer = linkPacker(); for (const entry of entries) packer.add(entry); return packer.batch;
+}
+function packSome() {
+  const { queue, packer } = shelf.packing, until = performance.now() + PACK_MS;
+  do { packer.add(queue[shelf.packing.next++]); } while (shelf.packing.next < queue.length && performance.now() < until);
+  if (shelf.packing.next < queue.length) return; shelf.packing = null; writes("links", packer.batch);
 }
 export const unpackLinks = ({ texts, entries }) => entries.map(({ want, questions, answers, pieces, rest }) => ({ want, answers, questions: questions.map((n) => texts[n]), made: { ...rest, pieces: pieces.map((n) => texts[n]) }, isUsed: false }));
 
@@ -107,5 +115,6 @@ export function settleShelf(world) {
     for (const [name, { bytes, ...its }] of shelf.waiting) { if (at > 0 && at + bytes.length > BATCH) break; entries.push({ name, at, length: bytes.length, ...its }); parts.push(bytes); at += bytes.length; }
     const all = new Uint8Array(at); entries.forEach((one, i) => { const { name } = one; all.set(parts[i], one.at); shelf.meshes.set(name, { ...shelf.waiting.get(name), bytes: all.subarray(one.at, one.at + one.length) }); shelf.waiting.delete(name); });
     shelf.waitingBytes -= at; shelf.kept += at; shelf.oldest = now; writes("meshes", { bytes: all, entries });
-  } else if (world.fresh.length > 0 && now - shelf.at > REST_MS) { const fresh = world.fresh.splice(0); shelf.seen = 0; if (shelf.linkBatches < MOST_BATCHES) { shelf.linkBatches++; writes("links", packLinks(fresh)); } }
+  } else if (shelf.packing) { packSome(); }
+  else if (world.fresh.length > 0 && now - shelf.at > REST_MS) { const fresh = world.fresh.splice(0); shelf.seen = 0; if (shelf.linkBatches < MOST_BATCHES) { shelf.linkBatches++; shelf.packing = { queue: fresh, packer: linkPacker(), next: 0 }; packSome(); } }
 }

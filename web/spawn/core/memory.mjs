@@ -1362,6 +1362,7 @@ export function begin(properties, types, wasm) {
   lens.on = null;
   Object.setPrototypeOf(Number.prototype, beyond);
   props.length = 0;
+  propsOn.length = 0;
   byName.clear();
   folders.clear();
   typedLeaves.clear();
@@ -1467,6 +1468,8 @@ export function uncoverEdges() {
   covered.length = 0;
 }
 
+const propsOn = [];
+
 function place(prop, row) {
   const entry = prop.table + (row >> prop.shift);
   let page = views.u[entry];
@@ -1481,6 +1484,7 @@ function place(prop, row) {
   const nthPage = row >> prop.shift;
   prop.uses.set(nthPage, (prop.uses.get(nthPage) ?? 0) + 1);
   prop.count += 1;
+  (propsOn[row] ??= []).push(prop.id);
   views.s[SIDE.VERSIONS + prop.id] += 1;
   state.changes += 1;
   return page + prop.head + nth * prop.stride;
@@ -1663,6 +1667,9 @@ function clear(prop, row) {
     release(page, prop.page);
   } else prop.uses.set(nthPage, uses);
   prop.count -= 1;
+  const held = propsOn[row], nthHeld = held.indexOf(prop.id);
+  held[nthHeld] = held[held.length - 1];
+  held.pop();
   views.s[SIDE.VERSIONS + prop.id] += 1;
   state.changes += 1;
   if (prop.isAt) {
@@ -2006,10 +2013,13 @@ export function copyTo(prop, from, to) {
   run.rule = rule;
 }
 
+const NO_PROPS = [];
+
 export function takeMark(row, reader) {
   let found = false;
-  for (const prop of props) {
-    if (address(prop.id, row) === 0) continue;
+  for (const id of propsOn[row] ?? NO_PROPS) {
+    const prop = props[id];
+    if (address(id, row) === 0) continue;
     const mark = markOf(prop, row);
     if ((views.b[mark] & reader) === 0) continue;
     found = true;

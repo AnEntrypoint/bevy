@@ -2,6 +2,8 @@ import { desk, newId, dropId, tell } from "./desk.mjs";
 import { FORMATS, sampledAs } from "./link.mjs";
 import { mend } from "./mend.mjs";
 import { unmixed } from "./unmixed.mjs";
+import { rewriting } from "./rewriter.mjs";
+import { revealed } from "../device/device.mjs";
 
 const PENDING = 0, READY = 1;
 const known = new Map();
@@ -48,18 +50,22 @@ export function stateOf(linked, look) {
   return lines.join("\n");
 }
 
-export function makeProgram(state, wgsl, where, isLight = false, plain = undefined) {
+export function makeProgram(state, wgsl, where, isLight = false, plain = undefined, clean = undefined) {
   const key = state + "\n\n" + wgsl; let one = known.get(key);
   if (one) { one.used = desk.frame; return one; }
   one = { id: newId("program"), done: false, isReady: false, isLost: false, where, key, used: desk.frame, groups: 0 };
   known.set(key, one);
-  one.isLight = isLight; one.state = state; one.wgsl = unmixed(wgsl); one.plain = plain;
-  if (hasRoom(one)) begin(one); else queued.push(one);
+  one.isLight = isLight; one.state = state; one.wgsl = clean ?? unmixed(wgsl); one.plain = plain;
+  if (mayBegin(one)) begin(one); else queued.push(one);
   return one;
 }
 
+const parses = (wgsl) => { parsedBy = performance.now() + wgsl.length / 1024 * PARSE_MS_PER_KB / PARSE_SHARE; };
+const isParsing = (now) => revealed() && now < parsedBy;
+const mayBegin = (one) => hasRoom(one) && (one.wgsl.length <= SHORT_WGSL || !isParsing(performance.now()));
+
 function begin(one) {
-  one.from = performance.now();
+  one.from = performance.now(); if (one.wgsl.length > SHORT_WGSL) parses(one.wgsl);
   const fault = desk.engine.draw_program(one.id, one.state, one.wgsl);
   if (fault !== undefined && fault !== null && !again(one)) { one.done = true; one.isLost = true; one.fault = fault; tell(new Error(fault), one.where); }
   else waiting.add(one);
@@ -72,8 +78,10 @@ function again(one) {
 export const isHeavy = (one) => !one.isLight && one.wgsl.length > HEAVY_WGSL;
 const hasRoom = (one) => !isHeavy(one) || [...waiting].filter((other) => isHeavy(other) && !other.isShelved).length < heavyAtOnce(globalThis.navigator?.deviceMemory);
 export const heavyAtOnce = (gigabytes) => Math.max(1, Math.min(HEAVY_MOST, Math.floor((gigabytes ?? Infinity) / GIGABYTES_EACH)));
+const SHORT_WGSL = 16384, PARSE_MS_PER_KB = 0.7, PARSE_SHARE = 0.25;
+let parsedBy = 0;
 const HEAVY_WGSL = 65536, HEAVY_MOST = 4, GIGABYTES_EACH = 2, STUCK_MS = 30000, waiting = new Set(), queued = [];
-export const pendingPrograms = () => [...waiting].filter((one) => !one.isShelved).length + queued.length;
+export const pendingPrograms = () => [...waiting].filter((one) => !one.isShelved).length + queued.length + rewriting();
 export const isStuck = (one) => !one.done && waiting.has(one) && performance.now() - one.from > STUCK_MS;
 export function shelve(programs) {
   for (const one of programs) {
@@ -90,7 +98,7 @@ export function settlePrograms() {
     waiting.delete(one); one.done = true; one.isReady = is === READY; one.isLost = !one.isReady; desk.gen++;
     if (one.isLost) { one.fault = desk.engine.draw_program_fault(one.id) || "the device refused this program"; tell(new Error(one.fault), one.where); }
   }
-  while (queued.length > 0 && hasRoom(queued[0])) begin(queued.shift());
+  while (queued.length > 0 && mayBegin(queued[0])) begin(queued.shift());
   refine(performance.now());
 }
 const QUIET_MS = 5000;
@@ -103,7 +111,9 @@ export function refine(now) {
   }
   if (waiting.size > 0 || queued.length > 0) { busyAt = now; return; }
   if (now - busyAt < QUIET_MS || heavyAtOnce(globalThis.navigator?.deviceMemory) < HEAVY_MOST) return;
+  if (isParsing(performance.now())) return;
   const one = [...known.values()].find((other) => other.plain !== undefined && other.isReady); if (!one) return;
+  parses(one.plain);
   const id = newId("program"), fault = desk.engine.draw_program(id, one.state, unmixed(one.plain)); one.plain = undefined;
   if (fault !== undefined && fault !== null) dropId("program", id); else refining = { one, id };
 }
@@ -137,13 +147,17 @@ export function makeGroup(id, program, rows) {
   return desk.engine.draw_group(id, program.id, flat);
 }
 const NO_BOX = [0, 0, 0, 0], NO_BLEND = [0, 0, 0, 0];
-const passWords = [];
+let passWords = new Float64Array(256);
+function putAll(w, at, list) { for (let k = 0; k < list.length; k++) w[at++] = list[k]; return at; }
 export function drawPass({ camera = 0, own = 0, stencil = 0, blend = NO_BLEND, viewport = NO_BOX, scissor = viewport, depth = null, colours, items }) {
-  const w = passWords; w.length = 0; w.push(camera, own, stencil, ...blend, ...viewport, ...scissor);
-  if (depth) w.push(depth.id, depth.layer ?? 0, depth.load ? 1 : 0, depth.clear ?? 1); else w.push(0, 0, 0, 0);
-  w.push(colours.length); for (const c of colours) w.push(c.id, c.layer ?? 0, c.mip ?? 0, c.load ? 1 : 0, ...(c.clear ?? NO_BLEND));
-  w.push(items.length); for (const item of items) w.push(...item);
-  return desk.engine.draw_pass(new Float64Array(w));
+  let need = 21 + 8 * colours.length; for (let k = 0; k < items.length; k++) need += items[k].length;
+  need += blend.length + viewport.length + scissor.length; if (passWords.length < need) passWords = new Float64Array(2 * need);
+  const w = passWords; w[0] = camera; w[1] = own; w[2] = stencil;
+  let at = putAll(w, putAll(w, putAll(w, 3, blend), viewport), scissor);
+  if (depth) { w[at++] = depth.id; w[at++] = depth.layer ?? 0; w[at++] = depth.load ? 1 : 0; w[at++] = depth.clear ?? 1; } else { w[at++] = 0; w[at++] = 0; w[at++] = 0; w[at++] = 0; }
+  w[at++] = colours.length; for (let k = 0; k < colours.length; k++) { const c = colours[k]; w[at++] = c.id; w[at++] = c.layer ?? 0; w[at++] = c.mip ?? 0; w[at++] = c.load ? 1 : 0; at = putAll(w, at, c.clear ?? NO_BLEND); }
+  w[at++] = items.length; for (let k = 0; k < items.length; k++) at = putAll(w, at, items[k]);
+  return desk.engine.draw_pass(w.subarray(0, at));
 }
 export const drawList = (table, begin, count) => [1, table, begin, count, 0];
 export const drawCorners = (program, group, corners = 3, instances = 1) => [2, program.id, group, corners, instances];

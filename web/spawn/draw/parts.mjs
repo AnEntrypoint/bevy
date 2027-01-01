@@ -200,7 +200,7 @@ export class Registry {
     return { first: stores[0], second: stores[1] ?? null, depth, words: from.pass.surfaces, pass: from };
   }
 
-  link(want) { return link(this.world, want); }
+  link(want, later) { return link(this.world, want, later); }
 
   rowSize(type, file) {
     const from = this.world.files.get(file); const find = Object.assign((n) => this.world.findOf(n, from ?? this.world.kernel, from ?? null), { number: (t) => +t.replace(/u$/, "") });

@@ -6,6 +6,7 @@ import { stateOf, makeProgram, pendingPrograms, allPrograms, makeGroup, bufferRo
 import { sampledAs } from "./link.mjs";
 import { isBackdrop } from "./parts.mjs";
 import { modelState } from "./models.mjs";
+import { revealed } from "../device/device.mjs";
 import * as memory from "../core/memory.mjs";
 import { world } from "../core/world.mjs";
 
@@ -24,20 +25,21 @@ export const units = new Set();
 export const work = { owed: 0, faults: 0 };
 
 export function drawing() {
-  let standIns = 0; const lost = [];
+  let standIns = 0, unlinked = 0; const lost = [];
   for (const unit of units) {
+    if (unit.awaits !== null && unit.now === null && unit.seen >= desk.frame - 2) unlinked++;
     if (unit.isLost && unit.fault !== null) continue;
     if (unit.isLost) lost.push((unit.part?.path ?? unit.p.file) + " in the pass '" + unit.p.label + "'");
     else if (unit.now?.isStandIn && !unit.next?.program.isReady) standIns++;
   }
   for (const program of allPrograms().values()) if (program.isLost && !lost.includes(program.where)) lost.push(program.where);
   for (const [error, frame] of untold) if (frame < desk.frame - 2) untold.delete(error);
-  return { standIns, building: pendingPrograms(), lost, waiting: untold.size + world.coming, textures: pictureState(), models: modelState(), faults: [...broken] };
+  return { standIns, building: pendingPrograms() + unlinked, lost, waiting: untold.size + world.coming, textures: pictureState(), models: modelState(), faults: [...broken] };
 }
 globalThis.__spawnDrawing = drawing;
 
 export class Unit {
-  constructor(p, part, look, each, pick) { this.p = p; this.part = part; this.look = look; this.each = each; this.pick = pick; this.turns = 0; this.now = null; this.next = null; this.key = ""; this.lost = ""; this.fault = null; this.seen = desk.frame; units.add(this); }
+  constructor(p, part, look, each, pick) { this.p = p; this.part = part; this.look = look; this.each = each; this.pick = pick; this.turns = 0; this.now = null; this.next = null; this.key = ""; this.lost = ""; this.fault = null; this.awaits = null; this.seen = desk.frame; units.add(this); }
   get isReady() { return this.now !== null && this.now.program.isReady && this.now.group !== 0; }
   get isLost() { return this.lost !== "" && this.lost === unitKey(); }
   get isDone() { return this.isReady && this.next === null ? true : this.isLost && this.now === null; }
@@ -62,7 +64,7 @@ export function unitKey() {
   return asked.key;
 }
 const stir = (unit) => { unit.turns++; desk.stirred++; };
-export const isCalm = (unit) => unit.isDone && unit.next === null && unit.fault === null;
+export const isCalm = (unit) => unit.key === unitKey() && unit.isDone && unit.next === null && unit.fault === null;
 
 export function settleUnit(unit, budget) {
   unit.seen = desk.frame;
@@ -73,12 +75,14 @@ export function settleUnit(unit, budget) {
     else if (unit.next.program.isLost) { letGo(unit.next); unit.next = null; unit.lost = unit.key; if (unit.now === null) stir(unit); }
   }
   const isDue = unit.key !== key && unit.next === null;
-  if (isDue && !budget.has()) work.owed++;
+  if (isDue && (unit.awaits?.() === false || !budget.has())) work.owed++;
   else if (isDue) {
     unit.key = key;
     try {
       const made = make(unit);
-      if (unit.now && unit.now.program === made.program) { made.group = unit.now.group; made.held = null; unit.now = made; stir(unit); unit.lost = ""; }
+      unit.awaits = typeof made === "function" ? made : null;
+      if (unit.awaits !== null) { unit.key = ""; work.owed++; }
+      else if (unit.now && unit.now.program === made.program) { made.group = unit.now.group; made.held = null; unit.now = made; stir(unit); unit.lost = ""; }
       else if (made.program.isLost) unit.lost = key;
       else { unit.next = made; unit.lost = ""; if (made.program.isReady) settleUnit(unit, budget); }
     } catch (error) { unit.lost = key; work.faults++; unit.fault = { error, where: (unit.part?.path ?? unit.p.file) + " in the pass '" + unit.p.label + "'", at: desk.frame, since: performance.now() }; }
@@ -101,7 +105,8 @@ function fallBack(unit) {
 
 const LANES_ROW = { at: { row: 0 } };
 function make(unit) {
-  const { p, part } = unit, { registry } = desk, want = wantOf(unit), linked = registry.link(want), pass = p.pass, kind = want.kind;
+  const { p, part } = unit, { registry } = desk, want = wantOf(unit), linked = registry.link(want, { paced: revealed() }), pass = p.pass, kind = want.kind;
+  if (typeof linked === "function") return linked;
   const targets = want.targets.map((t) => ({ format: t.format })), depthName = depthOf(p);
   let look;
   if (kind === "compute") look = { compute: true };
@@ -115,7 +120,7 @@ function make(unit) {
     look = { targets: unit.pick ? [{ format: "rgba32uint" }] : targets, lanes, pipeline, depth: unit.pick ? (isOver ? null : "depth32float") : isOver && !depthName ? null : depthName ? formatOf(textures.get(depthName)) : p.targets.some((t) => SCREENS.has(t)) && isOver ? null : "depth32float" };
   }
   for (const row of linked.groups[1]) if (row.resource === "storage texture" && !registry.stored.has(row.texture)) registry.stored.add(row.texture);
-  const where = (part?.path ?? p.file) + " in the pass '" + p.label + "'", program = makeProgram(stateOf(linked, look), linked.wgsl, where, false, linked.plain);
+  const where = (part?.path ?? p.file) + " in the pass '" + p.label + "'", program = makeProgram(stateOf(linked, look), linked.wgsl, where, false, linked.plain, linked.clean);
   const made = { program, isPacked: want.packs !== undefined, rows: linked.groups[1], round: linked.round, group: 0, held: null, gen: -1, copies: [], olds: [], writes: [], usesCamera: linked.groups[0].some((b) => b.name === "camera" || b.name === "cameras_"), isClocked: /\bcamera\.(time|dt)\b|\bpass_\.(dt|me)\b/.test(linked.wgsl), reads: linked.groups[1].map((r) => r.texture ?? r.buffer ?? r.list).filter(Boolean) };
   const isSolid = kind !== "compute" && kind !== "screen" && !unit.pick && part.kind !== "quads" && targets.length > 0 && !blendOf(look.pipeline?.blend) && !targets.some((t) => t.blend);
   made.since = performance.now(); made.standIn = null;
