@@ -1,7 +1,10 @@
 import { posix } from "node:path";
-import { analyse, parse, walk } from "./ast.mjs";
+import { analyse, exportsOf, parse, walk } from "./ast.mjs";
+import { exportsRead } from "../../web/spawn/core/contract.mjs";
+import { DRAW_EXPORTS, PROPERTY_EXPORTS } from "./reach.mjs";
 
 const EJECTED = /^\/\/ ejected from library\/\S+ of Spawn's build /;
+const ENGINE_READS = new Set([...Object.keys(exportsRead), ...PROPERTY_EXPORTS, ...DRAW_EXPORTS]);
 
 const declared = (ast, name) => ast.body.flatMap((s) => (s.type === "ExportNamedDeclaration" ? s.declaration?.declarations ?? [] : [])).find((d) => d.id.name === name)?.init ?? null;
 const keyOf = (p) => p.key?.name ?? p.key?.value;
@@ -12,7 +15,7 @@ function topNames(ast) {
   for (const s of ast.body) {
     if (s.type === "ImportDeclaration") for (const x of s.specifiers) out.set(x.local.name, { statement: s, specifier: x });
     const d = s.declaration ?? s;
-    for (const one of d.declarations ?? (d.id ? [d] : [])) walk(one.id, (n) => { if (n.type === "Identifier") out.set(n.name, { statement: s }); });
+    for (const one of d.declarations ?? (d.id ? [d] : [])) walk(one.id, (n) => { if (n.type === "Identifier") out.set(n.name, { statement: s, declarator: d.declarations ? one : null, kind: d.kind }); });
   }
   return out;
 }
@@ -23,23 +26,51 @@ function free(node) {
   return out;
 }
 
+const importLine = (name, { statement, specifier: x }) => "import " + (x.type === "ImportNamespaceSpecifier" ? "* as " + name : x.type === "ImportDefaultSpecifier" ? name : "{ " + (x.imported.name ?? JSON.stringify(x.imported.value)) + " as " + name + " }") + " from " + JSON.stringify(statement.source.value) + ";";
+
+function lackingExports(old, fresh, now, mine, theirs, imports) {
+  const held = exportsOf(old), todays = exportsOf(fresh), lines = [], taken = new Set();
+  const need = (name) => {
+    if (mine.has(name) || taken.has(name) || !theirs.has(name)) return true;
+    const found = theirs.get(name), { statement, specifier, declarator, kind } = found;
+    if (specifier) { taken.add(name); imports.set(name, importLine(name, found)); return true; }
+    const node = declarator ?? statement.declaration ?? statement, names = [];
+    walk(declarator?.id ?? node.id, (n) => { if (n.type === "Identifier") names.push(n.name); });
+    if (names.some((one) => mine.has(one))) return false;
+    for (const one of names) taken.add(one);
+    if (![...free(node)].every(need)) return false;
+    lines.push(declarator ? kind + " " + now.slice(node.start, node.end) + ";" : now.slice(node.start, node.end));
+    return true;
+  };
+  for (const source of todays.stars) if (!held.stars.includes(source)) lines.push("export * from " + JSON.stringify(source) + ";");
+  for (const [name, e] of todays.names) {
+    if (held.names.has(name) || ENGINE_READS.has(name)) continue;
+    if (e.from !== undefined) lines.push("export " + (e.imported === "*" ? "* as " + name : "{ " + e.imported + " as " + name + " }") + " from " + JSON.stringify(e.from) + ";");
+    else if (e.value) { if ([...free(e.value)].every(need)) lines.push(now.slice(e.node.start, e.node.end)); }
+    else if (need(e.local)) lines.push("export { " + e.local + " as " + name + " };");
+  }
+  for (const name of taken) mine.set(name, {});
+  return lines;
+}
+
 export function caughtUp(kept, now, path = "kept.js") {
   const [old, fresh] = [kept, now].map((text) => { const ast = parse(text, path, []); analyse(ast); return ast; });
+  const mine = topNames(old), theirs = topNames(fresh), imports = new Map(), added = lackingExports(old, fresh, now, mine, theirs, imports);
   const textures = declared(old, "textures"), newer = declared(fresh, "textures"), passes = declared(old, "passes");
-  if (textures?.type !== "ObjectExpression" || newer?.type !== "ObjectExpression") return kept;
-  const mine = topNames(old), theirs = topNames(fresh), has = new Set(textures.properties.map(keyOf)), imports = new Map(), added = [];
   const brings = (node) => {
     const wanted = [...free(node)].filter((name) => !mine.has(name) && theirs.has(name));
     if (wanted.some((name) => !theirs.get(name).specifier)) return false;
-    for (const name of wanted) { const { statement, specifier: x } = theirs.get(name); imports.set(name, "import " + (x.type === "ImportNamespaceSpecifier" ? "* as " + name : x.type === "ImportDefaultSpecifier" ? name : "{ " + (x.imported.name ?? JSON.stringify(x.imported.value)) + " as " + name + " }") + " from " + JSON.stringify(statement.source.value) + ";"); }
+    for (const name of wanted) imports.set(name, importLine(name, theirs.get(name)));
     return true;
   };
-  for (const p of newer.properties) if (p.type === "Property" && !has.has(keyOf(p)) && brings(p.value)) added.push("Object.assign(textures, { " + now.slice(p.start, p.end) + " });");
-  const names = new Set(newer.properties.map(keyOf).filter((name) => !has.has(name)));
-  if (passes?.type === "ArrayExpression") for (const pass of declared(fresh, "passes")?.elements ?? []) {
-    if (pass?.type !== "ObjectExpression" || !names.has(field(pass, "target")?.value)) continue;
-    const shader = field(pass, "shader")?.value;
-    if (typeof shader === "string" && new RegExp("\\bfn\\s+" + shader + "\\s*\\(").test(kept) && brings(pass)) added.push("passes.push(" + now.slice(pass.start, pass.end) + ");");
+  if (textures?.type === "ObjectExpression" && newer?.type === "ObjectExpression") {
+    const has = new Set(textures.properties.map(keyOf)), names = new Set(newer.properties.map(keyOf).filter((name) => !has.has(name)));
+    for (const p of newer.properties) if (p.type === "Property" && !has.has(keyOf(p)) && brings(p.value)) added.push("Object.assign(textures, { " + now.slice(p.start, p.end) + " });");
+    if (passes?.type === "ArrayExpression") for (const pass of declared(fresh, "passes")?.elements ?? []) {
+      if (pass?.type !== "ObjectExpression" || !names.has(field(pass, "target")?.value)) continue;
+      const shader = field(pass, "shader")?.value;
+      if (typeof shader === "string" && new RegExp("\\bfn\\s+" + shader + "\\s*\\(").test(kept) && brings(pass)) added.push("passes.push(" + now.slice(pass.start, pass.end) + ");");
+    }
   }
   return added.length ? [kept, ...imports.values(), ...added, ""].join("\n") : kept;
 }

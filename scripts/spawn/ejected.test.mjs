@@ -19,3 +19,13 @@ test("a function that reads what nothing provides any more is taken from today's
   assert.match(made, /fn mine/);
   assert.equal(rebound(kept, now, new Set(["oldRows"])), kept);
 });
+
+test("a file taken out of the library gets the exports the library's file of today has and it lacks, with what they need, and keeps its own", async () => {
+  const kept = 'import { eye } from "lib/eye";\nconst SIDE = 7;\nexport const mine = 1;\nexport function same() { return SIDE; }\nfunction hidden() {}';
+  const now = 'import { beat } from "./now.js";\nconst SIDE = 2, ROWS = SIDE * beat;\nexport const same = 0;\nexport const FLAT = [ROWS, cut()];\nfunction cut() { return ROWS; }\nfunction hidden() { return 1; }\nexport function passes() {}\nexport const step = () => {};\nexport { hidden };\nexport { far as near } from "./far.js";';
+  const made = caughtUp(kept, now);
+  assert.equal(made.slice(kept.length).trim(), 'import { beat as beat } from "./now.js";\nconst ROWS = SIDE * beat;\nfunction cut() { return ROWS; }\nconst FLAT = [ROWS, cut()];\nexport { FLAT as FLAT };\nexport { hidden as hidden };\nexport { far as near } from "./far.js";');
+  const url = (text) => "data:text/javascript," + encodeURIComponent(text);
+  const held = await import(url(caughtUp("const SIDE = 7;", "const SIDE = 2;\nexport const FLAT = SIDE * 2;")));
+  assert.equal(held.FLAT, 14);
+});
