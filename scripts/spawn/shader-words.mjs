@@ -4,7 +4,7 @@ import { patternIds, walk } from "./ast.mjs";
 
 const DRAW = new URL("../../web/spawn/draw/", import.meta.url);
 const PROVIDED = /(?:["`;}]\s*)(?:fn|struct|const|override|alias|var(?:\s*<[^<>]*>)?)\s+(\w+_)\b|\bname === "(\w+_)"/g;
-export const NEVER_LINKED = ["ReverseDepth_", "flowMs_", "roundWay_", "storedPaint_"];
+export const NEVER_LINKED = ["flowMs_", "roundWay_", "storedPaint_"];
 
 const SUFFIXED = /(_uv|_next|_list|_said|_asked|_at|_tap|_camera)_?$|_$(?<=_said|_asked)/;
 const SHADER = /\b(fn|struct|const|var|let|override|alias)\b/;

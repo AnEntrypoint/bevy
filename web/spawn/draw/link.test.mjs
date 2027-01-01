@@ -28,3 +28,16 @@ test('a word of the game replaces a listed library word only when it takes the s
     assert.equal(world.findOf('edged_', light, null).file.path, 'light/light.js');
   }
 });
+
+test('a file that says a buffer with its own element type keeps it when another file says the same buffer otherwise', () => {
+  for (const order of [['cut', 'read'], ['read', 'cut']]) {
+    const world = new World({ accessor: () => null });
+    const files = {
+      cut: () => world.add('lib/geometry/cut.js', ['var<storage, read_write> drawn_: array<u32>; fn cut_(i: u32) { drawn_[i] = 1u; }']),
+      read: () => world.add('lib/geometry/read.js', ['var<storage, read> drawn_: array<vec4u>; fn read_(i: u32) -> u32 { return drawn_[i].x; }']),
+    };
+    const made = Object.fromEntries(order.map((name) => [name, files[name]()]));
+    assert.match(String(world.findOf('drawn_', made.read, null).type), /vec4u/, order.join());
+    assert.match(String(world.findOf('drawn_', made.cut, null).type), /u32/, order.join());
+  }
+});

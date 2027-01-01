@@ -390,6 +390,7 @@ class Program {
     }
     if (name.endsWith("_list_") && w.lists.has(name.slice(0, -6))) return { text: name, on: this.bind("list " + name, () => ({ name, resource: "buffer", list: name.slice(0, -6), type: "array<u32>", access: "read" })) };
     if (name === "linearLevel_") return { text: "linearSampler", bind: "linearSampler" };
+    if (name === "ReverseDepth_") return { text: "f32" };
     if (name === "screenOutput_") return { text: "0u" };
     if (name === "litPixel_") {
       if (!this.extra.has(name)) this.say("var<private> litPixel_: vec2u;");
@@ -915,7 +916,7 @@ class Program {
 }
 
 const UNIFORMS = 12, COMMON_UNIFORMS = 4;
-const shapeOf = (item) => (item.kind === "fn" ? item.params.map((p) => p.type).join() : item.kind);
+const shapeOf = (item) => (item.kind === "fn" ? item.params.map((p) => p.type).join() : item.kind === "var" ? "var " + item.type : item.kind);
 const HELD = new Set(("NULL Self abstract active alignas alignof as asm asm_fragment async attribute auto await become cast catch class co_await co_return co_yield coherent column_major common compile compile_fragment concept const_cast consteval constexpr constinit crate debugger decltype delete demote demote_to_helper do dynamic_cast enum explicit export extends extern external fallthrough filter final finally friend from fxgroup get goto groupshared highp impl implements import inline instanceof interface layout lowp macro macro_rules match mediump meta mod module move mut mutable namespace new nil noexcept noinline nointerpolation non_coherent noncoherent noperspective null nullptr of operator package packoffset partial pass patch pixelfragment precise precision premerge priv protected pub public readonly ref regardless register reinterpret_cast require resource restrict self set shared sizeof smooth snorm static static_assert static_cast std subroutine super target template this thread_local throw trait try type typedef typeid typename typeof union unless unorm unsafe unsized use using varying virtual volatile wgsl where with writeonly yield").split(" "));
 const renamed = (list) => (list.some((x) => HELD.has(x)) ? list.map((x) => (HELD.has(x) ? x + "_kept" : x)) : list);
 
