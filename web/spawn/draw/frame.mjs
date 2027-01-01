@@ -195,6 +195,20 @@ function isDrawnBy(p, part, storing) {
   return true;
 }
 
+const PAINTS_ONCE = new URLSearchParams(globalThis.location?.search ?? "").get("once") === "1";
+const isStandIn = (pass) => pass.plainer === true || pass.plainer === "lit";
+const paintsOver = (q, p) => q.entry === "fragment" && q.pass.plainer === undefined && q.pass.surfaces === undefined && q.pass.times === undefined && q.pass.moving === undefined && q.pass.camera === p.pass.camera && depthOf(q) === depthOf(p) && q.targets.join() === p.targets.join();
+function unpaintedSolids(p, s) {
+  if (!PAINTS_ONCE || !isStandIn(p.pass) || depthOf(p) === null) return s.solids;
+  const painted = new Set();
+  for (const q of passOrder.slice(passOrder.indexOf(p) + 1)) {
+    const t = states.get(q.pass); if (!t?.isReady || !chosen(q) || !paintsOver(q, p)) continue;
+    const unready = new Set(); for (const e of t.entries) if (!e.unit.isReady || (e.alone && !e.alone.isReady)) unready.add(e.part.id);
+    for (const id of t.solids) if (!unready.has(id)) painted.add(id);
+  }
+  return painted.size === 0 ? s.solids : s.solids.filter((id) => !painted.has(id));
+}
+
 function drawingOf(p, storing, budget) {
   const s = stateOf(p);
   if (s.listKey !== drawnKey) {
@@ -309,7 +323,7 @@ function plan(p, main, eye, screen, storing, budget) {
           one(its.resting, false, 0); const rests = lists.length, key = restingKey(view, its, said), laid = its.laid?.get(layer), { depth } = step.into;
           const isHeld = mayHold && (desk.frame + nth) % turnsOf(view, finest) !== 0 && laid?.key === key && laid.gen === depth.gen && keeps.get(depth.id + ":" + layer) === laid.kept;
           const stirs = !isHeld && one(its.restless, false, 0) > 0; step.held.push(isHeld); step.keys.push(stirs || isHeld ? null : key); step.rests.push(key); step.parts.push([lists.slice(rests), lists.slice(0, rests)]);
-        } else { one(its.backs, false, -1); one(its.solids, false, 0); one(its.overs, true, 1); if (isEmptied) step.keys.push(lists.length === 0 ? "nothing" : null); } return lists;
+        } else { one(its.backs, false, -1); one(unpaintedSolids(p, its), false, 0); one(its.overs, true, 1); if (isEmptied) step.keys.push(lists.length === 0 ? "nothing" : null); } return lists;
       };
       step.lists = step.views ? step.views.map((v, i) => (v.isShut ? (step.keys?.push(null), step.held?.push(false), step.rests?.push(null), step.parts?.push([[], []]), []) : see(v.view, i, v.layer))) : [see(p.entry === "overlay" ? overGlass : main, 0, 0)];
     }
